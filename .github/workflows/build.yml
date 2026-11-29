@@ -574,6 +574,7 @@ jobs:
           SNRC_DEV_CHAIN: ${{ runner.temp }}/dev-chain
           SIMPLEX_DOMAINS_REPO: https://github.com/simplex-chat/simplex.domains
           SIMPLEX_DOMAINS_COMMIT: 65f02f1faa53bc350d8bc63e35b7d411cce4406a
+          ANVIL_SHA256: b47362d2159aa0f2f575320e5e529bb5a91093cb62dc6bd30c0022018aa9f738
         run: |
           git init -q "$SNRC_DEV_CHAIN/simplex.domains"
           cd "$SNRC_DEV_CHAIN/simplex.domains"
@@ -589,8 +590,9 @@ jobs:
           anvil=$(docker create names-anvil)
           docker cp "$anvil:/usr/local/bin/anvil" "$SNRC_DEV_CHAIN/anvil"
           docker rm "$anvil"
+          echo "$ANVIL_SHA256  $SNRC_DEV_CHAIN/anvil" | sha256sum -c -
           cd webapp
-          npm ci --no-audit --no-fund
+          npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Test resolver
         if: ${{ !cancelled() && env.resolver == 'true' }}
