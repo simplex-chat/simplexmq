@@ -223,7 +223,7 @@ testExpiredFiles = do
   addFile st (EntityId "legacy_expired__") file created Nothing EntityActive `shouldReturn` Right ()
   addFile st (EntityId "legacy_in_grace_") file (RoundedSystemTime 297000) Nothing EntityActive `shouldReturn` Right ()
   expired <- expiredFiles st (RoundedSystemTime 500000) 300000 100
-  map (\(sId, _, _) -> sId) expired `shouldMatchList` [EntityId "expired_stored__", EntityId "legacy_expired__"]
+  map fst expired `shouldMatchList` [EntityId "expired_stored__", EntityId "legacy_expired__"]
 
 fileStoreLogTests :: Spec
 fileStoreLogTests = do

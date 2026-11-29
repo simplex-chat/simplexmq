@@ -75,6 +75,7 @@ import Simplex.Messaging.Protocol (ProtoServerWithAuth (..), ProtocolServer (..)
 import Simplex.Messaging.Util (groupAllOn, ifM, stateTVar', tshow, whenM)
 import System.Exit (exitFailure)
 import System.FilePath (splitFileName, (</>))
+import System.IO.Error (isAlreadyExistsError)
 import System.IO.Temp (getCanonicalTemporaryDirectory)
 import System.Random (StdGen, newStdGen, randomR)
 import UnliftIO
@@ -474,7 +475,7 @@ cliReceiveFile ReceiveOptions {fileDescription, filePath, retryCount, tempPath, 
     createFilePath name = case filePath of
       Just path ->
         ifM (doesDirectoryExist path) (liftIO $ createUniqueFile path name') $
-          ifM (doesFileExist path) (throwE "File already exists") (path <$ createNewFile path)
+          ExceptT $ (Right path <$ createNewFile path) `catch` \e -> if isAlreadyExistsError e then pure (Left "File already exists") else throwIO e
       _ -> liftIO . (`createUniqueFile` name') . (</> "Downloads") =<< getHomeDirectory
       where
         name' = T.unpack name

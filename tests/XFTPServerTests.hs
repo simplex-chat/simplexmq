@@ -32,7 +32,7 @@ import Network.HPACK.Token (tokenKey)
 import qualified Network.HTTP2.Client as H2
 import qualified Network.TLS as T
 import SMPClient (copyWebCredential, testCredentialCheckInterval, testWebCredentialReload, testWebCredentialReplaced, testWebCredentials, withStallingServerOn, withStallingServerOn')
-import ServerTests (logSize)
+import ServerTests (controlPortCommands, logSize)
 import Simplex.FileTransfer.Client hiding (createXFTPChunk)
 import qualified Simplex.FileTransfer.Client as A
 import Simplex.FileTransfer.Description (kb)
@@ -44,7 +44,8 @@ import Simplex.Messaging.Client (NetworkConfig (..), NetworkTimeout (..), Protoc
 import qualified Simplex.Messaging.Crypto as C
 import qualified Simplex.Messaging.Crypto.Lazy as LC
 import Simplex.Messaging.Encoding (smpDecode, smpEncode)
-import Simplex.Messaging.Protocol (BasicAuth, EntityId (..), RecipientId, SenderId, pattern NoEntity)
+import Simplex.Messaging.Encoding.String (strEncode)
+import Simplex.Messaging.Protocol (BasicAuth, BlockingInfo (..), BlockingReason (..), EntityId (..), RecipientId, SenderId, pattern NoEntity)
 import Simplex.Messaging.Server.Expiration (ExpirationConfig (..))
 import Simplex.Messaging.SystemTime (RoundedSystemTime (..), getSystemSeconds)
 import Simplex.Messaging.Transport (CertChainPubKey (..), TLS (..), TransportPeer (..), closeTLS, defaultSupportedParams, defaultSupportedParamsHTTPS)
@@ -84,6 +85,7 @@ xftpServerTests = do
       it "should complete a new upload of a chunk without waiting for the paused upload it replaces" testConcurrentChunkUpload
       it "should cancel a stalled upload and release its storage when its chunk is uploaded again" testCancelStalledChunkUpload
       it "should remove a chunk uploaded while its file expires" testUploadDuringExpiration
+      it "should release storage of a blocked file once when it expires" testBlockedFileExpiration
       it "should store file records to log and restore them after server restart" testFileLog
       it "should remove files without stored chunks when the server starts" testRemoveUnstoredFiles
       describe "XFTP basic auth" $ do
@@ -411,7 +413,7 @@ testUploadDuringExpiration :: HasTestEnv => AFStoreType -> Expectation
 testUploadDuringExpiration fsType = do
   g <- C.newRandom
   (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
-  void $ createTestChunk testChunkPath
+  bytes <- createTestChunk testChunkPath
   digest <- LC.sha256Hash <$> LB.readFile testChunkPath
   RoundedSystemTime now <- getSystemSeconds
   let file = FileInfo {sndKey, size = chSize, digest}
@@ -420,15 +422,66 @@ testUploadDuringExpiration fsType = do
       sId = fileId 0
       uploadedIds = map fileId [1 .. 20]
       uploadedFiles = map ((xftpServerFiles </>) . serverFileName) uploadedIds
+      serverFile = xftpServerFiles </> serverFileName sId
+      waitServerFile = unlessM (doesFileExist serverFile) $ threadDelay 10000 >> waitServerFile
       waitExpiration = whenM (and <$> mapM doesFileExist uploadedFiles) $ threadDelay 10000 >> waitExpiration
       waitRemoved = unlessM (null <$> listDirectory xftpServerFiles) $ threadDelay 10000 >> waitRemoved
   addTestFiles fsType (sId : uploadedIds) file (RoundedSystemTime now) (Just $ RoundedSystemTime $ now + 5)
   withXFTPServerConfigOn (updateXFTPCfg (cfgFSTestFiles fsType) $ \c -> c {fileExpiration}) $ \_ -> do
-    testXFTPClient $ \c -> do
+    testXFTPClient $ \c@XFTPClient {http2Client, thParams} -> do
       runRight_ $ forM_ uploadedIds $ \fId -> uploadXFTPChunk c spKey fId chunkSpec
+      t <- either (error . show) pure $ xftpEncodeAuthTransmission thParams spKey ("", sId, FileCmd SFSender FPUT)
+      resume <- newEmptyTMVarIO
+      let (part1, part2) = B.splitAt (chSize `div` 2) bytes
+          req = H2.requestStreaming "POST" "/" [] $ \send flush -> do
+            send $ byteString t
+            send $ byteString part1
+            flush
+            atomically $ takeTMVar resume
+            send $ byteString part2
+            flush
+      upload <- async $ HC.sendRequest http2Client req Nothing
+      timeout 5000000 waitServerFile `shouldReturn` Just ()
       timeout 10000000 waitExpiration `shouldReturn` Just ()
-      runRight_ $ uploadXFTPChunk c spKey sId chunkSpec
+      atomically $ putTMVar resume ()
+      HC.HTTP2Response {HC.respBody = HTTP2Body {bodyHead}} <- either (error . show) pure =<< wait upload
+      case xftpDecodeTClient thParams bodyHead of
+        Right (_, _, Right (FRErr AUTH)) -> pure ()
+        r -> expectationFailure $ "unexpected response: " <> show r
     timeout 10000000 waitRemoved `shouldReturn` Just ()
+  where
+    fileExpiration = ExpirationConfig {ttl = 3600, checkInterval = 1}
+
+testBlockedFileExpiration :: HasTestEnv => AFStoreType -> Expectation
+testBlockedFileExpiration fsType = do
+  g <- C.newRandom
+  (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+  (rcvKey, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+  void $ createTestChunk testChunkPath
+  digest <- LC.sha256Hash <$> LB.readFile testChunkPath
+  RoundedSystemTime now <- getSystemSeconds
+  let file = FileInfo {sndKey, size = chSize, digest}
+      chunkSpec = XFTPChunkSpec {filePath = testChunkPath, chunkOffset = 0, chunkSize = chSize}
+      sId = EntityId "blocked_file____"
+      cpPort = testServerPort 8
+  addTestFiles fsType [sId] file (RoundedSystemTime now) (Just $ RoundedSystemTime $ now + 5)
+  withXFTPServerConfigOn (updateXFTPCfg (cfgFSTestFiles fsType) $ \c -> c {fileSizeQuota = Just chSize, fileExpiration, controlPort = Just cpPort, controlPortAdminAuth = Just "admin"}) $ \_ ->
+    testXFTPClient $ \c -> do
+      [rId] <- runRight $ addXFTPRecipients c spKey sId [rcvKey]
+      runRight_ $ uploadXFTPChunk c spKey sId chunkSpec
+      [_, blocked] <- controlPortCommands cpPort ["auth admin", "block " <> B.unpack (strEncode rId) <> " " <> B.unpack (strEncode $ BlockingInfo BRContent Nothing)]
+      blocked `shouldBe` "ok"
+      listDirectory xftpServerFiles `shouldReturn` []
+      let waitExpired = do
+            r <- runExceptT $ downloadXFTPChunk g c rpKey rId $ XFTPRcvChunkSpec (testPath "received_chunk1") chSize digest
+            case r of
+              Left (PCEProtocolError (BLOCKED _)) -> threadDelay 100000 >> waitExpired
+              _ -> r `shouldBe` Left (PCEProtocolError AUTH)
+      timeout 10000000 waitExpired `shouldReturn` Just ()
+      (sId2, _) <- runRight $ createXFTPChunk c spKey file [rcvKey] Nothing
+      runRight_ $ uploadXFTPChunk c spKey sId2 chunkSpec
+      (sId3, _) <- runRight $ createXFTPChunk c spKey file [rcvKey] Nothing
+      runExceptT (uploadXFTPChunk c spKey sId3 chunkSpec) `shouldReturn` Left (PCEProtocolError QUOTA)
   where
     fileExpiration = ExpirationConfig {ttl = 3600, checkInterval = 1}
 
@@ -447,8 +500,9 @@ testRemoveUnstoredFiles fsType = do
     (partialId, _) <- createXFTPChunk c spKey file [rcvKey] Nothing
     pure (sId, rId, partialId)
   forM_ ([partialId, EntityId "orphan_file_0000"] :: [SenderId]) $ \fId -> B.writeFile (xftpServerFiles </> serverFileName fId) "partial"
+  B.writeFile (xftpServerFiles </> "test") "test"
   withXFTPServerConfigOn (cfgFSTestFiles fsType) $ \_ -> do
-    listDirectory xftpServerFiles `shouldReturn` [serverFileName sId]
+    listDirectory xftpServerFiles >>= (`shouldMatchList` [serverFileName sId, "test"])
     testXFTPClient $ \c -> runRight_ $ downloadXFTPChunk g c rpKey rId $ XFTPRcvChunkSpec (testPath "received_chunk1") chSize digest
   B.readFile (testPath "received_chunk1") `shouldReturn` bytes
 

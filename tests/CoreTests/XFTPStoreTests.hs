@@ -216,15 +216,13 @@ testExpiredFiles = withPgStore $ \st -> do
       newTime = RoundedSystemTime 999999999
   -- Add old and new files
   addFile st (EntityId "old_file________") fileInfo oldTime Nothing EntityActive `shouldReturn` Right ()
-  void $ setFilePath st (EntityId "old_file________") "/tmp/old"
   addFile st (EntityId "new_file________") fileInfo newTime Nothing EntityActive `shouldReturn` Right ()
   -- Query expired with cutoff that only catches old file
   expired <- expiredFiles st (RoundedSystemTime 500000) 500000 100
   length expired `shouldBe` 1
   case expired of
-    [(sId, path, sz)] -> do
+    [(sId, sz)] -> do
       sId `shouldBe` EntityId "old_file________"
-      path `shouldBe` Just "/tmp/old"
       sz `shouldBe` 128000
     _ -> expectationFailure "expected 1 expired file"
 
@@ -238,7 +236,7 @@ testExpiredFilesStoredExpiration = withPgStore $ \st -> do
   addFile st (EntityId "expired_file____") fileInfo oldTime (Just (RoundedSystemTime 400000)) EntityActive `shouldReturn` Right ()
   addFile st (EntityId "stored_file_____") fileInfo oldTime (Just (RoundedSystemTime 900000)) EntityActive `shouldReturn` Right ()
   expired <- expiredFiles st (RoundedSystemTime 500000) 0 100
-  map (\(sId, _, _) -> sId) expired `shouldBe` [EntityId "expired_file____"]
+  map fst expired `shouldBe` [EntityId "expired_file____"]
 
 testDeleteFilesLog :: HasTestEnv => Expectation
 testDeleteFilesLog = do
