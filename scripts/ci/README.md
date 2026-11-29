@@ -13,7 +13,7 @@ Both builds also run maybe-release. Tests run on the x86-64 entries, after xftp-
 
 The ubuntu-24.04 x86-64 entry without the PostgreSQL agent store also lints and tests the resolver (scripts/resolver/service, steps "Lint resolver" and "Test resolver") in its last steps, which run also after a failed step:
 - on a push to master or stable, a pull request or a manual run that changes scripts/resolver/service or build.yml. A push is compared with the branch's head before it, and a manual run with its merge base with master;
-- on a push of a v* tag, and on a push whose earlier head is all zeros (a new branch) or cannot be fetched.
+- on a push to master or stable whose earlier head is all zeros (a new branch) or cannot be fetched.
 
 Local run: scripts/resolver/README.md, "Resolver API reference".
 
