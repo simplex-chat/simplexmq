@@ -21,8 +21,8 @@ BAKERY_CHANNEL = "https://smp9.simplex.im/c#Rk27xN4pDe9Tz1Wb3Yc5Vd7Xf9Hg2Jk4LmAA
 EXPIRING_CONTACT = "https://localhost/a#ground-truth"
 MENU_CONTACT = "https://localhost/a#menu"
 BAKERY_ETH = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
-TRADEMARK = 2
-COMMUNITY = 3
+RESERVED_TRADEMARK = 2
+RESERVED_COMMUNITY = 3
 
 
 def get(url):
@@ -183,8 +183,8 @@ def seed_lookup_states(chain, contracts):
     transact(chain, holder, subnames, "createSubname(bytes32,string)", namehash("bakery.simplex"), "menu")
     transact(chain, holder, resolver, "setText(bytes32,string,string)", namehash("menu.bakery.simplex"), "simplex.contact", MENU_CONTACT)
     transact(chain, holder, resolver, "setAddr(bytes32,address)", namehash("bakery.simplex"), BAKERY_ETH)
-    transact(chain, owner, policy, "addReservedNames(string[],uint8)", ["brandname", "harbour"], TRADEMARK)
-    transact(chain, owner, policy, "addReservedNames(string[],uint8)", ["privacy"], COMMUNITY)
+    transact(chain, owner, policy, "addReservedNames(string[],uint8)", ["brandname", "harbour"], RESERVED_TRADEMARK)
+    transact(chain, owner, policy, "addReservedNames(string[],uint8)", ["privacy"], RESERVED_COMMUNITY)
     grace = int(read(chain, registrar, "GRACE_PERIOD()"), 16)
     rpc(chain, "evm_increaseTime", hex(grace + 2 * DAY))
     rpc(chain, "evm_mine")
