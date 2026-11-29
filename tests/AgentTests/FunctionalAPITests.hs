@@ -61,6 +61,7 @@ module AgentTests.FunctionalAPITests
     withFullNtfSubQ,
 #if defined(dbPostgres)
     workItemReadTests,
+    connectionDeletionTests,
 #endif
   )
 where
@@ -142,9 +143,10 @@ import Database.PostgreSQL.Simple (Only (..), Query)
 import Fixtures
 import Simplex.Messaging.Agent.Client (withStoreIsolation', withWork, withWorkItems)
 import Simplex.Messaging.Agent.Env.SQLite (AM)
-import Simplex.Messaging.Agent.Store (AgentCommand (AClientCommand), RcvQueue, RcvQueueSub (..), ServiceAssoc)
-import Simplex.Messaging.Agent.Store.AgentStore (createCommand, createNtfSubscription, createServer, createSndFile, deleteClientService, getNextNtfSubNTFActions, getNextNtfSubSMPActions, getNextSndFileToPrepare, getPendingServerCommand, getSubscriptionService, getUserServerRcvQueueSubs, removeRcvServiceAssocs, setRcvServiceAssocs, startPreparedSndFile)
+import Simplex.Messaging.Agent.Store (AgentCommand (AClientCommand), InternalId (..), RcvQueue, RcvQueueSub (..), ServiceAssoc)
+import Simplex.Messaging.Agent.Store.AgentStore (createCommand, createNtfSubscription, createServer, createSndFile, deleteClientService, deleteConn, deleteSndMsgDelivery, getNextNtfSubNTFActions, getNextNtfSubSMPActions, getNextSndFileToPrepare, getPendingServerCommand, getSubscriptionService, getUserServerRcvQueueSubs, removeRcvServiceAssocs, setRcvServiceAssocs, startPreparedSndFile)
 import Simplex.Messaging.Agent.Store.Common (IsolationLevel (..))
+import Simplex.Messaging.Agent.Store.Entity (DBEntityId' (..))
 import Simplex.Messaging.Notifications.Types (NtfAgentSubStatus (NASNew), NtfSubAction (NSANtf, NSASMP), NtfSubNTFAction (NSACreate), NtfSubSMPAction (NSASmpKey), newNtfSubscription)
 #endif
 #if defined(dbServerPostgres)
@@ -546,6 +548,8 @@ functionalAPITests ps = do
       testInactiveWithSubs ps
     it "should NOT disconnect active clients" $
       testActiveClientNotDisconnected ps
+  describe "Starting agent" $
+    it "should not start agent after the start timed out" testAgentStartTimeout
   describe "Suspending agent" $ do
     it "should update client when agent is suspended" $
       withSmpServer ps testSuspendingAgent
@@ -3472,6 +3476,23 @@ testActiveClientNotDisconnected (t, msType) = do
           liftIO $ timeout 1200000 (get alice) `shouldReturn` Nothing
     milliseconds ts = systemSeconds ts * 1000 + fromIntegral (systemNanoseconds ts `div` 1000000)
 
+testAgentStartTimeout :: HasTestEnv => IO ()
+testAgentStartTimeout = do
+  Right st <- createStore testDB
+  locked <- newEmptyTMVarIO
+  unlock <- newEmptyTMVarIO
+  locker <- async $ withTransaction st $ \db -> do
+    lockClientNotices db
+    atomically $ putTMVar locked ()
+    atomically $ readTMVar unlock
+  atomically $ readTMVar locked
+  r <- timeout 100000 $ runExceptT $ getSMPAgentClient_ 1 agentCfg initAgentServers st False
+  atomically $ putTMVar unlock ()
+  wait locker
+  case r of
+    Nothing -> closeDBStore st
+    Just c -> mapM_ disposeAgentClient c >> expectationFailure "agent started after timeout"
+
 testSuspendingAgent :: HasTestEnv => IO ()
 testSuspendingAgent =
   withAgentClients2 $ \a b -> runRight_ $ do
@@ -5664,6 +5685,52 @@ waitForLock st holder waitingQuery = timeout 5000000 waitLoop `shouldReturn` Jus
         withTransaction st $ \db ->
           DB.query db "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY (pg_blocking_pids(pid)) AND position(? IN query) > 0)" (holder, waitingQuery)
       unless waiting $ threadDelay 10000 >> waitLoop
+
+connectionDeletionTests :: Spec
+connectionDeletionTests =
+  it "should delete a connection while the delivery of its sent message is deleted" $
+    withAgent 1 agentCfg initAgentServers testDB $ \a -> do
+      let st = store $ agentEnv a
+          connId = "conn1"
+      g <- C.newRandom
+      sndPrivateKey <- atomically $ C.generatePrivateAuthKey C.SEd25519 g
+      (dhPubKey, dhPrivKey) <- atomically $ C.generateKeyPair g
+      let sq =
+            SndQueue
+              { userId = 1,
+                connId,
+                server = testSMPServer,
+                sndId = SMP.EntityId "1",
+                queueMode = Nothing,
+                sndPrivateKey,
+                e2ePubKey = Nothing,
+                e2eDhSecret = C.dh' dhPubKey dhPrivKey,
+                status = Active,
+                dbQueueId = DBEntityId 1,
+                primary = True,
+                dbReplaceQueueId = Nothing,
+                sndSwchStatus = Nothing,
+                smpClientVersion = Version 1
+              }
+      withTransaction st $ \db -> do
+        DB.execute db "INSERT INTO connections (user_id, conn_id, conn_mode) VALUES (1,?,?)" (connId, SCMInvitation)
+        DB.execute db "INSERT INTO messages (conn_id, internal_id, internal_ts, internal_snd_id, msg_type) VALUES (?,1,now(),1,'')" (Only connId)
+        DB.execute db "INSERT INTO snd_messages (conn_id, internal_snd_id, internal_id, internal_hash) VALUES (?,1,1,'')" (Only connId)
+        DB.execute db "INSERT INTO snd_message_deliveries (conn_id, snd_queue_id, internal_id) VALUES (?,1,1)" (Only connId)
+      (delivery, deletion) <- withTransaction st $ \db -> do
+        _ :: [Only Int] <- DB.query_ db "SELECT 1 FROM snd_messages FOR UPDATE"
+        [Only holder] <- DB.query_ db "SELECT pg_backend_pid()"
+        deliveryPid <- newEmptyMVar
+        delivery <- async $ withTransaction st $ \db' -> do
+          [Only pid] <- DB.query_ db' "SELECT pg_backend_pid()"
+          putMVar deliveryPid pid
+          deleteSndMsgDelivery db' connId sq (InternalId 1) False
+        waitForLock st holder "FROM snd_messages"
+        deletion <- async $ withTransaction st $ \db' -> deleteConn db' Nothing connId
+        readMVar deliveryPid >>= \pid -> waitForLock st pid "DELETE FROM connections"
+        pure (delivery, deletion)
+      wait delivery `shouldReturn` ()
+      wait deletion `shouldReturn` Just connId
 #endif
 
 testClientServiceConnection :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
@@ -6083,12 +6150,18 @@ createStore schema = createAgentStore dbOpts $ MigrationConfig MCError Nothing
 
 insertUser :: DBStore -> IO ()
 insertUser st = withTransaction st (`DB.execute_` "INSERT INTO users DEFAULT VALUES")
+
+lockClientNotices :: DB.Connection -> IO ()
+lockClientNotices db = DB.execute_ db "LOCK TABLE client_notices"
 #else
 createStore :: String -> IO (Either MigrationError DBStore)
 createStore dbPath = createAgentStore (DBOpts dbPath [] "" False True DB.TQOff) (MigrationConfig MCError Nothing)
 
 insertUser :: DBStore -> IO ()
 insertUser st = withTransaction st (`DB.execute_` "INSERT INTO users (user_id) VALUES (1)")
+
+lockClientNotices :: DB.Connection -> IO ()
+lockClientNotices _ = pure ()
 #endif
 
 testServerMultipleIdentities :: (HasCallStack, HasTestEnv) => IO ()
