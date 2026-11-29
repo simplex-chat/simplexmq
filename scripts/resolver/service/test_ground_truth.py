@@ -19,6 +19,7 @@ BAKERY_CONTACT = "https://smp8.simplex.im/a#Y8m3qT0vLw2Ab7cD9eF1gH3jK5mN7pQ9rSAA
 BAKERY_CHANNEL = "https://smp9.simplex.im/c#Rk27xN4pDe9Tz1Wb3Yc5Vd7Xf9Hg2Jk4LmAAAAAAAAA"
 CONTACT = "https://localhost/a#ground-truth"
 MENU_CONTACT = "https://localhost/a#menu"
+BAKERY_ETH = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
 TRADEMARK = 2
 COMMUNITY = 3
 
@@ -179,6 +180,7 @@ def seed_lookup_states(chain, contracts):
     transact(chain, holder, registry, "setApprovalForAll(address,bool)", subnames, True)
     transact(chain, holder, subnames, "createSubname(bytes32,string)", namehash("bakery.simplex"), "menu")
     transact(chain, holder, resolver, "setText(bytes32,string,string)", namehash("menu.bakery.simplex"), "simplex.contact", MENU_CONTACT)
+    transact(chain, holder, resolver, "setAddr(bytes32,address)", namehash("bakery.simplex"), BAKERY_ETH)
     transact(chain, owner, policy, "addReservedNames(string[],uint8)", ["brandname"], TRADEMARK)
     transact(chain, owner, policy, "addReservedNames(string[],uint8)", ["privacy"], COMMUNITY)
     grace = int(read(chain, registrar, "GRACE_PERIOD()"), 16)
@@ -237,6 +239,7 @@ class LocalChainTests(GroundTruthTestCase):
         now, reg = self.assert_registered("bakery.simplex", [BAKERY_CONTACT])
         self.assertGreater(reg["expires"], now)
         self.assertEqual(reg["nameRecord"]["simplexChannel"], [BAKERY_CHANNEL])
+        self.assertEqual(reg["nameRecord"]["eth"], BAKERY_ETH)
         self.assertEqual(reg["nameRecord"]["owner"], self.holder)
         self.assert_registered("harbour.simplex", [])
 
