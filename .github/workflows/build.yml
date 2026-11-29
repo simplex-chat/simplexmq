@@ -576,6 +576,7 @@ jobs:
           SIMPLEX_DOMAINS_REPO: https://github.com/simplex-chat/simplex.domains
           SIMPLEX_DOMAINS_COMMIT: 65f02f1faa53bc350d8bc63e35b7d411cce4406a
           ENS_CONTRACTS_COMMIT: 6e035adae00232a0a742a1e157a09ae6c5809900
+          FOUNDRY_VERSION: v1.5.1
           ANVIL_SHA256: b47362d2159aa0f2f575320e5e529bb5a91093cb62dc6bd30c0022018aa9f738
         run: |
           git init -q "$SNRC_DEV_CHAIN/simplex.domains"
@@ -583,7 +584,7 @@ jobs:
           git fetch -q --depth=1 "$SIMPLEX_DOMAINS_REPO" "$SIMPLEX_DOMAINS_COMMIT"
           git checkout -q FETCH_HEAD
           for stage in contracts anvil; do
-            docker build -q --target "$stage" --build-arg ENS_CONTRACTS_COMMIT="$ENS_CONTRACTS_COMMIT" -t "names-$stage" -f webapp/dev/Dockerfile .
+            docker build -q --target "$stage" --build-arg ENS_CONTRACTS_COMMIT="$ENS_CONTRACTS_COMMIT" --build-arg FOUNDRY_VERSION="$FOUNDRY_VERSION" -t "names-$stage" -f webapp/dev/Dockerfile .
           done
           mkdir "$SNRC_DEV_CHAIN/ens-contracts"
           contracts=$(docker create names-contracts)
