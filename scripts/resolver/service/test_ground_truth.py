@@ -55,15 +55,19 @@ def free_port():
 
 def start_resolver(test_class, env):
     port = free_port()
+    log = tempfile.NamedTemporaryFile()
+    test_class.addClassCleanup(log.close)
     process = subprocess.Popen(
         [sys.executable, os.path.join(HERE, "snrc-resolve.py")],
-        env={**os.environ, **env, "SNRC_BIND": "127.0.0.1", "SNRC_PORT": str(port), "SNRC_WORKERS": "1"},
+        env={**os.environ, **env, "SNRC_BIND": "127.0.0.1", "SNRC_PORT": str(port), "SNRC_WORKERS": "1",
+             "SNRC_LOG_FORMAT": "text", "SNRC_LOG_LEVEL": "info"},
+        stderr=log,
     )
     test_class.addClassCleanup(process.wait)
     test_class.addClassCleanup(process.terminate)
     url = f"http://127.0.0.1:{port}"
     wait_for(url + "/health", process)
-    return url
+    return url, log.name
 
 
 def rpc(chain, method, *params):
@@ -222,6 +226,13 @@ class GroundTruthTestCase(unittest.TestCase):
         for key, value in fields.items():
             self.assertEqual(reg[key], value, name)
 
+    def assert_read_through_multicall(self, name):
+        self.registration(name)
+        with open(self.log_path) as f:
+            events = f.read()
+        self.assertIn(f"path=/v2/resolve/{name}", events)
+        self.assertNotIn("multicall_unavailable", events, events)
+
 
 @unittest.skipUnless(DEV_CHAIN, "SNRC_DEV_CHAIN is not set")
 class LocalChainTests(GroundTruthTestCase):
@@ -232,7 +243,7 @@ class LocalChainTests(GroundTruthTestCase):
         seed_lookup_states(chain, contracts)
         multicall = deploy_multicall(chain, contracts["owner"])
         cls.holder = contracts["holder"].lower()
-        cls.url = start_resolver(cls, {
+        cls.url, cls.log_path = start_resolver(cls, {
             "SNRC_RPC": chain,
             "SNRC_MULTICALL": multicall,
             "SNRC_REGISTRY_SIMPLEX": contracts["ens"],
@@ -276,6 +287,9 @@ class LocalChainTests(GroundTruthTestCase):
             "lapsed.simplex", "simplex.simplex", "brandname.simplex", "privacy.simplex",
         ))
 
+    def test_a_lookup_is_read_through_multicall3(self):
+        self.assert_read_through_multicall("bakery.simplex")
+
     def test_v1_answers_each_state_by_its_status(self):
         for name, code, key, value in (
             ("bakery.simplex", 200, "simplexContact", [BAKERY_CONTACT]),
@@ -293,7 +307,7 @@ class LocalChainTests(GroundTruthTestCase):
 class MainnetTests(GroundTruthTestCase):
     @classmethod
     def setUpClass(cls):
-        cls.url = start_resolver(cls, {"SNRC_RPC": MAINNET_RPC})
+        cls.url, cls.log_path = start_resolver(cls, {"SNRC_RPC": MAINNET_RPC})
 
     def test_known_names_are_registered(self):
         self.assert_registered("foobar.testing", ["https://smp16.simplex.im/a#Q_F00BA7"])
@@ -314,3 +328,6 @@ class MainnetTests(GroundTruthTestCase):
             "foobar.testing", "bitcoin.testing", "evgenypoberezkin.simplex",
             "simplex.testing", "simplex.simplex", f"{secrets.token_hex(8)}.simplex",
         ))
+
+    def test_a_lookup_is_read_through_multicall3(self):
+        self.assert_read_through_multicall("evgenypoberezkin.simplex")
