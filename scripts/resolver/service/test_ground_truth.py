@@ -205,9 +205,8 @@ class GroundTruthTestCase(unittest.TestCase):
     def assert_answered_alike_by_label_hash(self, names):
         for name in names:
             label, tld = name.split(".")
-            registration = self.registration(name)[1]
-            status, body = get(f"{self.url}/v2/resolve/%5B{keccak(label.encode()).hex()}%5D.{tld}")
-            self.assertEqual((status, body.get("registration")), (200, registration), f"{name}: {body}")
+            hashed = f"%5B{keccak(label.encode()).hex()}%5D.{tld}"
+            self.assertEqual(self.registration(hashed)[1], self.registration(name)[1], name)
 
     def assert_registered(self, name, contact=None):
         now, reg = self.registration(name)
