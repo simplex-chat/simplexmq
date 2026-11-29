@@ -149,7 +149,7 @@ uv run pytest
 uv run ruff check .
 ```
 
-In `test_ground_truth.py`, `LocalChainTests` run only with `SNRC_DEV_CHAIN` set and `MainnetTests` only with `SNRC_MAINNET_RPC` set. `SNRC_DEV_CHAIN` is a directory with `anvil`, `ens-contracts/artifacts` and a simplex.domains checkout in `simplex.domains` with its webapp's dependencies installed, prepared on Linux with Docker by the commands of the CI step "Build names dev chain" in build.yml, with the variables of its `env`; these tests need Node.js 22.18 or later on 22, or 23.6 or later. `SNRC_MAINNET_RPC` is a mainnet JSON-RPC endpoint:
+In `test_ground_truth.py`, `LocalChainTests` run only with `SNRC_DEV_CHAIN` set and `MainnetTests` only with `SNRC_MAINNET_RPC` set. `SNRC_DEV_CHAIN` is a directory with `anvil`, `ens-contracts/artifacts` and a simplex.domains checkout in `simplex.domains` with its webapp's dependencies installed, prepared on Linux x86-64 with Docker by the commands of the CI step "Build names dev chain" in build.yml, with the variables of its `env`; `LocalChainTests` need Node.js 22.18 or later on 22, or 23.6 or later. `SNRC_MAINNET_RPC` is a mainnet JSON-RPC endpoint:
 
 ```sh
 SNRC_DEV_CHAIN=/tmp/dev-chain uv run pytest test_ground_truth.py
