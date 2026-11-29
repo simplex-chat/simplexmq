@@ -1683,7 +1683,7 @@ replyRequest_ c sendReply userId invId resp = do
 
 sendReplySync :: AgentClient -> NetworkRequestMode -> (ConnData, SndQueue) -> AM ()
 sendReplySync c nm (cData@ConnData {connId}, sq) =
-  (void (agentSecureSndQueue c nm cData sq) >> lift (submitPendingMsg c sq))
+  (agentSecureSndQueue c nm cData sq >>= lift . submitPendingMsg c . snd)
     `allFinally` deleteConnectionAsync' c True connId
 
 sendReplyAsync :: AgentClient -> ACorrId -> (ConnData, SndQueue) -> AM ()
@@ -2240,9 +2240,9 @@ enqueueMessagesB c reqs = do
   pure $ fst <$$> reqs'
 
 isActiveSndQ :: ConnData -> SndQueue -> Bool
-isActiveSndQ ConnData {connAgentVersion} sq@SndQueue {status, sndSwchStatus} =
+isActiveSndQ ConnData {connAgentVersion} SndQueue {status, sndSwchStatus, dbReplaceQueueId} =
   sndSwchStatus /= Just SSSendingQEND
-    && (status == Secured || status == Active || (connAgentVersion >= rpcAddressSMPAgentVersion && securingSndQueue sq))
+    && (status == Secured || status == Active || (connAgentVersion >= rpcAddressSMPAgentVersion && status == New && isJust dbReplaceQueueId))
 {-# INLINE isActiveSndQ #-}
 
 enqueueMessage :: AgentClient -> ConnData -> SndQueue -> MsgFlags -> AMessage -> AM (AgentMsgId, PQEncryption)
@@ -2346,7 +2346,7 @@ resumeMsgDelivery c sq = unless (securingSndQueue sq) $ void $ getDeliveryWorker
 {-# INLINE resumeMsgDelivery #-}
 
 securingSndQueue :: SndQueue -> Bool
-securingSndQueue SndQueue {status, dbReplaceQueueId} = status == New && isJust dbReplaceQueueId
+securingSndQueue SndQueue {status, queueMode, dbReplaceQueueId} = status == New && (isJust dbReplaceQueueId || senderCanSecure queueMode)
 {-# INLINE securingSndQueue #-}
 
 getDeliveryWorker :: Bool -> AgentClient -> SndQueue -> AM' (Worker, TMVar ())
@@ -4117,8 +4117,8 @@ connectReplyQueues c cmdId cData@ConnData {userId, connId} ownConnInfo sq_ (qInf
     Just qInfo' -> do
       -- in case of SKEY retry the connection is already duplex
       sq' <- maybe upgradeConn pure sq_
-      void $ agentSecureSndQueue c NRMBackground cData sq'
-      enqueueConfirmation c cmdId cData sq' ownConnInfo Nothing
+      (_, sq'') <- agentSecureSndQueue c NRMBackground cData sq'
+      enqueueConfirmation c cmdId cData sq'' ownConnInfo Nothing
       where
         upgradeConn = do
           (sq, _) <- lift $ newSndQueue userId connId qInfo' Nothing
@@ -4126,15 +4126,15 @@ connectReplyQueues c cmdId cData@ConnData {userId, connId} ownConnInfo sq_ (qInf
 
 secureConfirmQueueAsync :: AgentClient -> AsyncCmdId -> ConnData -> Maybe RcvQueue -> SndQueue -> SMPServerWithAuth -> ConnInfo -> Maybe (CR.SndE2ERatchetParams 'C.X448) -> SubscriptionMode -> AM SndQueueSecured
 secureConfirmQueueAsync c cmdId cData rq_ sq srv connInfo e2eEncryption_ subMode = do
-  sqSecured <- agentSecureSndQueue c NRMBackground cData sq
+  (sqSecured, sq') <- agentSecureSndQueue c NRMBackground cData sq
   qInfo <- mkAgentConfirmation c NRMBackground cData rq_ sq srv connInfo subMode
   storeConfirmation c (Just cmdId) cData sq e2eEncryption_ qInfo
-  lift $ submitPendingMsg c sq
+  lift $ submitPendingMsg c sq'
   pure sqSecured
 
 secureConfirmQueue :: AgentClient -> NetworkRequestMode -> ConnData -> Maybe RcvQueue -> SndQueue -> SMPServerWithAuth -> ConnInfo -> Maybe (CR.SndE2ERatchetParams 'C.X448) -> SubscriptionMode -> AM SndQueueSecured
 secureConfirmQueue c nm cData@ConnData {connId, connAgentVersion, pqSupport} rq_ sq srv connInfo e2eEncryption_ subMode = do
-  sqSecured <- agentSecureSndQueue c nm cData sq
+  (sqSecured, _) <- agentSecureSndQueue c nm cData sq
   qInfo <- mkAgentConfirmation c nm cData rq_ sq srv connInfo subMode
   msg <- mkConfirmation qInfo
   void $ sendConfirmation c nm sq msg
@@ -4152,15 +4152,15 @@ secureConfirmQueue c nm cData@ConnData {connId, connAgentVersion, pqSupport} rq_
         (encConnInfo, _) <- agentRatchetEncrypt db cData agentMsgBody e2eEncConnInfoLength (Just pqEnc) currentE2EVersion
         pure . smpEncode $ AgentConfirmation {agentVersion = connAgentVersion, e2eEncryption_, encConnInfo}
 
-agentSecureSndQueue :: AgentClient -> NetworkRequestMode -> ConnData -> SndQueue -> AM SndQueueSecured
+agentSecureSndQueue :: AgentClient -> NetworkRequestMode -> ConnData -> SndQueue -> AM (SndQueueSecured, SndQueue)
 agentSecureSndQueue c nm ConnData {connAgentVersion} sq@SndQueue {queueMode, status}
   | sndSecure && status == New = do
       secureSndQueue c nm sq
       withStore' c $ \db -> setSndQueueStatus db sq Secured
-      pure initiatorRatchetOnConf
+      pure (initiatorRatchetOnConf, (sq :: SndQueue) {status = Secured})
   -- on repeat JOIN processing (e.g. previous attempt to create reply queue failed)
-  | sndSecure && status == Secured = pure initiatorRatchetOnConf
-  | otherwise = pure False
+  | sndSecure && status == Secured = pure (initiatorRatchetOnConf, sq)
+  | otherwise = pure (False, sq)
   where
     sndSecure = senderCanSecure queueMode
     initiatorRatchetOnConf = connAgentVersion >= ratchetOnConfSMPAgentVersion
