@@ -208,12 +208,12 @@ class GroundTruthTestCase(unittest.TestCase):
             hashed = f"%5B{keccak(label.encode()).hex()}%5D.{tld}"
             self.assertEqual(self.registration(hashed)[1], self.registration(name)[1], name)
 
-    def assert_registered(self, name, contact=None):
+    def assert_registered(self, name, contacts=None):
         now, reg = self.registration(name)
         self.assertEqual(reg["type"], "registered", name)
         self.assertGreater(reg["graceUntil"], now)
-        if contact is not None:
-            self.assertEqual(reg["nameRecord"]["simplexContact"], contact)
+        if contacts is not None:
+            self.assertEqual(reg["nameRecord"]["simplexContact"], contacts)
         return now, reg
 
     def assert_type(self, name, type_, **fields):
