@@ -18,7 +18,7 @@ MAINNET_RPC = os.environ.get("SNRC_MAINNET_RPC", "")
 DAY = 86400
 BAKERY_CONTACT = "https://smp8.simplex.im/a#Y8m3qT0vLw2Ab7cD9eF1gH3jK5mN7pQ9rSAAAAAAAAA"
 BAKERY_CHANNEL = "https://smp9.simplex.im/c#Rk27xN4pDe9Tz1Wb3Yc5Vd7Xf9Hg2Jk4LmAAAAAAAAA"
-CONTACT = "https://localhost/a#ground-truth"
+EXPIRING_CONTACT = "https://localhost/a#ground-truth"
 MENU_CONTACT = "https://localhost/a#menu"
 BAKERY_ETH = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
 TRADEMARK = 2
@@ -177,7 +177,7 @@ def seed_lookup_states(chain, contracts):
     transact(chain, owner, registrar, "registerWithLabel(string,address,uint256,uint256)", "lapsed", holder, DAY, 0)
     transact(chain, owner, registrar, "registerWithLabel(string,address,uint256,uint256)", "expiring", holder, 30 * DAY, 0)
     transact(chain, holder, registry, "setResolver(bytes32,address)", namehash("expiring.simplex"), resolver)
-    transact(chain, holder, resolver, "setText(bytes32,string,string)", namehash("expiring.simplex"), "simplex.contact", CONTACT)
+    transact(chain, holder, resolver, "setText(bytes32,string,string)", namehash("expiring.simplex"), "simplex.contact", EXPIRING_CONTACT)
     subnames = "0x" + read(chain, registrar, "subnameHook()")[-40:]
     transact(chain, holder, registry, "setApprovalForAll(address,bool)", subnames, True)
     transact(chain, holder, subnames, "createSubname(bytes32,string)", namehash("bakery.simplex"), "menu")
@@ -246,7 +246,7 @@ class LocalChainTests(GroundTruthTestCase):
         self.assert_registered("harbour.simplex", [])
 
     def test_a_name_in_grace_is_registered(self):
-        now, reg = self.assert_registered("expiring.simplex", [CONTACT])
+        now, reg = self.assert_registered("expiring.simplex", [EXPIRING_CONTACT])
         self.assertLess(reg["expires"], now)
 
     def test_a_held_subname_is_registered(self):
