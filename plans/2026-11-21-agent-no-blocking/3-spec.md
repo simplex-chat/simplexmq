@@ -477,7 +477,8 @@ ICReplyDel retries a temporary error until the reply is secured, as on master: a
    - added: an acceptance whose server fails for longer than the bound shows the failed state, and Accept again completes after the server returns;
    - added: an auto-accepted request whose server fails for longer than 2 days connects after the server returns, as on master;
    - added: an auto-accepted contact shows ConnJoined until JOINED; an acceptance that fails at once leaves ConnNew; a request accepted without a prior contact shows its actions after a failure;
-   - app tests on recorded core responses: CEvtContactUpdated with a ConnNew connection of a contact with a request shows "failed to accept" in the chat list and the Reject and Accept actions in the chat, on iOS and Android.
+   - app tests on recorded core responses: CEvtContactUpdated with a ConnNew connection of a contact with a request shows "failed to accept" in the chat list and the Reject and Accept actions in the chat, on iOS and Android;
+   - SMP client version 3 as the minimum (D19): ProtocolTests encode their queue with an explicit client version range 1-4, so the expected legacy strings stay; testAgentCfgV1 (ChatClient.hs:323-330) uses client version 3, since version 1 and 2 peers depended on the KEY handshake.
 10. Chat commands with agent network calls under a group lock (D38): APIAddMember (CMD:2822, 2839), APIAddMemberViaGroup (CMD:2852, 2873), APIJoinGroup (CMD:2887, 2911), APICreateGroupLink (CMD:3359, 3368) and APIAddGroupRelays (CMD:2791, 2805, 4429):
     - under the group lock: the checks and reads the command makes before the agent call;
     - without the lock: the agent call;
