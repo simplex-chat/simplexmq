@@ -200,11 +200,14 @@ class GroundTruthTestCase(unittest.TestCase):
     def registration(self, name):
         status, body = get(f"{self.url}/v2/resolve/{name}")
         self.assertEqual(status, 200, body)
-        label, parent = name.split(".", 1)
-        if "." not in parent:
-            status, hashed = get(f"{self.url}/v2/resolve/%5B{keccak(label.encode()).hex()}%5D.{parent}")
-            self.assertEqual((status, hashed.get("registration")), (200, body["registration"]), hashed)
         return body["lastBlockTs"], body["registration"]
+
+    def assert_answered_alike_by_label_hash(self, names):
+        for name in names:
+            label, tld = name.split(".")
+            registration = self.registration(name)[1]
+            status, body = get(f"{self.url}/v2/resolve/%5B{keccak(label.encode()).hex()}%5D.{tld}")
+            self.assertEqual((status, body.get("registration")), (200, registration), f"{name}: {body}")
 
     def assert_registered(self, name, contact=None):
         now, reg = self.registration(name)
@@ -263,6 +266,12 @@ class LocalChainTests(GroundTruthTestCase):
         for name, reason in (("simplex.simplex", "internal"), ("brandname.simplex", "trademark"), ("privacy.simplex", "community")):
             self.assert_type(name, "reserved", reservedReason=reason)
 
+    def test_a_2ld_queried_by_its_label_hash_is_answered_as_by_its_name(self):
+        self.assert_answered_alike_by_label_hash((
+            "bakery.simplex", "harbour.simplex", "expiring.simplex", "sunflower.simplex",
+            "lapsed.simplex", "simplex.simplex", "brandname.simplex", "privacy.simplex",
+        ))
+
     def test_v1_answers_each_state_by_its_status(self):
         status, body = get(f"{self.url}/resolve/bakery.simplex")
         self.assertEqual((status, body["simplexContact"]), (200, [BAKERY_CONTACT]))
@@ -289,3 +298,9 @@ class MainnetTests(GroundTruthTestCase):
         label = secrets.token_hex(8)
         for name in (f"{label}.testing", f"{label}.simplex"):
             self.assert_type(name, "available")
+
+    def test_a_2ld_queried_by_its_label_hash_is_answered_as_by_its_name(self):
+        self.assert_answered_alike_by_label_hash((
+            "foobar.testing", "bitcoin.testing", "evgenypoberezkin.simplex",
+            "simplex.testing", "simplex.simplex", f"{secrets.token_hex(8)}.simplex",
+        ))
