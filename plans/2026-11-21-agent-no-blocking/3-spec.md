@@ -89,7 +89,7 @@ step(row):
 
 These steps are the sites of section 6.1. Rotation steps follow section 2.2. The NEW and JOIN rows of connection creation and joining (A:2263-2294) keep master's code, which takes no connection lock; a connection deleted while their request is in flight has its created queue deleted when the queue is recorded (section 6.2 item 10).
 
-A connection is deleted when connections.deleted = 1. A connection deleted with waitDelivery keeps its steps until its deliveries end, as on master (AS:614-638). The steps that delete a queue (DELETE_RCV_QUEUE) write their outcome on a deleted connection too.
+A connection is deleted when connections.deleted = 1. A connection deleted with waitDelivery has deleted_at_wait_delivery set instead (AS:2776-2782) and keeps its other steps until its deliveries end, as on master (AS:614-638); a step that creates a queue, and the transaction that records a created queue, treat it as deleted. The steps that delete a queue (DELETE_RCV_QUEUE) write their outcome on a deleted connection too.
 
 | Row | Request | Written | State |
 |---|---|---|---|
@@ -147,7 +147,7 @@ rotation step(row):
 | Step | Checked again after the request | Changed by | When the check fails |
 |---|---|---|---|
 | SWCH (NEW) | connection present and not deleted; the queue at RSSwitchStarted (A:2907); the ratchet allows sending (A:2488) | connection deletion; a ratchet synchronization state written by message processing (A:3816-3823, 4320-4322, 4354) or by the API (A:2947-2964) | ratchet or status: the new queue recorded with deleted = 1 and a DELETE_RCV_QUEUE row (A:2935-2938), the status cleared, ERR; deleted connection: one DEL from a forked thread with the new queue's key |
-| ICQSecure (KEY) | the new queue by address, Confirmed, with its replaced queue (A:2369-2371); the ratchet allows sending | connection deletion; ratchet synchronization | queue: nothing written; ratchet: ERR, nothing written, as master's error path (A:2479) |
+| ICQSecure (KEY) | the new queue by address, Confirmed, with its replaced queue (A:2369-2371) | connection deletion | queue: nothing written; ratchet synchronization: as master, Secured and RSSendingQUSE are written and the QUSE enqueue ends the row with ERR (A:2376-2378, 2488, 2479) |
 | ICQSndSecure (SKEY, confirmation) | the new send queue by address, with its replaced queue (A:2387-2391) | a repeated QADD of the contact, which deletes that queue (A:4131, 4137); connection deletion; ratchet synchronization, which master's QEND enqueue checks after the writes (A:2395-2403, 2488) | queue: nothing written |
 | ICQDelete (DEL) | the queue by address at RSReceivedMessage (A:2412-2417) | connection deletion | nothing written |
 
@@ -381,7 +381,7 @@ Link updates of one connection (R13): setConnShortLink', for the synchronous cal
 
 ACK details, as on master: a queue missing in P ends the row with ERR and keeps the message (AS:1235, A:2865); C either releases the GET lock and emits MSGNTF, or marks the drained, ended queue (A:2983-2987); a permanent ACK error keeps the GET lock (A:2977-2979).
 
-ICReplyDel retries a temporary error until the reply is secured; on master the first temporary error deleted the connection (A:1809) and the retry ended with CONN NOT_FOUND, because a deleted connection is not read (AS:2748-2757).
+ICReplyDel retries a temporary error until the reply is secured, as on master: a send connection has no receive queues, so the deletion at A:1809 keeps it while its reply delivery is pending (A:3040-3061, AS:614-638).
 
 ### 6.2 Agent.hs: other changes
 
@@ -420,10 +420,10 @@ ICReplyDel retries a temporary error until the reply is secured; on master the f
 5. Connection deletion also deletes the receive queues already marked deleted (section 5, query 3); a DEL for a queue already deleted on the server returns AUTH and is reported in DEL_RCVQS (A:3091-3099, 3083).
 6. The KEY handshake of connection establishment: no ICDuplexSecure rows are created (A:4035); a confirmation with a sender key is refused; joining an invitation whose queue has no sender-secure mode is refused with A_VERSION in compatibleInvitationUri (A:1598-1605, used by A:965, 1485, 1540 and 1592).
 7. The cleanup manager (A:3507-3523) deletes queue creation records older than 2 days (section 2.4).
-8. Start (D39, C2): subscribeAllConnections' resumes stored deliveries before the subscription loops, resumes the commands of each server when that server's loop ends, and the commands without a server at once (A:2006-2014). Commands of a server wait for its SUB, because an ACK before SUB on a new session gets NO_MSG (Server.hs:1983-1987).
+8. Start (D39, C2): subscribeAllConnections' resumes stored deliveries before the subscription loops, resumes the commands of each server when that server's loop ends, and at once the commands without a server and those of servers without a subscription loop, such as the peer's server of ICReplyDel and ICQSndSecure (A:1812, 4144; getSubscriptionServers returns only servers of receive queues, AS:2503-2518) (A:2006-2014). Commands of a server wait for its SUB, because an ACK before SUB on a new session gets NO_MSG (Server.hs:1983-1987).
 9. Deferred events (D39, C3): once a handler has deferred one event because subQ is full, its later events are deferred too, in order (A:3904, 2483), and the deferred events are written also when the handler ends with an error (A:3686-3690, 2256-2259).
 10. Recording a created queue (D39, C6): when the connection is gone at the record (AS:551-559, 646-651), one DEL is sent from a forked thread with the in-memory queue id and key (rule 3 of section 2.1, AC:2116-2119); the queue creation record is deleted in the transaction that records the queue (section 2.4).
-11. Connection deletion (D39, C7): rows are deleted only of connections read live (A:3049-3058), and setUserDeleted returns live connections only (AS:394-399); a connection without receive queues deleted with waitDelivery is marked deleted_at_wait_delivery (AS:614-638, A:1037-1038); commands of a deleted connection are skipped, except queue deletions, by reading connections.deleted in getPendingServerCommand (AS:1733-1743), and deliveries of deleted connections are not selected (AS:1116-1132).
+11. Connection deletion (D39, C7): the connections and their receive queues are read and marked deleted in one transaction, where master reads them (A:1037, 3040) and marks them later (A:1038), so a queue recorded in between is not left on its server: the transaction that records a queue reads the connection for update (AS:551-559, 646-667) and finds it deleted, which item 10 handles; rows are deleted only of connections read live (A:3049-3058), and setUserDeleted returns live connections only (AS:394-399); a connection without receive queues deleted with waitDelivery is marked deleted_at_wait_delivery (AS:614-638, A:1037-1038); commands of a deleted connection are skipped, except queue deletions, by reading connections.deleted in getPendingServerCommand (AS:1733-1743), and deliveries of deleted connections are not selected (AS:1116-1132).
 12. A message without a stored acknowledgement (D39, C8): when reading the connection (A:3646-3653), the second read of item 2 or storing the ACK row (A:3871-3876) fails with a store error other than SEConnNotFound, the queue's subscription is set pending, and the resubscription worker sends SUB again (AC:827-862).
 13. Command order (D39, C10): pending commands are selected in command_id order instead of created_at (AS:1718, 1728).
 
@@ -461,7 +461,7 @@ ICReplyDel retries a temporary error until the reply is secured; on master the f
    - an accept of a contact whose connection is ConnNew, left by a failed acceptance, accepts again on the same agent connection (item 5), with a new chat command; an accept of a connection that is ConnJoined or later returns the contact without an agent call;
    - the welcome message is sent by the JOINED continuation (SUB:736-745), and sendWelcomeMsg (CMD:1481-1488) is removed;
    - the response is returned at once, with the contact at ConnJoined; ContactSndReady follows JOINED (SUB:740), as after an auto-accept, and both apps apply it (SimpleXAPI.swift:2608; SimpleXAPI.kt:2982) (D33).
-2. The agent ends a manual acceptance after 2 days of temporary errors: the retry loop (A:2459-2471) ends a JOIN row that carries an invitation id (item 3) with ERR when its created_at is older than helloTimeout (Env/SQLite.hs, 2 days), as it ends QUOTA errors after quotaExceededTimeout (A:2463-2468). A permanent error ends it at once (A:2479). The other callers of acceptContactAsync (INT:1038, 1093, 1125, 1160, 1189, 1214; SUB:1685) keep master's unbounded retries.
+2. The agent ends a manual acceptance after 2 days of temporary errors: the retry loop (A:2459-2471) ends a JOIN row that carries an invitation id (item 3) with ERR when its created_at is older than helloTimeout (Env/SQLite.hs, 2 days), as it ends QUOTA errors after quotaExceededTimeout (A:2463-2468). A permanent error ends it at once (A:2479). The chat calls acceptContactAsync only through agentAcceptContactAsync (INT:3147-3150), which takes the same Bool; its other callers (INT:1038, 1093, 1125, 1160, 1189, 1214; SUB:1685) pass False and keep master's unbounded retries.
    A manual acceptance whose confirmation expires after the JOIN row ended stays as it is: the contact never connects and the failed state does not show (D37). A TODO at the expiry of AM_CONN_INFO deliveries (A:2702-2712) marks it for the work that bounds unbounded cases in time.
 3. The agent keeps the request of a manual acceptance until it succeeds: acceptContactAsync' does not delete it at enqueue for this form (A:999); the transaction that stores the confirmation and deletes the JOIN row (A:4483-4485) also deletes the request, and the row's ERR exit marks it not accepted (AS:935-937, unacceptInvitation), so it can be accepted again. Other callers delete it at enqueue, as on master.
 4. A failed acceptance is a visible state. APIAcceptContact creates its command with a command function of its own, CFAcceptContactRequest, encoded "accept_contact_request", which expects JOINED as CFAcceptContact does (Types.hs:2171-2220, INT:3143); other acceptances keep CFAcceptContact and master's handling. On ERR of that command, whatever the error class (SUB:761-763, in withCompletedCommand), the chat sets the connection back to ConnNew, after master's status update (SUB:179), and emits CEvtContactUpdated (Controller.hs:996), which both apps apply (SimpleXAPI.swift:2643; SimpleXAPI.kt:3016). The contact keeps its request (CMD:1473-1479 change only contact_used). With a ConnNew connection, the apps already show the request's Reject and Accept actions (nextAcceptContactRequest, ChatTypes.swift:2513-2517, ChatModel.kt:1923; ContextContactRequestActionsView.swift:19-35; ComposeView.kt:1836-1845). The chat list shows "failed to accept" for a contact with a request and a ConnNew connection, where it shows "Open to accept" today (ChatPreviewView.swift:373-374; ChatPreviewView.kt:192-193); master leaves such a connection after a failed synchronous accept (INT:1013-1015). Accepted contacts that are still connecting show "connecting…" (ChatPreviewView.swift:375-378), where auto-accepted ones show "Open to accept" today. Reject deletes the agent's request, as today (A:1782), and leaves the agent connection of a failed acceptance, as master leaves it after a failed synchronous accept (D32).
@@ -511,22 +511,25 @@ Moved tests (R9):
 - each suspendConnection step goes with the send and the MERR AUTH that depend on it (FunctionalAPITests.hs:867-869, 1146-1148, 3765-3767);
 - a test of acceptContact retried after a failure becomes a test of the agent's retries of acceptContactAsync across a server outage.
 
+Moved to the asynchronous functions, as they test behaviour that stays: the branch's tests of switching while the queue is created and of a join whose connection is deleted while the reply queue is created; the test of an accept while the server stalls becomes a test of acceptContactAsync (section 6.6 item 9). Kept: the test of a service request that expires while the service's server does not respond.
+
 Removed:
-- the branch's tests of a full event queue for deletion, user deletion and service startup, because event delivery is unchanged (D2);
-- the branch's rotation tests of the replaced design (FunctionalAPITests.hs on this branch, lines 641, 643, 647 and 649): an abort while the queue is created, the asynchronous switch ending without an event when aborted, the switch completing after ratchet synchronization, and switch commands of both directions waiting for ratchet synchronization (D36).
+- the branch's tests of a full event queue for deletion, user deletion and service startup, because event delivery is unchanged (D2), with the branch's non-blocking writes to the event and notification queues and their tests;
+- the branch's rotation tests of the replaced design (testSwitchRestartedWhileNewQueue, testSwitchAsyncAbortedWhileNewQueue, testFastSwitchRatchetSyncWhileSecuring, testSwitchBothDirectionsRatchetSync): an abort while the queue is created, the asynchronous switch ending without an event when aborted, the switch completing after ratchet synchronization, and switch commands of both directions waiting for ratchet synchronization (D36).
 
 ## 8. Order of work
 
-1. simplexmq https://github.com/simplex-chat/simplexmq/pull/2095, one commit per mechanism, each passing the tests on its own:
-   1. the securing send queue guard and agentSecureSndQueue returning the updated queue to its three callers (sections 1, 6.1), which the confirmation stored in P of commit 2 needs;
-   2. command rows and the connection lock around database work only (sections 2.1, 6.1), with the step lock for link updates; rotation steps keep master's lock until commit 3;
-   3. the step lock for rotation and the checks after the request (section 2.2); from this commit the conn_lock_checks build of R1 passes;
-   4. late responses (section 2.3) with the queue creation records (sections 2.4, 5), and the protocol client order (section 6.5);
-   5. message storage in one transaction (6.2 item 4);
-   6. removal of the KEY handshake;
-   7. removal of the unused API functions, with the moved tests, and the acceptance changes of section 6.6 items 2 and 3;
-   8. connection deletion of marked queues;
-   9. a message without a stored acknowledgement (D39, 6.2 item 12);
-   10. the second read of rare received messages (6.2 item 2), with the hook of 6.3 item 3; its store errors go to the handling of commit 9;
-   11. the other races of D39, one commit each: start order (6.2 item 8), deferred events (6.2 item 9), a queue created while its connection is deleted (6.2 item 10), connection deletion (6.2 item 11), command order (6.2 item 13).
+1. simplexmq https://github.com/simplex-chat/simplexmq/pull/2095, one commit per mechanism, each passing the tests on its own. The branch's code of earlier designs is first returned to master; the parts that fit are carried into the commits below: the split of the ACK request (ackQueueMessage and recordQueueAck), the split of setConnShortLink', the outcome of ICDeleteRcvQueue, the protocol client changes of D15, D16 and D35, the conn_lock_checks hook and the test helpers.
+   1. removal of the unused API functions, with the moved tests (section 4 items 3 and 4), so that no synchronous function holds the connection lock across a request in the later commits;
+   2. removal of the KEY handshake (6.2 item 6);
+   3. the securing send queue guard and agentSecureSndQueue returning the updated queue to its three callers (sections 1, 6.1), which the confirmation stored in P of commit 4 needs;
+   4. command rows and the connection lock around database work only (sections 2.1, 6.1), with the step lock for link updates and the forked DEL of a created queue (2.1 rule 3, 6.2 item 10); rotation steps keep master's lock until commit 5;
+   5. the step lock for rotation and the checks after the request (section 2.2), with the conn_lock_checks hook and its CI build (R1, 6.3 item 2);
+   6. late responses (section 2.3) with the queue creation records (sections 2.4, 5), and the protocol client order (section 6.5);
+   7. message storage in one transaction (6.2 item 4);
+   8. the acceptance changes of section 6.6 items 2 and 3;
+   9. connection deletion of marked queues (6.2 item 5);
+   10. a message without a stored acknowledgement (D39, 6.2 item 12);
+   11. the second read of rare received messages (6.2 item 2), with the hook of 6.3 item 3; its store errors go to the handling of commit 10;
+   12. the other races of D39, one commit each: start order (6.2 item 8), deferred events (6.2 item 9), a queue created while its connection is deleted (6.2 item 10), connection deletion (6.2 item 11), command order (6.2 item 13).
 2. simplex-chat, a pull request titled "DO NOT MERGE" until the simplexmq one is merged: section 6.6.
