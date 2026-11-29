@@ -235,7 +235,7 @@ class LocalChainTests(GroundTruthTestCase):
             "SNRC_CONTROLLER_SIMPLEX": contracts["controller"],
         })
 
-    def test_a_live_name_is_registered_with_its_records(self):
+    def test_a_registered_name_is_answered_with_its_records(self):
         now, reg = self.assert_registered("bakery.simplex", [BAKERY_CONTACT])
         self.assertGreater(reg["expires"], now)
         self.assertEqual(reg["nameRecord"]["simplexChannel"], [BAKERY_CHANNEL])
@@ -257,7 +257,7 @@ class LocalChainTests(GroundTruthTestCase):
         for name in ("sunflower.simplex", "lapsed.simplex", "menu.expiring.simplex"):
             self.assert_type(name, "available", pricing=pricing)
 
-    def test_reserved_names_carry_their_reason(self):
+    def test_reserved_names_are_answered_with_their_reason(self):
         for name, reason in (("simplex.simplex", "internal"), ("brandname.simplex", "trademark"), ("privacy.simplex", "community")):
             self.assert_type(name, "reserved", reservedReason=reason)
 
@@ -279,7 +279,7 @@ class MainnetTests(GroundTruthTestCase):
         self.assert_registered("bitcoin.testing")
         self.assert_registered("evgenypoberezkin.simplex")
 
-    def test_reserved_names_carry_their_reason(self):
+    def test_reserved_names_are_answered_with_their_reason(self):
         for name in ("simplex.testing", "simplex.simplex"):
             self.assert_type(name, "reserved", reservedReason="internal")
 
