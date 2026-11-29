@@ -29,7 +29,7 @@ jobs:
         run: uv run --frozen pytest -v test_ground_truth.py -k MainnetTests
 
       - name: Report a failure
-        if: failure() && github.event_name != 'pull_request'
+        if: failure() && github.event_name != 'pull_request' && github.repository == 'simplex-chat/simplexmq'
         env:
           url: ${{ secrets.STATUS_SIMPLEX_WEBHOOK_URL }}
           user: ${{ secrets.STATUS_SIMPLEX_WEBHOOK_USER }}
@@ -38,5 +38,5 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf \
             -u "${user}:${pass}" \
             -H 'Content-Type: application/json' \
-            -d '{"title": "👾 GitHub: Runner", "description": "⛔️ resolver mainnet check failed."}' \
+            -d '{"title": "👾 GitHub: Runner", "description": "⛔️ resolver mainnet check failed: '"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"'"}' \
             "$url"
