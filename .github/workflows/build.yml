@@ -575,9 +575,10 @@ jobs:
           SIMPLEX_DOMAINS_REPO: https://github.com/simplex-chat/simplex.domains
           SIMPLEX_DOMAINS_COMMIT: 65f02f1faa53bc350d8bc63e35b7d411cce4406a
         run: |
-          git clone -q --filter=blob:none "$SIMPLEX_DOMAINS_REPO" "$SNRC_DEV_CHAIN/simplex.domains"
+          git init -q "$SNRC_DEV_CHAIN/simplex.domains"
           cd "$SNRC_DEV_CHAIN/simplex.domains"
-          git checkout -q "$SIMPLEX_DOMAINS_COMMIT"
+          git fetch -q --depth=1 "$SIMPLEX_DOMAINS_REPO" "$SIMPLEX_DOMAINS_COMMIT"
+          git checkout -q FETCH_HEAD
           for stage in contracts anvil; do
             docker build -q --target "$stage" -t "names-$stage" -f webapp/dev/Dockerfile .
           done
