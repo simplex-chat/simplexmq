@@ -1,5 +1,6 @@
 import json
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -284,5 +285,6 @@ class MainnetTests(GroundTruthTestCase):
             self.assert_type(name, "reserved", reservedReason="internal")
 
     def test_a_name_nobody_registered_is_available(self):
-        for name in ("groundtruthcheck.testing", "groundtruthcheck.simplex"):
+        label = secrets.token_hex(8)
+        for name in (f"{label}.testing", f"{label}.simplex"):
             self.assert_type(name, "available")
