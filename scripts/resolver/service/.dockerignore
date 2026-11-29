@@ -3,3 +3,4 @@
 .pytest_cache
 .ruff_cache
 test_snrc_resolve.py
+test_ground_truth.py
