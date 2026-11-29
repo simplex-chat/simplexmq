@@ -230,10 +230,11 @@ class LocalChainTests(GroundTruthTestCase):
         chain = start_chain(cls)
         contracts = deploy(chain)
         seed_lookup_states(chain, contracts)
+        multicall = deploy_multicall(chain, contracts["owner"])
         cls.holder = contracts["holder"].lower()
         cls.url = start_resolver(cls, {
             "SNRC_RPC": chain,
-            "SNRC_MULTICALL": deploy_multicall(chain, contracts["owner"]),
+            "SNRC_MULTICALL": multicall,
             "SNRC_REGISTRY_SIMPLEX": contracts["ens"],
             "SNRC_REGISTRAR_SIMPLEX": contracts["baseRegistrar"],
             "SNRC_CONTROLLER_SIMPLEX": contracts["controller"],
