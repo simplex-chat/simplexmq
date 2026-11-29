@@ -598,6 +598,7 @@ jobs:
 
       - name: Test resolver
         if: ${{ !cancelled() && env.resolver == 'true' }}
+        timeout-minutes: 10
         working-directory: scripts/resolver/service
         env:
           SNRC_DEV_CHAIN: ${{ runner.temp }}/dev-chain
