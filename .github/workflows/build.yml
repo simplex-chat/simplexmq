@@ -94,7 +94,6 @@ jobs:
       branch: ${{ github.base_ref || github.ref_name }}
       cache_o0: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/stable') }}
       image_cache: ghcr.io/${{ github.repository_owner }}/simplexmq-build-cache:${{ matrix.os }}-${{ matrix.arch }}-ghc${{ matrix.ghc }}
-      source_hashes: dist-newstyle/sources.sha256
     runs-on: ${{ matrix.runner }}
     services: &build-services
       postgres:
@@ -114,12 +113,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: 22.04
-            os_underscore: 22_04
-            arch: x86-64
-            runner: "ubuntu-22.04"
-            ghc: "8.10.7"
-            should_run: ${{ !(github.ref == 'refs/heads/stable' || startsWith(github.ref, 'refs/tags/v')) }}
           - os: 22.04
             os_underscore: 22_04
             arch: x86-64
@@ -161,12 +154,6 @@ jobs:
       - name: Set up Docker Buildx
         if: matrix.should_run == true
         uses: simplex-chat/docker-setup-buildx-action@v3
-
-      - name: Setup swap
-        if: matrix.ghc == '8.10.7' && matrix.should_run == true
-        uses: ./.github/actions/swap
-        with:
-          swap-size-gb: 20
 
       - name: Install PostgreSQL 15 client tools
         if: matrix.os == '22.04' && matrix.should_run == true
@@ -263,10 +250,6 @@ jobs:
       - name: Warn if build directories not in cache
         if: matrix.should_run == true && env.release != 'true' && steps.restore-build.outputs.cache-matched-key == ''
         run: echo "::warning title=Cache miss::${{ steps.keys.outputs.dist }}-${{ env.opt }}-${{ env.branch }}"
-
-      - name: Set old timestamps on unchanged sources (GHC 8.10.7)
-        if: matrix.ghc == '8.10.7' && steps.restore-build.outputs.cache-matched-key != '' && hashFiles(env.source_hashes) != ''
-        run: scripts/ci/source-timestamps.sh restore ${{ env.source_hashes }}
 
       - name: Build smp-server, xftp-server (postgresql) and tests
         id: build-postgres
@@ -390,11 +373,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Record source hashes (GHC 8.10.7)
-        if: matrix.should_run == true && matrix.ghc == '8.10.7'
-        shell: docker exec -t builder sh -eu {0}
-        run: scripts/ci/source-timestamps.sh record ${{ env.source_hashes }}
-
       - name: Compute dependency cache key
         id: hash-deps
         if: matrix.should_run == true && env.release != 'true'
@@ -492,10 +470,6 @@ jobs:
             ${{ steps.keys.outputs.dist }}-O0-${{ env.branch }}-
             ${{ steps.keys.outputs.dist }}-O0-
 
-      - name: Set old timestamps on unchanged sources for -O0 build (GHC 8.10.7)
-        if: ${{ !cancelled() && matrix.ghc == '8.10.7' && steps.restore-build-o0.outputs.cache-matched-key != '' && hashFiles(env.source_hashes) != '' }}
-        run: scripts/ci/source-timestamps.sh restore ${{ env.source_hashes }}
-
       - name: Build at -O0 for pull request caches
         id: build-o0
         if: ${{ !cancelled() && steps.remove-o2.outcome == 'success' }}
@@ -508,11 +482,6 @@ jobs:
             cabal build --builddir=dist-postgres --jobs=$(nproc) --enable-tests -fserver_postgres --ghc-options=-O0
             cabal build --jobs=$(nproc) --ghc-options=-O0
           fi
-
-      - name: Record source hashes for -O0 build (GHC 8.10.7)
-        if: ${{ !cancelled() && matrix.ghc == '8.10.7' && steps.build-o0.outcome == 'success' }}
-        shell: docker exec -t builder sh -eu {0}
-        run: scripts/ci/source-timestamps.sh record ${{ env.source_hashes }}
 
       - name: Save -O0 build directories to cache
         if: ${{ !cancelled() && steps.build-o0.outcome == 'success' && steps.restore-build-o0.outputs.cache-hit != 'true' }}
