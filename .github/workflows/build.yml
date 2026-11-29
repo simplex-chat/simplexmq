@@ -49,6 +49,7 @@ jobs:
 
       - name: Check changes
         id: changes
+        if: github.ref_type != 'tag'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -63,9 +64,6 @@ jobs:
               git fetch -q --depth=1 origin "$base"
               ;;
             push)
-              if [ "$GITHUB_REF_TYPE" = tag ]; then
-                exit 0
-              fi
               if [ "$BEFORE" = 0000000000000000000000000000000000000000 ] || ! git fetch -q --depth=1 origin "$BEFORE"; then
                 echo "resolver=true" >> "$GITHUB_OUTPUT"
                 exit 0
