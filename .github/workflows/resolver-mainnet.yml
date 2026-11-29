@@ -13,6 +13,8 @@ jobs:
   mainnet:
     name: "resolver on mainnet"
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Clone project
         uses: actions/checkout@v3
@@ -25,3 +27,16 @@ jobs:
         env:
           SNRC_MAINNET_RPC: ${{ secrets.SNRC_MAINNET_RPC || 'https://ethereum-rpc.publicnode.com' }}
         run: uv run --frozen pytest -v test_ground_truth.py -k MainnetTests
+
+      - name: Report a failure
+        if: failure() && github.event_name != 'pull_request'
+        env:
+          url: ${{ secrets.STATUS_SIMPLEX_WEBHOOK_URL }}
+          user: ${{ secrets.STATUS_SIMPLEX_WEBHOOK_USER }}
+          pass: ${{ secrets.STATUS_SIMPLEX_WEBHOOK_PASS }}
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf \
+            -u "${user}:${pass}" \
+            -H 'Content-Type: application/json' \
+            -d '{"title": "👾 GitHub: Runner", "description": "⛔️ resolver mainnet check failed."}' \
+            "$url"
