@@ -570,6 +570,7 @@ jobs:
 
       - name: Build names dev chain
         if: ${{ !cancelled() && env.resolver == 'true' }}
+        timeout-minutes: 15
         env:
           SNRC_DEV_CHAIN: ${{ runner.temp }}/dev-chain
           SIMPLEX_DOMAINS_REPO: https://github.com/simplex-chat/simplex.domains
