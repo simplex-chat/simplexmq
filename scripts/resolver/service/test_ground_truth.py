@@ -275,6 +275,10 @@ class LocalChainTests(GroundTruthTestCase):
     def test_v1_answers_each_state_by_its_status(self):
         status, body = get(f"{self.url}/resolve/bakery.simplex")
         self.assertEqual((status, body["simplexContact"]), (200, [BAKERY_CONTACT]))
+        status, body = get(f"{self.url}/resolve/expiring.simplex")
+        self.assertEqual((status, body["status"]), (200, "grace"))
+        status, body = get(f"{self.url}/resolve/simplex.simplex")
+        self.assertEqual((status, body["reasonCode"]), (404, "internal"))
         for name, code in (("sunflower.simplex", 404), ("lapsed.simplex", 410), ("menu.expiring.simplex", 404)):
             self.assertEqual(get(f"{self.url}/resolve/{name}")[0], code, name)
 
