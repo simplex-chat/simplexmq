@@ -92,29 +92,30 @@ def encode(types, values):
     heads, tails = [], []
     offset = 32 * len(types)
     for type_, value in zip(types, values, strict=True):
-        if type_ in ("string", "string[]"):
-            tail = encode_dynamic(type_, value)
+        dynamic, data = encode_value(type_, value)
+        if dynamic:
             heads.append(offset.to_bytes(32, "big"))
-            tails.append(tail)
-            offset += len(tail)
+            tails.append(data)
+            offset += len(data)
         else:
-            heads.append(encode_static(value))
+            heads.append(data)
     return b"".join(heads + tails)
 
 
-def encode_static(value):
-    if isinstance(value, bytes):
-        return value
-    if isinstance(value, str):
-        value = int(value, 16)
-    return int(value).to_bytes(32, "big")
-
-
-def encode_dynamic(type_, value):
-    if type_ == "string[]":
-        return len(value).to_bytes(32, "big") + encode(["string"] * len(value), value)
-    data = value.encode()
-    return len(data).to_bytes(32, "big") + data + bytes(-len(data) % 32)
+def encode_value(type_, value):
+    match type_:
+        case "string":
+            data = value.encode()
+            return True, len(data).to_bytes(32, "big") + data + bytes(-len(data) % 32)
+        case "string[]":
+            return True, len(value).to_bytes(32, "big") + encode(["string"] * len(value), value)
+        case "address":
+            return False, int(value, 16).to_bytes(32, "big")
+        case "bytes32" if len(value) == 32:
+            return False, value
+        case "bool" | "uint8" | "uint256":
+            return False, int(value).to_bytes(32, "big")
+    raise ValueError(f"{value!r} is not an ABI {type_}")
 
 
 def read(chain, contract, signature, *args):
