@@ -33,7 +33,7 @@ Send queues (A:2502-2506, 2610-2612, 4445-4456):
 ```haskell
 -- no delivery worker is started or woken for it
 securingSndQueue :: SndQueue -> Bool
-securingSndQueue SndQueue {status, queueMode} = status == New && senderCanSecure queueMode
+securingSndQueue SndQueue {status, queueMode, dbReplaceQueueId} = status == New && (isJust dbReplaceQueueId || senderCanSecure queueMode)
 
 -- returns the queue with its new status, for the callers' submitPendingMsg
 agentSecureSndQueue :: AgentClient -> NetworkRequestMode -> ConnData -> SndQueue -> AM (SndQueueSecured, SndQueue)
