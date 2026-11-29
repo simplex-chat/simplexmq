@@ -32,7 +32,6 @@ module Simplex.Messaging.Agent.Store
     SConnType (..),
     SomeConn' (..),
     SomeConn,
-    SomeConnSub,
     ConnData (..),
     NoticeId,
     PendingCommand (..),
@@ -456,8 +455,6 @@ data SomeConn' rq sq = forall d. SomeConn (SConnType d) (Connection' d rq sq)
 deriving instance (Show rq, Show sq) => Show (SomeConn' rq sq)
 
 type SomeConn = SomeConn' RcvQueue SndQueue
-
-type SomeConnSub = SomeConn' RcvQueueSub SndQueue
 
 data ConnData = ConnData
   { connId :: ConnId,

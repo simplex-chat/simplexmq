@@ -47,7 +47,6 @@ module Simplex.Messaging.Agent.Client
     getXFTPWorkPath,
     newRcvQueue,
     newRcvQueue_,
-    subscribeQueues,
     subscribeUserServerQueues,
     subscribeClientService,
     processRcvServiceAssocs,
@@ -65,7 +64,6 @@ module Simplex.Messaging.Agent.Client
     secureQueue,
     secureSndQueue,
     addQueueLink,
-    deleteQueueLink,
     secureGetQueueLink,
     getQueueLink,
     resolveName,
@@ -97,7 +95,6 @@ module Simplex.Messaging.Agent.Client
     agentCbDecrypt,
     cryptoError,
     sendAck,
-    suspendQueue,
     deleteQueue,
     deleteQueues,
     logServer,
@@ -821,7 +818,7 @@ smpClientDisconnected c@AgentClient {active, smpClients, smpProxiedRelays} tSess
               | (mode == TSMEntity) == isJust cId = resubscribeSMPSession c tSess
               | otherwise = do
                   mapM_ (runExceptT . resubscribeClientService c tSess) serviceSub_
-                  unless (null qs) $ void $ subscribeQueues c True qs
+                  unless (null qs) $ void $ subscribeQueues c qs
         runReaderT resubscribe env
 
 resubscribeSMPSession :: AgentClient -> SMPTransportSession -> AM' ()
@@ -1641,23 +1638,23 @@ serverHostError = \case
       _ -> False
 
 -- | Batch by transport session and subscribe queues. The list of results can have a different order.
-subscribeQueues :: AgentClient -> Bool -> [RcvQueueSub] -> AM' [(RcvQueueSub, Either AgentErrorType (Maybe ServiceId))]
-subscribeQueues _ _ [] = pure []
-subscribeQueues c withEvents qs = do
+subscribeQueues :: AgentClient -> [RcvQueueSub] -> AM' [(RcvQueueSub, Either AgentErrorType (Maybe ServiceId))]
+subscribeQueues _ [] = pure []
+subscribeQueues c qs = do
   (errs, qs') <- checkQueues c qs
   atomically $ modifyTVar' (subscrConns c) (`S.union` S.fromList (map qConnId qs'))
   qss <- batchQueues mkSMPTSession qs' <$> getSessionModeIO c
   mapM_ (addPendingSubs c) qss
-  rs <- mapConcurrently (subscribeQueues_ c withEvents) qss
-  when withEvents $ forM_ (L.nonEmpty errs) $ notifySub c . ERRS . L.map (first qConnId)
+  rs <- mapConcurrently (subscribeQueues_ c) qss
+  forM_ (L.nonEmpty errs) $ notifySub c . ERRS . L.map (first qConnId)
   pure $ map (second Left) errs <> concatMap L.toList rs
 
 addPendingSubs :: AgentClient -> (SMPTransportSession, NonEmpty RcvQueueSub) -> AM' ()
 addPendingSubs c (tSess, qs') = atomically $ SS.batchAddPendingSubs tSess (L.toList qs') $ currentSubs c
 
-subscribeQueues_ :: AgentClient -> Bool -> (SMPTransportSession, NonEmpty RcvQueueSub) -> AM' (BatchResponses RcvQueueSub AgentErrorType (Maybe ServiceId))
-subscribeQueues_ c withEvents qs'@(tSess@(_, srv, _), _) = do
-  (rs, active) <- subscribeSessQueues_ c withEvents qs'
+subscribeQueues_ :: AgentClient -> (SMPTransportSession, NonEmpty RcvQueueSub) -> AM' (BatchResponses RcvQueueSub AgentErrorType (Maybe ServiceId))
+subscribeQueues_ c qs'@(tSess@(_, srv, _), _) = do
+  (rs, active) <- subscribeSessQueues_ c qs'
   if active
     then when (hasTempErrors rs) resubscribe $> rs
     else do
@@ -1674,7 +1671,7 @@ subscribeUserServerQueues :: AgentClient -> UserId -> SMPServer -> [RcvQueueSub]
 subscribeUserServerQueues c userId srv qs = do
   mode <- getSessionModeIO c
   if mode == TSMEntity
-    then subscribeQueues c True qs
+    then subscribeQueues c qs
     else do
       let tSess = (userId, srv, Nothing)
       (errs, qs_) <- checkQueues c qs
@@ -1684,7 +1681,7 @@ subscribeUserServerQueues c userId srv qs = do
         Just qs' -> do
           atomically $ modifyTVar' (subscrConns c) (`S.union` S.fromList (map qConnId $ L.toList qs'))
           addPendingSubs c (tSess, qs')
-          rs <- subscribeQueues_ c True (tSess, qs')
+          rs <- subscribeQueues_ c (tSess, qs')
           pure $ errs' <> L.toList rs
         Nothing -> pure errs'
 
@@ -1708,21 +1705,18 @@ resubscribeSessQueues c tSess qs = do
   where
     subscribeChunks [] = pure ()
     subscribeChunks (qs' : rest) = do
-      (_, active) <- subscribeSessQueues_ c True (tSess, qs')
+      (_, active) <- subscribeSessQueues_ c (tSess, qs')
       when active $ subscribeChunks rest
 
-subscribeSessQueues_ :: AgentClient -> Bool -> (SMPTransportSession, NonEmpty RcvQueueSub) -> AM' (BatchResponses RcvQueueSub AgentErrorType (Maybe ServiceId), Bool)
-subscribeSessQueues_ c withEvents qs = sendClientBatch_ "SUB" False subscribe_ c NRMBackground qs
+subscribeSessQueues_ :: AgentClient -> (SMPTransportSession, NonEmpty RcvQueueSub) -> AM' (BatchResponses RcvQueueSub AgentErrorType (Maybe ServiceId), Bool)
+subscribeSessQueues_ c qs = sendClientBatch_ "SUB" False subscribe_ c NRMBackground qs
   where
     subscribe_ :: SMPClient -> NonEmpty RcvQueueSub -> IO (BatchResponses RcvQueueSub SMPClientError (Maybe ServiceId), Bool)
     subscribe_ smp qs' = do
       let (userId, srv, _) = tSess
       incSMPServerStat' c userId srv connSubAttempts $ length qs'
       rs <- sendBatch (\smp' _ -> subscribeSMPQueues smp') smp NRMBackground qs'
-      cs_ <-
-        if withEvents
-          then Just . S.fromList . map qConnId . M.elems <$> atomically (SS.getActiveSubs tSess $ currentSubs c)
-          else pure Nothing
+      cs <- S.fromList . map qConnId . M.elems <$> atomically (SS.getActiveSubs tSess $ currentSubs c)
       active <- E.uninterruptibleMask_ $ do
         (active, (serviceQs, notices, stats)) <- atomically $ do
           r@(_, (_, notices, _)) <- ifM
@@ -1738,18 +1732,17 @@ subscribeSessQueues_ c withEvents qs = sendClientBatch_ "SUB" False subscribe_ c
           (processClientNotices c tSess notices `runReaderT` agentEnv c)
             `E.finally` atomically (putTMVar (clientNoticesLock c) ())
         pure active
-      forM_ cs_ $ \cs -> do
-        let (errs, okConns) = partitionEithers $ map (\(RcvQueueSub {connId}, r) -> bimap (connId,) (const connId) r) $ L.toList rs
-            conns = filter (`S.notMember` cs) okConns
-        unless (null conns) $ notifySub c $ UP srv conns
-        forM_ (L.nonEmpty errs) $ \errs' -> do
-          let noFinalErrs = all (temporaryClientError . snd) errs'
-              addr = B.unpack $ strEncode srv
-          notifySub c $ ERRS $ L.map (second $ protocolClientError SMP addr) errs'
-          when (null okConns && S.null cs && noFinalErrs && active) $ liftIO $ do
-            -- We only close the client session that was used to subscribe.
-            v_ <- atomically $ ifM (activeClientSession c tSess sessId) (TM.lookupDelete tSess $ smpClients c) (pure Nothing)
-            mapM_ (closeClient_ c) v_
+      let (errs, okConns) = partitionEithers $ map (\(RcvQueueSub {connId}, r) -> bimap (connId,) (const connId) r) $ L.toList rs
+          conns = filter (`S.notMember` cs) okConns
+      unless (null conns) $ notifySub c $ UP srv conns
+      forM_ (L.nonEmpty errs) $ \errs' -> do
+        let noFinalErrs = all (temporaryClientError . snd) errs'
+            addr = B.unpack $ strEncode srv
+        notifySub c $ ERRS $ L.map (second $ protocolClientError SMP addr) errs'
+        when (null okConns && S.null cs && noFinalErrs && active) $ liftIO $ do
+          -- We only close the client session that was used to subscribe.
+          v_ <- atomically $ ifM (activeClientSession c tSess sessId) (TM.lookupDelete tSess $ smpClients c) (pure Nothing)
+          mapM_ (closeClient_ c) v_
       pure (rs, active)
       where
         tSess = transportSession' smp
@@ -1789,7 +1782,7 @@ resubscribeClientService c tSess@(userId, srv, _) serviceSub =
   where
     subscribeOrUpdate smp connServiceId
       | connServiceId == SMP.smpServiceId serviceSub =
-          subscribeClientService_ c True tSess smp serviceSub
+          subscribeClientService_ c tSess smp serviceSub
       | otherwise = do
           let newServiceSub = SMP.ServiceSub connServiceId 0 mempty
               sessId = sessionId $ thParams smp
@@ -1802,12 +1795,12 @@ resubscribeClientService c tSess@(userId, srv, _) serviceSub =
       qs <- withStore' c $ \db -> unassocUserServerRcvQueueSubs db userId srv
       void $ lift $ subscribeUserServerQueues c userId srv qs
 
-subscribeClientService :: AgentClient -> Bool -> UserId -> SMPServer -> ServiceSub -> AM ServiceSubResult
-subscribeClientService c withEvent userId srv (ServiceSub _ n idsHash) =
+subscribeClientService :: AgentClient -> UserId -> SMPServer -> ServiceSub -> AM ServiceSubResult
+subscribeClientService c userId srv (ServiceSub _ n idsHash) =
   withServiceClient c tSess $ \smp smpServiceId -> do
     let serviceSub = ServiceSub smpServiceId n idsHash
     atomically $ SS.setPendingServiceSub tSess serviceSub $ currentSubs c
-    subscribeClientService_ c withEvent tSess smp serviceSub
+    subscribeClientService_ c tSess smp serviceSub
   where
     tSess = (userId, srv, Nothing)
 
@@ -1819,14 +1812,14 @@ withServiceClient c tSess subscribe =
       Nothing -> throwE PCEServiceUnavailable
 
 -- TODO [certs rcv] send subscription error event?
-subscribeClientService_ :: AgentClient -> Bool -> SMPTransportSession -> SMPClient -> ServiceSub -> ExceptT SMPClientError IO ServiceSubResult
-subscribeClientService_ c withEvent tSess@(_, srv, _) smp expected@(ServiceSub _ n idsHash) = do
+subscribeClientService_ :: AgentClient -> SMPTransportSession -> SMPClient -> ServiceSub -> ExceptT SMPClientError IO ServiceSubResult
+subscribeClientService_ c tSess@(_, srv, _) smp expected@(ServiceSub _ n idsHash) = do
   subscribed <- subscribeService smp SMP.SRecipientService n idsHash
   let sessId = sessionId $ thParams smp
       r = serviceSubResult expected subscribed
   atomically $ whenM (activeClientSession c tSess sessId) $
     SS.setActiveServiceSub tSess sessId subscribed $ currentSubs c
-  when withEvent $ notifySub c $ SERVICE_UP srv r
+  notifySub c $ SERVICE_UP srv r
   pure r
 
 activeClientSession :: AgentClient -> SMPTransportSession -> SessionId -> STM Bool
@@ -2006,10 +1999,6 @@ addQueueLink :: AgentClient -> NetworkRequestMode -> RcvQueue -> SMP.LinkId -> Q
 addQueueLink c nm rq@RcvQueue {rcvId, rcvPrivateKey} lnkId d =
   withSMPClient c nm rq "LSET" $ \smp -> addSMPQueueLink smp nm rcvPrivateKey rcvId lnkId d
 
-deleteQueueLink :: AgentClient -> NetworkRequestMode -> RcvQueue -> AM ()
-deleteQueueLink c nm rq@RcvQueue {rcvId, rcvPrivateKey} =
-  withSMPClient c nm rq "LDEL" $ \smp -> deleteSMPQueueLink smp nm rcvPrivateKey rcvId
-
 secureGetQueueLink :: AgentClient -> NetworkRequestMode -> UserId -> InvShortLink -> AM (SMP.SenderId, QueueLinkData)
 secureGetQueueLink c nm userId InvShortLink {server, linkId, sndPrivateKey} =
   snd <$> sendOrProxySMPCommand c nm userId server False (unEntityId linkId) "LKEY <key>" linkId secureGetViaProxy secureGetDirectly
@@ -2107,11 +2096,6 @@ releaseGetLocksIO c rqs = do
   forM_ rqs $ \rq ->
     forM_ (M.lookup ((qServer rq, queueId rq)) locks) $ \lock ->
       atomically $ tryPutTMVar lock ()
-
-suspendQueue :: AgentClient -> NetworkRequestMode -> RcvQueue -> AM ()
-suspendQueue c nm rq@RcvQueue {rcvId, rcvPrivateKey} =
-  withSMPClient c nm rq "OFF" $ \smp ->
-    suspendSMPQueue smp nm rcvPrivateKey rcvId
 
 deleteQueue :: AgentClient -> NetworkRequestMode -> RcvQueue -> AM ()
 deleteQueue c nm rq@RcvQueue {rcvId, rcvPrivateKey} = do

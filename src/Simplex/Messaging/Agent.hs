@@ -67,7 +67,6 @@ module Simplex.Messaging.Agent
     createInvitationForLink,
     setConnShortLink,
     prepareConnShortLink,
-    deleteConnShortLink,
     getConnShortLink,
     resolveSimplexName,
     getConnLinkPrivKey,
@@ -76,39 +75,25 @@ module Simplex.Messaging.Agent
     prepareConnectionToJoin,
     prepareConnectionToAccept,
     joinConnection,
-    allowConnection,
-    acceptContact,
     rejectContact,
     rejectContactAsync,
     deleteRequestInvitation,
-    sendServiceRequest,
     sendServiceRequestAsync,
-    sendServiceReply,
     sendServiceReplyAsync,
     rejectServiceRequest,
     rejectServiceRequestAsync,
     DatabaseDiff (..),
     compareConnections,
     syncConnections,
-    subscribeConnection,
-    subscribeConnections,
     subscribeAllConnections,
     getConnectionMessages,
     getNotificationConns,
-    resubscribeConnection,
-    resubscribeConnections,
-    subscribeClientServices,
     sendMessage,
     sendMessages,
     sendMessagesB,
-    ackMessage,
     getConnectionQueueInfo,
-    switchConnection,
     abortConnectionSwitch,
     synchronizeRatchet,
-    suspendConnection,
-    deleteConnection,
-    deleteConnections,
     getConnectionServers,
     getConnectionVerifyCodes,
     getConnectionsVerifyCodes,
@@ -476,10 +461,6 @@ prepareConnShortLink :: AgentClient -> ConnId -> Maybe CRClientData -> AE (ConnS
 prepareConnShortLink c = withAgentEnv c .: prepareConnShortLink' c
 {-# INLINE prepareConnShortLink #-}
 
-deleteConnShortLink :: AgentClient -> NetworkRequestMode -> ConnId -> SConnectionMode c -> AE ()
-deleteConnShortLink c = withAgentEnv c .:. deleteConnShortLink' c
-{-# INLINE deleteConnShortLink #-}
-
 -- | Get and verify data from short link. For 1-time invitations it preserves the key to allow retries
 getConnShortLink :: AgentClient -> NetworkRequestMode -> UserId -> ConnShortLink c -> AE (FixedLinkData c, ConnLinkData c, ConnectionRequestUri c)
 getConnShortLink c = withAgentEnv c .:. getConnShortLink' c
@@ -515,7 +496,7 @@ prepareConnectionToJoin :: AgentClient -> UserId -> Bool -> ConnectionRequestUri
 prepareConnectionToJoin c userId enableNtfs = withAgentEnv c .: newConnToJoin c userId "" enableNtfs Nothing
 {-# INLINE prepareConnectionToJoin #-}
 
--- | Create SMP agent connection without queue (to be joined with acceptContact passing invitation ID).
+-- | Create SMP agent connection without queue (to be joined with acceptContactAsync passing invitation ID).
 prepareConnectionToAccept :: AgentClient -> UserId -> Bool -> InvitationId -> PQSupport -> AE (ConnId, ContactRequestBinding)
 prepareConnectionToAccept c userId enableNtfs = withAgentEnv c .: newConnToAccept c userId "" enableNtfs
 {-# INLINE prepareConnectionToAccept #-}
@@ -524,16 +505,6 @@ prepareConnectionToAccept c userId enableNtfs = withAgentEnv c .: newConnToAccep
 joinConnection :: AgentClient -> NetworkRequestMode -> UserId -> ConnId -> Bool -> ConnectionRequestUri c -> ConnInfo -> PQSupport -> SubscriptionMode -> AE SndQueueSecured
 joinConnection c nm userId connId enableNtfs = withAgentEnv c .:: joinConn c nm userId connId enableNtfs
 {-# INLINE joinConnection #-}
-
--- | Allow connection to continue after CONF notification (LET command)
-allowConnection :: AgentClient -> ConnId -> ConfirmationId -> ConnInfo -> AE ()
-allowConnection c = withAgentEnv c .:. allowConnection' c Nothing
-{-# INLINE allowConnection #-}
-
--- | Accept contact after REQ notification (ACPT command)
-acceptContact :: AgentClient -> NetworkRequestMode -> UserId -> ConnId -> Bool -> ConfirmationId -> ConnInfo -> PQSupport -> SubscriptionMode -> AE SndQueueSecured
-acceptContact c userId connId enableNtfs = withAgentEnv c .::. acceptContact' c userId connId enableNtfs
-{-# INLINE acceptContact #-}
 
 -- | Reject contact (RJCT command)
 rejectContact :: AgentClient -> NetworkRequestMode -> UserId -> ConfirmationId -> Maybe ByteString -> AE ()
@@ -547,10 +518,6 @@ rejectContactAsync c = withAgentEnv c .:: rejectContactAsync' c
 deleteRequestInvitation :: AgentClient -> InvitationId -> AE ()
 deleteRequestInvitation c invId = withAgentEnv c $ withStore' c (`deleteInvitation` invId)
 
-sendServiceReply :: AgentClient -> NetworkRequestMode -> UserId -> InvitationId -> MsgBody -> AE ConnId
-sendServiceReply c = withAgentEnv c .:: sendServiceReply' c
-{-# INLINE sendServiceReply #-}
-
 sendServiceReplyAsync :: AgentClient -> ACorrId -> UserId -> InvitationId -> MsgBody -> AE ConnId
 sendServiceReplyAsync c = withAgentEnv c .:: sendServiceReplyAsync' c
 {-# INLINE sendServiceReplyAsync #-}
@@ -562,10 +529,6 @@ rejectServiceRequest c = withAgentEnv c .:: rejectServiceRequest' c
 rejectServiceRequestAsync :: AgentClient -> ACorrId -> UserId -> InvitationId -> Maybe ByteString -> AE ()
 rejectServiceRequestAsync c = withAgentEnv c .:: rejectServiceRequestAsync' c
 {-# INLINE rejectServiceRequestAsync #-}
-
-sendServiceRequest :: AgentClient -> NetworkRequestMode -> UserId -> ConnectionRequestUri 'CMContact -> Maybe NominalDiffTime -> Maybe C.PrivateKeyEd25519 -> MsgBody -> AE MsgBody
-sendServiceRequest c nm userId cReq timeout_ signKey_ payload = withAgentEnv c $ sendServiceRequest' c nm userId cReq timeout_ signKey_ payload
-{-# INLINE sendServiceRequest #-}
 
 sendServiceRequestAsync :: AgentClient -> UserId -> ConnectionRequestUri 'CMContact -> Maybe NominalDiffTime -> Maybe C.PrivateKeyEd25519 -> MsgBody -> AE MsgBody
 sendServiceRequestAsync c = withAgentEnv c .::. sendServiceRequestAsync' c
@@ -589,16 +552,6 @@ syncConnections :: AgentClient -> [UserId] -> [ConnId] -> AE (DatabaseDiff UserI
 syncConnections c = withAgentEnv c .: syncConnections' c
 {-# INLINE syncConnections #-}
 
--- | Subscribe to receive connection messages (SUB command)
-subscribeConnection :: AgentClient -> ConnId -> AE ()
-subscribeConnection c = withAgentEnv c . subscribeConnection' c
-{-# INLINE subscribeConnection #-}
-
--- | Subscribe to receive connection messages from multiple connections, batching commands when possible
-subscribeConnections :: AgentClient -> [ConnId] -> AE (Map ConnId (Either AgentErrorType ()))
-subscribeConnections c = withAgentEnv c . subscribeConnections' c
-{-# INLINE subscribeConnections #-}
-
 -- | Subscribe to all connections
 subscribeAllConnections :: AgentClient -> Bool -> Maybe UserId -> AE ()
 subscribeAllConnections c = withAgentEnv c .: subscribeAllConnections' c
@@ -612,18 +565,6 @@ getConnectionMessages c = withAgentEnv' c . getConnectionMessages' c
 getNotificationConns :: AgentClient -> C.CbNonce -> ByteString -> AE (NonEmpty NotificationInfo)
 getNotificationConns c = withAgentEnv c .: getNotificationConns' c
 {-# INLINE getNotificationConns #-}
-
-resubscribeConnection :: AgentClient -> ConnId -> AE ()
-resubscribeConnection c = withAgentEnv c . resubscribeConnection' c
-{-# INLINE resubscribeConnection #-}
-
-resubscribeConnections :: AgentClient -> [ConnId] -> AE (Map ConnId (Either AgentErrorType ()))
-resubscribeConnections c = withAgentEnv c . resubscribeConnections' c
-{-# INLINE resubscribeConnections #-}
-
-subscribeClientServices :: AgentClient -> UserId -> AE (Map SMPServer (Either AgentErrorType ServiceSubResult))
-subscribeClientServices c = withAgentEnv c . subscribeClientServices' c
-{-# INLINE subscribeClientServices #-}
 
 -- | Send message to the connection (SEND command)
 sendMessage :: AgentClient -> ConnId -> PQEncryption -> MsgFlags -> MsgBody -> AE (AgentMsgId, PQEncryption)
@@ -659,18 +600,9 @@ sendMessagesB :: Traversable t => AgentClient -> t (Either AgentErrorType MsgReq
 sendMessagesB c = withAgentEnv c . sendMessagesB' c
 {-# INLINE sendMessagesB #-}
 
-ackMessage :: AgentClient -> ConnId -> AgentMsgId -> Maybe MsgReceiptInfo -> AE ()
-ackMessage c = withAgentEnv c .:. ackMessage' c Nothing
-{-# INLINE ackMessage #-}
-
 getConnectionQueueInfo :: AgentClient -> NetworkRequestMode -> ConnId -> AE ServerQueueInfo
 getConnectionQueueInfo c = withAgentEnv c .: getConnectionQueueInfo' c
 {-# INLINE getConnectionQueueInfo #-}
-
--- | Switch connection to the new receive queue
-switchConnection :: AgentClient -> NetworkRequestMode -> ConnId -> AE ConnectionStats
-switchConnection c = withAgentEnv c .: switchConnection' c
-{-# INLINE switchConnection #-}
 
 -- | Abort switching connection to the new receive queue
 abortConnectionSwitch :: AgentClient -> ConnId -> AE ConnectionStats
@@ -681,21 +613,6 @@ abortConnectionSwitch c = withAgentEnv c . abortConnectionSwitch' c
 synchronizeRatchet :: AgentClient -> ConnId -> PQSupport -> Bool -> AE ConnectionStats
 synchronizeRatchet c = withAgentEnv c .:. synchronizeRatchet' c
 {-# INLINE synchronizeRatchet #-}
-
--- | Suspend SMP agent connection (OFF command)
-suspendConnection :: AgentClient -> NetworkRequestMode -> ConnId -> AE ()
-suspendConnection c = withAgentEnv c .: suspendConnection' c
-{-# INLINE suspendConnection #-}
-
--- | Delete SMP agent connection (DEL command)
-deleteConnection :: AgentClient -> NetworkRequestMode -> ConnId -> AE ()
-deleteConnection c = withAgentEnv c .: deleteConnection' c
-{-# INLINE deleteConnection #-}
-
--- | Delete multiple connections, batching commands when possible
-deleteConnections :: AgentClient -> NetworkRequestMode -> [ConnId] -> AE (Map ConnId (Either AgentErrorType ()))
-deleteConnections c = withAgentEnv c .: deleteConnections' c
-{-# INLINE deleteConnections #-}
 
 -- | get servers used for connection
 getConnectionServers :: AgentClient -> ConnId -> AE ConnectionStats
@@ -980,12 +897,6 @@ allowConnectionAsync' c corrId connId confId ownConnInfo =
       enqueueCommand c corrId connId (Just server) $ AClientCommand $ LET confId ownConnInfo
     _ -> throwE $ CMD PROHIBITED "allowConnectionAsync"
 
--- TODO
--- Unlike `acceptContact` (synchronous version), `acceptContactAsync` uses `unacceptInvitation` in case of error,
--- because we're not taking lock here. In practice it is less likely to fail because it doesn't involve network IO,
--- and also it can't be triggered by user concurrently several times in a row. It could be improved similarly to
--- `acceptContact` by creating a new map for invitation locks and taking lock here, and removing `unacceptInvitation`
--- while marking invitation as accepted inside "lock level transaction" after successful `joinConnAsync`.
 acceptContactAsync' :: AgentClient -> ACorrId -> ConnId -> Bool -> InvitationId -> ConnInfo -> PQSupport -> SubscriptionMode -> AM ()
 acceptContactAsync' c corrId connId enableNtfs invId ownConnInfo pqSupport subMode = do
   Invitation {connReq} <- withStore c $ \db -> getInvitation db "acceptContactAsync'" invId
@@ -1310,15 +1221,6 @@ prepareConnShortLink' c connId clientData =
       SomeConn _ (ContactConnection _ rq@RcvQueue {shortLink}) ->
         CSLContact SLSServer CCTContact (qServer rq) . shortLinkKey <$> maybe (fst <$> newContactLinkCreds c rq clientData) pure shortLink
       _ -> throwE $ CMD PROHIBITED "prepareConnShortLink: not contact address"
-
-deleteConnShortLink' :: AgentClient -> NetworkRequestMode -> ConnId -> SConnectionMode c -> AM ()
-deleteConnShortLink' c nm connId cMode =
-  withConnLock c connId "deleteConnShortLink" $ do
-    SomeConn _ conn <- withStore c (`getConn` connId)
-    case (conn, cMode) of
-      (ContactConnection _ rq, SCMContact) -> deleteQueueLink c nm rq
-      (RcvConnection _ rq, SCMInvitation) -> deleteQueueLink c nm rq
-      _ -> throwE $ CMD PROHIBITED "deleteConnShortLink: not contact address"
 
 getConnLinkPrivKey' :: AgentClient -> ConnId -> AM (Maybe C.PrivateKeyEd25519)
 getConnLinkPrivKey' c connId = do
@@ -1741,28 +1643,6 @@ allowConnection' c cmdId_ connId confId ownConnInfo = withConnLock c connId "all
       lift . void $ getAsyncCmdWorker True c connId (Just server)
     _ -> throwE $ CMD PROHIBITED "allowConnection"
 
--- | Accept contact (ACPT command) in Reader monad
-acceptContact' :: AgentClient -> NetworkRequestMode -> UserId -> ConnId -> Bool -> InvitationId -> ConnInfo -> PQSupport -> SubscriptionMode -> AM SndQueueSecured
-acceptContact' c nm userId connId enableNtfs invId ownConnInfo pqSupport subMode = withConnLock c connId "acceptContact" $ do
-  Invitation {connReq} <- withStore c $ \db -> getInvitation db "acceptContact'" invId
-  r <- case connReq of
-    CRInvitation cReq -> joinConn c nm userId connId enableNtfs cReq ownConnInfo pqSupport subMode
-    CRInvitationDR dr@DRInvitation {replyQueue} -> do
-      srv <- getNextSMPServer c userId [qServer replyQueue]
-      SomeConn cType conn <- withStore c (`getConn` connId)
-      let cData = toConnData conn
-          doJoin rq_ sq_ = do
-            sq <- maybe (startJoinInvitationDR c userId cData dr) pure sq_
-            secureConfirmQueue c nm cData rq_ sq srv ownConnInfo Nothing subMode
-      case conn of
-        NewConnection _ -> doJoin Nothing Nothing
-        SndConnection _ sq -> doJoin Nothing (Just sq)
-        DuplexConnection _ (rq@RcvQueue {status = New} :| _) (sq@SndQueue {status = sqStatus} :| _)
-          | sqStatus == New || sqStatus == Secured -> doJoin (Just rq) (Just sq)
-        _ -> throwE $ CMD PROHIBITED $ "acceptContact: bad connection " <> show cType
-  withStore' c (`deleteInvitation` invId)
-  pure r
-
 rejectContact' :: AgentClient -> NetworkRequestMode -> UserId -> InvitationId -> Maybe ByteString -> AM ()
 rejectContact' c = rejectRequest_ c False . sendReplySync c
 
@@ -1788,9 +1668,6 @@ getRequestInvitation c serviceRequest' invId = do
   pure inv
   where
     err = if serviceRequest' then "not a service request" else "unexpected service request"
-
-sendServiceReply' :: AgentClient -> NetworkRequestMode -> UserId -> InvitationId -> MsgBody -> AM ConnId
-sendServiceReply' c = replyRequest_ c . sendReplySync c
 
 sendServiceReplyAsync' :: AgentClient -> ACorrId -> UserId -> InvitationId -> MsgBody -> AM ConnId
 sendServiceReplyAsync' c = replyRequest_ c . sendReplyAsync c
@@ -1840,13 +1717,6 @@ verifyServiceReq rc payload (Just (RequestSignature key sig))
   | C.verify' key sig (serviceReqBinding rc <> payload) = Right (Just key)
   | otherwise = Left "invalid service request signature"
 
-sendServiceRequest' :: AgentClient -> NetworkRequestMode -> UserId -> ConnectionRequestUri 'CMContact -> Maybe NominalDiffTime -> Maybe C.PrivateKeyEd25519 -> MsgBody -> AM MsgBody
-sendServiceRequest' c nm userId cReqUri@(CRContactUri crData _) timeout_ signKey_ payload =
-  serviceRequest_ c userId cReqUri timeout_ $ \connId -> do
-    srv <- getNextSMPServer c userId [qServer $ L.head $ crSmpQueues crData]
-    void $ joinConnSrv' c nm userId connId False cReqUri payload PQSupportOn SMSubscribe srv $ \replyQInfo binding ->
-      AgentServiceRequest (replyQInfo :| []) (signServiceReq signKey_ binding payload) payload
-
 sendServiceRequestAsync' :: AgentClient -> UserId -> ConnectionRequestUri 'CMContact -> Maybe NominalDiffTime -> Maybe C.PrivateKeyEd25519 -> MsgBody -> AM MsgBody
 sendServiceRequestAsync' c userId cReqUri timeout_ signKey_ payload =
   serviceRequest_ c userId cReqUri timeout_ $ \connId ->
@@ -1891,11 +1761,6 @@ databaseDiff passed known =
       extraIds = S.toList $ knownSet `S.difference` passedSet
    in DatabaseDiff {missingIds, extraIds}
 
--- | Subscribe to receive connection messages (SUB command) in Reader monad
-subscribeConnection' :: AgentClient -> ConnId -> AM ()
-subscribeConnection' c connId = toConnResult connId =<< subscribeConnections' c [connId]
-{-# INLINE subscribeConnection' #-}
-
 toConnResult :: ConnId -> Map ConnId (Either AgentErrorType a) -> AM a
 toConnResult connId rs = case M.lookup connId rs of
   Just (Right r) -> r <$ when (M.size rs > 1) (logError $ T.pack $ "too many results " <> show (M.size rs))
@@ -1903,91 +1768,6 @@ toConnResult connId rs = case M.lookup connId rs of
   _ -> throwE $ INTERNAL $ "no result for connection " <> B.unpack connId
 
 type QCmdResult = (QueueStatus, Either AgentErrorType ())
-
-subscribeConnections' :: AgentClient -> [ConnId] -> AM (Map ConnId (Either AgentErrorType ()))
-subscribeConnections' _ [] = pure M.empty
-subscribeConnections' c connIds = subscribeConnections_ c . zip connIds =<< withStore' c (`getConnSubs` connIds)
-
-subscribeConnections_ :: AgentClient -> [(ConnId, Either StoreError SomeConnSub)] -> AM (Map ConnId (Either AgentErrorType ()))
-subscribeConnections_ c conns = do
-  let (subRs, cs) = foldr partitionResultsConns ([], []) conns
-  resumeDelivery cs
-  resumeConnCmds c $ map fst cs
-  -- queue/service association is handled in the client
-  rcvRs <- lift $ connResults <$> subscribeQueues c False (concatMap rcvQueues cs)
-  ns <- asks ntfSupervisor
-  lift $ whenM (liftIO $ hasInstantNotifications ns) . void . forkIO . void $ sendNtfCreate ns rcvRs cs
-  -- union is left-biased
-  let rs = rcvRs `M.union` subRs
-  notifyResultError rs
-  pure rs
-  where
-    partitionResultsConns ::
-      (ConnId, Either StoreError SomeConnSub) ->
-      (Map ConnId (Either AgentErrorType ()), [(ConnId, SomeConnSub)]) ->
-      (Map ConnId (Either AgentErrorType ()), [(ConnId, SomeConnSub)])
-    partitionResultsConns (connId, conn_) (rs, cs) = case conn_ of
-      Left e -> (M.insert connId (Left $ storeError e) rs, cs)
-      Right c'@(SomeConn _ conn) -> case conn of
-        DuplexConnection {} -> (rs, cs')
-        SndConnection _ sq -> (M.insert connId (sndSubResult sq) rs, cs')
-        RcvConnection _ _ -> (rs, cs')
-        ContactConnection _ _ -> (rs, cs')
-        NewConnection _ -> (M.insert connId (Right ()) rs, cs')
-        where
-          cs' = (connId, c') : cs
-    sndSubResult :: SndQueue -> Either AgentErrorType ()
-    sndSubResult SndQueue {status} = case status of
-      Confirmed -> Right ()
-      Active -> Left $ CONN SIMPLEX "subscribeConnections"
-      _ -> Left $ INTERNAL "unexpected queue status"
-    rcvQueues :: (ConnId, SomeConnSub) -> [RcvQueueSub]
-    rcvQueues (_, SomeConn _ conn) = connRcvQueues conn
-    connResults :: [(RcvQueueSub, Either AgentErrorType (Maybe SMP.ServiceId))] -> Map ConnId (Either AgentErrorType ())
-    connResults = M.map snd . foldl' addResult M.empty
-      where
-        -- collects results by connection ID
-        addResult :: Map ConnId QCmdResult -> (RcvQueueSub, Either AgentErrorType (Maybe SMP.ServiceId)) -> Map ConnId QCmdResult
-        addResult rs (RcvQueueSub {connId, status}, r) = M.alter (combineRes (status, () <$ r)) connId rs
-        -- combines two results for one connection, by using only Active queues (if there is at least one Active queue)
-        combineRes :: QCmdResult -> Maybe QCmdResult -> Maybe QCmdResult
-        combineRes r' (Just r) = Just $ if order r <= order r' then r else r'
-        combineRes r' _ = Just r'
-        order :: QCmdResult -> Int
-        order (Active, Right _) = 1
-        order (Active, _) = 2
-        order (_, Right _) = 3
-        order _ = 4
-    sendNtfCreate :: NtfSupervisor -> Map ConnId (Either AgentErrorType ()) -> [(ConnId, SomeConnSub)] -> AM' ()
-    sendNtfCreate ns rcvRs cs = do
-      let oks = M.keysSet $ M.filter (either temporaryAgentError $ const True) rcvRs
-          (csCreate, csDelete) = foldr (groupConnIds oks) ([], []) cs
-      sendNtfCmd NSCCreate csCreate
-      sendNtfCmd NSCSmpDelete csDelete
-      where
-        groupConnIds oks (connId, SomeConn _ conn) acc@(csCreate, csDelete)
-          | connId `S.notMember` oks = acc
-          | enableNtfs = (connId : csCreate, csDelete)
-          | otherwise = (csCreate, connId : csDelete)
-          where
-            ConnData {enableNtfs} = toConnData conn
-        sendNtfCmd cmd = mapM_ (\cids -> atomically $ writeTBQueue (ntfSubQ ns) (cmd, cids)) . L.nonEmpty
-    resumeDelivery :: [(ConnId, SomeConnSub)] -> AM ()
-    resumeDelivery conns' = do
-      deliverTo <- S.fromList <$> withStore' c getConnectionsForDelivery
-      let conns'' = filter ((`S.member` deliverTo) . fst) conns'
-      lift $ mapM_ (mapM_ (resumeMsgDelivery c) . sndQueues) conns''
-    sndQueues :: (ConnId, SomeConnSub) -> [SndQueue]
-    sndQueues (_, SomeConn _ conn) = case conn of
-      DuplexConnection _ _ sqs -> L.toList sqs
-      SndConnection _ sq -> [sq]
-      _ -> []
-    notifyResultError :: Map ConnId (Either AgentErrorType ()) -> AM ()
-    notifyResultError rs = do
-      let actual = M.size rs
-          expected = length conns
-      when (actual /= expected) . atomically $
-        writeTBQueue (subQ c) ("", "", AEvt SAEConn $ ERR $ INTERNAL $ "subscribeConnections result size: " <> show actual <> ", expected " <> show expected)
 
 subscribeAllConnections' :: AgentClient -> Bool -> Maybe UserId -> AM ()
 subscribeAllConnections' c onlyNeeded activeUserId_ = handleErr $ do
@@ -2027,7 +1807,7 @@ subscribeAllConnections' c onlyNeeded activeUserId_ = handleErr $ do
       tryAllErrors' $
         case serviceSub_ of
           Just serviceSub ->
-            tryAllErrors (subscribeClientService c True userId srv serviceSub) >>= \case
+            tryAllErrors (subscribeClientService c userId srv serviceSub) >>= \case
               Right (ServiceSubResult e _) -> case e of
                 Just SSErrorServiceId {} -> unassocQueues
                 -- Possibly, we should always resubscribe all when expected is greater than subscribed
@@ -2073,34 +1853,6 @@ subscribeAllConnections' c onlyNeeded activeUserId_ = handleErr $ do
     resumeAllDelivery = do
       sqs <- withStore' c getAllSndQueuesForDelivery
       lift $ mapM_ (resumeMsgDelivery c) sqs
-
-resubscribeConnection' :: AgentClient -> ConnId -> AM ()
-resubscribeConnection' c connId = toConnResult connId =<< resubscribeConnections' c [connId]
-{-# INLINE resubscribeConnection' #-}
-
-resubscribeConnections' :: AgentClient -> [ConnId] -> AM (Map ConnId (Either AgentErrorType ()))
-resubscribeConnections' _ [] = pure M.empty
-resubscribeConnections' c connIds = do
-  conns <- zip connIds <$> withStore' c (`getConnSubs` connIds)
-  let r = M.fromList $ map (,Right ()) connIds
-  conns' <- filterM (fmap not . isActiveConn . snd) conns
-  -- union is left-biased, so results returned by subscribeConnections' take precedence
-  (`M.union` r) <$> subscribeConnections_ c conns'
-  where
-    isActiveConn :: Either StoreError SomeConnSub -> AM Bool
-    isActiveConn (Left _) = pure True -- to have results processed by subscribeConnections_
-    isActiveConn (Right (SomeConn _ conn)) = case connRcvQueues conn of
-      [] -> pure True
-      rqs' -> anyM $ map (atomically . hasActiveSubscription c) rqs'
-
-subscribeClientServices' :: AgentClient -> UserId -> AM (Map SMPServer (Either AgentErrorType ServiceSubResult))
-subscribeClientServices' c userId =
-  ifM useService subscribe $ throwError $ CMD PROHIBITED "no user service allowed"
-  where
-    useService = liftIO $ (Just True ==) <$> TM.lookupIO userId (useClientServices c)
-    subscribe = do
-      srvs <- withStore' c (`getClientServiceServers` userId)
-      lift $ M.fromList <$> mapConcurrently (\(srv, serviceSub) -> fmap (srv,) $ tryAllErrors' $ subscribeClientService c False userId srv serviceSub) srvs
 
 -- requesting messages sequentially, to reduce memory usage
 getConnectionMessages' :: AgentClient -> NonEmpty ConnMsgReq -> AM' (NonEmpty (Either AgentErrorType (Maybe SMPMsgMeta)))
@@ -2225,11 +1977,6 @@ enqueueCommand c corrId connId server aCommand = do
 resumeSrvCmds :: AgentClient -> ConnId -> Maybe SMPServer -> AM' ()
 resumeSrvCmds = void .:. getAsyncCmdWorker False
 {-# INLINE resumeSrvCmds #-}
-
-resumeConnCmds :: AgentClient -> [ConnId] -> AM ()
-resumeConnCmds c connIds = do
-  connSrvs <- withStore' c (`getPendingCommandServers` connIds)
-  lift $ mapM_ (\(connId, srvs) -> mapM_ (resumeSrvCmds c connId) srvs) connSrvs
 
 resumeAllCommands :: AgentClient -> AM ()
 resumeAllCommands c = do
@@ -2761,7 +2508,7 @@ runSmpQueueMsgDelivery c@AgentClient {subQ} sq@SndQueue {userId, connId, server,
                       case findQ addr sqs of
                         -- this is the same queue where this loop delivers messages to but with updated state
                         Just SndQueue {dbReplaceQueueId = Just replacedId, primary} ->
-                          -- second part of this condition is a sanity check because dbReplaceQueueId cannot point to the same queue, see switchConnection'
+                          -- second part of this condition is a sanity check because dbReplaceQueueId cannot point to the same queue, see switchDuplexConnection
                           case removeQP (\sq' -> dbQId sq' == replacedId && not (sameQueue addr sq')) sqs of
                             Nothing -> internalErr msgId "sent QTEST: queue not found in connection"
                             Just (sq', sq'' : sqs') -> do
@@ -2890,18 +2637,6 @@ getConnectionQueueInfo' c nm connId = do
     SndConnection {} -> throwE $ CONN SIMPLEX "getConnectionQueueInfo"
     NewConnection _ -> throwE $ CMD PROHIBITED "getConnectionQueueInfo: NewConnection"
 
-switchConnection' :: AgentClient -> NetworkRequestMode -> ConnId -> AM ConnectionStats
-switchConnection' c nm connId =
-  withConnLock c connId "switchConnection" $
-    withStore c (`getConn` connId) >>= \case
-      SomeConn _ conn@(DuplexConnection cData rqs@(rq :| _rqs) _)
-        | isJust (switchingRQ rqs) -> throwE $ CMD PROHIBITED "switchConnection: already switching"
-        | otherwise -> do
-            when (ratchetSyncSendProhibited cData) $ throwE $ CMD PROHIBITED "switchConnection: send prohibited"
-            rq' <- withStore' c $ \db -> setRcvSwitchStatus db rq $ Just RSSwitchStarted
-            switchDuplexConnection c nm Nothing conn rq'
-      _ -> throwE $ CMD PROHIBITED "switchConnection: not duplex"
-
 switchDuplexConnection :: AgentClient -> NetworkRequestMode -> Maybe AsyncCmdId -> Connection 'CDuplex -> RcvQueue -> AM ConnectionStats
 switchDuplexConnection c nm cmdId_ (DuplexConnection cData@ConnData {connId, userId} rqs sqs) rq@RcvQueue {server, dbQueueId = DBEntityId dbQueueId, sndId} = do
   checkRQSwchStatus rq RSSwitchStarted
@@ -2991,20 +2726,8 @@ deleteRcvQueueAsync c rq@RcvQueue {connId, server, rcvId} = do
   withStore' c (`setRcvQueueDeleted` rq)
   enqueueCommand c "" connId (Just server) $ AInternalCommand $ ICDeleteRcvQueue rcvId
 
--- | Suspend SMP agent connection (OFF command) in Reader monad
-suspendConnection' :: AgentClient -> NetworkRequestMode -> ConnId -> AM ()
-suspendConnection' c nm connId = withConnLock c connId "suspendConnection" $ do
-  SomeConn _ conn <- withStore c (`getConn` connId)
-  case conn of
-    DuplexConnection _ rqs _ -> mapM_ (suspendQueue c nm) rqs
-    RcvConnection _ rq -> suspendQueue c nm rq
-    ContactConnection _ rq -> suspendQueue c nm rq
-    SndConnection _ _ -> throwE $ CONN SIMPLEX "suspendConnection"
-    NewConnection _ -> throwE $ CMD PROHIBITED "suspendConnection"
-
 -- | Delete SMP agent connection (DEL command) in Reader monad
 -- unlike deleteConnectionAsync, this function does not mark connection as deleted in case of deletion failure
--- currently it is used only in tests
 deleteConnection' :: AgentClient -> NetworkRequestMode -> ConnId -> AM ()
 deleteConnection' c nm connId = toConnResult connId =<< deleteConnections' c nm [connId]
 {-# INLINE deleteConnection' #-}
