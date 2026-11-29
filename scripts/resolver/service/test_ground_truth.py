@@ -196,6 +196,10 @@ class GroundTruthTestCase(unittest.TestCase):
     def registration(self, name):
         status, body = get(f"{self.url}/v2/resolve/{name}")
         self.assertEqual(status, 200, body)
+        label, parent = name.split(".", 1)
+        if "." not in parent:
+            status, hashed = get(f"{self.url}/v2/resolve/%5B{keccak(label.encode()).hex()}%5D.{parent}")
+            self.assertEqual((status, hashed.get("registration")), (200, body["registration"]), hashed)
         return body["lastBlockTs"], body["registration"]
 
     def assert_registered(self, name, contact=None):
