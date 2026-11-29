@@ -276,14 +276,16 @@ class LocalChainTests(GroundTruthTestCase):
         ))
 
     def test_v1_answers_each_state_by_its_status(self):
-        status, body = get(f"{self.url}/resolve/bakery.simplex")
-        self.assertEqual((status, body["simplexContact"]), (200, [BAKERY_CONTACT]))
-        status, body = get(f"{self.url}/resolve/expiring.simplex")
-        self.assertEqual((status, body["status"]), (200, "grace"))
-        status, body = get(f"{self.url}/resolve/simplex.simplex")
-        self.assertEqual((status, body["reasonCode"]), (404, "internal"))
-        for name, code in (("sunflower.simplex", 404), ("lapsed.simplex", 410), ("menu.expiring.simplex", 404)):
-            self.assertEqual(get(f"{self.url}/resolve/{name}")[0], code, name)
+        for name, code, key, value in (
+            ("bakery.simplex", 200, "simplexContact", [BAKERY_CONTACT]),
+            ("expiring.simplex", 200, "status", "grace"),
+            ("simplex.simplex", 404, "reasonCode", "internal"),
+            ("sunflower.simplex", 404, "status", "unregistered"),
+            ("lapsed.simplex", 410, "status", "expired"),
+            ("menu.expiring.simplex", 404, "status", "unregistered"),
+        ):
+            status, body = get(f"{self.url}/resolve/{name}")
+            self.assertEqual((status, body[key]), (code, value), name)
 
 
 @unittest.skipUnless(MAINNET_RPC, "SNRC_MAINNET_RPC is not set")
