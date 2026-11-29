@@ -580,7 +580,7 @@ processXFTPRequest ent HTTP2Body {bodyPart} = \case
     receiveServerFile FileRec {senderId, fileInfo = FileInfo {size, digest}} = case bodyPart of
       Nothing -> pure $ FRErr SIZE
       -- TODO validate body size from request before downloading, once it's populated
-      Just getBody -> replaceUpload $ receiveUncommitted >>= maybe skipCommitted pure
+      Just getBody -> replaceUpload receiveUncommitted
         where
           replaceUpload upload = do
             uploads <- asks uploadingFiles
@@ -595,9 +595,9 @@ processXFTPRequest ent HTTP2Body {bodyPart} = \case
             st <- asks fileStore
             liftIO (getFile st SFSender senderId) >>= \case
               Right (FileRec {filePath}, _) ->
-                ifM (isJust <$> readTVarIO filePath) (pure Nothing) $
-                  Just <$> mask (\restore -> ifM reserve (receive restore) (pure $ FRErr QUOTA))
-              Left e -> pure $ Just $ FRErr e
+                ifM (isJust <$> readTVarIO filePath) skipCommitted $
+                  mask (\restore -> ifM reserve (receive restore) (pure $ FRErr QUOTA))
+              Left e -> pure $ FRErr e
           skipCommitted = liftIO $ drain $ fromIntegral size
             where
               -- can't send FROk without reading the request body or a client will block on sending it
