@@ -57,6 +57,7 @@ def start_resolver(test_class, env):
         [sys.executable, os.path.join(HERE, "snrc-resolve.py")],
         env={**os.environ, **env, "SNRC_BIND": "127.0.0.1", "SNRC_PORT": str(port), "SNRC_WORKERS": "1"},
     )
+    test_class.addClassCleanup(process.wait)
     test_class.addClassCleanup(process.terminate)
     url = f"http://127.0.0.1:{port}"
     wait_for(url + "/health", process)
@@ -140,6 +141,7 @@ def start_chain(test_class):
         [os.path.join(DEV_CHAIN, "anvil"), "--port", str(port), "--block-time", "1", "--mixed-mining"],
         stdout=subprocess.DEVNULL,
     )
+    test_class.addClassCleanup(anvil.wait)
     test_class.addClassCleanup(anvil.terminate)
     chain = f"http://127.0.0.1:{port}"
     wait_for(chain, anvil)
