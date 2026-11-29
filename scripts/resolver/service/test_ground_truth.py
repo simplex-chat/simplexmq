@@ -157,7 +157,7 @@ def deploy(chain):
             env={
                 **os.environ,
                 "RPC_URL": chain,
-                "ENS_CONTRACTS_DIR": os.path.join(DEV_CHAIN, "ens-contracts"),
+                "ENS_CONTRACTS_DIR": os.path.abspath(os.path.join(DEV_CHAIN, "ens-contracts")),
                 "LOCAL_CHAIN_OUT": deployment,
                 "MIN_COMMITMENT_AGE": "1",
             },
