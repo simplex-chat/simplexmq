@@ -105,8 +105,8 @@ import Simplex.Messaging.Agent.Client (AgentOpState (..), ProtocolTestFailure (.
 import Simplex.Messaging.Agent.Env.SQLite (AgentConfig (..), Env (..), InitialAgentServers (..), createAgentStore)
 import Simplex.Messaging.Agent.Protocol hiding (CON, CONF, INFO, REQ, SENT)
 import qualified Simplex.Messaging.Agent.Protocol as A
-import Simplex.Messaging.Agent.Store (Connection' (..), SomeConn' (..), StoredRcvQueue (..), StoredSndQueue (..))
-import Simplex.Messaging.Agent.Store.AgentStore (deleteRatchetKeyHashesExpired, deleteSndMsgsExpired, getConn, getConnIds, getRatchetX3dhKeys)
+import Simplex.Messaging.Agent.Store (AgentCommand (AInternalCommand), Connection' (..), InternalCommand (ICAllowSecure, ICDuplexSecure), SomeConn' (..), StoredRcvQueue (..), StoredSndQueue (..))
+import Simplex.Messaging.Agent.Store.AgentStore (createCommand, deleteRatchetKeyHashesExpired, deleteSndMsgsExpired, getConn, getConnIds, getRatchetX3dhKeys)
 import Simplex.Messaging.Agent.Store.Common (DBStore (..), withTransaction)
 import Simplex.Messaging.Agent.Store.Interface
 import qualified Simplex.Messaging.Agent.Store.DB as DB
@@ -146,7 +146,7 @@ import Fixtures
 import Simplex.Messaging.Agent.Client (withStoreIsolation', withWork, withWorkItems)
 import Simplex.Messaging.Agent.Env.SQLite (AM)
 import Simplex.Messaging.Agent.Store (AgentCommand (AClientCommand), InternalId (..), RcvQueue, RcvQueueSub (..), ServiceAssoc)
-import Simplex.Messaging.Agent.Store.AgentStore (createCommand, createNtfSubscription, createServer, createSndFile, deleteClientService, deleteConn, deleteSndMsgDelivery, getNextNtfSubNTFActions, getNextNtfSubSMPActions, getNextSndFileToPrepare, getPendingServerCommand, getSubscriptionService, getUserServerRcvQueueSubs, removeRcvServiceAssocs, setRcvServiceAssocs, startPreparedSndFile)
+import Simplex.Messaging.Agent.Store.AgentStore (createNtfSubscription, createServer, createSndFile, deleteClientService, deleteConn, deleteSndMsgDelivery, getNextNtfSubNTFActions, getNextNtfSubSMPActions, getNextSndFileToPrepare, getPendingServerCommand, getSubscriptionService, getUserServerRcvQueueSubs, removeRcvServiceAssocs, setRcvServiceAssocs, startPreparedSndFile)
 import Simplex.Messaging.Agent.Store.Common (IsolationLevel (..))
 import Simplex.Messaging.Agent.Store.Entity (DBEntityId' (..))
 import Simplex.Messaging.Notifications.Types (NtfAgentSubStatus (NASNew), NtfSubAction (NSANtf, NSASMP), NtfSubNTFAction (NSACreate), NtfSubSMPAction (NSASmpKey), newNtfSubscription)
@@ -402,6 +402,12 @@ functionalAPITests ps = do
       withSmpServer ps testJoinUsedInvitation
     it "should refuse confirmation with client version below the version of its agent" $
       withSmpServer ps testConfClientVersionBelowAgentVersion
+    it "should end commands of the earlier handshake with version error" $
+      withSmpServer ps testEarlierHandshakeCommands
+    it "should refuse invitation with queue that sender cannot secure" $
+      withSmpServer ps testInvitationWithoutSenderSecure
+    it "should refuse reply queue that sender cannot secure" $
+      withSmpServer ps testReplyQueueWithoutSenderSecure
     it "should create X25519 sender keys" $
       withSmpServer ps testX25519SndKeys
   describe "Duplex connection - delivery stress test" $ do
@@ -1027,11 +1033,58 @@ testJoinUsedInvitation =
 
 testConfClientVersionBelowAgentVersion :: (HasCallStack, HasTestEnv) => IO ()
 testConfClientVersionBelowAgentVersion =
-  withAgentClientsCfg2 agentCfg agentCfg {smpClientVRange = mkVersionRange 1 2} $ \alice bob -> runRight_ $ do
+  withAgentClientsCfg2 agentCfg agentCfg {smpClientVRange = mkVersionRange 3 3} $ \alice bob -> runRight_ $ do
     (bobId, CCLink qInfo Nothing) <- A.createConnection alice NRMInteractive 1 True True SCMInvitation Nothing Nothing (IKLinkPQ PQSupportOn) False SMSubscribe
     (aliceId, _) <- A.prepareConnectionToJoin bob 1 True qInfo PQSupportOn
     _ <- A.joinConnection bob NRMInteractive 1 aliceId True qInfo "bob's connInfo" PQSupportOn SMSubscribe
     get alice =##> \case ("", c, ERR (AGENT A_VERSION)) -> c == bobId; _ -> False
+
+testEarlierHandshakeCommands :: (HasCallStack, HasTestEnv) => IO ()
+testEarlierHandshakeCommands = do
+  (aliceId, bobId) <- withAgentClients2 $ \alice bob -> runRight $ makeConnection alice bob
+  g <- C.newRandom
+  (sndKey, _) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+  withAgentClients2 $ \alice bob -> do
+    addCommand alice bobId $ ICDuplexSecure (SMP.EntityId "1") sndKey
+    addCommand bob aliceId $ ICAllowSecure (SMP.EntityId "1") (Just sndKey)
+    runRight_ $ do
+      subscribeWithUP alice [bobId] [versionError bobId]
+      subscribeWithUP bob [aliceId] [versionError aliceId]
+      exchangeGreetings alice bobId bob aliceId
+  where
+    addCommand c connId cmd =
+      withTransaction (store $ agentEnv c) (\db -> createCommand db "" connId (Just testSMPServer) $ AInternalCommand cmd) `shouldReturn` Right ()
+    versionError :: ConnId -> ATransmission -> Bool
+    versionError connId = \case
+      ("", c, AEvt SAEConn (ERR (AGENT A_VERSION))) -> c == connId
+      _ -> False
+
+testInvitationWithoutSenderSecure :: (HasCallStack, HasTestEnv) => IO ()
+testInvitationWithoutSenderSecure =
+  withAgentClients2 $ \alice bob -> do
+    (_, cReq@(CRInvitationUri crData@ConnReqUriData {crSmpQueues = SMPQueueUri vr (SMPQueueAddress srv sId dhKey _) :| _} e2eParams)) <- runRight $ createConnection alice 1 True SCMInvitation Nothing SMSubscribe
+    let cReq' = CRInvitationUri crData {crSmpQueues = [SMPQueueUri vr $ SMPQueueAddress srv sId dhKey Nothing]} e2eParams
+    connRequestAgentVersion bob cReq' `shouldReturn` Nothing
+    runLeft (A.prepareConnectionToJoin bob 1 True cReq' PQSupportOn) `shouldReturn` AGENT A_VERSION
+    (aliceId, _) <- runRight $ A.prepareConnectionToJoin bob 1 True cReq PQSupportOn
+    runLeft (A.joinConnection bob NRMInteractive 1 aliceId True cReq' "bob's connInfo" PQSupportOn SMSubscribe) `shouldReturn` AGENT A_VERSION
+    runLeft (A.joinConnectionAsync bob "1" False aliceId True cReq' "bob's connInfo" PQSupportOn SMSubscribe) `shouldReturn` AGENT A_VERSION
+
+testReplyQueueWithoutSenderSecure :: (HasCallStack, HasTestEnv) => IO ()
+testReplyQueueWithoutSenderSecure =
+  withAgentClients2 $ \alice bob -> runRight_ $ do
+    (bobId, cReq) <- createConnection alice 1 True SCMInvitation Nothing SMSubscribe
+    void $ joinConnection bob 1 True cReq "bob's connInfo" SMSubscribe
+    ("", _, CONF confId _ "bob's connInfo") <- get alice
+    let st = store $ agentEnv alice
+        withoutQueueMode (SMPQueueInfo v (SMPQueueAddress srv sId dhKey _)) = SMPQueueInfo v $ SMPQueueAddress srv sId dhKey Nothing
+    [(qInfos, cId)] <- liftIO $ withTransaction st (`DB.query_` "SELECT smp_reply_queues, conn_id FROM conn_confirmations")
+    liftIO $ cId `shouldBe` bobId
+    liftIO $ withTransaction st $ \db -> DB.execute db "UPDATE conn_confirmations SET smp_reply_queues = ? WHERE conn_id = ?" (map withoutQueueMode qInfos, bobId)
+    allowConnection alice bobId confId "alice's connInfo"
+    get alice =##> \case ("", c, ERR (AGENT A_VERSION)) -> c == bobId; _ -> False
+    Right (SomeConn _ RcvConnection {}) <- liftIO $ withTransaction st (`getConn` bobId)
+    liftIO $ noMessages bob "nothing delivered to bob"
 
 testX25519SndKeys :: (HasCallStack, HasTestEnv) => IO ()
 testX25519SndKeys =
