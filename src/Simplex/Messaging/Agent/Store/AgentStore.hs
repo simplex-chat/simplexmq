@@ -1324,10 +1324,17 @@ deleteDeliveredSndMsg db connId msgId = do
 
 deleteSndMsgDelivery :: DB.Connection -> ConnId -> SndQueue -> InternalId -> Bool -> IO ()
 deleteSndMsgDelivery db connId SndQueue {dbQueueId} msgId keepForReceipt = do
+#if defined(dbPostgres)
+  DB.execute
+    db
+    "DELETE FROM snd_message_deliveries WHERE conn_id = ? AND snd_queue_id = ? AND internal_id = ? AND EXISTS (SELECT 1 FROM connections WHERE conn_id = ? FOR UPDATE)"
+    (connId, dbQueueId, msgId, connId)
+#else
   DB.execute
     db
     "DELETE FROM snd_message_deliveries WHERE conn_id = ? AND snd_queue_id = ? AND internal_id = ?"
     (connId, dbQueueId, msgId)
+#endif
   getRcptAndBodyId >>= mapM_ deleteMsgAndBody
   where
     getRcptAndBodyId :: IO (Maybe (Maybe MsgReceiptStatus, Maybe Int64))
