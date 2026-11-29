@@ -1,4 +1,5 @@
 {-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE ConstraintKinds #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DuplicateRecordFields #-}
@@ -345,6 +346,10 @@ disposeAgentClient c@AgentClient {acThread, agentEnv = Env {store}} = do
   disconnectAgentClient c
   mapM_ killThread t_
   liftIO $ closeDBStore store
+#if defined(conn_lock_checks)
+  violations <- readTVarIO $ connLockViolations c
+  unless (null violations) $ E.throwIO $ INTERNAL $ "server requests in connection locks " <> show violations
+#endif
 
 resumeAgentClient :: AgentClient -> IO ()
 resumeAgentClient c = atomically $ writeTVar (active c) True
@@ -954,7 +959,7 @@ deleteConnectionsAsync_ onSuccess c waitDelivery connIds = case connIds of
 -- | Add connection to the new receive queue
 switchConnectionAsync' :: AgentClient -> ACorrId -> ConnId -> AM ConnectionStats
 switchConnectionAsync' c corrId connId =
-  withConnLock c connId "switchConnectionAsync" $
+  withStepLock c connId "switchConnectionAsync" . withConnLock c connId "switchConnectionAsync" $
     withStore c (`getConn` connId) >>= \case
       SomeConn _ (DuplexConnection cData rqs@(rq :| _rqs) sqs)
         | isJust (switchingRQ rqs) -> throwE $ CMD PROHIBITED "switchConnectionAsync: already switching"
@@ -2110,10 +2115,18 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
         LET confId ownCInfo -> withServer' . tryAtomicCommand $ allowConnection' c (Just cmdId) connId confId ownCInfo >> notify OK
         ACK msgId rcptInfo_ -> withServer' . tryAtomicCommand $ ackMessage' c notify (notify_ "") cmdId connId msgId rcptInfo_
         SWCH ->
-          noServer . tryAtomicWithLock "switchConnection" $
-            withStore c (`getConn` connId) >>= \case
-              SomeConn _ conn@(DuplexConnection _ (replaced :| _rqs) _) ->
-                switchDuplexConnection c NRMBackground (Just cmdId) conn replaced >>= notify . SWITCH QDRcv SPStarted
+          noServer . tryAtomicCommand . withStepLock c connId "switchConnection" $ do
+            (conn, replaced) <- withConnLock c connId "switchConnection" $ withStore c (`getConn` connId) >>= replacedQueue
+            switchDuplexConnection c NRMBackground cmdId conn replaced >>= mapM_ (notify . SWITCH QDRcv SPStarted)
+          where
+            replacedQueue :: SomeConn -> AM (Connection 'CDuplex, RcvQueue)
+            replacedQueue = \case
+              SomeConn _ conn@(DuplexConnection cData (replaced :| _rqs) _) -> do
+                checkRQSwchStatus replaced RSSwitchStarted
+                when (ratchetSyncSendProhibited cData) $ do
+                  void . withStore' c $ \db -> setRcvSwitchStatus db replaced Nothing
+                  throwE $ CMD PROHIBITED "switchConnection: send prohibited"
+                pure (conn, replaced)
               _ -> throwE $ CMD PROHIBITED "SWCH: not duplex"
         DEL -> withServer' . tryAtomicCommand $ deleteConnection' c NRMBackground connId >> notify OK
       AInternalCommand cmd -> case cmd of
@@ -2184,72 +2197,90 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
               _ -> commitStep c connId cmdId "ICDeleteRcvQueue" $ \found db ->
                 Right (pure (), pure ()) <$ when found (getDeletedRcvQueue db connId srv rId >>= mapM_ (deleteConnRcvQueue db)))
         ICQSecure rId senderKey ->
-          withServer $ \srv -> tryAtomicWithLock "ICQSecure" . withDuplexConn $ \(DuplexConnection cData rqs sqs) ->
-            case find (sameQueue (srv, rId)) rqs of
-              Just rq'@RcvQueue {server, sndId, status, dbReplaceQueueId = Just replaceQId} ->
-                case find ((replaceQId ==) . dbQId) rqs of
-                  Just rq1 -> if status /= Confirmed then withStore' c (`deleteCommand` cmdId) else do
-                    secureQueue c NRMBackground rq' senderKey
-                    -- we may add more statistics special to queue rotation later on,
-                    -- not accounting secure during rotation for now:
-                    -- incSMPServerStat c userId server connSecured
-                    rq1' <- withStore' c $ \db -> setRcvQueueStatus db rq' Secured >> setRcvSwitchStatus db rq1 (Just RSSendingQUSE)
-                    void . enqueueMessages c cData sqs SMP.noMsgFlags $ QUSE [((server, sndId), True)]
-                    withStore' c (`deleteCommand` cmdId)
-                    let rqs' = updatedQs rq1' rqs
-                        conn' = DuplexConnection cData rqs' sqs
-                    cStats <- connectionStats c conn'
-                    notify $ SWITCH QDRcv SPSecured cStats
-                  _ -> internalErr "ICQSecure: no switching queue found"
-              _ -> internalErr "ICQSecure: queue address not found in connection"
+          withServer $ \srv -> tryAtomicCommand . withStepLock c connId "ICQSecure" $ do
+            rq_ <- withConnLock c connId "ICQSecure" . withDuplexConn $ \(DuplexConnection _ rqs _) ->
+              case find (sameQueue (srv, rId)) rqs of
+                Just rq'@RcvQueue {status, dbReplaceQueueId = Just replaceQId} ->
+                  case find ((replaceQId ==) . dbQId) rqs of
+                    Just _ -> if status /= Confirmed then Nothing <$ withStore' c (`deleteCommand` cmdId) else pure $ Just rq'
+                    _ -> Nothing <$ internalErr "ICQSecure: no switching queue found"
+                _ -> Nothing <$ internalErr "ICQSecure: queue address not found in connection"
+            forM_ rq_ $ \rq -> do
+              secureQueue c NRMBackground rq senderKey
+              -- we may add more statistics special to queue rotation later on,
+              -- not accounting secure during rotation for now:
+              -- incSMPServerStat c userId server connSecured
+              withConnLock c connId "ICQSecure" $
+                getDuplexConn c connId >>= \case
+                  Just (DuplexConnection cData rqs sqs)
+                    | Just rq'@RcvQueue {server, sndId, status = Confirmed, dbReplaceQueueId = Just replaceQId} <- find (sameQueue (srv, rId)) rqs,
+                      Just rq1 <- find ((replaceQId ==) . dbQId) rqs -> do
+                        rq1' <- withStore' c $ \db -> setRcvQueueStatus db rq' Secured >> setRcvSwitchStatus db rq1 (Just RSSendingQUSE)
+                        void . enqueueMessages c cData sqs SMP.noMsgFlags $ QUSE [((server, sndId), True)]
+                        withStore' c (`deleteCommand` cmdId)
+                        let rqs' = updatedQs rq1' rqs
+                            conn' = DuplexConnection cData rqs' sqs
+                        cStats <- connectionStats c conn'
+                        notify $ SWITCH QDRcv SPSecured cStats
+                  _ -> withStore' c (`deleteCommand` cmdId)
         ICQSndSecure sId ->
-          withServer $ \srv -> tryWithLock "ICQSndSecure" . withDuplexConn $ \(DuplexConnection cData@ConnData {connAgentVersion} rqs sqs) ->
-            case findQ (srv, sId) sqs of
-              Nothing -> internalErr "ICQSndSecure: queue address not found in connection"
-              Just sq'@SndQueue {dbReplaceQueueId} ->
-                case dbReplaceQueueId >>= \replaceQId -> find ((replaceQId ==) . dbQId) sqs of
-                  Just oldSq -> do
-                    secureSndQueue c NRMBackground sq'
-                    let confMsg = smpEncode $ AgentConfirmation {agentVersion = connAgentVersion, e2eEncryption_ = Nothing, encConnInfo = ""}
-                    void $ sendConfirmation c NRMBackground sq' confMsg
-                    oldSq' <- withStore' c $ \db -> do
-                      setSndQueueStatus db sq' Active
-                      setSndQueuePrimary db connId sq'
-                      setSndSwitchStatus db oldSq $ Just SSSendingQEND
-                    let sq'' = (sq' :: SndQueue) {status = Active, primary = True, dbReplaceQueueId = Nothing}
-                    pending <- withStore' c $ \db -> countSndQueueDeliveries db sq''
-                    atomically $ modifyTVar' (msgDeliveryOp c) $ \s -> s {opsInProgress = opsInProgress s + pending}
-                    lift $ resumeMsgDelivery c sq''
-                    void $ enqueueMessages c cData [oldSq, sq''] SMP.noMsgFlags $ QEND [qAddress oldSq]
-                    let conn' = DuplexConnection cData rqs (updatedQs oldSq' $ updatedQs sq'' sqs)
-                    cStats <- connectionStats c conn'
-                    notify $ SWITCH QDSnd SPSecured cStats
-                  Nothing ->
-                    forM_ (find (\q -> sndSwchStatus q == Just SSSendingQEND) sqs) $ \oldSq ->
-                      void $ enqueueMessages c cData [oldSq, sq'] SMP.noMsgFlags $ QEND [qAddress oldSq]
+          withServer $ \srv -> tryCommand . withStepLock c connId "ICQSndSecure" $ do
+            sq_ <- withConnLock c connId "ICQSndSecure" . withDuplexConn $ \(DuplexConnection cData _ sqs) ->
+              case findQ (srv, sId) sqs of
+                Nothing -> Nothing <$ internalErr "ICQSndSecure: queue address not found in connection"
+                Just sq'@SndQueue {dbReplaceQueueId} ->
+                  case dbReplaceQueueId >>= \replaceQId -> find ((replaceQId ==) . dbQId) sqs of
+                    Just _ -> pure $ Just (cData, sq')
+                    Nothing -> do
+                      forM_ (find (\q -> sndSwchStatus q == Just SSSendingQEND) sqs) $ \oldSq ->
+                        void $ enqueueMessages c cData [oldSq, sq'] SMP.noMsgFlags $ QEND [qAddress oldSq]
+                      pure Nothing
+            forM_ sq_ $ \(ConnData {connAgentVersion}, sq) -> do
+              secureSndQueue c NRMBackground sq
+              let confMsg = smpEncode $ AgentConfirmation {agentVersion = connAgentVersion, e2eEncryption_ = Nothing, encConnInfo = ""}
+              void $ sendConfirmation c NRMBackground sq confMsg
+              withConnLock c connId "ICQSndSecure" $
+                getDuplexConn c connId >>= \case
+                  Just (DuplexConnection cData rqs sqs)
+                    | Just sq'@SndQueue {dbReplaceQueueId = Just replaceQId} <- findQ (srv, sId) sqs,
+                      Just oldSq <- find ((replaceQId ==) . dbQId) sqs -> do
+                        oldSq' <- withStore' c $ \db -> do
+                          setSndQueueStatus db sq' Active
+                          setSndQueuePrimary db connId sq'
+                          setSndSwitchStatus db oldSq $ Just SSSendingQEND
+                        let sq'' = (sq' :: SndQueue) {status = Active, primary = True, dbReplaceQueueId = Nothing}
+                        pending <- withStore' c $ \db -> countSndQueueDeliveries db sq''
+                        atomically $ modifyTVar' (msgDeliveryOp c) $ \s -> s {opsInProgress = opsInProgress s + pending}
+                        lift $ resumeMsgDelivery c sq''
+                        void $ enqueueMessages c cData [oldSq, sq''] SMP.noMsgFlags $ QEND [qAddress oldSq]
+                        let conn' = DuplexConnection cData rqs (updatedQs oldSq' $ updatedQs sq'' sqs)
+                        cStats <- connectionStats c conn'
+                        notify $ SWITCH QDSnd SPSecured cStats
+                  _ -> pure ()
         ICQDelete rId -> do
-          withServer $ \srv -> tryAtomicWithLock "ICQDelete" . withDuplexConn $ \(DuplexConnection cData@ConnData {enableNtfs} rqs sqs) -> do
-            case removeQ (srv, rId) rqs of
-              Nothing -> internalErr "ICQDelete: queue address not found in connection"
-              Just (rq'@RcvQueue {primary}, rq'' : rqs')
-                | primary -> internalErr "ICQDelete: cannot delete primary rcv queue"
-                | otherwise -> do
-                    checkRQSwchStatus rq' RSReceivedMessage
-                    tryAllErrors (deleteQueue c NRMBackground rq') >>= \case
-                      Right () -> finalizeSwitch
-                      Left e
-                        | temporaryOrHostError e -> throwE e
-                        | otherwise -> finalizeSwitch >> notify (ERR e)
-                where
-                  finalizeSwitch = do
-                    withStore' c $ \db -> deleteConnRcvQueue db rq' >> deleteCommand db cmdId
-                    when enableNtfs $ do
-                      ns <- asks ntfSupervisor
-                      liftIO $ sendNtfSubCommand ns (NSCCreate, [connId])
-                    let conn' = DuplexConnection cData (rq'' :| rqs') sqs
-                    cStats <- connectionStats c conn'
-                    notify $ SWITCH QDRcv SPCompleted cStats
-              _ -> internalErr "ICQDelete: cannot delete the only queue in connection"
+          withServer $ \srv -> tryAtomicCommand . withStepLock c connId "ICQDelete" $ do
+            rq_ <- withConnLock c connId "ICQDelete" . withDuplexConn $ \(DuplexConnection _ rqs _) ->
+              case removeQ (srv, rId) rqs of
+                Nothing -> Nothing <$ internalErr "ICQDelete: queue address not found in connection"
+                Just (rq'@RcvQueue {primary}, _ : _)
+                  | primary -> Nothing <$ internalErr "ICQDelete: cannot delete primary rcv queue"
+                  | otherwise -> Just rq' <$ checkRQSwchStatus rq' RSReceivedMessage
+                _ -> Nothing <$ internalErr "ICQDelete: cannot delete the only queue in connection"
+            forM_ rq_ $ \rq -> do
+              r <- tryStepRequest $ deleteQueue c NRMBackground rq
+              withConnLock c connId "ICQDelete" $
+                getDuplexConn c connId >>= \case
+                  Just (DuplexConnection cData@ConnData {enableNtfs} rqs sqs)
+                    | Just (rq'@RcvQueue {primary = False, rcvSwchStatus = Just RSReceivedMessage}, rq'' : rqs') <- removeQ (srv, rId) rqs -> do
+                        withStore' c $ \db -> deleteConnRcvQueue db rq' >> deleteCommand db cmdId
+                        when enableNtfs $ do
+                          ns <- asks ntfSupervisor
+                          liftIO $ sendNtfSubCommand ns (NSCCreate, [connId])
+                        let conn' = DuplexConnection cData (rq'' :| rqs') sqs
+                        cStats <- connectionStats c conn'
+                        notify $ SWITCH QDRcv SPCompleted cStats
+                        either (notify . ERR) pure r
+                  _ -> withStore' c (`deleteCommand` cmdId)
         where
           ackStep name srv rId srvMsgId msgId_ =
             prepareStep c connId cmdId name ackedQueue >>= mapM_ (\(rq, brokerTs_) -> do
@@ -2274,11 +2305,11 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
         noServer a = case server_ of
           Nothing -> a
           _ -> internalErr "command requires no server"
-        withDuplexConn :: (Connection 'CDuplex -> AM ()) -> AM ()
+        withDuplexConn :: (Connection 'CDuplex -> AM (Maybe a)) -> AM (Maybe a)
         withDuplexConn a =
           withStore c (`getConn` connId) >>= \case
             SomeConn _ conn@DuplexConnection {} -> a conn
-            _ -> internalErr "command requires duplex connection"
+            _ -> Nothing <$ internalErr "command requires duplex connection"
         tryCommand action = tryMoveableCommand (action $> CCCompleted)
         tryAtomicCommand action = tryMoveableCommand (action $> CCDeleted)
         tryMoveableCommand action = withRetryInterval2 ri $ \_ loop -> do
@@ -2297,8 +2328,6 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
             Right CCCompleted -> withStore' c (`deleteCommand` cmdId)
             Right CCMoved -> pure () -- command processing moved to another command queue
             Right CCDeleted -> pure ()
-        tryWithLock name = tryCommand . withConnLock c connId name
-        tryAtomicWithLock name = tryAtomicCommand . withConnLock c connId name
         internalErr s = cmdError $ INTERNAL $ s <> ": " <> show (agentCommandTag command)
         cmdError e = notify (ERR e) >> withStore' c (`deleteCommand` cmdId)
         notify :: forall e. AEntityI e => AEvent e -> AM ()
@@ -2673,6 +2702,14 @@ withConnLockNotify c connId name action = do
 withStepLock :: AgentClient -> ConnId -> Text -> AM a -> AM a
 withStepLock c connId = withInvLock c ("step " <> connId)
 
+getDuplexConn :: AgentClient -> ConnId -> AM (Maybe (Connection 'CDuplex))
+getDuplexConn c connId =
+  withStore' c (`getConn` connId) >>= \case
+    Right (SomeConn _ conn@DuplexConnection {}) -> pure $ Just conn
+    Right _ -> pure Nothing
+    Left SEConnNotFound -> pure Nothing
+    Left e -> throwE $ storeError e
+
 prepareStep :: AgentClient -> ConnId -> AsyncCmdId -> Text -> (DB.Connection -> IO (Either StoreError (Either (AM ()) a))) -> AM (Maybe a)
 prepareStep c connId cmdId name prepare =
   withConnLock c connId name $
@@ -2744,9 +2781,8 @@ getConnectionQueueInfo' c nm connId = do
     SndConnection {} -> throwE $ CONN SIMPLEX "getConnectionQueueInfo"
     NewConnection _ -> throwE $ CMD PROHIBITED "getConnectionQueueInfo: NewConnection"
 
-switchDuplexConnection :: AgentClient -> NetworkRequestMode -> Maybe AsyncCmdId -> Connection 'CDuplex -> RcvQueue -> AM ConnectionStats
-switchDuplexConnection c nm cmdId_ (DuplexConnection cData@ConnData {connId, userId} rqs sqs) rq@RcvQueue {server, dbQueueId = DBEntityId dbQueueId, sndId} = do
-  checkRQSwchStatus rq RSSwitchStarted
+switchDuplexConnection :: AgentClient -> NetworkRequestMode -> AsyncCmdId -> Connection 'CDuplex -> RcvQueue -> AM (Maybe ConnectionStats)
+switchDuplexConnection c nm cmdId (DuplexConnection ConnData {connId, userId} rqs sqs) rq@RcvQueue {server, sndId} = do
   clientVRange <- asks $ smpClientVRange . config
   -- try to get the server that is different from all queues, or at least from the primary rcv queue
   srvAuth@(ProtoServerWithAuth srv _) <- getNextSMPServer c userId $ map qServer (L.toList rqs) <> map qServer (L.toList sqs)
@@ -2754,17 +2790,34 @@ switchDuplexConnection c nm cmdId_ (DuplexConnection cData@ConnData {connId, use
   -- TODO [notications] possible improvement would be to create ntf credentials here, to avoid creating them after rotation completes.
   -- The problem is that currently subscription already exists, and we do not support queues with credentials but without subscriptions.
   (q, qUri, tSess, sessId, serviceId_) <- newRcvQueue c nm userId connId srv' clientVRange SCMInvitation False SMSubscribe
-  let rq' = (q :: NewRcvQueue) {primary = True, dbReplaceQueueId = Just dbQueueId}
-  rq'' <- withStore c $ \db -> addConnRcvQueue db connId rq' SMSubscribe
-  lift $ addNewQueueSubscription c rq'' tSess sessId serviceId_
-  void . enqueueMessages c cData sqs SMP.noMsgFlags $ QADD [(qUri, Just (server, sndId))]
-  rq1 <- withStore' c $ \db -> setRcvSwitchStatus db rq (Just RSSendingQADD) <* mapM_ (deleteCommand db) cmdId_
-  let rqs' = updatedQs rq1 rqs <> [rq'']
-  connectionStats c $ DuplexConnection cData rqs' sqs
+  let deleteCreatedQueue = Nothing <$ (void . lift . forkIO . void . runExceptT $ deleteNewQueue c tSess q) <* withStore' c (`deleteCommand` cmdId)
+  withConnLock c connId "switchConnection" $
+    getDuplexConn c connId >>= \case
+      Just (DuplexConnection cData rqs' sqs') | Just rq1@RcvQueue {dbQueueId = DBEntityId dbQueueId, rcvSwchStatus} <- findQ (qAddress rq) rqs' -> do
+        let rq' = (q :: NewRcvQueue) {primary = True, dbReplaceQueueId = Just dbQueueId}
+        withStore' c (\db -> addConnRcvQueue db connId rq' SMSubscribe) >>= \case
+          Right rq''
+            | rcvSwchStatus == Just RSSwitchStarted && not (ratchetSyncSendProhibited cData) -> do
+                lift $ addNewQueueSubscription c rq'' tSess sessId serviceId_
+                void . enqueueMessages c cData sqs' SMP.noMsgFlags $ QADD [(qUri, Just (server, sndId))]
+                rq1' <- withStore' c $ \db -> setRcvSwitchStatus db rq1 (Just RSSendingQADD) <* deleteCommand db cmdId
+                let rqs'' = updatedQs rq1' rqs' <> [rq'']
+                Just <$> connectionStats c (DuplexConnection cData rqs'' sqs')
+            | otherwise -> do
+                withStore c $ \db -> do
+                  setRcvQueueDeleted db rq''
+                  when (rcvSwchStatus == Just RSSwitchStarted) . void $ setRcvSwitchStatus db rq1 Nothing
+                  createCommand db "" connId (Just $ qServer rq'') $ AInternalCommand $ ICDeleteRcvQueue $ queueId rq''
+                lift . void $ getAsyncCmdWorker True c connId (Just $ qServer rq'')
+                checkRQSwchStatus rq1 RSSwitchStarted
+                throwE $ CMD PROHIBITED "switchConnection: send prohibited"
+          Left SEConnNotFound -> deleteCreatedQueue
+          Left e -> throwE $ storeError e
+      _ -> deleteCreatedQueue
 
 abortConnectionSwitch' :: AgentClient -> ConnId -> AM ConnectionStats
 abortConnectionSwitch' c connId =
-  withConnLock c connId "abortConnectionSwitch" $
+  withStepLock c connId "abortConnectionSwitch" . withConnLock c connId "abortConnectionSwitch" $
     withStore c (`getConn` connId) >>= \case
       SomeConn _ (DuplexConnection cData rqs sqs) -> case switchingRQ rqs of
         Just rq

@@ -103,6 +103,7 @@ import Simplex.Messaging.Agent hiding (createConnection, getConnShortLink, joinC
 import qualified Simplex.Messaging.Agent as A
 import Simplex.Messaging.Agent.Client (AgentLocks (..), AgentOpState (..), ProtocolTestFailure (..), ProtocolTestStep (..), ServerQueueInfo (..), UserNetworkInfo (..), UserNetworkType (..), sendAgentMessage, waitForUserNetwork)
 import Simplex.Messaging.Agent.Env.SQLite (AgentConfig (..), Env (..), InitialAgentServers (..), createAgentStore)
+import Simplex.Messaging.Agent.Lock (withLock')
 import Simplex.Messaging.Agent.Protocol hiding (CON, CONF, INFO, REQ, SENT)
 import qualified Simplex.Messaging.Agent.Protocol as A
 import Simplex.Messaging.Agent.Store (AgentCommand (AInternalCommand), Connection' (..), InternalCommand (ICAllowSecure, ICDuplexSecure), SomeConn' (..), StoredRcvQueue (..), StoredSndQueue (..))
@@ -129,7 +130,7 @@ import Simplex.Messaging.Server.QueueStore.QueueInfo
 import Simplex.Messaging.Server.StoreLog (StoreLogRecord (..))
 import Simplex.Messaging.Transport (ASrvTransport, SMPVersion, VersionSMP, currentServerSMPRelayVersion, minClientSMPRelayVersion, minServerSMPRelayVersion, alpnSupportedSMPHandshakes)
 import Simplex.Messaging.Transport.Server (TransportServerConfig (..))
-import Simplex.Messaging.Util (bshow, diffToMicroseconds, safeDecodeUtf8)
+import Simplex.Messaging.Util (bshow, diffToMicroseconds, safeDecodeUtf8, unlessM)
 import Simplex.Messaging.Version (VersionRange (..))
 import qualified Simplex.Messaging.Version as V
 import Simplex.Messaging.Version.Internal (Version (..))
@@ -160,6 +161,9 @@ import Simplex.Messaging.Server.MsgStore.Postgres (PostgresQueue)
 import Simplex.Messaging.Server.QueueStore.Postgres
 import Simplex.Messaging.Server.QueueStore.Postgres.Migrations
 import Simplex.Messaging.Server.QueueStore.Types (QueueStoreClass (..))
+#endif
+#if defined(conn_lock_checks)
+import Simplex.Messaging.Agent.Client (deleteQueues)
 #endif
 
 type AEntityTransmission e = (ACorrId, ConnId, AEvent e)
@@ -601,6 +605,8 @@ functionalAPITests ps = do
     it "should subscribe to multiple connections with pending messages" $
       withSmpServer ps $
         testBatchedPendingMessages 10 5
+    it "should acknowledge message when event and message queues are full" $
+      withSmpServer ps testAckMessageFullQueues
   describe "Batch send messages" $ do
     it "should send multiple messages to the same connection" $ withSmpServer ps testSendMessagesB
     it "should send messages to the 2 connections" $ withSmpServer ps testSendMessagesB2
@@ -655,6 +661,18 @@ functionalAPITests ps = do
       testFastSwitchDrainOldQueue ps
     it "should drain the old queue after QEND on the new queue and restart" $
       testFastSwitchDrainOldQueueRestart ps
+    it "should refuse the switch when ratchet synchronization starts before the new queue is created" $
+      testSwitchRatchetSyncBeforeNewQueue ps
+    it "should delete the new queue when ratchet synchronization starts while the queue is created" $
+      testSwitchRatchetSyncWhileNewQueue ps
+    it "should delete the new queue when the connection is deleted waiting for delivery while the queue is created" $
+      testSwitchConnectionDeletedWaitingDeliveryWhileNewQueue ps
+    it "should wait with the abort until the switch step that waits for the server ends" $
+      testAbortSwitchWhileNewQueue ps
+    it "should process the switch messages of the contact while a switch step waits for the server" $
+      testSwitchMessagesWhileNewQueue ps
+    it "should write nothing in the securing step when the contact adds a queue again during its request" $
+      testSwitchRepeatedQADDWhileSecuring ps
     describe "should switch delivery to the new queue" $
       testServerMatrix2 ps testSwitchConnection
     describe "should switch to new queue asynchronously" $
@@ -708,6 +726,11 @@ functionalAPITests ps = do
   describe "getConnectionVerifyCodes" $
     it "should return the same codes for both peers" $
       withSmpServer ps testConnectionVerifyCodes
+#if defined(conn_lock_checks)
+  describe "Connection locks" $
+    it "should prohibit server requests in connection lock" $
+      withSmpServer ps testServerRequestInConnLock
+#endif
   describe "Delivery receipts" $ do
     it "should send and receive delivery receipt" $ withSmpServer ps testDeliveryReceipts
     it "should deliver receipt again after client restart without acknowledgement" $ testDuplicateReceipt ps False False
@@ -3708,6 +3731,32 @@ testBatchedPendingMessages nCreate nMsgs =
         ("", cId, AEvt SAEConn (Msg' msgId _ "hello")) -> pure $ Right (cId, msgId)
         r -> error $ "unexpected event: " <> show r
 
+testAckMessageFullQueues :: HasTestEnv => IO ()
+testAckMessageFullQueues = withAgentClients2 $ \a b -> do
+  (aId, bId) : conns <- runRight $ replicateM 6 $ makeConnection a b
+  runRight_ $ do
+    msgId1 <- sendMessage a bId SMP.noMsgFlags "hello"
+    get a ##> ("", bId, SENT msgId1)
+    msgId2 <- sendMessage a bId SMP.noMsgFlags "hello 2"
+    get a ##> ("", bId, SENT msgId2)
+  ("", _, Msg' msgId _ "hello") <- get b
+  withFullSubQ b $ do
+    runRight_ $ forM_ conns $ \(_, bId') -> do
+      msgId' <- sendMessage a bId' SMP.noMsgFlags "hello"
+      get a ##> ("", bId', SENT msgId')
+    timeout 5_000000 (atomically $ isFullTBQueue (msgQ b) >>= checkSTM) `shouldReturn` Just ()
+    timeout 5_000000 (runExceptT $ ackMessageAsync b "" aId msgId Nothing) `shouldReturn` Just (Right ())
+  getInAnyOrder b $
+    (\case ("", c, AEvt SAEConn OK) -> c == aId; _ -> False)
+      : (\case ("", c, AEvt SAEConn (Msg "hello 2")) -> c == aId; _ -> False)
+      : map (\(aId', _) -> \case ("", c, AEvt SAEConn (Msg "hello")) -> c == aId'; _ -> False) conns
+
+withFullSubQ :: AgentClient -> IO a -> IO a
+withFullSubQ c action = atomically fill *> action <* atomically (flushTBQueue q)
+  where
+    q = subQ c
+    fill = unlessM (isFullTBQueue q) $ writeTBQueue q ("", "", AEvt SAENone SUSPENDED) >> fill
+
 testSendMessagesB :: HasTestEnv => IO ()
 testSendMessagesB = withAgentClients2 $ \a b -> runRight_ $ do
   (aId, bId) <- makeConnection a b
@@ -4431,6 +4480,130 @@ waitOneRcvQueue c connId = go (300 :: Int)
           | n > 0 -> liftIO (threadDelay 100000) >> go (n - 1)
           | otherwise -> liftIO $ expectationFailure $ "old receive queue was not deleted: " <> show statuses
 
+testSwitchRatchetSyncBeforeNewQueue :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testSwitchRatchetSyncBeforeNewQueue ps@(t, _) =
+  withSmpServer ps $
+    withAgent 2 agentCfg initAgentServers testDB2 $ \b -> do
+      (aId, _) <- withAgent 1 agentCfg initAgentServers testDB $ \a -> runRight $ makeConnection a b
+      setProtocolServers b 1 [noAuthSrvCfg testSMPServer2]
+      withSmpServerConfigOn t cfgS2 testPort2 $ \_ -> do
+        setUserNetworkInfo b $ UserNetworkInfo UNNone False
+        runRight_ $ do
+          void $ switchConnectionAsync b "" aId
+          void $ synchronizeRatchet b aId PQSupportOn True
+        setUserNetworkInfo b $ UserNetworkInfo UNWifi True
+        get b =##> \case ("", c, ERR (A.CMD PROHIBITED "switchConnection: send prohibited")) -> c == aId; _ -> False
+        runRight (getConnectionServers b aId) >>= (`shouldMatchList` [Nothing]) . rcvSwchStatuses'
+      storeLogQueues testStoreLogFile2 `shouldReturn` (0, 0)
+
+testSwitchRatchetSyncWhileNewQueue :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testSwitchRatchetSyncWhileNewQueue ps@(t, _) =
+  withSmpServer ps $
+    withAgent 2 agentCfg initAgentServersLongConnect testDB2 $ \b -> do
+      (aId, _) <- withAgent 1 agentCfg initAgentServers testDB $ \a -> runRight $ makeConnection a b
+      setProtocolServers b 1 [noAuthSrvCfg testSMPServer2]
+      withSmpServerConfigOn t cfgS2 testPort3 $ \_ ->
+        withPausedProxyOn testPort2 testPort3 $ \accepted resume -> do
+          void . runRight $ switchConnectionAsync b "" aId
+          timeout 5_000000 (atomically $ takeTMVar accepted) `shouldReturn` Just ()
+          Just (Right ConnectionStats {ratchetSyncState = RSStarted}) <- timeout 5_000000 . runExceptT $ synchronizeRatchet b aId PQSupportOn True
+          atomically $ putTMVar resume ()
+          get b =##> \case ("", c, ERR (A.CMD PROHIBITED "switchConnection: send prohibited")) -> c == aId; _ -> False
+          runRight (getConnectionServers b aId) >>= (`shouldMatchList` [Nothing]) . rcvSwchStatuses'
+          waitStoreLogQueues testStoreLogFile2 (1, 1)
+
+testSwitchConnectionDeletedWaitingDeliveryWhileNewQueue :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testSwitchConnectionDeletedWaitingDeliveryWhileNewQueue ps@(t, _) =
+  withSmpServer ps $
+    withAgent 2 agentCfg initAgentServersLongConnect testDB2 $ \b -> do
+      (aId, _) <- withAgent 1 agentCfg initAgentServers testDB $ \a -> runRight $ makeConnection a b
+      setProtocolServers b 1 [noAuthSrvCfg testSMPServer2]
+      withSmpServerConfigOn t cfgS2 testPort3 $ \_ ->
+        withPausedProxyOn testPort2 testPort3 $ \accepted resume -> do
+          void . runRight $ switchConnectionAsync b "" aId
+          timeout 5_000000 (atomically $ takeTMVar accepted) `shouldReturn` Just ()
+          withLock' (deleteLock b) "test" $ do
+            runRight_ $ deleteConnectionAsync b True aId
+            atomically $ putTMVar resume ()
+            waitStoreLogQueues testStoreLogFile2 (1, 1)
+          get b =##> \case ("", "", DEL_RCVQS [(c, _, _, Nothing)]) -> c == aId; _ -> False
+          get b =##> \case ("", "", DEL_CONNS [c]) -> c == aId; _ -> False
+          noMessages b "nothing else should be delivered to bob"
+
+testAbortSwitchWhileNewQueue :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testAbortSwitchWhileNewQueue ps@(t, _) =
+  withSmpServer ps $
+    withAgent 1 agentCfg initAgentServers testDB $ \a ->
+      withAgent 2 agentCfg initAgentServersLongConnect testDB2 $ \b -> do
+        (aId, bId) <- runRight $ makeConnection a b
+        setProtocolServers b 1 [noAuthSrvCfg testSMPServer2]
+        withSmpServerConfigOn t cfgS2 testPort3 $ \_ ->
+          withPausedProxyOn testPort2 testPort3 $ \accepted resume -> do
+            void . runRight $ switchConnectionAsync b "" aId
+            timeout 5_000000 (atomically $ takeTMVar accepted) `shouldReturn` Just ()
+            withAsync (runExceptT $ abortConnectionSwitch b aId) $ \aborted -> do
+              timeout 500_000 (void $ wait aborted) `shouldReturn` Nothing
+              AgentLocks {connLocks, invLocks} <- debugAgentLocks b
+              M.lookup (safeDecodeUtf8 $ strEncode $ "step " <> aId) invLocks `shouldBe` Just "switchConnection"
+              M.lookup (safeDecodeUtf8 $ strEncode aId) connLocks `shouldBe` Nothing
+              atomically $ putTMVar resume ()
+              Just (Left A.CMD {cmdErr = PROHIBITED}) <- timeout 5_000000 $ wait aborted
+              pure ()
+            runRight_ $ fastSwitchComplete b aId a bId
+
+testSwitchMessagesWhileNewQueue :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testSwitchMessagesWhileNewQueue ps@(t, _) =
+  withSmpServer ps $
+    withAgent 1 agentCfg initAgentServers testDB $ \a ->
+      withAgent 2 agentCfg initAgentServersLongConnect testDB2 $ \b -> do
+        (aId, bId) <- runRight $ makeConnection a b
+        setProtocolServers b 1 [noAuthSrvCfg testSMPServer2]
+        withSmpServerConfigOn t cfgS2 testPort3 $ \_ ->
+          withPausedProxyOn testPort2 testPort3 $ \accepted resume -> do
+            void . runRight $ switchConnectionAsync b "" aId
+            timeout 5_000000 (atomically $ takeTMVar accepted) `shouldReturn` Just ()
+            runRight_ $ do
+              void $ switchConnectionAsync a "" bId
+              phaseRcv a bId SPStarted [Just RSSendingQADD, Nothing]
+            timeout 5_000000 (pGet b) >>= (`shouldSatisfy` maybe False (switchPhaseSndP aId SPStarted [Just SSSecuringQueue, Nothing]))
+            atomically $ putTMVar resume ()
+            getInAnyOrder b $ map (switchP aId) [(QDRcv, SPStarted), (QDSnd, SPSecured), (QDRcv, SPConfirmed), (QDRcv, SPCompleted), (QDSnd, SPCompleted)]
+            getInAnyOrder a $ map (switchP bId) [(QDRcv, SPConfirmed), (QDRcv, SPCompleted), (QDSnd, SPStarted), (QDSnd, SPSecured), (QDSnd, SPCompleted)]
+  where
+    switchP cId (d, p) = switchPhaseP cId d p (const True)
+
+testSwitchRepeatedQADDWhileSecuring :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testSwitchRepeatedQADDWhileSecuring ps@(t, _) =
+  withSmpServer ps $ withSmpServerConfigOn t cfgS2 testPort3 $ \_ ->
+    withAgent 2 agentCfg initAgentServersLongConnect testDB2 $ \b -> do
+      (aId, bId) <- withProxyOn testPort2 testPort3 $
+        withAgent 1 agentCfg initAgentServers testDB $ \a -> runRight $ do
+          (aId, bId) <- makeConnection a b
+          exchangeGreetings a bId b aId
+          liftIO $ do
+            setProtocolServers a 1 [noAuthSrvCfg testSMPServer2]
+            setUserNetworkInfo b $ UserNetworkInfo UNNone False
+          void $ switchConnectionAsync a "" bId
+          phaseRcv a bId SPStarted [Just RSSendingQADD, Nothing]
+          phaseSnd b aId SPStarted [Just SSSecuringQueue, Nothing]
+          pure (aId, bId)
+      withPausedProxyOn testPort2 testPort3 $ \accepted resume -> do
+        setUserNetworkInfo b $ UserNetworkInfo UNWifi True
+        timeout 5_000000 (atomically $ takeTMVar accepted) `shouldReturn` Just ()
+        withAgent 1 agentCfg initAgentServers testDB $ \a -> do
+          withTransaction (store $ agentEnv a) $ \db -> do
+            DB.execute_ db "UPDATE rcv_queues SET deleted = 1 WHERE replace_rcv_queue_id IS NOT NULL"
+            DB.execute_ db "UPDATE rcv_queues SET switch_status = NULL"
+          runRight_ $ do
+            void $ switchConnectionAsync a "" bId
+            phaseRcv a bId SPStarted [Just RSSendingQADD, Nothing]
+          timeout 5_000000 (pGet b) >>= (`shouldSatisfy` maybe False (switchPhaseSndP aId SPStarted [Just SSSecuringQueue, Nothing]))
+          atomically $ putTMVar resume ()
+          runRight_ $ do
+            phaseSnd b aId SPSecured [Just SSSendingQEND, Nothing]
+            phaseSnd b aId SPCompleted [Nothing]
+          noMessages b "nothing else should be delivered to bob"
+
 phaseRcv :: AgentClient -> ByteString -> SwitchPhase -> [Maybe RcvSwitchStatus] -> ExceptT AgentErrorType IO ()
 phaseRcv c connId p swchStatuses = phase c connId QDRcv p (\stats -> rcvSwchStatuses' stats `shouldMatchList` swchStatuses)
 
@@ -4839,6 +5012,22 @@ testConnectionVerifyCodes =
       DB.execute_ db "UPDATE ratchets SET ratchet_state = NULL"
     codes1'' <- getConnectionVerifyCodes a bId
     liftIO $ codes1'' `shouldBe` codes1
+
+#if defined(conn_lock_checks)
+testServerRequestInConnLock :: (HasCallStack, HasTestEnv) => IO ()
+testServerRequestInConnLock =
+  withAgentClients2 $ \a b -> do
+    (_, bId) <- runRight $ makeConnection a b
+    let queueInfo = getConnectionQueueInfo a NRMInteractive bId
+    Left (A.INTERNAL e) <- runExceptT . withAgentEnv a . withConnLock a bId "test" . ExceptT . liftIO $ runExceptT queueInfo
+    e `shouldBe` "server request in connection lock test"
+    atomically (swapTVar (connLockViolations a) []) `shouldReturn` ["test"]
+    runRight_ $ void queueInfo
+    Right (SomeConn _ (DuplexConnection _ (rq :| _) _)) <- withTransaction (store $ agentEnv a) (`getConn` bId)
+    rs <- runRight $ withAgentEnv a . withConnLock a bId "batch" . lift $ deleteQueues a NRMInteractive [rq]
+    map snd rs `shouldBe` [Left $ A.INTERNAL "server request in connection lock batch"]
+    atomically (swapTVar (connLockViolations a) []) `shouldReturn` ["batch"]
+#endif
 
 testDeliveryReceipts :: (HasCallStack, HasTestEnv) => IO ()
 testDeliveryReceipts =

@@ -643,7 +643,7 @@ upgradeSndConnToDuplex db connId rq subMode =
 addConnRcvQueue :: DB.Connection -> ConnId -> NewRcvQueue -> SubscriptionMode -> IO (Either StoreError RcvQueue)
 addConnRcvQueue db connId rq subMode =
   getConnForUpdate db connId >>= \case
-    Right (SomeConn _ DuplexConnection {}) -> Right <$> addConnRcvQueue_ db connId rq subMode
+    Right (SomeConn _ DuplexConnection {}) -> ifM (checkConnDeletedWaitingDelivery db connId) (pure $ Left SEConnNotFound) (Right <$> addConnRcvQueue_ db connId rq subMode)
     Right (SomeConn c _) -> pure . Left . SEBadConnType "addConnRcvQueue" $ connType c
     _ -> pure $ Left SEConnNotFound
 
