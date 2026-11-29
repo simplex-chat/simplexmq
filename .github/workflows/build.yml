@@ -187,21 +187,6 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Set up uv
-        if: env.resolver == 'true'
-        # uv takes Python from .python-version, the version of the Dockerfile's runtime stage.
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
-
-      - name: Lint resolver
-        if: env.resolver == 'true'
-        working-directory: scripts/resolver/service
-        run: uv run --frozen ruff check .
-
-      - name: Test resolver
-        if: env.resolver == 'true'
-        working-directory: scripts/resolver/service
-        run: uv run --frozen pytest -v
-
       - name: Set up Docker Buildx
         if: matrix.should_run == true
         uses: simplex-chat/docker-setup-buildx-action@v3
@@ -567,6 +552,21 @@ jobs:
             dist-postgres
             dist-client-postgres
           key: ${{ steps.keys.outputs.dist }}-O0-${{ env.branch }}-${{ github.sha }}
+
+      - name: Set up uv
+        if: ${{ !cancelled() && env.resolver == 'true' }}
+        # uv takes Python from .python-version, the version of the Dockerfile's runtime stage.
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+
+      - name: Lint resolver
+        if: ${{ !cancelled() && env.resolver == 'true' }}
+        working-directory: scripts/resolver/service
+        run: uv run --frozen ruff check .
+
+      - name: Test resolver
+        if: ${{ !cancelled() && env.resolver == 'true' }}
+        working-directory: scripts/resolver/service
+        run: uv run --frozen pytest -v
 
   build-reduced:
     name: "ubuntu-${{ matrix.os }}-${{ matrix.arch }}, GHC: ${{ matrix.ghc }}${{ matrix.client_postgres && ', PostgreSQL agent store' || '' }}"
