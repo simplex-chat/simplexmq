@@ -291,7 +291,7 @@ sequenceDiagram
    - resumeConnCmds (A:2229-2232);
    - getPendingCommandServers (AS:1671), getConnSubs (AS:2666, 2731), getRcvQueueSubsByConnIds_ (AS:2701), getRcvQueueSubsByConnId_ (AS:2919), getConnectionsForDelivery (AS:1103).
    The protocol client keeps deleteSMPQueueLink and suspendSMPQueue (D4). The agent then sends no LDEL.
-5. simplex-chat accepts contact requests asynchronously (section 6.6); rejection is unchanged (D32).
+5. simplex-chat accepts contact requests asynchronously (section 6.6) and rejects with a notice asynchronously (D40); the synchronous rejectContact and rejectServiceRequest take no notice and only delete the request (D32), and sendReplySync is removed with the notice.
 6. The transport specification (https://github.com/simplex-chat/simplexmq/pull/2105) is changed to match, in that pull request:
    - 4.1 and 12.1: a synchronous join waits for another join of the same invitation or address, a synchronous link update waits for the link request of the same connection in flight, and the start and the abort of a rotation wait for its step in flight, as on master;
    - 5.4: a queue whose IDS arrives late is deleted from its server (section 2.3);
@@ -382,7 +382,7 @@ Link updates of one connection (R13): setConnShortLink', for the synchronous cal
 
 ACK details, as on master: a queue missing in P ends the row with ERR and keeps the message (AS:1235, A:2865); C either releases the GET lock and emits MSGNTF, or marks the drained, ended queue (A:2983-2987); a permanent ACK error keeps the GET lock (A:2977-2979).
 
-The synchronous rejections (rejectContact', rejectServiceRequest', through sendReplySync) store no command row (D28) and stay as on master (D32); the asynchronous reply stores its ICReplyDel row in prepareReply's transaction. ICAllowSecure and ICReplyDel add the queue's pending deliveries to the delivery operation count, as ICQSndSecure does (A:2400-2402); secureConfirmQueueAsync adds them only when it secured the queue, otherwise 1; sendReplySync adds 1, the only delivery of its new connection.
+A rejection with a notice is asynchronous (D40): the reply stores its ICReplyDel row in prepareReply's transaction; the synchronous rejections take no notice and send nothing (D32), and sendReplySync is removed. ICAllowSecure and ICReplyDel add the queue's pending deliveries to the delivery operation count, as ICQSndSecure does (A:2400-2402); secureConfirmQueueAsync adds them only when it secured the queue, otherwise 1.
 
 ICReplyDel retries a temporary error until the reply is secured, as on master: a send connection has no receive queues, so the deletion at A:1809 keeps it while its reply delivery is pending (A:3040-3061, AS:614-638).
 
@@ -472,7 +472,7 @@ ICReplyDel retries a temporary error until the reply is secured, as on master: a
    - no contact (INT:996-1001): prepareAgentAccept first, then createContactFromRequest with the agent connection id (Store/Direct.hs:895-896);
    - a contact without a connection (INT:1005-1012): acceptContactRequestAsync (INT:1020-1039), with the address id optional for a deleted address; the auto-accept caller (SUB:1540) passes it;
    - a contact with a connection, left by an earlier failed accept (INT:1013-1015): acceptContactAsync on that agent connection, so that its stored queue and ratchet are used (A:1706-1713).
-6. APIRejectContact (CMD:1489-1507) is unchanged (D32).
+6. APIRejectContact (CMD:1489-1507): without notify it calls the synchronous reject, which only deletes the request (D32); with notify it calls rejectContactAsync with a command function of its own, and the result is an event: OK is shown as the rejection done, a failure updates the request's state and is shown in the CLI as an event (a CEvt constructor in place of the CR result), temporary errors are not shown (D40).
 7. iOS opens the accepted chat without the sndReady condition (apps/ios/Shared/Model/SimpleXAPI.swift:1797-1804), as Android already does (ChatListNavLinkView.kt:741-752).
 8. The bot API documentation of APIAcceptContact becomes UNBackground and states that the contact can be messaged after ContactSndReady, or after ContactConnected for a contact whose queue its app secures later (SUB:739-740, A:4456) (bots/src/API/Docs/Commands.hs:154, Events.hs); bots/api/COMMANDS.md and the generated TypeScript and Python command types (tests/APIDocs.hs:42, 47) are regenerated.
 9. Tests:
@@ -533,6 +533,7 @@ Removed:
    7. message storage in one transaction (6.2 item 4);
    8. the acceptance changes of section 6.6 items 2 and 3;
    9. connection deletion of marked queues (6.2 item 5);
+   9a. synchronous rejections without a notice, and removal of sendReplySync (D32, D40, section 4 item 5);
    10. a message without a stored acknowledgement (D39, 6.2 item 12);
    11. the second read of rare received messages (6.2 item 2), with the hook of 6.3 item 3; its store errors go to the handling of commit 10;
    12. the other races of D39, one commit each: start order (6.2 item 8), deferred events (6.2 item 9), a queue created while its connection is deleted (6.2 item 10), connection deletion (6.2 item 11), command order (6.2 item 13).

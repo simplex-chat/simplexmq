@@ -24,7 +24,7 @@ The agent API and its events, and one place in the apps: accepting a contact req
 
 Accept returns at once and the contact shows "connecting…" until it can be messaged; auto-accepted contacts show the same, where they show "Open to accept" today. The agent retries network failures for 2 days; then the chat list shows "failed to accept", and the chat shows the request's Reject and Accept actions again, without an alert. Bots send to the contact after the ContactSndReady event, as the apps do.
 
-Rejecting a contact request and changing an address work as today (D32, D36).
+Rejecting a contact request without a notice and changing an address work as today (D32, D36). A rejection with a notice is sent in the background; its failure is a state, not an error of the command (D40).
 
 ## 4. Flows
 
@@ -105,7 +105,7 @@ sequenceDiagram
 - R6 (U3). Address changes behave as on master (D36). Their steps that wait for a server, their start and cancel take a step lock of the connection, which only they and link updates take; each step checks again, after its request, the state master checks before it, and a new queue created while ratchet synchronization started is deleted again.
 - R7 (U4). A stored message and all its deliveries are committed together.
 - R8 (U6, U1). Late responses are processed: a late ACK or DEL completes its command, and a queue created by a late NEW is deleted from its server with the recipient key stored before the request (D26, D34).
-- R9 (U7). The agent API keeps only the synchronous functions that the chat uses (D13). Contact requests are accepted asynchronously, and an acceptance that fails for 2 days becomes a visible state (D24, D33); rejection stays synchronous (D32). A synchronous call holds no contested lock across its server requests (D28).
+- R9 (U7). The agent API keeps only the synchronous functions that the chat uses (D13). Contact requests are accepted asynchronously, and an acceptance that fails for 2 days becomes a visible state (D24, D33); a rejection without a notice stays synchronous and sends nothing (D32), a rejection with a notice is asynchronous (D40). A synchronous call holds no contested lock across its server requests (D28).
 - R10 (U1, U2). Every added store read and transaction is counted, with its cost.
 - R11 (U1 to U7). Released clients, servers and peers keep working: agent versions 6 to 8, SMP client versions 3 and 4, relays from version 15. Connections in the middle of the KEY handshake end with a version error. Downgrade is not a design case.
 - R12 (U6). Connection deletion keeps master's structure. A queue already marked deleted is deleted with its connection.

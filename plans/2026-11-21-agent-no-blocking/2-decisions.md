@@ -51,7 +51,7 @@ D24. Accept becomes asynchronous. A failed acceptance is retried by the agent, a
 - Place: conversation
 - Words: "both async command must retry, and having exhausted retries it must change state of the chat visibly, so failure must not be silent. It won't be an alert, obviously, but it will be a state instead." … "I decided that accept becomes background"
 
-D32 (Q13). Reject stays synchronous and unchanged; its notice with notify=on is addressed when reject is reworked. Rule R9.
+D32 (Q13). Reject without a notice stays synchronous: it deletes the request and sends nothing. A reject with a notice is asynchronous (D40). Rule R9.
 - Date: 2026-11-27
 - Place: conversation
 - Words: "reject never sends anything to network. Reject can of course stay sync." … "it needs to be addressed later when we implement reject, currently it's not used"
@@ -75,6 +75,11 @@ D38. The chat commands that hold a group lock across synchronous agent network c
 - Date: 2026-11-28
 - Place: conversation
 - Words: "yes", to: "Adding a member, joining a group, creating a group link and adding relays hold the group lock across synchronous agent network calls. Meanwhile the chat's single event thread waits for that lock, so messages of all contacts stop while a server is slow. This is the same class as accept, on the chat side. I recommend the plan's chat pull request."
+
+D40. A reject with a notice is an asynchronous command: the chat calls rejectContactAsync, the agent stores the notice with its command row and retries it, and the synchronous reject functions take no notice. A failure is a state, as for accept: the CLI shows it as an event (a CEvt constructor where the command result was a CR), the apps update the state instead of showing an alert, and temporary errors are never shown. It is built in the chat pull request, before this change is merged. Replaces the synchronous notice of D32. Rule R9.
+- Date: 2026-11-29
+- Place: conversation
+- Words: "it needs to be rebuilt as async, what's the problem?" … "why do we need synchronous reject I am not getting?" … "yes. CLI will show it as event, which is indistinguishable from command result. CEvt instead of CR in constructor. UI sill update the state instead of alert, temp errors will be never shown. This is what was agreed and needs to be built before 2095 can be merged"
 
 D39. Races of master in message delivery that this change also removes, by cause: in simplexmq, resuming stored deliveries and commands without waiting for every server's subscriptions (C2), deleting a queue created while its connection is deleted (C6), the gaps of connection deletion (C7), resubscribing a queue whose message failed before its acknowledgement was stored (C8) and running commands in the order they were created (C10); in simplex-chat, an event never lowering a ready connection (C3). The redelivered direct message (C4) and C9 go to separate pull requests. Rules R2, R5, R12.
 - Date: 2026-11-28
