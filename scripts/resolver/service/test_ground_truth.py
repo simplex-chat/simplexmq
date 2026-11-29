@@ -189,6 +189,7 @@ def seed_lookup_states(chain, contracts):
     subnames = "0x" + read(chain, registrar, "subnameHook()")[-40:]
     transact(chain, holder, registry, "setApprovalForAll(address,bool)", subnames, True)
     transact(chain, holder, subnames, "createSubname(bytes32,string)", namehash("bakery.simplex"), "menu")
+    transact(chain, holder, subnames, "createSubname(bytes32,string)", namehash("expiring.simplex"), "menu")
     transact(chain, holder, resolver, "setText(bytes32,string,string)", namehash("menu.bakery.simplex"), "simplex.contact", MENU_CONTACT)
     transact(chain, holder, resolver, "setAddr(bytes32,address)", namehash("bakery.simplex"), BAKERY_ETH)
     transact(chain, owner, policy, "addReservedNames(string[],uint8)", ["brandname", "harbour"], RESERVED_TRADEMARK)
