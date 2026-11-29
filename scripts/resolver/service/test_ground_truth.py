@@ -59,8 +59,8 @@ def start_resolver(test_class, env):
     test_class.addClassCleanup(log.close)
     process = subprocess.Popen(
         [sys.executable, os.path.join(HERE, "snrc-resolve.py")],
-        env={**os.environ, **env, "SNRC_BIND": "127.0.0.1", "SNRC_PORT": str(port), "SNRC_WORKERS": "1",
-             "SNRC_LOG_FORMAT": "text", "SNRC_LOG_LEVEL": "info"},
+        env={**{k: v for k, v in os.environ.items() if not k.startswith("SNRC_")}, **env,
+             "SNRC_BIND": "127.0.0.1", "SNRC_PORT": str(port), "SNRC_WORKERS": "1"},
         stderr=log,
     )
     test_class.addClassCleanup(process.wait)
