@@ -344,7 +344,8 @@ Store reads and transactions per path, against master (D14):
 | Delivery of one message | 2 / 1 | 2 / 1 |
 | Command attempt | 1 or 2 reads, then 1 to 4 writes | P 1, C 1 |
 | Rotation step | as master | one more read of the connection after the request; the rotation lock is in memory |
-| Queue creation | the queue stored | 2 more: the record inserted before NEW and deleted after the response |
+| Queue creation | the queue stored | 2 more: the record inserted before NEW and deleted after the response; 1 more read in the recording transaction, of the connection's deletion marks |
+| Asynchronous join | as master | 1 more read in the confirmation's transaction: the pending deliveries counted |
 | Late ACK or DEL response | 1 read | 1 read of the connection's pending ACK rows (usually one), then C 1 / 1 in message processing; the retry that follows writes nothing |
 | Late IDS | 0 | 1 read of the record, one DEL request from a forked thread, 1 deletion of the record |
 | Link update | as master | as master; the link lock is in memory |
@@ -381,7 +382,7 @@ Link updates of one connection (R13): setConnShortLink', for the synchronous cal
 
 ACK details, as on master: a queue missing in P ends the row with ERR and keeps the message (AS:1235, A:2865); C either releases the GET lock and emits MSGNTF, or marks the drained, ended queue (A:2983-2987); a permanent ACK error keeps the GET lock (A:2977-2979).
 
-The synchronous rejections (rejectContact', rejectServiceRequest', through sendReplySync, D32) store the ICReplyDel row in prepareReply's transaction and run its step at once in the caller, which still returns the error of a failed request; the row's C deletes it, so a stop during the call or a temporary error leaves the row for the command worker, which secures the queue and delivers the reply, as master's delivery worker did when SKEY had reached the server. Each of the three callers that submit a stored message after SKEY (section 6.1, delivery after SKEY) adds the queue's pending deliveries to the delivery operation count before resuming it, as ICQSndSecure does (A:2400-2402).
+The synchronous rejections (rejectContact', rejectServiceRequest', through sendReplySync) store no command row (D28) and stay as on master (D32); the asynchronous reply stores its ICReplyDel row in prepareReply's transaction. ICAllowSecure and ICReplyDel add the queue's pending deliveries to the delivery operation count, as ICQSndSecure does (A:2400-2402); secureConfirmQueueAsync adds them only when it secured the queue, otherwise 1; sendReplySync adds 1, the only delivery of its new connection.
 
 ICReplyDel retries a temporary error until the reply is secured, as on master: a send connection has no receive queues, so the deletion at A:1809 keeps it while its reply delivery is pending (A:3040-3061, AS:614-638).
 
