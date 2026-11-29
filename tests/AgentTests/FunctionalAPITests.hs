@@ -135,6 +135,7 @@ import qualified Simplex.Messaging.Version as V
 import Simplex.Messaging.Version.Internal (Version (..))
 import System.Directory (copyFile, removeFile, renameFile)
 import System.FilePath ((</>))
+import System.Process (readProcess)
 import Test.Hspec hiding (fit, it)
 import UnliftIO
 import Util
@@ -1655,7 +1656,7 @@ noMessages_ ingoreQCONT c err = tryGet `shouldReturn` ()
 
 storeLogQueues :: FilePath -> IO (Int, Int)
 storeLogQueues storeLogFile = do
-  records <- B.lines <$> B.readFile storeLogFile
+  records <- B.lines . B.pack <$> readProcess "cat" [storeLogFile] ""
   pure (count "CREATE " records, count "DELETE " records)
   where
     count tag = length . filter (tag `B.isPrefixOf`)
