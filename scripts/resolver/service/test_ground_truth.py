@@ -66,7 +66,11 @@ def start_resolver(test_class, env):
     test_class.addClassCleanup(process.wait)
     test_class.addClassCleanup(process.terminate)
     url = f"http://127.0.0.1:{port}"
-    wait_for(url + "/health", process)
+    try:
+        wait_for(url + "/health", process)
+    except (RuntimeError, TimeoutError) as e:
+        with open(log.name) as f:
+            raise RuntimeError(f.read()) from e
     return url, log.name
 
 
