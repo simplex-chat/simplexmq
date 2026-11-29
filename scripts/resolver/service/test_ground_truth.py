@@ -183,7 +183,7 @@ def seed_lookup_states(chain, contracts):
     transact(chain, holder, subnames, "createSubname(bytes32,string)", namehash("bakery.simplex"), "menu")
     transact(chain, holder, resolver, "setText(bytes32,string,string)", namehash("menu.bakery.simplex"), "simplex.contact", MENU_CONTACT)
     transact(chain, holder, resolver, "setAddr(bytes32,address)", namehash("bakery.simplex"), BAKERY_ETH)
-    transact(chain, owner, policy, "addReservedNames(string[],uint8)", ["brandname"], TRADEMARK)
+    transact(chain, owner, policy, "addReservedNames(string[],uint8)", ["brandname", "harbour"], TRADEMARK)
     transact(chain, owner, policy, "addReservedNames(string[],uint8)", ["privacy"], COMMUNITY)
     grace = int(read(chain, registrar, "GRACE_PERIOD()"), 16)
     rpc(chain, "evm_increaseTime", hex(grace + 2 * DAY))
@@ -265,6 +265,10 @@ class LocalChainTests(GroundTruthTestCase):
     def test_reserved_names_are_answered_with_their_reason(self):
         for name, reason in (("simplex.simplex", "internal"), ("brandname.simplex", "trademark"), ("privacy.simplex", "community")):
             self.assert_type(name, "reserved", reservedReason=reason)
+
+    def test_a_registered_name_held_back_is_answered_with_its_reason(self):
+        self.assertEqual(self.assert_registered("harbour.simplex")[1]["reservedReason_"], "trademark")
+        self.assertIsNone(self.assert_registered("bakery.simplex")[1]["reservedReason_"])
 
     def test_a_2ld_queried_by_its_label_hash_is_answered_as_by_its_name(self):
         self.assert_answered_alike_by_label_hash((
