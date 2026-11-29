@@ -96,6 +96,7 @@ module Simplex.Messaging.Agent.Client
     cryptoError,
     sendAck,
     deleteQueue,
+    deleteNewQueue,
     deleteQueues,
     logServer,
     logSecret,
@@ -2101,6 +2102,11 @@ deleteQueue :: AgentClient -> NetworkRequestMode -> RcvQueue -> AM ()
 deleteQueue c nm rq@RcvQueue {rcvId, rcvPrivateKey} = do
   withSMPClient c nm rq "DEL" $ \smp ->
     deleteSMPQueue smp nm rcvPrivateKey rcvId
+
+deleteNewQueue :: AgentClient -> SMPTransportSession -> NewRcvQueue -> AM ()
+deleteNewQueue c tSess RcvQueue {rcvId, rcvPrivateKey} =
+  withLogClient c NRMBackground tSess (unEntityId rcvId) "DEL" $ \smp ->
+    deleteSMPQueue (connectedClient smp) NRMBackground rcvPrivateKey rcvId
 
 deleteQueues :: AgentClient -> NetworkRequestMode -> [RcvQueue] -> AM' [(RcvQueue, Either AgentErrorType ())]
 deleteQueues c nm = sendTSessionBatches "DEL" mkSMPTSession deleteQueues_ c nm
