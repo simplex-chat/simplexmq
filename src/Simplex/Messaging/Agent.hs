@@ -81,7 +81,6 @@ module Simplex.Messaging.Agent
     deleteRequestInvitation,
     sendServiceRequestAsync,
     sendServiceReplyAsync,
-    rejectServiceRequest,
     rejectServiceRequestAsync,
     DatabaseDiff (..),
     compareConnections,
@@ -526,10 +525,6 @@ deleteRequestInvitation c invId = withAgentEnv c $ withStore' c (`deleteInvitati
 sendServiceReplyAsync :: AgentClient -> ACorrId -> UserId -> InvitationId -> MsgBody -> AE ConnId
 sendServiceReplyAsync c = withAgentEnv c .:: sendServiceReplyAsync' c
 {-# INLINE sendServiceReplyAsync #-}
-
-rejectServiceRequest :: AgentClient -> InvitationId -> AE ()
-rejectServiceRequest c = withAgentEnv c . rejectServiceRequest' c
-{-# INLINE rejectServiceRequest #-}
 
 rejectServiceRequestAsync :: AgentClient -> ACorrId -> UserId -> InvitationId -> Maybe ByteString -> AE ()
 rejectServiceRequestAsync c = withAgentEnv c .:: rejectServiceRequestAsync' c
@@ -1665,13 +1660,12 @@ allowConnection' c cmdId_ connId confId ownConnInfo = withConnLock c connId "all
     _ -> throwE $ CMD PROHIBITED "allowConnection"
 
 rejectContact' :: AgentClient -> InvitationId -> AM ()
-rejectContact' c = deleteRequest c False
+rejectContact' c invId = do
+  void $ getRequestInvitation c False invId
+  withStore' c (`deleteInvitation` invId)
 
 rejectContactAsync' :: AgentClient -> ACorrId -> UserId -> InvitationId -> Maybe ByteString -> AM ()
 rejectContactAsync' c = rejectRequest_ c False . sendReplyAsync c
-
-rejectServiceRequest' :: AgentClient -> InvitationId -> AM ()
-rejectServiceRequest' c = deleteRequest c True
 
 rejectServiceRequestAsync' :: AgentClient -> ACorrId -> UserId -> InvitationId -> Maybe ByteString -> AM ()
 rejectServiceRequestAsync' c = rejectRequest_ c True . sendReplyAsync c
@@ -1680,11 +1674,6 @@ rejectRequest_ :: AgentClient -> Bool -> (UserId -> Invitation -> AgentMessage -
 rejectRequest_ c serviceRequest sendReply userId invId reason_ = do
   inv <- getRequestInvitation c serviceRequest invId
   mapM_ (void . sendReply userId inv . AgentRejection) reason_
-  withStore' c (`deleteInvitation` invId)
-
-deleteRequest :: AgentClient -> Bool -> InvitationId -> AM ()
-deleteRequest c serviceRequest invId = do
-  void $ getRequestInvitation c serviceRequest invId
   withStore' c (`deleteInvitation` invId)
 
 getRequestInvitation :: AgentClient -> Bool -> InvitationId -> AM Invitation
