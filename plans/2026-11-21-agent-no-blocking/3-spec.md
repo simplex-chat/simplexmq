@@ -341,7 +341,8 @@ Store reads and transactions per path, against master (D14):
 | Acknowledgement of a message | 7 / 2; the worker's user_ack update writes an unchanged value (A:2859) | 5 / 2 |
 | Acknowledgement with a receipt | 9 / 3 | 5 / 2 |
 | Send batch | 4 / 1 | 3 / 1 |
-| Delivery of one message | 2 / 1 | 2 / 1 |
+| Delivery of one message by its worker | 2 / 1 | 2 / 1 |
+| Agent message queued by the agent for its send queues (QADD, QKEY, QUSE, QEND, QTEST, A_QCONT, EREADY) | 2 transactions | 1 transaction |
 | Command attempt | 1 or 2 reads, then 1 to 4 writes | P 1, C 1 |
 | Rotation step | as master | one more read of the connection after the request; the rotation lock is in memory |
 | Queue creation | the queue stored | 1 more transaction, the record inserted before NEW; in the recording transaction, 1 more read of the connection's deletion marks and 1 more statement deleting the record; after an error response 1 more transaction deleting it |
