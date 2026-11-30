@@ -3175,7 +3175,13 @@ testMsgDeliveriesAllOrNone ps = withSmpServer ps $ withAgentClients2 $ \a b -> d
   withStep "switch start" $ runRight_ $ do
     void $ switchConnectionAsync a "" bId
     phaseRcv a bId SPStarted [Just RSSendingQADD, Nothing]
-  withStep "QADD" $ runRight_ $ phaseSnd b aId SPStarted [Just SSSecuringQueue, Nothing]
+  timeout 10_000000 (runRight_ $ phaseSnd b aId SPStarted [Just SSSecuringQueue, Nothing]) >>= \case
+    Just () -> pure ()
+    Nothing -> do
+      aDels <- sndDeliveries a
+      bRcv <- withTransaction (store $ agentEnv b) (`DB.query_` "SELECT count(1), 0 FROM rcv_messages") :: IO [(Int, Int)]
+      bSubs <- A.getAgentSubscriptions b
+      error $ "timed out at step QADD: alice deliveries " <> show aDels <> ", bob received " <> show bRcv <> ", bob subscriptions " <> show bSubs
   (msgId, _) <- withStep "send" $ runRight $ A.sendMessage b aId PQEncOn SMP.noMsgFlags "hello"
   sndDeliveries b `shouldReturn` [(aId, msgId), (aId, msgId)]
   withTransaction (store $ agentEnv b) $ \db ->
