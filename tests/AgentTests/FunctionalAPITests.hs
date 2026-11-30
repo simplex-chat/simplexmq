@@ -472,8 +472,6 @@ functionalAPITests ps = do
       withSmpServer ps $ testAcceptContactDRPrepared True
     it "should support rejecting contact request" $
       withSmpServer ps testRejectContactRequest
-    it "should communicate rejection reason via double ratchet" $
-      withSmpServer ps testRejectContactRequestDR
     it "should communicate rejection reason via double ratchet (async)" $
       withSmpServer ps testRejectContactRequestDRAsync
     it "should send a service request and receive the response (async reply)" $
@@ -1766,21 +1764,9 @@ testRejectContactRequest =
     sqSecured <- A.joinConnection bob NRMInteractive 1 aliceId True qInfo "bob's connInfo" PQSupportOn SMSubscribe
     liftIO $ sqSecured `shouldBe` False -- joining via contact address connection
     ("", _, A.REQ invId PQSupportOn _ "bob's connInfo" _ _) <- get alice
-    Left (A.CMD PROHIBITED _) <- tryError $ rejectContact alice NRMInteractive 1 invId (Just "no rejection without double ratchet")
-    rejectContact alice NRMInteractive 1 invId Nothing
+    Left (A.CMD PROHIBITED _) <- tryError $ rejectContactAsync alice "1" 1 invId (Just "no rejection without double ratchet")
+    rejectContact alice invId
     liftIO $ noMessages bob "nothing delivered to bob"
-
-testRejectContactRequestDR :: (HasCallStack, HasTestEnv) => IO ()
-testRejectContactRequestDR =
-  withAgentClients2 $ \alice bob -> runRight_ $ do
-    let userLinkData = UserContactLinkData UserContactData {direct = True, owners = [], relays = [], userData = UserLinkData "test user data", ratchetKeys = Nothing}
-    (_addrConnId, CCLink connReq _) <- A.createConnection alice NRMInteractive 1 True True SCMContact (Just userLinkData) Nothing IKPQOn True SMSubscribe
-    (aliceId, _) <- A.prepareConnectionToJoin bob 1 True connReq PQSupportOn
-    void $ A.joinConnection bob NRMInteractive 1 aliceId True connReq "bob's connInfo" PQSupportOn SMSubscribe
-    ("", _, A.REQ invId _ _ "bob's connInfo" _ _) <- get alice
-    rejectContact alice NRMInteractive 1 invId (Just "not now")
-    ("", _, A.RJCT "not now") <- get bob
-    pure ()
 
 testRejectContactRequestDRAsync :: (HasCallStack, HasTestEnv) => IO ()
 testRejectContactRequestDRAsync =
@@ -1819,7 +1805,7 @@ testServiceRequestRejected =
       (runExceptT $ sendServiceRequestAsync client 1 connReq Nothing Nothing "service request")
       (runRight_ $ do
         ("", _, SREQ invId _ "service request") <- get service
-        rejectServiceRequest service NRMInteractive 1 invId (Just "not allowed"))
+        rejectServiceRequestAsync service "1" 1 invId (Just "not allowed"))
     liftIO $ resp `shouldBe` Left (AGENT (A_SERVICE (ASERejected "not allowed")))
     liftIO $ threadDelay 250000 -- let the async teardown of the reply queues settle before dispose
 

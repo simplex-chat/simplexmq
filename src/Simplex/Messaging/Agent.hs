@@ -512,8 +512,8 @@ joinConnection c nm userId connId enableNtfs = withAgentEnv c .:: joinConn c nm 
 {-# INLINE joinConnection #-}
 
 -- | Reject contact (RJCT command)
-rejectContact :: AgentClient -> NetworkRequestMode -> UserId -> ConfirmationId -> Maybe ByteString -> AE ()
-rejectContact c = withAgentEnv c .:: rejectContact' c
+rejectContact :: AgentClient -> ConfirmationId -> AE ()
+rejectContact c = withAgentEnv c . rejectContact' c
 {-# INLINE rejectContact #-}
 
 rejectContactAsync :: AgentClient -> ACorrId -> UserId -> ConfirmationId -> Maybe ByteString -> AE ()
@@ -527,8 +527,8 @@ sendServiceReplyAsync :: AgentClient -> ACorrId -> UserId -> InvitationId -> Msg
 sendServiceReplyAsync c = withAgentEnv c .:: sendServiceReplyAsync' c
 {-# INLINE sendServiceReplyAsync #-}
 
-rejectServiceRequest :: AgentClient -> NetworkRequestMode -> UserId -> InvitationId -> Maybe ByteString -> AE ()
-rejectServiceRequest c = withAgentEnv c .:: rejectServiceRequest' c
+rejectServiceRequest :: AgentClient -> InvitationId -> AE ()
+rejectServiceRequest c = withAgentEnv c . rejectServiceRequest' c
 {-# INLINE rejectServiceRequest #-}
 
 rejectServiceRequestAsync :: AgentClient -> ACorrId -> UserId -> InvitationId -> Maybe ByteString -> AE ()
@@ -1664,14 +1664,14 @@ allowConnection' c cmdId_ connId confId ownConnInfo = withConnLock c connId "all
       lift . void $ getAsyncCmdWorker True c connId (Just server)
     _ -> throwE $ CMD PROHIBITED "allowConnection"
 
-rejectContact' :: AgentClient -> NetworkRequestMode -> UserId -> InvitationId -> Maybe ByteString -> AM ()
-rejectContact' c = rejectRequest_ c False . sendReplySync c
+rejectContact' :: AgentClient -> InvitationId -> AM ()
+rejectContact' c = deleteRequest c False
 
 rejectContactAsync' :: AgentClient -> ACorrId -> UserId -> InvitationId -> Maybe ByteString -> AM ()
 rejectContactAsync' c = rejectRequest_ c False . sendReplyAsync c
 
-rejectServiceRequest' :: AgentClient -> NetworkRequestMode -> UserId -> InvitationId -> Maybe ByteString -> AM ()
-rejectServiceRequest' c = rejectRequest_ c True . sendReplySync c
+rejectServiceRequest' :: AgentClient -> InvitationId -> AM ()
+rejectServiceRequest' c = deleteRequest c True
 
 rejectServiceRequestAsync' :: AgentClient -> ACorrId -> UserId -> InvitationId -> Maybe ByteString -> AM ()
 rejectServiceRequestAsync' c = rejectRequest_ c True . sendReplyAsync c
@@ -1680,6 +1680,11 @@ rejectRequest_ :: AgentClient -> Bool -> (UserId -> Invitation -> AgentMessage -
 rejectRequest_ c serviceRequest sendReply userId invId reason_ = do
   inv <- getRequestInvitation c serviceRequest invId
   mapM_ (void . sendReply userId inv . AgentRejection) reason_
+  withStore' c (`deleteInvitation` invId)
+
+deleteRequest :: AgentClient -> Bool -> InvitationId -> AM ()
+deleteRequest c serviceRequest invId = do
+  void $ getRequestInvitation c serviceRequest invId
   withStore' c (`deleteInvitation` invId)
 
 getRequestInvitation :: AgentClient -> Bool -> InvitationId -> AM Invitation
@@ -1700,16 +1705,9 @@ replyRequest_ c sendReply userId invId resp = do
   withStore' c (`deleteInvitation` invId)
   pure connId
 
-sendReplySync :: AgentClient -> NetworkRequestMode -> UserId -> Invitation -> AgentMessage -> AM ConnId
-sendReplySync c nm userId inv innerMsg = do
-  (cData@ConnData {connId}, sq) <- prepareReply c Nothing userId inv innerMsg
-  (agentSecureSndQueue c nm cData sq >>= lift . submitPendingMsg c . snd)
-    `allFinally` deleteConnectionAsync' c True connId
-  pure connId
-
 sendReplyAsync :: AgentClient -> ACorrId -> UserId -> Invitation -> AgentMessage -> AM ConnId
 sendReplyAsync c corrId userId inv innerMsg = do
-  (ConnData {connId}, sq) <- prepareReply c (Just corrId) userId inv innerMsg
+  (ConnData {connId}, sq) <- prepareReply c corrId userId inv innerMsg
   connId <$ lift (getAsyncCmdWorker True c connId (Just $ qServer sq))
 
 secureReply :: AgentClient -> AsyncCmdId -> ConnId -> AM ()
@@ -1740,8 +1738,8 @@ secureReply c cmdId connId =
         Right _ -> pure $ Left $ SEAgentError $ INTERNAL "ICReplyDel: incorrect connection type"
         Left e -> pure $ Left e
 
-prepareReply :: AgentClient -> Maybe ACorrId -> UserId -> Invitation -> AgentMessage -> AM (ConnData, SndQueue)
-prepareReply c corrId_ userId Invitation {invitationId, connReq, serviceRequest, createdAt} innerMsg = do
+prepareReply :: AgentClient -> ACorrId -> UserId -> Invitation -> AgentMessage -> AM (ConnData, SndQueue)
+prepareReply c corrId userId Invitation {invitationId, connReq, serviceRequest, createdAt} innerMsg = do
   when serviceRequest $ do
     now <- liftIO getCurrentTime
     responseTimeout <- asks $ serviceResponseTimeout . config
@@ -1756,7 +1754,7 @@ prepareReply c corrId_ userId Invitation {invitationId, connReq, serviceRequest,
       currentE2EVersion <- asks $ maxVersion . e2eEncryptVRange . config
       withStore c $ \db -> runExceptT $ do
         void $ storeConfirmation_ db currentE2EVersion cData sq Nothing innerMsg
-        forM_ corrId_ $ \corrId -> ExceptT $ createCommand db corrId connId (Just $ qServer sq) $ AInternalCommand ICReplyDel
+        ExceptT $ createCommand db corrId connId (Just $ qServer sq) $ AInternalCommand ICReplyDel
       pure (cData, sq)
 
 serviceReqBinding :: CR.Ratchet a -> ByteString
