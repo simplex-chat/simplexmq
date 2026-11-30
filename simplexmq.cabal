@@ -463,8 +463,6 @@ library
       , sqlcipher-simple ==0.4.*
   if flag(server_postgres)
     cpp-options: -DdbServerPostgres
-    build-depends:
-        hex-text ==0.1.*
 
 executable ntf-server
   if flag(client_library)
