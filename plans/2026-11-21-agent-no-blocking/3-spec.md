@@ -291,7 +291,7 @@ sequenceDiagram
    - resumeConnCmds (A:2229-2232);
    - getPendingCommandServers (AS:1671), getConnSubs (AS:2666, 2731), getRcvQueueSubsByConnIds_ (AS:2701), getRcvQueueSubsByConnId_ (AS:2919), getConnectionsForDelivery (AS:1103).
    The protocol client keeps deleteSMPQueueLink and suspendSMPQueue (D4). The agent then sends no LDEL.
-5. simplex-chat accepts contact requests asynchronously (section 6.6) and rejects with a notice asynchronously (D40); the synchronous rejectContact and rejectServiceRequest take no notice and only delete the request (D32), and sendReplySync is removed with the notice.
+5. simplex-chat accepts contact requests asynchronously (section 6.6) and rejects with a notice asynchronously (D40); the synchronous rejectContact takes no notice and only deletes the request (D32); the chat drops a service request with deleteRequestInvitation, so rejectServiceRequest is removed; sendReplySync is removed with the notice.
 6. The transport specification (https://github.com/simplex-chat/simplexmq/pull/2105) is changed to match, in that pull request:
    - 4.1 and 12.1: a synchronous join waits for another join of the same invitation or address, a synchronous link update waits for the link request of the same connection in flight, and the start and the abort of a rotation wait for its step in flight, as on master;
    - 5.4: a queue whose IDS arrives late is deleted from its server (section 2.3);
@@ -375,7 +375,7 @@ Site without a row: setConnShortLink' (A:1247-1279) reads and writes under the c
 
 Joins (D27): the invitation lock of master is kept (A:964, 1627, 1644), also in the JOIN service request, whose joinConnSrv' takes it (A:1644).
 
-Delivery after SKEY: agentSecureSndQueue returns the queue with its new status (section 1), and its two callers that submit a stored message pass that queue to submitPendingMsg: connectReplyQueues through enqueueConfirmation (A:4409-4411, 4465-4468) and secureConfirmQueueAsync (A:4419-4422). Otherwise the guard of section 1 skips these confirmations. secureConfirmQueue sends its confirmation itself (A:4427-4432).
+Delivery after SKEY: agentSecureSndQueue returns the queue with its new status (section 1), and secureConfirmQueueAsync passes that queue to submitPendingMsgs (A:4419-4422); otherwise the guard of section 1 skips its confirmation. secureConfirmQueue sends its confirmation itself (A:4427-4432). ICAllowSecure secures with secureSndQueue and submits the Secured queue itself.
 
 Retry state: only ICDeleteRcvQueue stores its attempts (delete_errors); every other row keeps master's retry loop in memory (A:2459-2471).
 
@@ -473,7 +473,7 @@ ICReplyDel retries a temporary error until the reply is secured, as on master: a
    - no contact (INT:996-1001): prepareAgentAccept first, then createContactFromRequest with the agent connection id (Store/Direct.hs:895-896);
    - a contact without a connection (INT:1005-1012): acceptContactRequestAsync (INT:1020-1039), with the address id optional for a deleted address; the auto-accept caller (SUB:1540) passes it;
    - a contact with a connection, left by an earlier failed accept (INT:1013-1015): acceptContactAsync on that agent connection, so that its stored queue and ratchet are used (A:1706-1713).
-6. APIRejectContact (CMD:1489-1507): without notify it calls the synchronous reject, which only deletes the request (D32); with notify it calls rejectContactAsync with a command function of its own, and the result is an event: OK is shown as the rejection done, a failure updates the request's state and is shown in the CLI as an event (a CEvt constructor in place of the CR result), temporary errors are not shown (D40).
+6. APIRejectContact (CMD:1489-1507): without notify it calls the synchronous reject, which only deletes the request (D32); with notify it calls rejectContactAsync with a command function of its own, and the result is an event: OK is shown as the rejection done, a failure updates the request's state and is shown in the CLI as an event (a CEvt constructor in place of the CR result), temporary errors are not shown (D40). The drop of a service request (SUB:1430) calls deleteRequestInvitation.
 7. iOS opens the accepted chat without the sndReady condition (apps/ios/Shared/Model/SimpleXAPI.swift:1797-1804), as Android already does (ChatListNavLinkView.kt:741-752).
 8. The bot API documentation of APIAcceptContact becomes UNBackground and states that the contact can be messaged after ContactSndReady, or after ContactConnected for a contact whose queue its app secures later (SUB:739-740, A:4456) (bots/src/API/Docs/Commands.hs:154, Events.hs); bots/api/COMMANDS.md and the generated TypeScript and Python command types (tests/APIDocs.hs:42, 47) are regenerated.
 9. Tests:
@@ -514,7 +514,8 @@ Moved tests (R9):
 - tests moved from subscribeConnection(s) to subscribeAllConnections wait for UP, which the moved form emits (AC:1744);
 - the assertions that depend on removed results are dropped: the synchronous subscription error of testDeliveryAfterSubscriptionError (FunctionalAPITests.hs:2662-2663) and the per-connection deletion results of testBatchedSubscriptions (FunctionalAPITests.hs:3500-3511);
 - each suspendConnection step goes with the send and the MERR AUTH that depend on it (FunctionalAPITests.hs:867-869, 1146-1148, 3765-3767);
-- a test of acceptContact retried after a failure becomes a test of the agent's retries of acceptContactAsync across a server outage.
+- a test of acceptContact retried after a failure becomes a test of the agent's retries of acceptContactAsync across a server outage;
+- the rejection of a service request with a notice moves to rejectServiceRequestAsync; the refusal of a notice to a request without a double ratchet moves to rejectContactAsync; the test of a synchronous rejection with a notice is removed, as its asynchronous twin stays.
 
 Moved to the asynchronous functions, as they test behaviour that stays: the branch's tests of switching while the queue is created and of a join whose connection is deleted while the reply queue is created; the test of an accept while the server stalls becomes a test of acceptContactAsync (section 6.6 item 9). Kept: the test of a service request that expires while the service's server does not respond.
 
@@ -527,7 +528,7 @@ Removed:
 1. simplexmq https://github.com/simplex-chat/simplexmq/pull/2095, one commit per mechanism, each passing the tests on its own. The branch's code of earlier designs is first returned to master; the parts that fit are carried into the commits below: the split of the ACK request (ackQueueMessage and recordQueueAck), the split of setConnShortLink', the outcome of ICDeleteRcvQueue, the protocol client changes of D15, D16 and D35, the conn_lock_checks hook and the test helpers.
    1. removal of the unused API functions, with the moved tests (section 4 items 3 and 4), so that no synchronous function holds the connection lock across a request in the later commits;
    2. removal of the KEY handshake (6.2 item 6);
-   3. the securing send queue guard and agentSecureSndQueue returning the updated queue to its three callers (sections 1, 6.1), which the confirmation stored in P of commit 4 needs;
+   3. the securing send queue guard and agentSecureSndQueue returning the updated queue to its callers (sections 1, 6.1), which the confirmation stored in P of commit 4 needs;
    4. command rows and the connection lock around database work only (sections 2.1, 6.1), with the step lock for link updates and the forked DEL of a created queue (2.1 rule 3, 6.2 item 10); rotation steps keep master's lock until commit 5;
    5. the step lock for rotation and the checks after the request (section 2.2), with the conn_lock_checks hook and its CI build (R1, 6.3 item 2);
    6. late responses (section 2.3) with the queue creation records (sections 2.4, 5), and the protocol client order (section 6.5);
