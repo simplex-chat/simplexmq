@@ -25,7 +25,6 @@ import Control.Monad.Reader
 import Control.Monad.Trans.Except
 import qualified Data.Aeson as J
 import Data.Bifunctor (first)
-import qualified Data.ByteString.Base64.URL as B64
 import Data.ByteString.Builder (Builder, byteString)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
@@ -35,7 +34,7 @@ import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as L
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Text as T
 import qualified Data.Text.IO as T
 import Data.Time.Clock (UTCTime (..), diffTimeToPicoseconds, getCurrentTime)
@@ -92,7 +91,7 @@ import System.Random (getStdRandom, randomR)
 #endif
 import UnliftIO
 import UnliftIO.Concurrent (threadDelay)
-import UnliftIO.Directory (canonicalizePath, doesFileExist, listDirectory, removeFile, renameFile)
+import UnliftIO.Directory (canonicalizePath, doesFileExist, removeFile, renameFile)
 import qualified UnliftIO.Exception as E
 
 type M s a = ReaderT (XFTPEnv s) IO a
@@ -137,7 +136,6 @@ data EntitlementChecked = EntNotChecked | EntChecked (Maybe SessionEntitlement)
 xftpServer :: forall s. FileStoreClass s => XFTPServerConfig s -> TMVar Bool -> M s ()
 xftpServer cfg@XFTPServerConfig {xftpPort, transportConfig, inactiveClientExpiration, fileExpiration, xftpServerVRange, information} started = do
   expireServerFiles Nothing fileExpiration
-  removeUnstoredFiles
   restoreServerStats
   raceAny_
     ( runServer
@@ -715,40 +713,20 @@ expireServerFiles itemDelay expCfg = do
     mbs bs = tshow (bs `div` 1048576) <> "mb"
     expireLoop st us now old = do
       expired <- liftIO $ expiredFiles st now old 10000
-      let sIds = map fst expired
-      unless (null sIds) $ do
-        deleted <- M.fromList <$> liftIO (deleteFiles st sIds)
-        withFileLog $ \sl -> mapM_ (logDeleteFile sl) (M.keys deleted)
-        forM_ expired $ \(sId, fileSize) -> do
-          mapM_ threadDelay itemDelay
-          forM_ (M.lookup sId deleted) $ \path -> do
+      deleted <- forM expired $ \(sId, fileSize) -> do
+        mapM_ threadDelay itemDelay
+        mask_ $ liftIO (deleteFile st sId) >>= \case
+          Right path -> do
+            withFileLog (`logDeleteFile` sId)
             forM_ path $ \fp -> do
               removeExpiredFile fp
               atomically $ modifyTVar' us $ subtract (fromIntegral fileSize)
             incFileStat filesExpired
-        expireLoop st us now old
+            pure True
+          Left _ -> pure False
+      when (or deleted) $ expireLoop st us now old
     removeExpiredFile fp =
       removeFile fp `catch` \e -> unless (isDoesNotExistError e) $ logError $ "failed to remove expired file " <> tshow fp <> ": " <> tshow e
-
-removeUnstoredFiles :: FileStoreClass s => M s ()
-removeUnstoredFiles = do
-  dir <- asks $ filesPath . config
-  idSize <- asks $ fileIdSize . config
-  st <- asks fileStore
-  whenM ((> 0) <$> liftIO (getFileCount st)) $
-    tryAny (listDirectory dir) >>= \case
-      Right names -> do
-        unstoredNames <- filterM (unstored st idSize) names
-        removed <- filterM (\f -> (True <$ removeFile (dir </> f)) `catchAny` \_ -> pure False) unstoredNames
-        unless (null removed) $ logNote $ "Removed " <> tshow (length removed) <> " files not referenced by records"
-      Left e -> logError $ "Error removing files not referenced by records: " <> tshow e
-  where
-    unstored st idSize name = case B64.decode $ B.pack name of
-      Right sId | B.length sId == idSize ->
-        liftIO (getFile st SFSender $ EntityId sId) >>= \case
-          Right (FileRec {filePath}, _) -> isNothing <$> readTVarIO filePath
-          Left e -> pure $ e == AUTH
-      _ -> pure False
 
 randomId :: Int -> M s ByteString
 randomId n = atomically . C.randomBytes n =<< asks random

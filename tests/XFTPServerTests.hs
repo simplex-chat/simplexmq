@@ -87,7 +87,6 @@ xftpServerTests = do
       it "should remove a chunk uploaded while its file expires" testUploadDuringExpiration
       it "should release storage of a blocked file once when it expires" testBlockedFileExpiration
       it "should store file records to log and restore them after server restart" testFileLog
-      it "should remove files without stored chunks when the server starts" testRemoveUnstoredFiles
       describe "XFTP basic auth" $ do
         --                                               allow FNEW | server auth | clnt auth | success
         it "prohibited without basic auth" $ testFileBasicAuth True (Just "pwd") Nothing False
@@ -484,27 +483,6 @@ testBlockedFileExpiration fsType = do
       runExceptT (uploadXFTPChunk c spKey sId3 chunkSpec) `shouldReturn` Left (PCEProtocolError QUOTA)
   where
     fileExpiration = ExpirationConfig {ttl = 3600, checkInterval = 1}
-
-testRemoveUnstoredFiles :: HasTestEnv => AFStoreType -> Expectation
-testRemoveUnstoredFiles fsType = do
-  g <- C.newRandom
-  (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
-  (rcvKey, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
-  bytes <- createTestChunk testChunkPath
-  digest <- LC.sha256Hash <$> LB.readFile testChunkPath
-  let file = FileInfo {sndKey, size = chSize, digest}
-      chunkSpec = XFTPChunkSpec {filePath = testChunkPath, chunkOffset = 0, chunkSize = chSize}
-  (sId, rId, partialId) <- withXFTPServerConfigOn (cfgFSTestFiles fsType) $ \_ -> testXFTPClient $ \c -> runRight $ do
-    (sId, [rId]) <- createXFTPChunk c spKey file [rcvKey] Nothing
-    uploadXFTPChunk c spKey sId chunkSpec
-    (partialId, _) <- createXFTPChunk c spKey file [rcvKey] Nothing
-    pure (sId, rId, partialId)
-  forM_ ([partialId, EntityId "orphan_file_0000"] :: [SenderId]) $ \fId -> B.writeFile (xftpServerFiles </> serverFileName fId) "partial"
-  B.writeFile (xftpServerFiles </> "test") "test"
-  withXFTPServerConfigOn (cfgFSTestFiles fsType) $ \_ -> do
-    listDirectory xftpServerFiles >>= (`shouldMatchList` [serverFileName sId, "test"])
-    testXFTPClient $ \c -> runRight_ $ downloadXFTPChunk g c rpKey rId $ XFTPRcvChunkSpec (testPath "received_chunk1") chSize digest
-  B.readFile (testPath "received_chunk1") `shouldReturn` bytes
 
 testFileLog :: HasTestEnv => AFStoreType -> Expectation
 testFileLog _ = do

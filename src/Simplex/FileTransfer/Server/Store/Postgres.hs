@@ -33,7 +33,7 @@ import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Text (Text)
 import Data.Word (Word32)
-import Database.PostgreSQL.Simple (Binary (..), In (..), Only (..), SqlError, (:.) (..))
+import Database.PostgreSQL.Simple (Binary (..), Only (..), SqlError, (:.) (..))
 import qualified Database.PostgreSQL.Simple as DB
 import qualified Database.PostgreSQL.Simple.Copy as DB
 import Database.PostgreSQL.Simple.Errors (ConstraintViolation (..), constraintViolation)
@@ -116,12 +116,6 @@ instance FileStoreClass PostgresFileStore where
       firstRow fromOnly AUTH $ DB.query db "DELETE FROM files WHERE sender_id = ? RETURNING file_path" (Only sId)
     withLog "deleteFile" st $ \s -> logDeleteFile s sId
     pure path
-
-  deleteFiles st sIds = E.uninterruptibleMask_ $ do
-    deleted <- withTransaction (dbStore st) $ \db ->
-      DB.query db "DELETE FROM files WHERE sender_id IN ? RETURNING sender_id, file_path" (Only (In sIds))
-    withLog "deleteFiles" st $ \s -> mapM_ (logDeleteFile s . fst) deleted
-    pure deleted
 
   blockFile st sId info _deleted = E.uninterruptibleMask_ $ runExceptT $ do
     path <- withDB "blockFile" st $ \db ->
