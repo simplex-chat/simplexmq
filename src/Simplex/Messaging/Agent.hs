@@ -391,7 +391,7 @@ getConnShortLinkAsync c = withAgentEnv c .:: getConnShortLinkAsync' c
 
 -- | Enqueue JOIN command for a prepared connection.
 joinConnectionAsync :: AgentClient -> ACorrId -> Bool -> ConnId -> Bool -> ConnectionRequestUri c -> ConnInfo -> PQSupport -> SubscriptionMode -> AE ()
-joinConnectionAsync c aCorrId updateConn connId enableNtfs = withAgentEnv c .:: joinConnAsync c aCorrId updateConn connId enableNtfs
+joinConnectionAsync c aCorrId updateConn connId enableNtfs = withAgentEnv c .:: joinConnAsync c aCorrId updateConn connId enableNtfs Nothing
 {-# INLINE joinConnectionAsync #-}
 
 -- | Allow connection to continue after CONF notification (LET command), no synchronous response
@@ -400,8 +400,8 @@ allowConnectionAsync c = withAgentEnv c .:: allowConnectionAsync' c
 {-# INLINE allowConnectionAsync #-}
 
 -- | Accept contact after REQ notification (ACPT command) asynchronously, for a prepared connection.
-acceptContactAsync :: AgentClient -> ACorrId -> ConnId -> Bool -> ConfirmationId -> ConnInfo -> PQSupport -> SubscriptionMode -> AE ()
-acceptContactAsync c aCorrId connId enableNtfs = withAgentEnv c .:: acceptContactAsync' c aCorrId connId enableNtfs
+acceptContactAsync :: AgentClient -> ACorrId -> Bool -> ConnId -> Bool -> ConfirmationId -> ConnInfo -> PQSupport -> SubscriptionMode -> AE ()
+acceptContactAsync c aCorrId manualAccept connId enableNtfs = withAgentEnv c .:: acceptContactAsync' c aCorrId manualAccept connId enableNtfs
 {-# INLINE acceptContactAsync #-}
 
 -- | Acknowledge message (ACK command) asynchronously, no synchronous response
@@ -880,19 +880,19 @@ newConnNoQueues c userId enableNtfs cMode pqSupport = do
 
 -- TODO [short links] TBC, but probably we will need async join for contact addresses as the contact will be created after user confirming the connection,
 -- and join should retry, the same as 1-time invitation joins.
-joinConnAsync :: AgentClient -> ACorrId -> Bool -> ConnId -> Bool -> ConnectionRequestUri c -> ConnInfo -> PQSupport -> SubscriptionMode -> AM ()
-joinConnAsync c corrId updateConn connId enableNtfs cReqUri@CRInvitationUri {} cInfo pqSupport subMode = do
+joinConnAsync :: AgentClient -> ACorrId -> Bool -> ConnId -> Bool -> Maybe InvitationId -> ConnectionRequestUri c -> ConnInfo -> PQSupport -> SubscriptionMode -> AM ()
+joinConnAsync c corrId updateConn connId enableNtfs invId_ cReqUri@CRInvitationUri {} cInfo pqSupport subMode = do
   when updateConn $ throwE $ CMD PROHIBITED "joinConnAsync: updateConn not allowed for invitation URI"
   withInvLock c (strEncode cReqUri) "joinConnAsync" $
     lift (compatibleInvitationUri cReqUri) >>= \case
       Just _ ->
-        enqueueCommand c corrId connId Nothing $ AClientCommand $ JOIN (JRConnReq enableNtfs (ACR sConnectionMode cReqUri) pqSupport) subMode cInfo
+        enqueueCommand c corrId connId Nothing $ AClientCommand $ JOIN (JRConnReq enableNtfs (ACR sConnectionMode cReqUri) pqSupport) subMode cInfo invId_
       Nothing -> throwE $ AGENT A_VERSION
-joinConnAsync c corrId updateConn connId enableNtfs cReqUri@CRContactUri {} cInfo pqSupport subMode =
+joinConnAsync c corrId updateConn connId enableNtfs invId_ cReqUri@CRContactUri {} cInfo pqSupport subMode =
   lift (compatibleContactUri cReqUri) >>= \case
     Just (_, _, Compatible connAgentVersion) -> do
       when updateConn $ withStore' c $ \db -> updateNewConnJoin db connId connAgentVersion pqSupport enableNtfs
-      enqueueCommand c corrId connId Nothing $ AClientCommand $ JOIN (JRConnReq enableNtfs (ACR sConnectionMode cReqUri) pqSupport) subMode cInfo
+      enqueueCommand c corrId connId Nothing $ AClientCommand $ JOIN (JRConnReq enableNtfs (ACR sConnectionMode cReqUri) pqSupport) subMode cInfo invId_
     Nothing -> throwE $ AGENT A_VERSION
 
 allowConnectionAsync' :: AgentClient -> ACorrId -> ConnId -> ConfirmationId -> ConnInfo -> AM ()
@@ -902,17 +902,18 @@ allowConnectionAsync' c corrId connId confId ownConnInfo =
       enqueueCommand c corrId connId (Just server) $ AClientCommand $ LET confId ownConnInfo
     _ -> throwE $ CMD PROHIBITED "allowConnectionAsync"
 
-acceptContactAsync' :: AgentClient -> ACorrId -> ConnId -> Bool -> InvitationId -> ConnInfo -> PQSupport -> SubscriptionMode -> AM ()
-acceptContactAsync' c corrId connId enableNtfs invId ownConnInfo pqSupport subMode = do
+acceptContactAsync' :: AgentClient -> ACorrId -> Bool -> ConnId -> Bool -> InvitationId -> ConnInfo -> PQSupport -> SubscriptionMode -> AM ()
+acceptContactAsync' c corrId manualAccept connId enableNtfs invId ownConnInfo pqSupport subMode = do
   Invitation {connReq} <- withStore c $ \db -> getInvitation db "acceptContactAsync'" invId
   withStore' c $ \db -> acceptInvitation db invId ownConnInfo
-  let joinCmd = case connReq of
-        CRInvitationDR dr -> enqueueCommand c corrId connId Nothing $ AClientCommand $ JOIN (JRInvitationDR dr) subMode ownConnInfo
-        CRInvitation cReq -> joinConnAsync c corrId False connId enableNtfs cReq ownConnInfo pqSupport subMode
+  let invId_ = if manualAccept then Just invId else Nothing
+      joinCmd = case connReq of
+        CRInvitationDR dr -> enqueueCommand c corrId connId Nothing $ AClientCommand $ JOIN (JRInvitationDR dr) subMode ownConnInfo invId_
+        CRInvitation cReq -> joinConnAsync c corrId False connId enableNtfs invId_ cReq ownConnInfo pqSupport subMode
   joinCmd `catchAllErrors` \err -> do
     withStore' c (`unacceptInvitation` invId)
     throwE err
-  withStore' c (`deleteInvitation` invId)
+  unless manualAccept $ withStore' c (`deleteInvitation` invId)
 
 ackMessageAsync' :: AgentClient -> ACorrId -> ConnId -> AgentMsgId -> Maybe MsgReceiptInfo -> AM ()
 ackMessageAsync' c corrId connId msgId rcptInfo_ = do
@@ -1621,8 +1622,8 @@ delInvSL c connId srv lnkId =
   withStore' c (\db -> deleteInvShortLink db (protoServer srv) lnkId) `catchE` \e ->
     liftIO $ nonBlockingWriteTBQueue (subQ c) ("", connId, AEvt SAEConn (ERR $ INTERNAL $ "error deleting short link " <> show e))
 
-joinConnSrvAsync :: AgentClient -> AsyncCmdId -> ConnId -> (ConnData -> Maybe SndQueue -> AM (SndQueue, (Maybe (CR.SndE2ERatchetParams 'C.X448), Maybe SMP.LinkId))) -> ConnInfo -> SubscriptionMode -> SMPServerWithAuth -> AM SndQueueSecured
-joinConnSrvAsync c cmdId connId startJoin cInfo subMode srv = do
+joinConnSrvAsync :: AgentClient -> AsyncCmdId -> Maybe InvitationId -> ConnId -> (ConnData -> Maybe SndQueue -> AM (SndQueue, (Maybe (CR.SndE2ERatchetParams 'C.X448), Maybe SMP.LinkId))) -> ConnInfo -> SubscriptionMode -> SMPServerWithAuth -> AM SndQueueSecured
+joinConnSrvAsync c cmdId invId_ connId startJoin cInfo subMode srv = do
   SomeConn cType conn <- withStore c (`getConn` connId)
   let cData = toConnData conn
   case conn of
@@ -1637,7 +1638,7 @@ joinConnSrvAsync c cmdId connId startJoin cInfo subMode srv = do
     doJoin :: ConnData -> Maybe RcvQueue -> Maybe SndQueue -> AM SndQueueSecured
     doJoin cData rq_ sq_ = do
       (sq, (e2eSndParams, lnkId_)) <- startJoin cData sq_
-      secureConfirmQueueAsync c cmdId cData rq_ sq srv cInfo e2eSndParams subMode
+      secureConfirmQueueAsync c cmdId invId_ cData rq_ sq srv cInfo e2eSndParams subMode
         >>= (mapM_ (delInvSL c connId srv) lnkId_ $>)
 
 createReplyQueue :: AgentClient -> NetworkRequestMode -> ConnData -> SndQueue -> SubscriptionMode -> SMPServerWithAuth -> AM SMPQueueInfo
@@ -1774,7 +1775,7 @@ verifyServiceReq rc payload (Just (RequestSignature key sig))
 sendServiceRequestAsync' :: AgentClient -> UserId -> ConnectionRequestUri 'CMContact -> Maybe NominalDiffTime -> Maybe C.PrivateKeyEd25519 -> MsgBody -> AM MsgBody
 sendServiceRequestAsync' c userId cReqUri timeout_ signKey_ payload =
   serviceRequest_ c userId cReqUri timeout_ $ \connId -> do
-    cmdId <- withStore c $ \db -> createCommand_ db "" connId Nothing $ AClientCommand $ JOIN (JRServiceReq cReqUri PQSupportOn (C.StoredPrivateKey <$> signKey_)) SMSubscribe payload
+    cmdId <- withStore c $ \db -> createCommand_ db "" connId Nothing $ AClientCommand $ JOIN (JRServiceReq cReqUri PQSupportOn (C.StoredPrivateKey <$> signKey_)) SMSubscribe payload Nothing
     cmdId <$ lift (getAsyncCmdWorker True c connId Nothing)
 
 serviceRequest_ :: AgentClient -> UserId -> ConnectionRequestUri 'CMContact -> Maybe NominalDiffTime -> (ConnId -> AM AsyncCmdId) -> AM MsgBody
@@ -2081,26 +2082,26 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
           withServer' . tryCommand $ do
             (fixedData, linkData, connReq) <- getConnShortLink' c NRMBackground userId shortLink
             notify $ LDATA fixedData linkData connReq
-        JOIN (JRInvitationDR dr@DRInvitation {replyQueue}) subMode ownCInfo -> noServer $ do
+        JOIN (JRInvitationDR dr@DRInvitation {replyQueue}) subMode ownCInfo invId_ -> noServer $ do
           triedHosts <- newTVarIO S.empty
           tryAtomicCommand . withNextSrv c userId storageSrvs triedHosts [qServer replyQueue] $ \srv -> do
             let startJoin cData sq_ = (,(Nothing, Nothing)) <$> maybe (startJoinInvitationDR c userId cData dr) pure sq_
-            sqSecured <- joinConnSrvAsync c cmdId connId startJoin ownCInfo subMode srv
+            sqSecured <- joinConnSrvAsync c cmdId invId_ connId startJoin ownCInfo subMode srv
             notify $ JOINED sqSecured
-        JOIN (JRConnReq enableNtfs (ACR _ cReq@(CRInvitationUri ConnReqUriData {crSmpQueues = q :| _} _)) pqEnc) subMode connInfo -> noServer $ do
+        JOIN (JRConnReq enableNtfs (ACR _ cReq@(CRInvitationUri ConnReqUriData {crSmpQueues = q :| _} _)) pqEnc) subMode connInfo invId_ -> noServer $ do
           triedHosts <- newTVarIO S.empty
           tryAtomicCommand . withNextSrv c userId storageSrvs triedHosts [qServer q] $ \srv -> do
             let startJoin _ sq_ = first snd <$> startJoinInvitation c userId connId sq_ enableNtfs cReq pqEnc
-            sqSecured <- joinConnSrvAsync c cmdId connId startJoin connInfo subMode srv
+            sqSecured <- joinConnSrvAsync c cmdId invId_ connId startJoin connInfo subMode srv
             notify $ JOINED sqSecured
         -- TODO TBC using joinConnSrvAsync for contact URIs, with receive queue created asynchronously.
         -- Currently joinConnSrv is used because even joinConnSrvAsync for invitation URIs creates receive queue synchronously.
-        JOIN (JRConnReq enableNtfs (ACR _ cReq@(CRContactUri ConnReqUriData {crSmpQueues = q :| _} _)) pqEnc) subMode connInfo -> noServer $ do
+        JOIN (JRConnReq enableNtfs (ACR _ cReq@(CRContactUri ConnReqUriData {crSmpQueues = q :| _} _)) pqEnc) subMode connInfo _ -> noServer $ do
           triedHosts <- newTVarIO S.empty
           tryCommand . withNextSrv c userId storageSrvs triedHosts [qServer q] $ \srv -> do
             sqSecured <- joinConnSrv c NRMBackground userId connId enableNtfs cReq connInfo pqEnc subMode srv
             notify $ JOINED sqSecured
-        JOIN (JRServiceReq cReq@(CRContactUri ConnReqUriData {crSmpQueues = q :| _} _) pqEnc signKey_) subMode connInfo -> noServer $ do
+        JOIN (JRServiceReq cReq@(CRContactUri ConnReqUriData {crSmpQueues = q :| _} _) pqEnc signKey_) subMode connInfo _ -> noServer $ do
           triedHosts <- newTVarIO S.empty
           tryCommand . withNextSrv c userId storageSrvs triedHosts [qServer q] $ \srv ->
             prepareStep c connId cmdId "JOIN service request" serviceWaiter >>= mapM_ (\v -> do
@@ -2318,13 +2319,24 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
                 then cmdError e
                 else retrySndOp c $ loop RISlow
             Left e
-              | temporaryOrHostError e -> retrySndOp c $ loop RIFast
+              | temporaryOrHostError e -> do
+                  AgentConfig {helloTimeout} <- asks config
+                  expireTs <- addUTCTime (-helloTimeout) <$> liftIO getCurrentTime
+                  if isJust acceptInvId_ && createdAt < expireTs
+                    then liftIO (throwWhenInactive c) >> cmdError e
+                    else retrySndOp c $ loop RIFast
               | otherwise -> cmdError e
             Right CCCompleted -> withStore' c (`deleteCommand` cmdId)
             Right CCMoved -> pure () -- command processing moved to another command queue
             Right CCDeleted -> pure ()
         internalErr s = cmdError $ INTERNAL $ s <> ": " <> show (agentCommandTag command)
-        cmdError e = notify (ERR e) >> withStore' c (`deleteCommand` cmdId)
+        cmdError e = do
+          forM_ acceptInvId_ $ \invId -> withStore' c (`unacceptInvitation` invId)
+          notify (ERR e)
+          withStore' c (`deleteCommand` cmdId)
+        acceptInvId_ = case command of
+          AClientCommand (JOIN _ _ _ invId_) -> invId_
+          _ -> Nothing
         notify :: forall e. AEntityI e => AEvent e -> AM ()
         notify = notify_ corrId
         notify_ :: forall e. AEntityI e => ACorrId -> AEvent e -> AM ()
@@ -2531,6 +2543,7 @@ runSmpQueueMsgDelivery c@AgentClient {subQ} sq@SndQueue {userId, connId, server,
                             AM_SRV_RESP -> serviceResponseTimeout
                             _ -> messageTimeout
                       expireTs <- addUTCTime (-msgTimeout) <$> liftIO getCurrentTime
+                      -- TODO [bound in time] an acceptance whose confirmation expires here is not shown as failed
                       if internalTs < expireTs
                         then notifyDelMsgs msgId e expireTs
                         else do
@@ -4304,11 +4317,11 @@ switchStatusError q expected actual =
       <> (", expected=" <> show expected)
       <> (", actual=" <> show actual)
 
-secureConfirmQueueAsync :: AgentClient -> AsyncCmdId -> ConnData -> Maybe RcvQueue -> SndQueue -> SMPServerWithAuth -> ConnInfo -> Maybe (CR.SndE2ERatchetParams 'C.X448) -> SubscriptionMode -> AM SndQueueSecured
-secureConfirmQueueAsync c cmdId cData rq_ sq srv connInfo e2eEncryption_ subMode = do
+secureConfirmQueueAsync :: AgentClient -> AsyncCmdId -> Maybe InvitationId -> ConnData -> Maybe RcvQueue -> SndQueue -> SMPServerWithAuth -> ConnInfo -> Maybe (CR.SndE2ERatchetParams 'C.X448) -> SubscriptionMode -> AM SndQueueSecured
+secureConfirmQueueAsync c cmdId invId_ cData rq_ sq srv connInfo e2eEncryption_ subMode = do
   (sqSecured, sq') <- agentSecureSndQueue c NRMBackground cData sq
   qInfo <- mkAgentConfirmation c NRMBackground cData rq_ sq srv connInfo subMode
-  pending <- storeConfirmation c cmdId cData sq e2eEncryption_ qInfo
+  pending <- storeConfirmation c cmdId invId_ cData sq e2eEncryption_ qInfo
   lift $ submitPendingMsgs c sq' pending
   pure sqSecured
 
@@ -4352,12 +4365,13 @@ mkAgentConfirmation c nm cData rq_ sq srv connInfo subMode = do
     Just rq@RcvQueue {smpClientVersion = v} -> pure $ SMPQueueInfo v $ rcvSMPQueueAddress rq
   pure $ AgentConnInfoReply (qInfo :| []) connInfo
 
-storeConfirmation :: AgentClient -> AsyncCmdId -> ConnData -> SndQueue -> Maybe (CR.SndE2ERatchetParams 'C.X448) -> AgentMessage -> AM Int
-storeConfirmation c cmdId cData sq e2eEncryption_ agentMsg = do
+storeConfirmation :: AgentClient -> AsyncCmdId -> Maybe InvitationId -> ConnData -> SndQueue -> Maybe (CR.SndE2ERatchetParams 'C.X448) -> AgentMessage -> AM Int
+storeConfirmation c cmdId invId_ cData sq e2eEncryption_ agentMsg = do
   currentE2EVersion <- asks $ maxVersion . e2eEncryptVRange . config
   withStore c $ \db -> runExceptT $ do
     void $ storeConfirmation_ db currentE2EVersion cData sq e2eEncryption_ agentMsg
     liftIO $ deleteCommand db cmdId
+    liftIO $ mapM_ (deleteInvitation db) invId_
     liftIO $ if securingSndQueue sq then countSndQueueDeliveries db sq else pure 1
 
 storeConfirmation_ :: DB.Connection -> CR.VersionE2E -> ConnData -> SndQueue -> Maybe (CR.SndE2ERatchetParams 'C.X448) -> AgentMessage -> ExceptT StoreError IO InternalId

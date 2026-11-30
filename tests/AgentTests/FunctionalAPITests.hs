@@ -355,7 +355,7 @@ allowConnection c connId confId ownConnInfo = do
 
 acceptContact :: AgentClient -> ConnId -> Bool -> ConfirmationId -> ConnInfo -> PQSupport -> SubscriptionMode -> AE SndQueueSecured
 acceptContact c connId enableNtfs invId ownConnInfo pqSupport subMode = do
-  acceptContactAsync c "" connId enableNtfs invId ownConnInfo pqSupport subMode
+  acceptContactAsync c "" False connId enableNtfs invId ownConnInfo pqSupport subMode
   ("", connId', JOINED sqSecured) <- get c
   sqSecured <$ liftIO (connId' `shouldBe` connId)
 
@@ -440,6 +440,9 @@ functionalAPITests ps = do
       it "request with double ratchet, async accept" $ withSmpServer ps $ testDeleteAcceptedContactRequest True
       it "request without double ratchet, async accept retried after error" $ withSmpServer ps $ testAcceptContactAsyncRetry False
       it "request with double ratchet, async accept retried after error" $ withSmpServer ps $ testAcceptContactAsyncRetry True
+    describe "should end manual acceptance with error after timeout and accept it again, retrying automatic acceptance" $ do
+      it "request without double ratchet" $ testAcceptContactTimeout ps False
+      it "request with double ratchet" $ testAcceptContactTimeout ps True
     it "should delete contact request without sending rejection" $ withSmpServer ps testDeleteRequestInvitation
   describe "Establish duplex connection via contact address, different PQ settings" $ do
     testPQMatrix2NoInv ps $ runAgentClientContactTestPQ True True
@@ -1361,7 +1364,7 @@ testDeleteAcceptedContactRequest useDR =
     liftIO $ connInvitations alice `shouldReturn` [(invId, Just addrConnId)]
     (bobId, _) <- A.prepareConnectionToAccept alice 1 True invId PQSupportOn
     liftIO $ setUserNetworkInfo alice $ UserNetworkInfo UNNone False
-    acceptContactAsync alice "1" bobId True invId "alice's connInfo" PQSupportOn SMSubscribe
+    acceptContactAsync alice "1" False bobId True invId "alice's connInfo" PQSupportOn SMSubscribe
     liftIO $ connInvitations alice `shouldReturn` []
     liftIO $ setUserNetworkInfo alice $ UserNetworkInfo UNOther True
     get alice =##> \case ("1", c, A.JOINED _) -> c == bobId; _ -> False
@@ -1383,16 +1386,63 @@ testAcceptContactAsyncRetry useDR = withAgent 2 agentCfg initAgentServers testDB
   withAgent 3 agentCfg initAgentServers testDB $ \alice -> do
     (bobId, _) <- runRight $ A.prepareConnectionToAccept alice 1 True invId PQSupportOn
     withTransaction (store $ agentEnv alice) (`DB.execute_` "ALTER TABLE commands RENAME TO commands_")
-    Left (A.INTERNAL e) <- runExceptT $ acceptContactAsync alice "1" bobId True invId "alice's connInfo" PQSupportOn SMSubscribe
+    Left (A.INTERNAL e) <- runExceptT $ acceptContactAsync alice "1" False bobId True invId "alice's connInfo" PQSupportOn SMSubscribe
     e `shouldContain` "commands"
     withTransaction (store $ agentEnv alice) (`DB.execute_` "ALTER TABLE commands_ RENAME TO commands")
     connInvitations alice `shouldReturn` [(invId, Just addrConnId)]
     runRight_ $ do
-      acceptContactAsync alice "1" bobId True invId "alice's connInfo" PQSupportOn SMSubscribe
+      acceptContactAsync alice "1" False bobId True invId "alice's connInfo" PQSupportOn SMSubscribe
       liftIO $ connInvitations alice `shouldReturn` []
       get alice =##> \case ("1", c, A.JOINED _) -> c == bobId; _ -> False
       ("", _, A.CONF confId _ _ "alice's connInfo") <- get bob
       allowConfirmGreet alice bobId bob aliceId confId IKPQOn $ PQEncryption $ pqConnectionMode IKPQOn PQSupportOn
+
+testAcceptContactTimeout :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> Bool -> IO ()
+testAcceptContactTimeout ps useDR =
+  withAgent 1 agentCfg {helloTimeout = 1, messageRetryInterval = fastMessageRetryInterval} initAgentServers testDB $ \alice ->
+    withAgent 2 agentCfg initAgentServers testDB2 $ \bob ->
+      withAgent 3 agentCfg initAgentServers testDB3 $ \carol -> do
+        (addrConnId, (aliceIdB, bobInvId), (aliceIdC, carolInvId)) <- withSmpServerStoreLogOn ps testPort $ \_ -> runRight $ do
+          (addrConnId, CCLink connReq Nothing) <- A.createConnection alice NRMInteractive 1 True True SCMContact Nothing Nothing IKPQOn useDR SMSubscribe
+          let joinAddress c cInfo = do
+                (aliceId, _) <- A.prepareConnectionToJoin c 1 True connReq PQSupportOn
+                void $ A.joinConnection c NRMInteractive 1 aliceId True connReq cInfo PQSupportOn SMSubscribe
+                ("", _, A.REQ invId _ _ cInfo' _ _) <- get alice
+                liftIO $ cInfo' `shouldBe` cInfo
+                pure (aliceId, invId)
+          bobReq <- joinAddress bob "bob's connInfo"
+          carolReq <- joinAddress carol "carol's connInfo"
+          pure (addrConnId, bobReq, carolReq)
+        ("", "", DOWN _ _) <- nGet alice
+        ("", "", DOWN _ _) <- nGet bob
+        ("", "", DOWN _ _) <- nGet carol
+        (bobId, carolId) <- runRight $ do
+          (bobId, _) <- A.prepareConnectionToAccept alice 1 True bobInvId PQSupportOn
+          (carolId, _) <- A.prepareConnectionToAccept alice 1 True carolInvId PQSupportOn
+          acceptContactAsync alice "1" True bobId True bobInvId "alice's connInfo" PQSupportOn SMSubscribe
+          acceptContactAsync alice "2" False carolId True carolInvId "alice's connInfo" PQSupportOn SMSubscribe
+          pure (bobId, carolId)
+        connInvitations alice `shouldReturn` [(bobInvId, Just addrConnId)]
+        atomically (readTBQueue $ subQ alice) =##> \case ("1", c, AEvt SAEConn (ERR (BROKER _ e))) -> c == bobId && networkOrTimeoutError e; _ -> False
+        threadDelay 1000000
+        withSmpServerStoreLogOn ps testPort $ \_ -> runRight_ $ do
+          liftIO $ getInAnyOrder alice
+            [ serverUpP,
+              \case ("2", c, AEvt SAEConn (A.JOINED _)) -> c == carolId; _ -> False
+            ]
+          carolConfId <- liftIO $ getInAnyOrderWith carol [serverUpP] confirmation
+          allowConfirmGreet alice carolId carol aliceIdC carolConfId IKPQOn pqEnc
+          acceptContactAsync alice "3" True bobId True bobInvId "alice's connInfo" PQSupportOn SMSubscribe
+          get alice =##> \case ("3", c, A.JOINED _) -> c == bobId; _ -> False
+          liftIO $ connInvitations alice `shouldReturn` []
+          bobConfId <- liftIO $ getInAnyOrderWith bob [serverUpP] confirmation
+          allowConfirmGreet alice bobId bob aliceIdB bobConfId IKPQOn pqEnc
+  where
+    pqEnc = PQEncryption $ pqConnectionMode IKPQOn PQSupportOn
+    confirmation :: ATransmission -> Maybe ConfirmationId
+    confirmation = \case
+      ("", _, AEvt SAEConn (A.CONF confId _ _ "alice's connInfo")) -> Just confId
+      _ -> Nothing
 
 testDeleteRequestInvitation :: (HasCallStack, HasTestEnv) => IO ()
 testDeleteRequestInvitation =
@@ -1601,7 +1651,7 @@ testAcceptContactDRResumeAfterOffline ps = withAgentClients2 $ \alice bob -> do
   ("", "", DOWN _ _) <- nGet alice
   ("", "", DOWN _ _) <- nGet bob
   -- server is down: the accept commits the send queue + ratchet (DB-local) then fails at the network step
-  runRight_ $ acceptContactAsync alice "1" bobId True invId "alice's connInfo" (CR.connPQEncryption addrIK) SMSubscribe
+  runRight_ $ acceptContactAsync alice "1" False bobId True invId "alice's connInfo" (CR.connPQEncryption addrIK) SMSubscribe
   -- server is back: retrying the same accept must reuse the committed state and complete the handshake
   withSmpServerStoreLogOn ps testPort $ \_ -> runRight_ $ do
     liftIO $ getInAnyOrder alice
@@ -2120,7 +2170,7 @@ testContactErrors ps restart = do
     pure invId
   ("", "", DOWN _ [_]) <- nGet a
   (bId, _) <- runRight $ A.prepareConnectionToAccept a 1 True invId PQSupportOn
-  runRight_ $ acceptContactAsync a "1" bId True invId "alice's connInfo" PQSupportOn SMSubscribe
+  runRight_ $ acceptContactAsync a "1" False bId True invId "alice's connInfo" PQSupportOn SMSubscribe
   withServer2 ps $ do
     ("", "", UP _ [_]) <- nGet b''
     -- secures the queue on testPort2, but fails to create reply queue on testPort
@@ -4085,7 +4135,7 @@ testAcceptContactAsync alice bob baseId =
     liftIO $ sqSecuredJoin `shouldBe` False -- joining via contact address connection
     ("", _, REQ invId _ "bob's connInfo") <- get alice
     (bobId, _) <- prepareConnectionToAccept alice 1 True invId PQSupportOn
-    acceptContactAsync alice "1" bobId True invId "alice's connInfo" PQSupportOn SMSubscribe
+    acceptContactAsync alice "1" False bobId True invId "alice's connInfo" PQSupportOn SMSubscribe
     get alice =##> \case ("1", c, JOINED sqSecured') -> c == bobId && sqSecured' == True; _ -> False
     ("", _, CONF confId _ "alice's connInfo") <- get bob
     allowConnection bob aliceId confId "bob's connInfo"
