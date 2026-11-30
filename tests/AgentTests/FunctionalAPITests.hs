@@ -3160,18 +3160,14 @@ testDropMsgAfterRcvAttempts ps =
 testMsgDeliveriesAllOrNone :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
 testMsgDeliveriesAllOrNone ps = withSmpServer ps $ withAgentClients2 $ \a b -> do
   (aId, bId) <- withStep "connection" $ runRight $ makeConnection a b
-  withStep "pending commands" $ waitNoCommands b
+  withStep "greetings" $ do
+    runRight_ $ exchangeGreetings a bId b aId
+    waitDeleted (sndDeliveries b) (aId, 3)
   setUserNetworkInfo b $ UserNetworkInfo UNNone False
   withStep "switch start" $ runRight_ $ do
     void $ switchConnectionAsync a "" bId
     phaseRcv a bId SPStarted [Just RSSendingQADD, Nothing]
-  timeout 10_000000 (runRight_ $ phaseSnd b aId SPStarted [Just SSSecuringQueue, Nothing]) >>= \case
-    Just () -> pure ()
-    Nothing -> do
-      aDels <- sndDeliveries a
-      bCmds <- withTransaction (store $ agentEnv b) (`DB.query_` "SELECT command_tag, failed FROM commands") :: IO [(ByteString, Maybe Int)]
-      bSubs <- A.getAgentSubscriptions b
-      error $ "timed out at step QADD: alice deliveries " <> show aDels <> ", bob commands " <> show bCmds <> ", bob subscriptions " <> show bSubs
+  withStep "QADD" $ runRight_ $ phaseSnd b aId SPStarted [Just SSSecuringQueue, Nothing]
   (msgId, _) <- withStep "send" $ runRight $ A.sendMessage b aId PQEncOn SMP.noMsgFlags "hello"
   sndDeliveries b `shouldReturn` [(aId, msgId), (aId, msgId)]
   withTransaction (store $ agentEnv b) $ \db ->
