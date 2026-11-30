@@ -554,6 +554,8 @@ functionalAPITests ps = do
       it "should fail joining after quota exceeded timeout" $ testJoinFullContactAsyncExpire ps
     it "should drop message after too many receive attempts" $ testDropMsgAfterRcvAttempts ps
 #if !defined(dbPostgres)
+    it "should store both deliveries of a message for two send queues or neither" $
+      testMsgDeliveriesAllOrNone ps
     -- TODO [postgres] restore from outdated db backup (we use copyFile/renameFile for sqlite)
     describe "Ratchet synchronization" $ do
       it "should report ratchet de-synchronization, synchronize ratchets" $
@@ -3114,6 +3116,26 @@ testDropMsgAfterRcvAttempts ps =
     runRight_ $ subscribeWithUP bob3 [aliceId] [\case ("", c, AEvt SAEConn (ERR (AGENT (A_DUPLICATE (Just DroppedMsg {}))))) -> c == aliceId; _ -> False]
     disposeAgentClient bob3
     disposeAgentClient alice
+
+testMsgDeliveriesAllOrNone :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testMsgDeliveriesAllOrNone ps = withSmpServer ps $ withAgentClients2 $ \a b -> do
+  aId <- runRight $ do
+    (aId, bId) <- makeConnection a b
+    liftIO $ setUserNetworkInfo b $ UserNetworkInfo UNNone False
+    void $ switchConnectionAsync a "" bId
+    phaseRcv a bId SPStarted [Just RSSendingQADD, Nothing]
+    phaseSnd b aId SPStarted [Just SSSecuringQueue, Nothing]
+    pure aId
+  (msgId, _) <- runRight $ A.sendMessage b aId PQEncOn SMP.noMsgFlags "hello"
+  sndDeliveries b `shouldReturn` [(aId, msgId), (aId, msgId)]
+  withTransaction (store $ agentEnv b) $ \db ->
+    DB.execute_ db "CREATE TRIGGER fail_second_delivery BEFORE INSERT ON snd_message_deliveries WHEN EXISTS (SELECT 1 FROM snd_message_deliveries WHERE conn_id = NEW.conn_id AND internal_id = NEW.internal_id) BEGIN SELECT RAISE(ABORT, 'second delivery failed'); END"
+  Left (A.INTERNAL e) <- runExceptT $ A.sendMessage b aId PQEncOn SMP.noMsgFlags "hello 2"
+  e `shouldContain` "second delivery failed"
+  sndDeliveries b `shouldReturn` [(aId, msgId), (aId, msgId)]
+  Left (A.INTERNAL e') <- runExceptT $ synchronizeRatchet b aId PQSupportOn True
+  e' `shouldContain` "second delivery failed"
+  sndDeliveries b `shouldReturn` [(aId, msgId), (aId, msgId)]
 
 testRatchetSync :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
 testRatchetSync ps = withAgentClients2 $ \alice bob ->

@@ -165,7 +165,7 @@ import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.Composition
 import Data.Either (fromRight, isRight, partitionEithers, rights)
-import Data.Foldable (foldl', toList)
+import Data.Foldable (foldl')
 import Data.Functor (($>))
 import Data.Functor.Identity
 import Data.Int (Int64)
@@ -1992,7 +1992,7 @@ sendMessagesB_ c reqs connIds = withConnLocks c connIds "sendMessages" $ do
   reqs' <- withStoreBatch c $ \db -> fmap (mapM $ getConn_ db prev) reqs
   let (toEnable, reqs'') = mapAccumL prepareConn [] reqs'
   void $ withStoreBatch' c $ \db -> map (\connId -> setConnPQSupport db connId PQSupportOn) $ S.toList toEnable
-  enqueueMessagesB c reqs''
+  enqueueMessageB c reqs''
   where
     getConn_ :: DB.Connection -> TVar (Maybe (Either AgentErrorType SomeConn)) -> MsgReq -> IO (MsgReq, Either AgentErrorType SomeConn)
     getConn_ db prev req@(connId, _, _, _) =
@@ -2340,14 +2340,8 @@ enqueueMessages c cData sqs msgFlags aMessage = do
 
 enqueueMessages' :: AgentClient -> ConnData -> NonEmpty SndQueue -> MsgFlags -> AMessage -> AM (AgentMsgId, CR.PQEncryption)
 enqueueMessages' c cData sqs msgFlags aMessage =
-  ExceptT $ runIdentity <$> enqueueMessagesB c (Identity (Right (Right (cData, sqs), Nothing, msgFlags, vrValue aMessage)))
+  ExceptT $ runIdentity <$> enqueueMessageB c (Identity (Right (Right (cData, sqs), Nothing, msgFlags, vrValue aMessage)))
 {-# INLINE enqueueMessages' #-}
-
-enqueueMessagesB :: Traversable t => AgentClient -> t (Either AgentErrorType (Either AgentErrorType (ConnData, NonEmpty SndQueue), Maybe PQEncryption, MsgFlags, ValueOrRef AMessage)) -> AM' (t (Either AgentErrorType (AgentMsgId, PQEncryption)))
-enqueueMessagesB c reqs = do
-  reqs' <- enqueueMessageB c reqs
-  enqueueSavedMessageB c $ mapMaybe snd $ rights $ toList reqs'
-  pure $ fst <$$> reqs'
 
 isActiveSndQ :: ConnData -> SndQueue -> Bool
 isActiveSndQ ConnData {connAgentVersion} SndQueue {status, sndSwchStatus, dbReplaceQueueId} =
@@ -2355,58 +2349,49 @@ isActiveSndQ ConnData {connAgentVersion} SndQueue {status, sndSwchStatus, dbRepl
     && (status == Secured || status == Active || (connAgentVersion >= rpcAddressSMPAgentVersion && status == New && isJust dbReplaceQueueId))
 {-# INLINE isActiveSndQ #-}
 
-enqueueMessage :: AgentClient -> ConnData -> SndQueue -> MsgFlags -> AMessage -> AM (AgentMsgId, PQEncryption)
-enqueueMessage c cData sq msgFlags aMessage =
-  ExceptT $ fmap fst . runIdentity <$> enqueueMessageB c (Identity (Right (Right (cData, [sq]), Nothing, msgFlags, vrValue aMessage)))
-{-# INLINE enqueueMessage #-}
-
--- this function is used only for sending messages in batch, it returns the list of successes to enqueue additional deliveries
-enqueueMessageB :: forall t. Traversable t => AgentClient -> t (Either AgentErrorType (Either AgentErrorType (ConnData, NonEmpty SndQueue), Maybe PQEncryption, MsgFlags, ValueOrRef AMessage)) -> AM' (t (Either AgentErrorType ((AgentMsgId, PQEncryption), Maybe ([SndQueue], AgentMsgId))))
+enqueueMessageB :: forall t. Traversable t => AgentClient -> t (Either AgentErrorType (Either AgentErrorType (ConnData, NonEmpty SndQueue), Maybe PQEncryption, MsgFlags, ValueOrRef AMessage)) -> AM' (t (Either AgentErrorType (AgentMsgId, PQEncryption)))
 enqueueMessageB c reqs = do
   cfg <- asks config
   (_, reqMids) <- unsafeWithStore c $ \db ->
     mapAccumLM (\ids r -> storeSentMsg db cfg ids r `E.catchAny` \e -> (ids,) <$> handleInternal e) IM.empty reqs
-  forME reqMids $ submitSentMsg c
+  forM reqMids $ mapM (submitSentMsg c)
   where
     handleInternal :: E.SomeException -> IO (Either AgentErrorType b)
     handleInternal = pure . Left . INTERNAL . show
 
-submitSentMsg :: AgentClient -> ((Either AgentErrorType (ConnData, NonEmpty SndQueue), Maybe PQEncryption, MsgFlags, ValueOrRef AMessage), InternalId, PQEncryption) -> AM' (Either AgentErrorType ((AgentMsgId, PQEncryption), Maybe ([SndQueue], AgentMsgId)))
-submitSentMsg c ((csqs_, _, _, _), InternalId msgId, pqSecr) = forM csqs_ $ \(cData, sq :| sqs) -> do
-  submitPendingMsg c sq
-  let sqs' = filter (isActiveSndQ cData) sqs
-  pure ((msgId, pqSecr), if null sqs' then Nothing else Just (sqs', msgId))
+submitSentMsg :: AgentClient -> ([SndQueue], InternalId, PQEncryption) -> AM' (AgentMsgId, PQEncryption)
+submitSentMsg c (sqs, InternalId msgId, pqSecr) = (msgId, pqSecr) <$ mapM_ (submitPendingMsg c) sqs
 
 storeSentMsg ::
   DB.Connection ->
   AgentConfig ->
   IntMap (Maybe Int64, AMessage) ->
   Either AgentErrorType (Either AgentErrorType (ConnData, NonEmpty SndQueue), Maybe PQEncryption, MsgFlags, ValueOrRef AMessage) ->
-  IO (IntMap (Maybe Int64, AMessage), Either AgentErrorType ((Either AgentErrorType (ConnData, NonEmpty SndQueue), Maybe PQEncryption, MsgFlags, ValueOrRef AMessage), InternalId, PQEncryption))
+  IO (IntMap (Maybe Int64, AMessage), Either AgentErrorType ([SndQueue], InternalId, PQEncryption))
 storeSentMsg db cfg aMessageIds = \case
   Left e -> pure (aMessageIds, Left e)
-  Right req@(csqs_, pqEnc_, msgFlags, mbr) -> case mbr of
+  Right (csqs_, pqEnc_, msgFlags, mbr) -> case mbr of
     VRValue i_ aMessage -> case i_ >>= (`IM.lookup` aMessageIds) of
       Just _ -> pure (aMessageIds, Left $ INTERNAL "enqueueMessageB: storeSentMsg duplicate saved message body")
       Nothing -> do
         (mbId_, r) <- case csqs_ of
           Left e -> pure (Nothing, Left e)
-          Right (cData, sq :| _) -> do
+          Right (cData, sqs) -> do
             mbId <- createSndMsgBody db aMessage
-            (Just mbId,) <$> storeSentMsg_ cData sq mbId aMessage
+            (Just mbId,) <$> storeSentMsg_ cData sqs mbId aMessage
         let aMessageIds' = maybe id (`IM.insert` (mbId_, aMessage)) i_ aMessageIds
         pure (aMessageIds', r)
     VRRef i -> case csqs_ of
       Left e -> pure $ (aMessageIds, Left e)
-      Right (cData, sq :| _) -> case IM.lookup i aMessageIds of
-        Just (Just mbId, aMessage) -> (aMessageIds,) <$> storeSentMsg_ cData sq mbId aMessage
+      Right (cData, sqs) -> case IM.lookup i aMessageIds of
+        Just (Just mbId, aMessage) -> (aMessageIds,) <$> storeSentMsg_ cData sqs mbId aMessage
         Just (Nothing, aMessage) -> do
           mbId <- createSndMsgBody db aMessage
           let aMessageIds' = IM.insert i (Just mbId, aMessage) aMessageIds
-          (aMessageIds',) <$> storeSentMsg_ cData sq mbId aMessage
+          (aMessageIds',) <$> storeSentMsg_ cData sqs mbId aMessage
         Nothing -> pure (aMessageIds, Left $ INTERNAL "enqueueMessageB: storeSentMsg missing saved message body id")
     where
-      storeSentMsg_ cData@ConnData {connId} sq sndMsgBodyId aMessage = fmap (first storeError) $ runExceptT $ do
+      storeSentMsg_ cData@ConnData {connId} sqs sndMsgBodyId aMessage = fmap (first storeError) $ runExceptT $ do
         let AgentConfig {e2eEncryptVRange} = cfg
         internalTs <- liftIO getCurrentTime
         (internalId, internalSndId, prevMsgHash) <- ExceptT $ updateSndIds db connId
@@ -2423,8 +2408,8 @@ storeSentMsg db cfg aMessageIds = \case
             -- msgBody is empty, because snd_messages record is linked to snd_message_bodies
             msgData = SndMsgData {internalId, internalSndId, internalTs, msgType, msgFlags, msgBody = "", pqEncryption = pqEnc, internalHash, prevMsgHash, sndMsgPrepData_ = Just SndMsgPrepData {encryptKey = mek, paddedLen, sndMsgBodyId}}
         liftIO $ createSndMsg db connId msgData
-        liftIO $ createSndMsgDelivery db sq internalId
-        pure (req, internalId, pqEnc)
+        sqs' <- liftIO $ storeDeliveries db cData sqs internalId
+        pure (sqs', internalId, pqEnc)
 
 encodeAgentMsgStr :: AMessage -> InternalSndId -> PrevSndMsgHash -> ByteString
 encodeAgentMsgStr aMessage internalSndId prevMsgHash = do
@@ -2432,21 +2417,11 @@ encodeAgentMsgStr aMessage internalSndId prevMsgHash = do
       agentMsg = AgentMessage privHeader aMessage
    in smpEncode agentMsg
 
-enqueueSavedMessage :: AgentClient -> AgentMsgId -> SndQueue -> AM' ()
-enqueueSavedMessage c msgId sq = enqueueSavedMessageB c $ Identity ([sq], msgId)
-{-# INLINE enqueueSavedMessage #-}
-
-enqueueSavedMessageB :: Foldable t => AgentClient -> t ([SndQueue], AgentMsgId) -> AM' ()
-enqueueSavedMessageB c reqs = do
-  -- saving to the database is in the start to avoid race conditions when delivery is read from queue before it is saved
-  void $ withStoreBatch' c $ \db -> concatMap (storeDeliveries db) reqs
-  -- TODO this needs to be optimized to insert them in one query
-  forM_ reqs $ \(sqs, _) -> forM sqs $ submitPendingMsg c
-  where
-    storeDeliveries :: DB.Connection -> ([SndQueue], AgentMsgId) -> [IO ()]
-    storeDeliveries db (sqs, msgId) = do
-      let mId = InternalId msgId
-       in map (\sq -> createSndMsgDelivery db sq mId) sqs
+storeDeliveries :: DB.Connection -> ConnData -> NonEmpty SndQueue -> InternalId -> IO [SndQueue]
+storeDeliveries db cData (sq :| sqs) internalId = do
+  let sqs' = sq :| filter (isActiveSndQ cData) sqs
+  createSndMsgDeliveries db sqs' internalId
+  pure $ L.toList sqs'
 
 resumeMsgDelivery :: AgentClient -> SndQueue -> AM' ()
 -- hasWork is passed as False to avoid unnecessary write to TMVar:
@@ -2753,16 +2728,14 @@ commitAckMessage c notify notifyNtf cmdId rcptInfo_ rq@RcvQueue {connId} msg@Rcv
   where
     storeReceipt :: AgentConfig -> DB.Connection -> RcvMsg -> Connection d -> ExceptT StoreError IO [SndQueue]
     storeReceipt cfg db RcvMsg {msgType, msgReceipt, internalHash, msgMeta = MsgMeta {sndMsgId}} = \case
-      DuplexConnection cData _ sqs@(sq :| sqs') -> case rcptInfo_ of
+      DuplexConnection cData _ sqs -> case rcptInfo_ of
         Just rcptInfo
           | ratchetSyncSendProhibited cData -> pure []
           | otherwise -> do
               let rcpt = A_RCVD [AMessageReceipt {agentMsgId = sndMsgId, msgHash = internalHash, rcptInfo}]
               (_, r) <- liftIO $ storeSentMsg db cfg IM.empty $ Right (Right (cData, sqs), Nothing, SMP.MsgFlags {notification = False}, vrValue rcpt)
-              (_, internalId, _) <- liftEither $ first SEAgentError r
-              let activeSqs = filter (isActiveSndQ cData) sqs'
-              liftIO $ forM_ activeSqs $ \sq'' -> createSndMsgDelivery db sq'' internalId
-              pure $ sq : activeSqs
+              (rcptSqs, _, _) <- liftEither $ first SEAgentError r
+              pure rcptSqs
         Nothing -> [] <$ case (msgType, msgReceipt) of
           -- only remove sent message if receipt hash was Ok, both to debug and for future redundancy
           (AM_A_RCVD_, Just MsgReceipt {agentMsgId = rcvdMsgId, msgRcptStatus = MROk}) ->
@@ -2848,14 +2821,14 @@ synchronizeRatchet' c connId pqSupport' force = withConnLock c connId "synchroni
           AgentConfig {e2eEncryptVRange, smpAgentVRange} <- asks config
           g <- asks random
           (pks, e2eParams) <- liftIO $ CR.generateRcvE2EParams g (maxVersion e2eEncryptVRange) pqSupport'
-          msgId <- withStore c $ \db -> runExceptT $ do
-            msgId <- storeRatchetKey db (L.head sqs) (maxVersion smpAgentVRange) e2eParams Nothing
+          keySqs <- withStore c $ \db -> runExceptT $ do
+            keySqs <- storeRatchetKey db cData' sqs (maxVersion smpAgentVRange) e2eParams Nothing
             liftIO $ do
               when (pqSupport' /= pqSupport) $ setConnPQSupport db connId pqSupport'
               setConnRatchetSync db connId RSStarted
               setRatchetX3dhKeys db connId pks
-            pure msgId
-          lift $ enqueueRatchetKeyMsgs c cData' sqs msgId
+            pure keySqs
+          lift $ mapM_ (submitPendingMsg c) keySqs
           let cData'' = cData' {ratchetSyncState = RSStarted} :: ConnData
               conn' = DuplexConnection cData'' rqs sqs
           connectionStats c conn'
@@ -4013,7 +3986,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
               enqueueDuplexHello :: SndQueue -> AM ()
               enqueueDuplexHello sq = do
                 let cData' = toConnData conn'
-                void $ enqueueMessage c cData' sq SMP.MsgFlags {notification = True} HELLO
+                void $ enqueueMessages' c cData' [sq] SMP.MsgFlags {notification = True} HELLO
 
           continueSending :: SMP.MsgId -> (SMPServer, SMP.SenderId) -> Connection 'CDuplex -> AM ()
           continueSending srvMsgId addr (DuplexConnection _ _ sqs) =
@@ -4282,19 +4255,17 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
               recreateRatchet :: Maybe (CR.RcvE2ERatchetParams 'C.X448) -> Maybe AMessage -> CR.Ratchet 'C.X448 -> AM ()
               recreateRatchet replyKey_ eready_ rc = do
                 cfg@AgentConfig {smpAgentVRange} <- asks config
-                (msgId_, r_) <- withStore c $ \db -> runExceptT $ do
-                  msgId_ <- forM replyKey_ $ \e2eParams -> storeRatchetKey db (L.head sqs) (maxVersion smpAgentVRange) e2eParams (Just rkHashRcv)
+                (keySqs_, r_) <- withStore c $ \db -> runExceptT $ do
+                  keySqs_ <- forM replyKey_ $ \e2eParams -> storeRatchetKey db cData' sqs (maxVersion smpAgentVRange) e2eParams (Just rkHashRcv)
                   liftIO $ do
                     addProcessedRatchetKeyHash db connId rkHashRcv
                     setConnRatchetSync db connId RSAgreed
                     deleteRatchet db connId
                     createRatchet db connId rc
                   r_ <- forM eready_ $ \msg -> liftIO $ storeSentMsg db cfg IM.empty (Right (Right (cData', sqs), Nothing, SMP.MsgFlags {notification = True}, vrValue msg)) >>= either E.throwIO pure . snd
-                  pure (msgId_, r_)
-                forM_ msgId_ $ lift . enqueueRatchetKeyMsgs c cData' sqs
-                forM_ r_ $ \r -> lift $ do
-                  r' <- submitSentMsg c r
-                  enqueueSavedMessageB c $ mapMaybe snd $ rights [r']
+                  pure (keySqs_, r_)
+                forM_ keySqs_ $ lift . mapM_ (submitPendingMsg c)
+                forM_ r_ $ lift . submitSentMsg c
               -- compare public keys `k1` in AgentRatchetKey messages sent by self and other party
               -- to determine ratchet initilization ordering
               initRatchet :: CR.RatchetVersions -> CR.RcvE2EPrivRatchetParams 'C.X448 -> Maybe (CR.RcvE2ERatchetParams 'C.X448) -> AM ()
@@ -4404,13 +4375,8 @@ storeConfirmation_ db currentE2EVersion cData@ConnData {connId, pqSupport, connA
   liftIO $ createSndMsgDelivery db sq internalId
   pure internalId
 
-enqueueRatchetKeyMsgs :: AgentClient -> ConnData -> NonEmpty SndQueue -> InternalId -> AM' ()
-enqueueRatchetKeyMsgs c cData (sq :| sqs) (InternalId msgId) = do
-  submitPendingMsg c sq
-  mapM_ (enqueueSavedMessage c msgId) $ filter (isActiveSndQ cData) sqs
-
-storeRatchetKey :: DB.Connection -> SndQueue -> VersionSMPA -> CR.RcvE2ERatchetParams 'C.X448 -> Maybe ByteString -> ExceptT StoreError IO InternalId
-storeRatchetKey db sq@SndQueue {connId} agentVersion e2eEncryption answeredKeyHash_ = do
+storeRatchetKey :: DB.Connection -> ConnData -> NonEmpty SndQueue -> VersionSMPA -> CR.RcvE2ERatchetParams 'C.X448 -> Maybe ByteString -> ExceptT StoreError IO [SndQueue]
+storeRatchetKey db cData@ConnData {connId} sqs agentVersion e2eEncryption answeredKeyHash_ = do
   internalTs <- liftIO getCurrentTime
   (internalId, internalSndId, prevMsgHash) <- ExceptT $ updateSndIds db connId
   let agentMsg = AgentRatchetInfo RatchetInfo {answeredKeyHash = answeredKeyHash_}
@@ -4421,8 +4387,7 @@ storeRatchetKey db sq@SndQueue {connId} agentVersion e2eEncryption answeredKeyHa
       -- this message is e2e encrypted with queue key, not with double ratchet
       msgData = SndMsgData {internalId, internalSndId, internalTs, msgType, msgBody, pqEncryption = PQEncOff, msgFlags = SMP.MsgFlags {notification = True}, internalHash, prevMsgHash, sndMsgPrepData_ = Nothing}
   liftIO $ createSndMsg db connId msgData
-  liftIO $ createSndMsgDelivery db sq internalId
-  pure internalId
+  liftIO $ storeDeliveries db cData sqs internalId
 
 -- encoded AgentMessage -> encoded EncAgentMessage
 agentRatchetEncrypt :: DB.Connection -> ConnData -> ByteString -> (PQSupport -> Int) -> Maybe PQEncryption -> CR.VersionE2E -> ExceptT StoreError IO (ByteString, PQEncryption)
