@@ -331,7 +331,7 @@ class LocalChainTests(GroundTruthTestCase):
         self.assertEqual(reg["nameRecord"]["name"], "menu.bakery.simplex")
         self.assertEqual(reg["nameRecord"]["owner"], self.holder)
 
-    def test_names_nobody_holds_are_available_at_the_launch_price(self):
+    def test_names_nobody_holds_are_available_at_the_deployed_prices(self):
         pricing = {
             "registrationPrices": {str(length): cents for length, cents in REGISTRATION_PRICES.items()},
             "basePrice": BASE_PRICE,
