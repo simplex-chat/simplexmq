@@ -684,12 +684,12 @@ deleteOrBlockServerFile_ FileRec {filePath, fileInfo} stat storeAction logAction
   ExceptT $ first (\(_ :: SomeException) -> FILE_IO) <$> try (forM_ path $ \p -> whenM (doesFileExist p) (removeFile p >> deletedStats stats))
   st <- asks fileStore
   path' <- ExceptT $ liftIO $ storeAction st
-  lift $ withFileLog logAction
   lift $ incFileStat stat
   forM_ path' $ \p -> do
     us <- asks usedStorage
     atomically $ modifyTVar' us $ subtract (fromIntegral $ size fileInfo)
     lift $ removeServerFile stats p
+  lift $ withFileLog logAction
   where
     removeServerFile stats p = (removeFile p >> deletedStats stats) `catch` \e -> unless (isDoesNotExistError e) $ logError $ "failed to remove file " <> tshow p <> ": " <> tshow e
     deletedStats stats = do
@@ -721,13 +721,13 @@ expireServerFiles itemDelay expCfg = do
       unless (null expired) $ do
         mask_ $ do
           deleted <- M.fromList <$> liftIO (deleteFiles st $ map (\(sId, _, _) -> sId) expired)
-          withFileLog $ \sl -> mapM_ (logDeleteFile sl) (M.keys deleted)
           forM_ expired $ \(sId, _, fileSize) ->
             forM_ (M.lookup sId deleted) $ \path -> do
               forM_ path $ \fp -> do
                 removeExpiredFile fp
                 atomically $ modifyTVar' us $ subtract (fromIntegral fileSize)
               incFileStat filesExpired
+          withFileLog $ \sl -> mapM_ (logDeleteFile sl) (M.keys deleted)
         expireLoop st us now old
     removeExpiredFile fp =
       removeFile fp `catch` \e -> unless (isDoesNotExistError e) $ logError $ "failed to remove expired file " <> tshow fp <> ": " <> tshow e
