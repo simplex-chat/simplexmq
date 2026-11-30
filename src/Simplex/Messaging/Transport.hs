@@ -393,7 +393,8 @@ defaultSupportedParams =
         ],
       T.supportedHashSignatures = [T.ED448, T.ED25519],
       T.supportedGroups = [T.X448, T.X25519],
-      T.supportedSecureRenegotiation = False
+      T.supportedSecureRenegotiation = False,
+      T.supportedClientCertificatePurposes = [T.KeyUsagePurpose_ClientAuth, T.KeyUsagePurpose_ServerAuth]
     }
 
 -- | A selection of extra parameters to accomodate browser chains
