@@ -573,29 +573,21 @@ jobs:
         timeout-minutes: 15
         env:
           SNRC_DEV_CHAIN: ${{ runner.temp }}/dev-chain
-          SIMPLEX_DOMAINS_REPO: https://github.com/simplex-chat/simplex.domains
-          SIMPLEX_DOMAINS_COMMIT: 65f02f1faa53bc350d8bc63e35b7d411cce4406a
           ENS_CONTRACTS_COMMIT: 6e035adae00232a0a742a1e157a09ae6c5809900
+          NODE_IMAGE: node:24-bookworm@sha256:49f7adaf9f1574bc45c20ea317139b39a59d7e758d0e93745e112fd85cb42623
           FOUNDRY_VERSION: v1.5.1
-          ANVIL_SHA256: b47362d2159aa0f2f575320e5e529bb5a91093cb62dc6bd30c0022018aa9f738
+          FOUNDRY_SHA256: 73640b01bd9ed29fdb4965085099371f8cf0dbbec3e2086cf54564efc4dcfe88
         run: |
-          git init -q "$SNRC_DEV_CHAIN/simplex.domains"
-          cd "$SNRC_DEV_CHAIN/simplex.domains"
-          git fetch -q --depth=1 "$SIMPLEX_DOMAINS_REPO" "$SIMPLEX_DOMAINS_COMMIT"
+          git init -q "$SNRC_DEV_CHAIN/ens-contracts"
+          cd "$SNRC_DEV_CHAIN/ens-contracts"
+          git fetch -q --depth=1 https://github.com/simplex-network/ens-contracts "$ENS_CONTRACTS_COMMIT"
           git checkout -q FETCH_HEAD
-          for stage in contracts anvil; do
-            docker build -q --target "$stage" --build-arg ENS_CONTRACTS_COMMIT="$ENS_CONTRACTS_COMMIT" --build-arg FOUNDRY_VERSION="$FOUNDRY_VERSION" -t "names-$stage" -f webapp/dev/Dockerfile .
-          done
-          mkdir "$SNRC_DEV_CHAIN/ens-contracts"
-          contracts=$(docker create names-contracts)
-          docker cp "$contracts:/src/ens-contracts/artifacts" "$SNRC_DEV_CHAIN/ens-contracts/artifacts"
-          docker rm "$contracts"
-          anvil=$(docker create names-anvil)
-          docker cp "$anvil:/usr/local/bin/anvil" "$SNRC_DEV_CHAIN/anvil"
-          docker rm "$anvil"
-          echo "$ANVIL_SHA256  $SNRC_DEV_CHAIN/anvil" | sha256sum -c -
-          cd webapp
-          npm ci --ignore-scripts --no-audit --no-fund
+          docker run --rm -v "$PWD:/src" -w /src "$NODE_IMAGE" \
+            sh -c 'npx --yes pnpm@9.15.9 install --frozen-lockfile --ignore-scripts && npx hardhat compile'
+          cd "$SNRC_DEV_CHAIN"
+          curl -fsSLo foundry.tar.gz "https://github.com/foundry-rs/foundry/releases/download/$FOUNDRY_VERSION/foundry_${FOUNDRY_VERSION}_linux_amd64.tar.gz"
+          echo "$FOUNDRY_SHA256  foundry.tar.gz" | sha256sum -c -
+          tar -xzf foundry.tar.gz anvil
 
       - name: Test resolver
         if: ${{ !cancelled() && env.resolver == 'true' }}

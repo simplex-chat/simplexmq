@@ -16,11 +16,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DEV_CHAIN = os.environ.get("SNRC_DEV_CHAIN", "")
 MAINNET_RPC = os.environ.get("SNRC_MAINNET_RPC", "")
 DAY = 86400
+ZERO_ADDRESS = "0x" + "00" * 20
+FEED_DECIMALS = 8
+BASE_PRICE = 5000
+REGISTRATION_PRICES = {6: 20000, 7: 10000}
+MIN_LABEL_LENGTH = 6
 BAKERY_CONTACT = "https://smp8.simplex.im/a#Y8m3qT0vLw2Ab7cD9eF1gH3jK5mN7pQ9rSAAAAAAAAA"
 BAKERY_CHANNEL = "https://smp9.simplex.im/c#Rk27xN4pDe9Tz1Wb3Yc5Vd7Xf9Hg2Jk4LmAAAAAAAAA"
 EXPIRING_CONTACT = "https://localhost/a#ground-truth"
 MENU_CONTACT = "https://localhost/a#menu"
 BAKERY_ETH = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
+RESERVED_INTERNAL = 1
 RESERVED_TRADEMARK = 2
 RESERVED_COMMUNITY = 3
 
@@ -91,43 +97,61 @@ def namehash(name):
 
 
 def call_data(signature, *args):
+    return keccak(signature.encode())[:4] + encode(param_types(signature), args)
+
+
+def param_types(signature):
     params = signature[signature.index("(") + 1 : -1]
-    types = params.split(",") if params else []
-    return "0x" + (keccak(signature.encode())[:4] + encode(types, args)).hex()
+    types, depth, start = [], 0, 0
+    for i, c in enumerate(params):
+        depth += {"(": 1, ")": -1}.get(c, 0)
+        if c == "," and depth == 0:
+            types.append(params[start:i])
+            start = i + 1
+    return types + [params[start:]] if params else []
 
 
 def encode(types, values):
+    return encode_tuple(types, values)[1]
+
+
+def encode_tuple(types, values):
+    encoded = [encode_value(type_, value) for type_, value in zip(types, values, strict=True)]
+    offset = sum(32 if dynamic else len(data) for dynamic, data in encoded)
     heads, tails = [], []
-    offset = 32 * len(types)
-    for type_, value in zip(types, values, strict=True):
-        dynamic, data = encode_value(type_, value)
+    for dynamic, data in encoded:
         if dynamic:
             heads.append(offset.to_bytes(32, "big"))
             tails.append(data)
             offset += len(data)
         else:
             heads.append(data)
-    return b"".join(heads + tails)
+    return any(dynamic for dynamic, _ in encoded), b"".join(heads + tails)
 
 
 def encode_value(type_, value):
     match type_:
+        case "bytes":
+            return True, len(value).to_bytes(32, "big") + value + bytes(-len(value) % 32)
         case "string":
-            data = value.encode()
-            return True, len(data).to_bytes(32, "big") + data + bytes(-len(data) % 32)
-        case "string[]":
-            return True, len(value).to_bytes(32, "big") + encode(["string"] * len(value), value)
+            return encode_value("bytes", value.encode())
+        case _ if type_.endswith("[]"):
+            return True, len(value).to_bytes(32, "big") + encode([type_[:-2]] * len(value), value)
+        case _ if type_.startswith("("):
+            return encode_tuple(param_types(type_), value)
         case "address":
             return False, int(value, 16).to_bytes(32, "big")
         case "bytes32" if len(value) == 32:
             return False, value
         case "bool" | "uint8" | "uint256":
             return False, int(value).to_bytes(32, "big")
+        case "int256":
+            return False, value.to_bytes(32, "big", signed=True)
     raise ValueError(f"{value!r} is not an ABI {type_}")
 
 
 def read(chain, contract, signature, *args):
-    return rpc(chain, "eth_call", {"to": contract, "data": call_data(signature, *args)}, "latest")
+    return rpc(chain, "eth_call", {"to": contract, "data": "0x" + call_data(signature, *args).hex()}, "latest")
 
 
 def send(chain, tx):
@@ -143,7 +167,7 @@ def send(chain, tx):
 
 
 def transact(chain, sender, contract, signature, *args):
-    return send(chain, {"from": sender, "to": contract, "data": call_data(signature, *args)})
+    return send(chain, {"from": sender, "to": contract, "data": "0x" + call_data(signature, *args).hex()})
 
 
 def start_chain(test_class):
@@ -159,50 +183,84 @@ def start_chain(test_class):
     return chain
 
 
-def deploy(chain):
-    with tempfile.TemporaryDirectory() as out:
-        deployment = os.path.join(out, "local-chain.json")
-        subprocess.run(
-            ["node", "dev/deploy.ts"],
-            cwd=os.path.join(DEV_CHAIN, "simplex.domains", "webapp"),
-            env={
-                **os.environ,
-                "RPC_URL": chain,
-                "ENS_CONTRACTS_DIR": os.path.abspath(os.path.join(DEV_CHAIN, "ens-contracts")),
-                "LOCAL_CHAIN_OUT": deployment,
-                "MIN_COMMITMENT_AGE": "1",
-            },
-            check=True,
-        )
-        with open(deployment) as f:
-            return json.load(f)
+def deploy(chain, sender, constructor, *args):
+    path = constructor[: constructor.index("(")]
+    with open(os.path.join(DEV_CHAIN, "ens-contracts", "artifacts", "contracts", f"{path}.sol", f"{os.path.basename(path)}.json")) as f:
+        bytecode = json.load(f)["bytecode"]
+    return send(chain, {"from": sender, "data": bytecode + encode(param_types(constructor), args).hex()})["contractAddress"]
 
 
-def seed_lookup_states(chain, contracts):
-    owner, holder = contracts["owner"], contracts["holder"]
-    registry, registrar, resolver, policy = contracts["ens"], contracts["baseRegistrar"], contracts["resolver"], contracts["namePolicy"]
+def deploy_simplex(chain, owner):
+    tld = namehash("simplex")
+    registry = deploy(chain, owner, "registry/ENSRegistry()")
+    registrar = deploy(chain, owner, "ethregistrar/BaseRegistrarImplementation(address,bytes32)", registry, tld)
+    transact(chain, owner, registry, "setSubnodeOwner(bytes32,bytes32,address)", bytes(32), keccak(b"simplex"), registrar)
+    transact(chain, owner, registrar, "setMaxLabelLength(uint256)", 63)
+    feed = deploy(chain, owner, "ethregistrar/DummyOracle(int256)", 10**FEED_DECIMALS)
+    oracle = deploy(
+        chain, owner, "simplex/SimplexPriceOracle(address,uint8,uint256,(uint256,uint256)[])",
+        feed, FEED_DECIMALS, BASE_PRICE, list(REGISTRATION_PRICES.items()),
+    )
+    config = (tld, ".simplex", MIN_LABEL_LENGTH, ZERO_ADDRESS, False)
+    controller = deploy(
+        chain, owner, "simplex/SimplexControllerProxy(address,bytes)",
+        deploy(chain, owner, "simplex/SimplexController()"),
+        call_data(
+            "initialize(address,address,uint256,uint256,address,(bytes32,string,uint8,address,bool),address)",
+            registrar, oracle, 60, DAY, registry, config, owner,
+        ),
+    )
+    subnames = deploy(chain, owner, "simplex/SubnameRegistrar(address,address)", registry, registrar)
+    resolver = deploy(chain, owner, "simplex/SimplexResolver(address,address,address,address)", registry, subnames, controller, ZERO_ADDRESS)
+    policy = deploy(
+        chain, owner, "simplex/SimplexNamePolicyProxy(address,bytes)",
+        deploy(chain, owner, "simplex/SimplexNamePolicy(address,address)", controller, registrar),
+        b"",
+    )
+    transact(chain, owner, subnames, "setResolver(address)", resolver)
+    transact(chain, owner, registrar, "setSubnameHook(address)", subnames)
+    transact(chain, owner, registrar, "addController(address)", controller)
+    transact(chain, owner, registrar, "addController(address)", policy)
+    transact(chain, owner, registrar, "setNamePolicy(address)", policy)
+    transact(chain, owner, controller, "setNamePolicy(address)", policy)
+    transact(chain, owner, controller, "setDefaultResolver(address)", resolver)
+    return {
+        "registry": registry,
+        "registrar": registrar,
+        "controller": controller,
+        "policy": policy,
+        "subnames": subnames,
+        "resolver": resolver,
+        "multicall": deploy(chain, owner, "mocks/Multicall3()"),
+    }
+
+
+def seed_lookup_states(chain, owner, holder, contracts):
+    registry, registrar, resolver = contracts["registry"], contracts["registrar"], contracts["resolver"]
+    subnames, policy = contracts["subnames"], contracts["policy"]
     transact(chain, owner, registrar, "addController(address)", owner)
-    transact(chain, owner, registrar, "registerWithLabel(string,address,uint256,uint256)", "lapsed", holder, DAY, 0)
-    transact(chain, owner, registrar, "registerWithLabel(string,address,uint256,uint256)", "expiring", holder, 30 * DAY, 0)
-    transact(chain, holder, registry, "setResolver(bytes32,address)", namehash("expiring.simplex"), resolver)
-    transact(chain, holder, resolver, "setText(bytes32,string,string)", namehash("expiring.simplex"), "simplex.contact", EXPIRING_CONTACT)
-    subnames = "0x" + read(chain, registrar, "subnameHook()")[-40:]
+    for label, days, texts in (
+        ("bakery", 730, {"simplex.contact": BAKERY_CONTACT, "simplex.channel": BAKERY_CHANNEL}),
+        ("harbour", 730, {}),
+        ("expiring", 30, {"simplex.contact": EXPIRING_CONTACT}),
+        ("lapsed", 1, {}),
+    ):
+        node = namehash(f"{label}.simplex")
+        transact(chain, owner, registrar, "registerWithLabel(string,address,uint256,uint256)", label, holder, days * DAY, 0)
+        transact(chain, holder, registry, "setResolver(bytes32,address)", node, resolver)
+        for key, value in texts.items():
+            transact(chain, holder, resolver, "setText(bytes32,string,string)", node, key, value)
+    transact(chain, holder, resolver, "setAddr(bytes32,address)", namehash("bakery.simplex"), BAKERY_ETH)
     transact(chain, holder, registry, "setApprovalForAll(address,bool)", subnames, True)
     transact(chain, holder, subnames, "createSubname(bytes32,string)", namehash("bakery.simplex"), "menu")
     transact(chain, holder, subnames, "createSubname(bytes32,string)", namehash("expiring.simplex"), "menu")
     transact(chain, holder, resolver, "setText(bytes32,string,string)", namehash("menu.bakery.simplex"), "simplex.contact", MENU_CONTACT)
-    transact(chain, holder, resolver, "setAddr(bytes32,address)", namehash("bakery.simplex"), BAKERY_ETH)
+    transact(chain, owner, policy, "addReservedNames(string[],uint8)", ["simplex"], RESERVED_INTERNAL)
     transact(chain, owner, policy, "addReservedNames(string[],uint8)", ["brandname", "harbour"], RESERVED_TRADEMARK)
     transact(chain, owner, policy, "addReservedNames(string[],uint8)", ["privacy"], RESERVED_COMMUNITY)
     grace = int(read(chain, registrar, "GRACE_PERIOD()"), 16)
     rpc(chain, "evm_increaseTime", hex(grace + 2 * DAY))
     rpc(chain, "evm_mine")
-
-
-def deploy_multicall(chain, sender):
-    with open(os.path.join(DEV_CHAIN, "ens-contracts", "artifacts", "contracts", "mocks", "Multicall3.sol", "Multicall3.json")) as f:
-        bytecode = json.load(f)["bytecode"]
-    return send(chain, {"from": sender, "data": bytecode})["contractAddress"]
 
 
 class GroundTruthTestCase(unittest.TestCase):
@@ -244,15 +302,15 @@ class LocalChainTests(GroundTruthTestCase):
     @classmethod
     def setUpClass(cls):
         chain = start_chain(cls)
-        contracts = deploy(chain)
-        seed_lookup_states(chain, contracts)
-        multicall = deploy_multicall(chain, contracts["owner"])
-        cls.holder = contracts["holder"].lower()
+        owner, holder = rpc(chain, "eth_accounts")[:2]
+        contracts = deploy_simplex(chain, owner)
+        seed_lookup_states(chain, owner, holder, contracts)
+        cls.holder = holder.lower()
         cls.url, cls.log_path = start_resolver(cls, {
             "SNRC_RPC": chain,
-            "SNRC_MULTICALL": multicall,
-            "SNRC_REGISTRY_SIMPLEX": contracts["ens"],
-            "SNRC_REGISTRAR_SIMPLEX": contracts["baseRegistrar"],
+            "SNRC_MULTICALL": contracts["multicall"],
+            "SNRC_REGISTRY_SIMPLEX": contracts["registry"],
+            "SNRC_REGISTRAR_SIMPLEX": contracts["registrar"],
             "SNRC_CONTROLLER_SIMPLEX": contracts["controller"],
         })
 
@@ -274,7 +332,11 @@ class LocalChainTests(GroundTruthTestCase):
         self.assertEqual(reg["nameRecord"]["owner"], self.holder)
 
     def test_names_nobody_holds_are_available_at_the_launch_price(self):
-        pricing = {"registrationPrices": {"6": 20000, "7": 10000}, "basePrice": 5000, "minLabelLength": 6}
+        pricing = {
+            "registrationPrices": {str(length): cents for length, cents in REGISTRATION_PRICES.items()},
+            "basePrice": BASE_PRICE,
+            "minLabelLength": MIN_LABEL_LENGTH,
+        }
         for name in ("sunflower.simplex", "lapsed.simplex", "menu.expiring.simplex"):
             self.assert_type(name, "available", pricing=pricing)
 
