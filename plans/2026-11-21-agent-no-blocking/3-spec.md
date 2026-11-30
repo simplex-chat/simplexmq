@@ -89,7 +89,7 @@ step(row):
 
 These steps are the sites of section 6.1. Rotation steps follow section 2.2. The NEW and JOIN rows of connection creation and joining (A:2263-2294) keep master's code, which takes no connection lock; a connection deleted while their request is in flight has its created queue deleted when the queue is recorded (section 6.2 item 10).
 
-A connection is deleted when connections.deleted = 1. A connection deleted with waitDelivery has deleted_at_wait_delivery set instead (AS:2776-2782) and keeps its other steps until its deliveries end, as on master (AS:614-638); a step that creates a queue, and the transaction that records a created queue, treat it as deleted. The steps that delete a queue (DELETE_RCV_QUEUE) write their outcome on a deleted connection too.
+A connection is deleted when connections.deleted = 1. A connection deleted with waitDelivery has deleted_at_wait_delivery set instead (AS:2776-2782) and keeps its other steps until its deliveries end, as on master (AS:614-638); a step that creates a queue, the transaction that records a created queue, and a late DEL response (section 2.3) treat it as deleted. The steps that delete a queue (DELETE_RCV_QUEUE) write their outcome on a deleted connection too.
 
 | Row | Request | Written | State |
 |---|---|---|---|
@@ -174,7 +174,7 @@ late(response):
   DEL, any result:
     queue record, deleted queues included
     DELETE_RCV_QUEUE row of that queue: C as on time
-    queue of a deleted connection without such a row: record removed
+    queue of a connection that is deleted or marked deleted with waitDelivery, without such a row: record removed
   SUB OK, SOK, MSG:
     processed as on master (A:3624-3631)
   other:
@@ -312,7 +312,7 @@ sequenceDiagram
 One migration, on SQLite and PostgreSQL: the table of queue creation records (D34).
 
 rcv_queue_creations, without a reference to servers, whose row is created after NEW (AS:662):
-- rcv_queue_creation_id INTEGER PRIMARY KEY
+- rcv_queue_creation_id INTEGER PRIMARY KEY AUTOINCREMENT (SQLite), GENERATED ALWAYS AS IDENTITY (PostgreSQL), as the other agent tables
 - host TEXT NOT NULL
 - port TEXT NOT NULL
 - rcv_public_key BLOB NOT NULL
@@ -344,7 +344,7 @@ Store reads and transactions per path, against master (D14):
 | Delivery of one message | 2 / 1 | 2 / 1 |
 | Command attempt | 1 or 2 reads, then 1 to 4 writes | P 1, C 1 |
 | Rotation step | as master | one more read of the connection after the request; the rotation lock is in memory |
-| Queue creation | the queue stored | 2 more: the record inserted before NEW and deleted after the response; 1 more read in the recording transaction, of the connection's deletion marks |
+| Queue creation | the queue stored | 1 more transaction, the record inserted before NEW; in the recording transaction, 1 more read of the connection's deletion marks and 1 more statement deleting the record; after an error response 1 more transaction deleting it |
 | Asynchronous join | as master | 1 more read in the confirmation's transaction: the pending deliveries counted |
 | Late ACK or DEL response | 1 read | 1 read of the connection's pending ACK rows (usually one), then C 1 / 1 in message processing; the retry that follows writes nothing |
 | Late IDS | 0 | 1 read of the record, one DEL request from a forked thread, 1 deletion of the record |
