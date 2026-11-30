@@ -3179,9 +3179,9 @@ testMsgDeliveriesAllOrNone ps = withSmpServer ps $ withAgentClients2 $ \a b -> d
     Just () -> pure ()
     Nothing -> do
       aDels <- sndDeliveries a
-      bRcv <- withTransaction (store $ agentEnv b) (`DB.query_` "SELECT count(1), 0 FROM rcv_messages") :: IO [(Int, Int)]
+      bCmds <- withTransaction (store $ agentEnv b) (`DB.query_` "SELECT command_tag, failed FROM commands") :: IO [(ByteString, Maybe Int)]
       bSubs <- A.getAgentSubscriptions b
-      error $ "timed out at step QADD: alice deliveries " <> show aDels <> ", bob received " <> show bRcv <> ", bob subscriptions " <> show bSubs
+      error $ "timed out at step QADD: alice deliveries " <> show aDels <> ", bob commands " <> show bCmds <> ", bob subscriptions " <> show bSubs
   (msgId, _) <- withStep "send" $ runRight $ A.sendMessage b aId PQEncOn SMP.noMsgFlags "hello"
   sndDeliveries b `shouldReturn` [(aId, msgId), (aId, msgId)]
   withTransaction (store $ agentEnv b) $ \db ->
