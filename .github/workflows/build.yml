@@ -582,7 +582,7 @@ jobs:
           cd "$SNRC_DEV_CHAIN/ens-contracts"
           git fetch -q --depth=1 https://github.com/simplex-network/ens-contracts "$ENS_CONTRACTS_COMMIT"
           git checkout -q FETCH_HEAD
-          docker run --rm -v "$PWD:/src" -w /src "$NODE_IMAGE" \
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src "$NODE_IMAGE" \
             sh -c 'npx --yes pnpm@9.15.9 install --frozen-lockfile --ignore-scripts && npx hardhat compile'
           cd "$SNRC_DEV_CHAIN"
           curl -fsSLo foundry.tar.gz "https://github.com/foundry-rs/foundry/releases/download/$FOUNDRY_VERSION/foundry_${FOUNDRY_VERSION}_linux_amd64.tar.gz"
