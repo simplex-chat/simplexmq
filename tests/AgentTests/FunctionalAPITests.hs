@@ -91,7 +91,7 @@ import qualified Data.Set as S
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeLatin1)
 import qualified Data.Text.IO as T
-import Data.Time.Clock (diffUTCTime, getCurrentTime)
+import Data.Time.Clock (UTCTime, addUTCTime, diffUTCTime, getCurrentTime, nominalDay)
 import Data.Time.Clock.System (SystemTime (..), getSystemTime)
 import Data.Tuple (swap)
 import Data.Type.Equality (testEquality, (:~:) (Refl))
@@ -106,6 +106,7 @@ import Simplex.Messaging.Agent.Env.SQLite (AgentConfig (..), Env (..), InitialAg
 import Simplex.Messaging.Agent.Lock (withLock')
 import Simplex.Messaging.Agent.Protocol hiding (CON, CONF, INFO, REQ, SENT)
 import qualified Simplex.Messaging.Agent.Protocol as A
+import Simplex.Messaging.Agent.RetryInterval (RetryInterval (..), RetryInterval2 (..))
 import Simplex.Messaging.Agent.Store (AgentCommand (AInternalCommand), Connection' (..), InternalCommand (ICAllowSecure, ICDuplexSecure), SomeConn' (..), StoredRcvQueue (..), StoredSndQueue (..))
 import Simplex.Messaging.Agent.Store.AgentStore (createCommand, deleteRatchetKeyHashesExpired, deleteSndMsgsExpired, getConn, getConnIds, getRatchetX3dhKeys)
 import Simplex.Messaging.Agent.Store.Common (DBStore (..), withTransaction)
@@ -607,6 +608,15 @@ functionalAPITests ps = do
         testBatchedPendingMessages 10 5
     it "should acknowledge message when event and message queues are full" $
       withSmpServer ps testAckMessageFullQueues
+  describe "Late server responses" $ do
+    it "should delete the queues created by late responses to NEW" $
+      testLateNewResponses ps
+    it "should delete queue creation records after responses and by the cleanup after 2 days" $
+      testRcvQueueCreationRecords ps
+    it "should complete the acknowledgement with a late response" $
+      testLateAckResponse ps
+    it "should complete the queue deletion with a late response" $
+      testLateDelResponse ps
   describe "Batch send messages" $ do
     it "should send multiple messages to the same connection" $ withSmpServer ps testSendMessagesB
     it "should send messages to the 2 connections" $ withSmpServer ps testSendMessagesB2
@@ -3756,6 +3766,105 @@ withFullSubQ c action = atomically fill *> action <* atomically (flushTBQueue q)
   where
     q = subQ c
     fill = unlessM (isFullTBQueue q) $ writeTBQueue q ("", "", AEvt SAENone SUSPENDED) >> fill
+
+testLateNewResponses :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testLateNewResponses (t, _) =
+  withSmpServerConfigOn t cfgS2 testPort3 $ \_ ->
+    withHoldingProxyOn testPort2 testPort3 $ \_ holdResponses ->
+      withAgent 1 aCfg servers testDB $ \a -> do
+        _ <- runRight $ createConnection a 1 True SCMInvitation Nothing SMSubscribe
+        waitStoreLogQueues testStoreLogFile2 (1, 0)
+        atomically $ writeTVar holdResponses True
+        Left (BROKER _ TIMEOUT) <- runExceptT $ createConnection a 1 True SCMInvitation Nothing SMSubscribe
+        runRight_ $ do
+          connId <- prepareConnectionToCreate a 1 True SCMInvitation PQSupportOn
+          createConnectionAsync a "1" connId True SCMInvitation IKPQOn False SMSubscribe
+        waitStoreLogQueues testStoreLogFile2 (3, 0)
+        threadDelay 3000000
+        atomically $ writeTVar holdResponses False
+        waitStoreLogQueues testStoreLogFile2 (3, 2)
+        waitResult (getRcvQueueCreations a) []
+  where
+    servers = initAgentServers {smp = userServers [testSMPServer2]}
+    aCfg = agentCfg {messageRetryInterval = RetryInterval2 {riFast = slowRetry, riSlow = slowRetry}}
+    slowRetry = RetryInterval {initialInterval = 30_000000, increaseAfter = 0, maxInterval = 30_000000}
+
+testRcvQueueCreationRecords :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testRcvQueueCreationRecords (t, _) =
+  withAgent 1 aCfg servers testDB $ \a -> do
+    withSmpServerConfigOn t (updateCfg cfg $ \cfg_ -> cfg_ {allowNewQueues = False}) testPort2 $ \_ -> do
+      Left (SMP _ AUTH) <- runExceptT $ createConnection a 1 True SCMInvitation Nothing SMSubscribe
+      getRcvQueueCreations a `shouldReturn` []
+    withSmpServerConfigOn t cfgS2 testPort3 $ \_ -> do
+      withHoldingProxyOn testPort2 testPort3 $ \_ holdResponses -> do
+        _ <- runRight $ createConnection a 1 True SCMInvitation Nothing SMSubscribe
+        getRcvQueueCreations a `shouldReturn` []
+        atomically $ writeTVar holdResponses True
+        Left (BROKER _ TIMEOUT) <- runExceptT $ createConnection a 1 True SCMInvitation Nothing SMSubscribe
+        length <$> getRcvQueueCreations a `shouldReturn` 1
+      threadDelay 500000
+      [(creationId, _)] <- getRcvQueueCreations a
+      oldTs <- addUTCTime (-3 * nominalDay) <$> getCurrentTime
+      withTransaction (store $ agentEnv a) $ \db ->
+        DB.execute db "UPDATE rcv_queue_creations SET created_at = ? WHERE rcv_queue_creation_id = ?" (oldTs, creationId)
+      waitResult (getRcvQueueCreations a) []
+  where
+    servers = initAgentServers {smp = userServers [testSMPServer2]}
+    aCfg = agentCfg {initialCleanupDelay = 10000, cleanupInterval = 10000, cleanupStepInterval = 10000}
+
+testLateAckResponse :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testLateAckResponse ps@(t, _) =
+  withSmpServer ps $ withSmpServerConfigOn t cfgS2 testPort3 $ \_ ->
+    withHoldingProxyOn testPort2 testPort3 $ \holdRequests holdResponses ->
+      withAgent 1 agentCfg initAgentServers testDB $ \a ->
+        withAgent 2 agentCfg bServers testDB2 $ \b -> do
+          (aId, bId) <- runRight $ makeConnection a b
+          msgId <- runRight $ do
+            sentId <- sendMessage a bId SMP.noMsgFlags "hello"
+            get a ##> ("", bId, SENT sentId)
+            ("", _, Msg' msgId _ "hello") <- get b
+            pure msgId
+          atomically $ writeTVar holdResponses True
+          runRight_ $ ackMessageAsync b "" aId msgId Nothing
+          threadDelay 3000000
+          atomically $ writeTVar holdRequests True
+          atomically $ writeTVar holdResponses False
+          timeout 2000000 (get b) `shouldReturn` Just ("", aId, OK)
+  where
+    bServers = initAgentServers {smp = userServers [testSMPServer2]}
+
+testLateDelResponse :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testLateDelResponse ps@(t, _) =
+  withSmpServer ps $ withSmpServerConfigOn t cfgS2 testPort3 $ \_ ->
+    withHoldingProxyOn testPort2 testPort3 $ \holdRequests holdResponses ->
+      withAgent 1 agentCfgV7 aServers testDB $ \a -> do
+        (_, bId) <- withAgent 2 agentCfgV7 initAgentServers testDB2 $ \b -> runRight $ makeConnection a b
+        runRight_ $ do
+          stats <- switchConnectionAsync a "" bId
+          liftIO $ rcvSwchStatuses' stats `shouldMatchList` [Just RSSwitchStarted]
+          phaseRcv a bId SPStarted [Just RSSendingQADD, Nothing]
+        length <$> getConnRcvIds a bId `shouldReturn` 2
+        atomically $ writeTVar holdResponses True
+        _ <- runRight $ abortConnectionSwitch a bId
+        threadDelay 3000000
+        atomically $ writeTVar holdRequests True
+        atomically $ writeTVar holdResponses False
+        waitResult (length <$> getConnRcvIds a bId) 1
+  where
+    aServers = initAgentServers {smp = userServers [testSMPServer2]}
+
+getRcvQueueCreations :: AgentClient -> IO [(Int64, UTCTime)]
+getRcvQueueCreations c = withTransaction (store $ agentEnv c) (`DB.query_` "SELECT rcv_queue_creation_id, created_at FROM rcv_queue_creations")
+
+getConnRcvIds :: AgentClient -> ConnId -> IO [SMP.RecipientId]
+getConnRcvIds c connId = map snd . filter ((connId ==) . fst) <$> withTransaction (store $ agentEnv c) (`DB.query_` "SELECT conn_id, rcv_id FROM rcv_queues")
+
+waitResult :: (HasCallStack, Eq a, Show a) => IO a -> a -> Expectation
+waitResult action expected = go (50 :: Int)
+  where
+    go n = do
+      r <- action
+      unless (r == expected) $ if n > 0 then threadDelay 100000 >> go (n - 1) else r `shouldBe` expected
 
 testSendMessagesB :: HasTestEnv => IO ()
 testSendMessagesB = withAgentClients2 $ \a b -> runRight_ $ do

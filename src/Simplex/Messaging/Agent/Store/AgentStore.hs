@@ -104,6 +104,11 @@ module Simplex.Messaging.Agent.Store.AgentStore
     getPrimaryRcvQueue,
     getRcvQueue,
     getDeletedRcvQueue,
+    deleteDeletedConnRcvQueue,
+    createRcvQueueCreation,
+    getRcvQueueCreation,
+    deleteRcvQueueCreation,
+    deleteRcvQueueCreationsExpired,
     setRcvQueueNtfCreds,
     -- Confirmations
     createConfirmation,
@@ -182,6 +187,8 @@ module Simplex.Messaging.Agent.Store.AgentStore
     checkCommandExists,
     deleteCommand,
     deleteCommandFound,
+    getConnAckCommands,
+    getRcvQueueDeleteCommand,
     -- Notification device token persistence
     createNtfToken,
     getSavedNtfToken,
@@ -310,7 +317,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
-import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Ord (Down (..))
 import Data.Text.Encoding (decodeLatin1, encodeUtf8)
 import Data.Time.Clock (NominalDiffTime, UTCTime, addUTCTime, getCurrentTime)
@@ -340,7 +347,7 @@ import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Notifications.Protocol (DeviceToken (..), NtfSubscriptionId, NtfTknStatus (..), NtfTokenId, SMPQueueNtf (..))
 import Simplex.Messaging.Notifications.Types
 import Simplex.Messaging.Parsers (parseAll)
-import Simplex.Messaging.Protocol
+import Simplex.Messaging.Protocol hiding (ACK_)
 import qualified Simplex.Messaging.Protocol as SMP
 import Simplex.Messaging.Protocol.Types
 import Simplex.Messaging.SystemTime
@@ -791,6 +798,39 @@ getDeletedRcvQueue :: DB.Connection -> ConnId -> SMPServer -> SMP.RecipientId ->
 getDeletedRcvQueue db connId (SMPServer host port _) rcvId =
   firstRow toRcvQueue SEConnNotFound $
     DB.query db (rcvQueueQuery <> " WHERE q.conn_id = ? AND q.host = ? AND q.port = ? AND q.rcv_id = ? AND q.deleted = 1") (connId, host, port, rcvId)
+
+deleteDeletedConnRcvQueue :: DB.Connection -> SMPServer -> SMP.RecipientId -> IO ()
+deleteDeletedConnRcvQueue db (SMPServer host port _) rcvId =
+  DB.execute
+    db
+    [sql|
+      DELETE FROM rcv_queues
+      WHERE host = ? AND port = ? AND rcv_id = ?
+        AND EXISTS (SELECT 1 FROM connections c WHERE c.conn_id = rcv_queues.conn_id AND (c.deleted = 1 OR c.deleted_at_wait_delivery IS NOT NULL))
+    |]
+    (host, port, rcvId)
+
+createRcvQueueCreation :: DB.Connection -> RcvQueueCreation -> IO RcvQueueCreationId
+createRcvQueueCreation db RcvQueueCreation {server = SMPServer host port _, rcvPublicKey, rcvPrivateKey, createdAt} =
+  fromOnly . head
+    <$> DB.query
+      db
+      "INSERT INTO rcv_queue_creations (host, port, rcv_public_key, rcv_private_key, created_at) VALUES (?,?,?,?,?) RETURNING rcv_queue_creation_id"
+      (host, port, rcvPublicKey, rcvPrivateKey, createdAt)
+
+getRcvQueueCreation :: DB.Connection -> SMPServer -> RcvPublicAuthKey -> IO (Maybe (RcvQueueCreationId, RcvPrivateAuthKey))
+getRcvQueueCreation db (SMPServer host port _) rcvPublicKey =
+  maybeFirstRow id $
+    DB.query db "SELECT rcv_queue_creation_id, rcv_private_key FROM rcv_queue_creations WHERE host = ? AND port = ? AND rcv_public_key = ?" (host, port, rcvPublicKey)
+
+deleteRcvQueueCreation :: DB.Connection -> RcvQueueCreationId -> IO ()
+deleteRcvQueueCreation db creationId =
+  DB.execute db "DELETE FROM rcv_queue_creations WHERE rcv_queue_creation_id = ?" (Only creationId)
+
+deleteRcvQueueCreationsExpired :: DB.Connection -> NominalDiffTime -> IO ()
+deleteRcvQueueCreationsExpired db ttl = do
+  cutoffTs <- addUTCTime (-ttl) <$> getCurrentTime
+  DB.execute db "DELETE FROM rcv_queue_creations WHERE created_at < ?" (Only cutoffTs)
 
 setRcvQueueNtfCreds :: DB.Connection -> RcvQueue -> Maybe ClientNtfCreds -> IO ()
 setRcvQueueNtfCreds db RcvQueue {rcvId, server = ProtocolServer {host, port}} clientNtfCreds =
@@ -1779,6 +1819,32 @@ deleteCommand db cmdId =
 deleteCommandFound :: DB.Connection -> AsyncCmdId -> IO Bool
 deleteCommandFound db cmdId =
   maybeFirstRow' False fromOnlyBI $ DB.query db "DELETE FROM commands WHERE command_id = ? RETURNING 1" (Only cmdId)
+
+getConnAckCommands :: DB.Connection -> ConnId -> IO [(AsyncCmdId, ACorrId, AgentCommand)]
+getConnAckCommands db connId =
+  DB.query
+    db
+    [sql|
+      SELECT command_id, corr_id, command
+      FROM commands
+      WHERE conn_id = ? AND command_tag IN (?,?,?) AND failed = 0
+      ORDER BY command_id
+    |]
+    (connId, AClientCommandTag ACK_, AInternalCommandTag ICAck_, AInternalCommandTag ICAckDel_)
+
+getRcvQueueDeleteCommand :: DB.Connection -> SMPServer -> SMP.RecipientId -> IO (Maybe (ConnId, AsyncCmdId))
+getRcvQueueDeleteCommand db (SMPServer host port _) rcvId =
+  (\cmds -> listToMaybe [(connId, cmdId) | (connId, cmdId, AInternalCommand (ICDeleteRcvQueue rId)) <- cmds, rId == rcvId])
+    <$> DB.query
+      db
+      [sql|
+        SELECT c.conn_id, c.command_id, c.command
+        FROM rcv_queues q
+        JOIN commands c ON c.conn_id = q.conn_id
+        WHERE q.host = ? AND q.port = ? AND q.rcv_id = ? AND c.command_tag = ? AND c.failed = 0
+        ORDER BY c.command_id
+      |]
+      (host, port, rcvId, AInternalCommandTag ICDeleteRcvQueue_)
 
 createNtfToken :: DB.Connection -> NtfToken -> IO ()
 createNtfToken db NtfToken {deviceToken = DeviceToken provider token, ntfServer = srv@ProtocolServer {host, port}, ntfTokenId, ntfPubKey, ntfPrivKey, ntfDhKeys = (ntfDhPubKey, ntfDhPrivKey), ntfDhSecret, ntfTknStatus, ntfTknAction, ntfMode} = do

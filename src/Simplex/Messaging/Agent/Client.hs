@@ -98,6 +98,7 @@ module Simplex.Messaging.Agent.Client
     deleteQueue,
     deleteNewQueue,
     deleteQueues,
+    deleteCreatedQueues,
     logServer,
     logSecret,
     logSecret',
@@ -1521,7 +1522,7 @@ getSessionMode :: AgentClient -> STM TransportSessionMode
 getSessionMode = fmap (sessionMode . snd) . readTVar . useNetworkConfig
 {-# INLINE getSessionMode #-}
 
-newRcvQueue :: AgentClient -> NetworkRequestMode -> UserId -> ConnId -> SMPServerWithAuth -> VersionRangeSMPC -> SConnectionMode c -> Bool -> SubscriptionMode -> AM (NewRcvQueue, SMPQueueUri, SMPTransportSession, SessionId, Maybe ServiceId)
+newRcvQueue :: AgentClient -> NetworkRequestMode -> UserId -> ConnId -> SMPServerWithAuth -> VersionRangeSMPC -> SConnectionMode c -> Bool -> SubscriptionMode -> AM (NewRcvQueue, RcvQueueCreationId, SMPQueueUri, SMPTransportSession, SessionId, Maybe ServiceId)
 newRcvQueue c nm userId connId srv vRange cMode enableNtfs subMode = do
   let qrd = case cMode of SCMInvitation -> CQRMessaging Nothing; SCMContact -> CQRContact Nothing
   e2eKeys <- atomically . C.generateKeyPair =<< asks random
@@ -1542,18 +1543,24 @@ queueReqData = \case
   CQRMessaging d -> QRMessaging $ srvReq <$> d
   CQRContact d -> QRContact $ srvReq <$> d
 
-newRcvQueue_ :: AgentClient -> NetworkRequestMode -> UserId -> ConnId -> SMPServerWithAuth -> VersionRangeSMPC -> ClntQueueReqData -> Bool -> SubscriptionMode -> Maybe C.CbNonce -> C.KeyPairX25519 -> AM (NewRcvQueue, SMPQueueUri, SMPTransportSession, SessionId, Maybe ServiceId)
+newRcvQueue_ :: AgentClient -> NetworkRequestMode -> UserId -> ConnId -> SMPServerWithAuth -> VersionRangeSMPC -> ClntQueueReqData -> Bool -> SubscriptionMode -> Maybe C.CbNonce -> C.KeyPairX25519 -> AM (NewRcvQueue, RcvQueueCreationId, SMPQueueUri, SMPTransportSession, SessionId, Maybe ServiceId)
 newRcvQueue_ c nm userId connId (ProtoServerWithAuth srv auth) vRange cqrd enableNtfs subMode nonce_ (e2eDhKey, e2ePrivKey) = do
   C.AuthAlg a <- asks (rcvAuthAlg . config)
   g <- asks random
-  rKeys@(_, rcvPrivateKey) <- atomically $ C.generateAuthKeyPair a g
+  rKeys@(rcvPublicKey, rcvPrivateKey) <- atomically $ C.generateAuthKeyPair a g
   (dhKey, privDhKey) <- atomically $ C.generateKeyPair g
   logServer "-->" c srv NoEntity "NEW"
   tSess <- mkTransportSession c userId srv connId
-  (thParams', ntfKeys, qik@QIK {rcvId, sndId, rcvPublicDhKey, queueMode, serviceId, serverNtfCreds}) <-
-    withClient c nm tSess $ \(SMPConnectedClient smp _) -> do
+  (thParams', ntfKeys, creationId, qik@QIK {rcvId, sndId, rcvPublicDhKey, queueMode, serviceId, serverNtfCreds}) <-
+    withClient_ c nm tSess $ \(SMPConnectedClient smp _) -> do
       (ntfKeys, ntfCreds) <- liftIO $ mkNtfCreds a g smp
-      (thParams smp,ntfKeys,) <$> createSMPQueue smp nm nonce_ rKeys dhKey auth subMode (queueReqData cqrd) ntfCreds
+      createdAt <- liftIO getCurrentTime
+      creationId <- withStore' c $ \db -> createRcvQueueCreation db RcvQueueCreation {server = srv, rcvPublicKey, rcvPrivateKey, createdAt}
+      (thParams smp,ntfKeys,creationId,) <$> liftClient SMP (clientServer smp) (createSMPQueue smp nm nonce_ rKeys dhKey auth subMode (queueReqData cqrd) ntfCreds)
+        `catchAllErrors` \e -> do
+          let noResponse = case e of SMP {} -> False; _ -> temporaryOrHostError e
+          unless noResponse $ withStore' c (`deleteRcvQueueCreation` creationId)
+          throwE e
   let sessServiceId = (\THClientService {serviceId = sId} -> sId) <$> (clientService =<< thAuth thParams')
   when (isJust serviceId && serviceId /= sessServiceId) $ logError "incorrect service ID in NEW response"
   liftIO . logServer "<--" c srv NoEntity $ B.unwords ["IDS", logSecret rcvId, logSecret sndId]
@@ -1584,7 +1591,7 @@ newRcvQueue_ c nm userId connId (ProtoServerWithAuth srv auth) vRange cqrd enabl
             deleteErrors = 0
           }
       qUri = SMPQueueUri vRange $ SMPQueueAddress srv sndId e2eDhKey queueMode
-  pure (rq, qUri, tSess, sessionId thParams', sessServiceId)
+  pure (rq, creationId, qUri, tSess, sessionId thParams', sessServiceId)
   where
     mkNtfCreds :: (C.AlgorithmI a, C.AuthAlgorithm a) => C.SAlgorithm a -> TVar ChaChaDRG -> SMPClient -> IO (Maybe (C.AAuthKeyPair, C.PrivateKeyX25519), Maybe NewNtfCreds)
     mkNtfCreds a g smp
@@ -2171,6 +2178,17 @@ deleteQueues c nm = sendTSessionBatches "DEL" mkSMPTSession deleteQueues_ c nm
       let successes = foldl' (\n (_, r) -> if isRight r then n + 1 else n) 0 rs
       incSMPServerStat' c userId srv connDeleted successes
       pure rs
+
+deleteCreatedQueues :: AgentClient -> SMPTransportSession -> NonEmpty (SMP.RcvPublicAuthKey, SMP.RecipientId) -> AM ()
+deleteCreatedQueues c tSess@(_, srv, _) qs = do
+  qs' <- withStore' c $ \db -> forM qs $ \(rcvKey, rcvId) -> (rcvId,) <$> getRcvQueueCreation db srv rcvKey
+  forM_ qs' $ \(rcvId, creation_) -> when (isNothing creation_) $ logServer "<--" c srv rcvId "IDS without queue creation record"
+  forM_ (L.nonEmpty [(rcvId, creation) | (rcvId, Just creation) <- L.toList qs']) $ \delQs -> do
+    rs <- lift $ sendClientBatch "DEL" deleteQueues_ c NRMBackground (tSess, delQs)
+    withStore' c $ \db -> forM_ delQs $ deleteRcvQueueCreation db . fst . snd
+    forM_ rs $ \((rcvId, _), r) -> logServer "<--" c srv rcvId $ either (("DEL error: " <>) . bshow) (const "DEL OK") r
+  where
+    deleteQueues_ smp delQs = L.zip delQs <$> deleteSMPQueues smp NRMBackground (L.map (\(rcvId, (_, pk)) -> (rcvId, pk)) delQs)
 
 -- This is only used in background
 sendAgentMessage :: AgentClient -> SndQueue -> MsgFlags -> ByteString -> AM (Maybe SMPServer)

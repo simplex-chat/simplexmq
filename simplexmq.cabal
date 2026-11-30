@@ -221,6 +221,7 @@ library
           Simplex.Messaging.Agent.Store.Postgres.Migrations.M20260919_ratchet_verify_codes
           Simplex.Messaging.Agent.Store.Postgres.Migrations.M20260929_ratchet_indexes
           Simplex.Messaging.Agent.Store.Postgres.Migrations.M20261008_rcv_switch_status
+          Simplex.Messaging.Agent.Store.Postgres.Migrations.M20261129_rcv_queue_creations
   else
       exposed-modules:
           Simplex.Messaging.Agent.Store.SQLite
@@ -280,6 +281,7 @@ library
           Simplex.Messaging.Agent.Store.SQLite.Migrations.M20261005_commands_autoincrement
           Simplex.Messaging.Agent.Store.SQLite.Migrations.M20261008_rcv_switch_status
           Simplex.Messaging.Agent.Store.SQLite.Migrations.M20261018_xftp_autoincrement
+          Simplex.Messaging.Agent.Store.SQLite.Migrations.M20261129_rcv_queue_creations
           Simplex.Messaging.Agent.Store.SQLite.Util
   if flag(client_postgres) || flag(server_postgres)
       exposed-modules:
