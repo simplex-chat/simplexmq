@@ -678,13 +678,15 @@ blockServerFile fr@FileRec {senderId} info =
   deleteOrBlockServerFile_ fr filesBlocked (\st -> blockFile st senderId info True) (\sl -> logBlockFile sl senderId info)
 
 deleteOrBlockServerFile_ :: FileStoreClass s => FileRec -> (FileServerStats -> IORef Int) -> (s -> IO (Either XFTPErrorType (Maybe FilePath))) -> (StoreLog 'WriteMode -> IO ()) -> M s (Either XFTPErrorType ())
-deleteOrBlockServerFile_ FileRec {fileInfo} stat storeAction logAction = mask_ $ runExceptT $ do
+deleteOrBlockServerFile_ FileRec {filePath, fileInfo} stat storeAction logAction = mask_ $ runExceptT $ do
+  path <- readTVarIO filePath
   stats <- asks serverStats
+  ExceptT $ first (\(_ :: SomeException) -> FILE_IO) <$> try (forM_ path $ \p -> whenM (doesFileExist p) (removeFile p >> deletedStats stats))
   st <- asks fileStore
-  path <- ExceptT $ liftIO $ storeAction st
+  path' <- ExceptT $ liftIO $ storeAction st
   lift $ withFileLog logAction
   lift $ incFileStat stat
-  forM_ path $ \p -> do
+  forM_ path' $ \p -> do
     us <- asks usedStorage
     atomically $ modifyTVar' us $ subtract (fromIntegral $ size fileInfo)
     lift $ removeServerFile stats p
@@ -713,18 +715,20 @@ expireServerFiles itemDelay expCfg = do
     mbs bs = tshow (bs `div` 1048576) <> "mb"
     expireLoop st us now old = do
       expired <- liftIO $ expiredFiles st now old 10000
-      deleted <- forM expired $ \(sId, fileSize) -> do
+      forM_ expired $ \(_, filePath_, _) -> do
         mapM_ threadDelay itemDelay
-        mask_ $ liftIO (deleteFile st sId) >>= \case
-          Right path -> do
-            withFileLog (`logDeleteFile` sId)
-            forM_ path $ \fp -> do
-              removeExpiredFile fp
-              atomically $ modifyTVar' us $ subtract (fromIntegral fileSize)
-            incFileStat filesExpired
-            pure True
-          Left _ -> pure False
-      when (or deleted) $ expireLoop st us now old
+        mapM_ removeExpiredFile filePath_
+      unless (null expired) $ do
+        mask_ $ do
+          deleted <- M.fromList <$> liftIO (deleteFiles st $ map (\(sId, _, _) -> sId) expired)
+          withFileLog $ \sl -> mapM_ (logDeleteFile sl) (M.keys deleted)
+          forM_ expired $ \(sId, _, fileSize) ->
+            forM_ (M.lookup sId deleted) $ \path -> do
+              forM_ path $ \fp -> do
+                removeExpiredFile fp
+                atomically $ modifyTVar' us $ subtract (fromIntegral fileSize)
+              incFileStat filesExpired
+        expireLoop st us now old
     removeExpiredFile fp =
       removeFile fp `catch` \e -> unless (isDoesNotExistError e) $ logError $ "failed to remove expired file " <> tshow fp <> ": " <> tshow e
 

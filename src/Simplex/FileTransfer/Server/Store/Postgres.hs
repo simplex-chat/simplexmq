@@ -33,7 +33,7 @@ import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Text (Text)
 import Data.Word (Word32)
-import Database.PostgreSQL.Simple (Binary (..), Only (..), SqlError, (:.) (..))
+import Database.PostgreSQL.Simple (Binary (..), In (..), Only (..), SqlError, (:.) (..))
 import qualified Database.PostgreSQL.Simple as DB
 import qualified Database.PostgreSQL.Simple.Copy as DB
 import Database.PostgreSQL.Simple.Errors (ConstraintViolation (..), constraintViolation)
@@ -117,6 +117,12 @@ instance FileStoreClass PostgresFileStore where
     withLog "deleteFile" st $ \s -> logDeleteFile s sId
     pure path
 
+  deleteFiles st sIds = E.uninterruptibleMask_ $ do
+    deleted <- withTransaction (dbStore st) $ \db ->
+      DB.query db "DELETE FROM files WHERE sender_id IN ? RETURNING sender_id, file_path" (Only (In sIds))
+    withLog "deleteFiles" st $ \s -> mapM_ (logDeleteFile s . fst) deleted
+    pure deleted
+
   blockFile st sId info _deleted = E.uninterruptibleMask_ $ runExceptT $ do
     path <- withDB "blockFile" st $ \db ->
       firstRow fromOnly AUTH $
@@ -158,11 +164,11 @@ instance FileStoreClass PostgresFileStore where
     fmap toResult $ withTransaction (dbStore st) $ \db ->
       DB.query
         db
-        "(SELECT sender_id, file_size FROM files WHERE expires_at < ? LIMIT ?) UNION ALL (SELECT sender_id, file_size FROM files WHERE expires_at IS NULL AND created_at < ? LIMIT ?)"
+        "(SELECT sender_id, file_path, file_size FROM files WHERE expires_at < ? LIMIT ?) UNION ALL (SELECT sender_id, file_path, file_size FROM files WHERE expires_at IS NULL AND created_at < ? LIMIT ?)"
         (roundedSeconds now, limit, old - fileTimePrecision, limit)
     where
-      toResult :: [(SenderId, Int32)] -> [(SenderId, Word32)]
-      toResult = map (\(sId, size) -> (sId, fromIntegral size))
+      toResult :: [(SenderId, Maybe FilePath, Int32)] -> [(SenderId, Maybe FilePath, Word32)]
+      toResult = map (\(sId, path, size) -> (sId, path, fromIntegral size))
 
   getUsedStorage st =
     withTransaction (dbStore st) $ \db -> do

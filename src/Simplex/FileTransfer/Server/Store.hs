@@ -24,6 +24,7 @@ import Data.Kind (Type)
 import Control.Concurrent.STM
 import Control.Monad
 import qualified Data.Attoparsec.ByteString.Char8 as A
+import Data.Either (rights)
 import Data.Int (Int64)
 import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, isJust)
@@ -79,11 +80,13 @@ class FileStoreClass s where
   setFilePath :: s -> SenderId -> FilePath -> IO (Either XFTPErrorType ())
   addRecipient :: s -> SenderId -> FileRecipient -> IO (Either XFTPErrorType ())
   deleteFile :: s -> SenderId -> IO (Either XFTPErrorType (Maybe FilePath))
+  deleteFiles :: s -> [SenderId] -> IO [(SenderId, Maybe FilePath)]
+  deleteFiles s = fmap rights . mapM (\sId -> fmap (sId,) <$> deleteFile s sId)
   blockFile :: s -> SenderId -> BlockingInfo -> Bool -> IO (Either XFTPErrorType (Maybe FilePath))
   deleteRecipient :: s -> RecipientId -> FileRec -> IO ()
   getFile :: s -> SFileParty p -> XFTPFileId -> IO (Either XFTPErrorType (FileRec, C.APublicAuthKey))
   ackFile :: s -> RecipientId -> IO (Either XFTPErrorType ())
-  expiredFiles :: s -> SystemSeconds -> Int64 -> Int -> IO [(SenderId, Word32)]
+  expiredFiles :: s -> SystemSeconds -> Int64 -> Int -> IO [(SenderId, Maybe FilePath, Word32)]
   getUsedStorage :: s -> IO Int64
   getFileCount :: s -> IO Int
 
@@ -167,12 +170,14 @@ instance FileStoreClass STMFileStore where
 
   expiredFiles STMFileStore {files} now old _limit = do
     fs <- readTVarIO files
-    fmap catMaybes . forM (M.toList fs) $ \(sId, FileRec {fileInfo = FileInfo {size}, createdAt = RoundedSystemTime createdAt, expiresAt}) ->
+    fmap catMaybes . forM (M.toList fs) $ \(sId, FileRec {fileInfo = FileInfo {size}, filePath, createdAt = RoundedSystemTime createdAt, expiresAt}) ->
       let expired = case expiresAt of
             Just e -> roundedSeconds e < roundedSeconds now
             Nothing -> createdAt + fileTimePrecision < old
        in if expired
-            then pure $ Just (sId, size)
+            then do
+              path <- readTVarIO filePath
+              pure $ Just (sId, path, size)
             else pure Nothing
 
   getUsedStorage STMFileStore {files} = foldM addSize 0 =<< readTVarIO files

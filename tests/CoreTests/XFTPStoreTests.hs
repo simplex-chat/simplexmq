@@ -10,6 +10,7 @@ import qualified Database.PostgreSQL.Simple as DB
 import Simplex.FileTransfer.Protocol (FileInfo (..), SFileParty (..))
 import Simplex.FileTransfer.Server.Store
 import Simplex.FileTransfer.Server.Store.Postgres (PostgresFileStore (..), importFileStore, exportFileStore)
+import Simplex.FileTransfer.Server.Store.Postgres.Config (PostgresFileStoreCfg (..))
 import Simplex.FileTransfer.Server.StoreLog (closeStoreLog, readWriteFileStore, serverFileName, writeFileStore)
 import Simplex.FileTransfer.Transport (XFTPErrorType (..))
 import Simplex.Messaging.Agent.Store.Postgres.Common (DBStore (..), DBStorePool (..), withTransaction)
@@ -44,6 +45,7 @@ xftpStoreTests = do
     it "should ack file reception" testAckFile
     it "should return expired files with limit" testExpiredFiles
     it "should expire files by stored expiration" testExpiredFilesStoredExpiration
+    it "should log each file deletion once" testDeleteFilesLog
     it "should compute committed used storage and file count" testStorageAndCount
 
 xftpMigrationTests :: Spec
@@ -214,13 +216,15 @@ testExpiredFiles = withPgStore $ \st -> do
       newTime = RoundedSystemTime 999999999
   -- Add old and new files
   addFile st (EntityId "old_file________") fileInfo oldTime Nothing EntityActive `shouldReturn` Right ()
+  void $ setFilePath st (EntityId "old_file________") "/tmp/old"
   addFile st (EntityId "new_file________") fileInfo newTime Nothing EntityActive `shouldReturn` Right ()
   -- Query expired with cutoff that only catches old file
   expired <- expiredFiles st (RoundedSystemTime 500000) 500000 100
   length expired `shouldBe` 1
   case expired of
-    [(sId, sz)] -> do
+    [(sId, path, sz)] -> do
       sId `shouldBe` EntityId "old_file________"
+      path `shouldBe` Just "/tmp/old"
       sz `shouldBe` 128000
     _ -> expectationFailure "expected 1 expired file"
 
@@ -234,7 +238,22 @@ testExpiredFilesStoredExpiration = withPgStore $ \st -> do
   addFile st (EntityId "expired_file____") fileInfo oldTime (Just (RoundedSystemTime 400000)) EntityActive `shouldReturn` Right ()
   addFile st (EntityId "stored_file_____") fileInfo oldTime (Just (RoundedSystemTime 900000)) EntityActive `shouldReturn` Right ()
   expired <- expiredFiles st (RoundedSystemTime 500000) 0 100
-  map fst expired `shouldBe` [EntityId "expired_file____"]
+  map (\(sId, _, _) -> sId) expired `shouldBe` [EntityId "expired_file____"]
+
+testDeleteFilesLog :: HasTestEnv => Expectation
+testDeleteFilesLog = do
+  let storeLogPath = testPath "xftp-delete-files.log"
+      otherId = EntityId "other_file______"
+  st <- newFileStore testXFTPPostgresCfg {dbStoreLogPath = Just storeLogPath} :: IO PostgresFileStore
+  g <- C.newRandom
+  (sndKey, _) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+  let fileInfo = testFileInfo sndKey
+  addFile st testSenderId fileInfo testCreatedAt Nothing EntityActive `shouldReturn` Right ()
+  addFile st otherId fileInfo testCreatedAt Nothing EntityActive `shouldReturn` Right ()
+  void $ deleteFile st testSenderId
+  void $ deleteFiles st [testSenderId, otherId]
+  closeFileStore st
+  map (take 4) . lines <$> readFile storeLogPath `shouldReturn` ["FNEW", "FNEW", "FDEL", "FDEL"]
 
 testStorageAndCount :: HasTestEnv => Expectation
 testStorageAndCount = withPgStore $ \st -> do

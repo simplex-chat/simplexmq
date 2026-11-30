@@ -445,7 +445,7 @@ testUploadDuringExpiration fsType = do
       atomically $ putTMVar resume ()
       HC.HTTP2Response {HC.respBody = HTTP2Body {bodyHead}} <- either (error . show) pure =<< wait upload
       case xftpDecodeTClient thParams bodyHead of
-        Right (_, _, Right (FRErr AUTH)) -> pure ()
+        Right (_, _, Right FROk) -> pure ()
         r -> expectationFailure $ "unexpected response: " <> show r
     timeout 10000000 waitRemoved `shouldReturn` Just ()
   where
