@@ -3169,14 +3169,14 @@ testDropMsgAfterRcvAttempts ps =
 
 testMsgDeliveriesAllOrNone :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
 testMsgDeliveriesAllOrNone ps = withSmpServer ps $ withAgentClients2 $ \a b -> do
-  aId <- runRight $ do
-    (aId, bId) <- makeConnection a b
-    liftIO $ setUserNetworkInfo b $ UserNetworkInfo UNNone False
+  (aId, bId) <- withStep "connection" $ runRight $ makeConnection a b
+  withStep "pending commands" $ waitNoCommands b
+  setUserNetworkInfo b $ UserNetworkInfo UNNone False
+  withStep "switch start" $ runRight_ $ do
     void $ switchConnectionAsync a "" bId
     phaseRcv a bId SPStarted [Just RSSendingQADD, Nothing]
-    phaseSnd b aId SPStarted [Just SSSecuringQueue, Nothing]
-    pure aId
-  (msgId, _) <- runRight $ A.sendMessage b aId PQEncOn SMP.noMsgFlags "hello"
+  withStep "QADD" $ runRight_ $ phaseSnd b aId SPStarted [Just SSSecuringQueue, Nothing]
+  (msgId, _) <- withStep "send" $ runRight $ A.sendMessage b aId PQEncOn SMP.noMsgFlags "hello"
   sndDeliveries b `shouldReturn` [(aId, msgId), (aId, msgId)]
   withTransaction (store $ agentEnv b) $ \db ->
     DB.execute_ db "CREATE TRIGGER fail_second_delivery BEFORE INSERT ON snd_message_deliveries WHEN EXISTS (SELECT 1 FROM snd_message_deliveries WHERE conn_id = NEW.conn_id AND internal_id = NEW.internal_id) BEGIN SELECT RAISE(ABORT, 'second delivery failed'); END"
@@ -3186,6 +3186,18 @@ testMsgDeliveriesAllOrNone ps = withSmpServer ps $ withAgentClients2 $ \a b -> d
   Left (A.INTERNAL e') <- runExceptT $ synchronizeRatchet b aId PQSupportOn True
   e' `shouldContain` "second delivery failed"
   sndDeliveries b `shouldReturn` [(aId, msgId), (aId, msgId)]
+  where
+    withStep :: String -> IO a -> IO a
+    withStep name action = timeout 10_000000 action >>= maybe (error $ "timed out at step " <> name) pure
+    waitNoCommands :: AgentClient -> IO ()
+    waitNoCommands c = go (100 :: Int)
+      where
+        go n = do
+          cnt <- withTransaction (store $ agentEnv c) $ \db -> DB.query_ db "SELECT count(1), 0 FROM commands"
+          case cnt of
+            [(0 :: Int, _ :: Int)] -> pure ()
+            _ | n > 0 -> threadDelay 100000 >> go (n - 1)
+              | otherwise -> error $ "commands pending: " <> show cnt
 
 testRatchetSync :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
 testRatchetSync ps = withAgentClients2 $ \alice bob ->
