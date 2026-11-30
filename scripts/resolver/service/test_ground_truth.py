@@ -289,11 +289,16 @@ class GroundTruthTestCase(unittest.TestCase):
         for key, value in fields.items():
             self.assertEqual(reg[key], value, name)
 
-    def assert_read_through_multicall(self, name):
-        self.registration(name)
-        with open(self.log_path) as f:
+    def events_of_lookup(self, url, log_path, name):
+        status, body = get(f"{url}/v2/resolve/{name}")
+        self.assertEqual(status, 200, body)
+        with open(log_path) as f:
             events = f.read()
         self.assertIn(f"path=/v2/resolve/{name}", events)
+        return events
+
+    def assert_no_multicall_fallback(self, name):
+        events = self.events_of_lookup(self.url, self.log_path, name)
         self.assertNotIn("multicall_unavailable", events, events)
 
 
@@ -306,13 +311,15 @@ class LocalChainTests(GroundTruthTestCase):
         contracts = deploy_simplex(chain, owner)
         seed_lookup_states(chain, owner, holder, contracts)
         cls.holder = holder.lower()
-        cls.url, cls.log_path = start_resolver(cls, {
+        settings = {
             "SNRC_RPC": chain,
             "SNRC_MULTICALL": contracts["multicall"],
             "SNRC_REGISTRY_SIMPLEX": contracts["registry"],
             "SNRC_REGISTRAR_SIMPLEX": contracts["registrar"],
             "SNRC_CONTROLLER_SIMPLEX": contracts["controller"],
-        })
+        }
+        cls.url, cls.log_path = start_resolver(cls, settings)
+        cls.without_multicall3 = start_resolver(cls, {**settings, "SNRC_MULTICALL": ZERO_ADDRESS})
 
     def test_a_registered_name_is_answered_with_its_records(self):
         now, reg = self.assert_registered("bakery.simplex", [BAKERY_CONTACT])
@@ -354,8 +361,12 @@ class LocalChainTests(GroundTruthTestCase):
             "lapsed.simplex", "simplex.simplex", "brandname.simplex", "privacy.simplex",
         ))
 
-    def test_a_lookup_is_read_through_multicall3(self):
-        self.assert_read_through_multicall("bakery.simplex")
+    def test_a_lookup_does_not_fall_back_from_multicall3(self):
+        self.assert_no_multicall_fallback("bakery.simplex")
+
+    def test_a_lookup_falls_back_from_an_address_without_multicall3(self):
+        events = self.events_of_lookup(*self.without_multicall3, "bakery.simplex")
+        self.assertIn("multicall_unavailable", events, events)
 
     def test_v1_answers_each_state_by_its_status(self):
         for name, code, key, value in (
@@ -396,5 +407,5 @@ class MainnetTests(GroundTruthTestCase):
             "simplex.testing", "simplex.simplex", f"{secrets.token_hex(8)}.simplex",
         ))
 
-    def test_a_lookup_is_read_through_multicall3(self):
-        self.assert_read_through_multicall("evgenypoberezkin.simplex")
+    def test_a_lookup_does_not_fall_back_from_multicall3(self):
+        self.assert_no_multicall_fallback("evgenypoberezkin.simplex")
