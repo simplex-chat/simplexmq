@@ -281,7 +281,7 @@ sequenceDiagram
    - deleteConnection, deleteConnections (A:691-697); deleteConnection' and deleteConnections' stay for old DEL rows (A:2316);
    - deleteConnShortLink (A:479-480, 1314-1321) and AC.deleteQueueLink;
    - subscribeConnection (A:593-595), subscribeConnections (A:598-600), resubscribeConnection (A:616-618), resubscribeConnections (A:620-622), with their implementations (A:1895-1898, 1906-1923, 2077-2094) and subscribeConnections_; toConnResult and QCmdResult (A:1899-1905) stay for deleteConnection' (A:3009) and deleteConnections_ (A:3105);
-   - sendServiceReply (A:550-551) and sendServiceReply' (A:1792-1793); replyRequest_ and sendReplySync stay;
+   - sendServiceReply (A:550-551) and sendServiceReply' (A:1792-1793); replyRequest_ stays; sendReplySync is removed with the notice (item 5);
    - allowConnection (synchronous), which the chat does not call; allowConnection' stays for the LET command (A:2308);
    - sendServiceRequest (A:566-567, 1843-1848); joinConnSrv' stays;
    - subscribeClientServices (A:624-625, 2096-2103);
@@ -375,7 +375,7 @@ Site without a row: setConnShortLink' (A:1247-1279) reads and writes under the c
 
 Joins (D27): the invitation lock of master is kept (A:964, 1627, 1644), also in the JOIN service request, whose joinConnSrv' takes it (A:1644).
 
-Delivery after SKEY: agentSecureSndQueue returns the queue with its new status (section 1), and its three callers that submit a stored message pass that queue to submitPendingMsg: sendReplySync (A:1806-1809), connectReplyQueues through enqueueConfirmation (A:4409-4411, 4465-4468) and secureConfirmQueueAsync (A:4419-4422). Otherwise the guard of section 1 skips these confirmations. secureConfirmQueue sends its confirmation itself (A:4427-4432).
+Delivery after SKEY: agentSecureSndQueue returns the queue with its new status (section 1), and its two callers that submit a stored message pass that queue to submitPendingMsg: connectReplyQueues through enqueueConfirmation (A:4409-4411, 4465-4468) and secureConfirmQueueAsync (A:4419-4422). Otherwise the guard of section 1 skips these confirmations. secureConfirmQueue sends its confirmation itself (A:4427-4432).
 
 Retry state: only ICDeleteRcvQueue stores its attempts (delete_errors); every other row keeps master's retry loop in memory (A:2459-2471).
 
