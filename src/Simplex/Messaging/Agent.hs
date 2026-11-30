@@ -2188,7 +2188,7 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
         -- ICDeleteConn is no longer used, but it can be present in old client databases
         ICDeleteConn -> withStore' c (`deleteCommand` cmdId)
         ICDeleteRcvQueue rId -> withServer $ \srv -> tryAtomicCommand $
-          prepareStep c connId cmdId "ICDeleteRcvQueue" (\db -> Right <$$> getDeletedRcvQueue db connId srv rId) >>= mapM_ (\rq -> do
+          prepareStep c connId cmdId "ICDeleteRcvQueue" (deletedQueue srv) >>= mapM_ (\rq -> do
             maxErrs <- asks $ deleteErrorCount . config
             tryAllErrors (deleteQueue c NRMBackground rq) >>= \case
               Left e | temporaryOrHostError e && deleteErrors rq + 1 < maxErrs -> do
@@ -2196,6 +2196,12 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
                   whenM (checkCommandExists db cmdId) $ getDeletedRcvQueue db connId srv rId >>= mapM_ (incRcvDeleteErrors db)
                 throwE e
               _ -> commitDeleteRcvQueue c connId cmdId srv rId)
+          where
+            deletedQueue srv db =
+              getDeletedRcvQueue db connId srv rId >>= \case
+                Right rq -> pure $ Right $ Right rq
+                Left SEConnNotFound -> Right (Left $ pure ()) <$ deleteCommand db cmdId
+                Left e -> pure $ Left e
         ICQSecure rId senderKey ->
           withServer $ \srv -> tryAtomicCommand . withStepLock c connId "ICQSecure" $ do
             rq_ <- withConnLock c connId "ICQSecure" . withDuplexConn $ \(DuplexConnection _ rqs _) ->

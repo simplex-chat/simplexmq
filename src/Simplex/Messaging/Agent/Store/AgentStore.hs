@@ -2749,7 +2749,7 @@ getDeletedConns = getAnyConns True
 
 #if defined(dbPostgres)
 getAnyConns :: Bool -> DB.Connection -> [ConnId] -> IO [Either StoreError (SomeConn)]
-getAnyConns = getAnyConns_ getRcvQueuesByConnIds_ getSndQueuesByConnIds_
+getAnyConns = getAnyConns_ getRcvQueuesWithDeletedByConnIds_ getSndQueuesByConnIds_
 {-# INLINE getAnyConns #-}
 
 getAnyConns_ ::
@@ -2774,9 +2774,9 @@ getAnyConns_ getRQs getSQs deleted' db connIds = do
         _ -> Left SEConnNotFound
       Nothing -> Left SEConnNotFound
 
-getRcvQueuesByConnIds_ :: DB.Connection -> [ConnId] -> IO (Map ConnId (NonEmpty RcvQueue))
-getRcvQueuesByConnIds_ db connIds' =
-  toQueueMap toRcvQueue <$> DB.query db (rcvQueueQuery <> " WHERE q.conn_id IN ? AND q.deleted = 0") (Only (In connIds'))
+getRcvQueuesWithDeletedByConnIds_ :: DB.Connection -> [ConnId] -> IO (Map ConnId (NonEmpty RcvQueue))
+getRcvQueuesWithDeletedByConnIds_ db connIds' =
+  toQueueMap toRcvQueue <$> DB.query db (rcvQueueQuery <> " WHERE q.conn_id IN ?") (Only (In connIds'))
 
 getSndQueuesByConnIds_ :: DB.Connection -> [ConnId] -> IO (Map ConnId (NonEmpty SndQueue))
 getSndQueuesByConnIds_ db connIds' =
@@ -2806,7 +2806,7 @@ getConnsData_ deleted' db connIds =
 
 #else
 getAnyConns :: Bool -> DB.Connection -> [ConnId] -> IO [Either StoreError SomeConn]
-getAnyConns = getAnyConns_ getRcvQueuesByConnId_ getSndQueuesByConnId_
+getAnyConns = getAnyConns_ getRcvQueuesWithDeletedByConnId_ getSndQueuesByConnId_
 {-# INLINE getAnyConns #-}
 
 getAnyConns_ ::
@@ -2814,6 +2814,11 @@ getAnyConns_ ::
   (DB.Connection -> ConnId -> IO (Maybe (NonEmpty sq))) ->
   (Bool -> DB.Connection -> [ConnId] -> IO [Either StoreError (SomeConn' rq sq)])
 getAnyConns_ getRQs getSQs deleted' db connIds = forM connIds $ E.handle handleDBError . getAnyConn_ getRQs getSQs deleted' False db
+
+getRcvQueuesWithDeletedByConnId_ :: DB.Connection -> ConnId -> IO (Maybe (NonEmpty RcvQueue))
+getRcvQueuesWithDeletedByConnId_ db connId =
+  L.nonEmpty . sortBy primaryFirst . map toRcvQueue
+    <$> DB.query db (rcvQueueQuery <> " WHERE q.conn_id = ?") (Only connId)
 
 getConnsData :: DB.Connection -> [ConnId] -> IO [Either StoreError (Maybe (ConnData, ConnectionMode))]
 getConnsData db connIds = forM connIds $ E.handle handleDBError . fmap Right . getConnData False False db

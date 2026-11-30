@@ -688,6 +688,10 @@ functionalAPITests ps = do
       testSwitchMessagesWhileNewQueue ps
     it "should write nothing in the securing step when the contact adds a queue again during its request" $
       testSwitchRepeatedQADDWhileSecuring ps
+    it "should delete the queue marked deleted by an abort with its connection" $
+      testDeleteAbortedQueueWithConnection ps
+    it "should end the deletion of a queue marked deleted without error when the queue is already removed" $
+      testDeleteRemovedQueueStep ps
     describe "should switch delivery to the new queue" $
       testServerMatrix2 ps testSwitchConnection
     describe "should switch to new queue asynchronously" $
@@ -3195,15 +3199,16 @@ testMsgDeliveriesAllOrNone ps = withSmpServer ps $ withAgentClients2 $ \a b -> d
   where
     withStep :: String -> IO a -> IO a
     withStep name action = timeout 10_000000 action >>= maybe (error $ "timed out at step " <> name) pure
-    waitNoCommands :: AgentClient -> IO ()
-    waitNoCommands c = go (100 :: Int)
-      where
-        go n = do
-          cnt <- withTransaction (store $ agentEnv c) $ \db -> DB.query_ db "SELECT count(1), 0 FROM commands"
-          case cnt of
-            [(0 :: Int, _ :: Int)] -> pure ()
-            _ | n > 0 -> threadDelay 100000 >> go (n - 1)
-              | otherwise -> error $ "commands pending: " <> show cnt
+
+waitNoCommands :: HasCallStack => AgentClient -> IO ()
+waitNoCommands c = go (100 :: Int)
+  where
+    go n = do
+      cnt <- withTransaction (store $ agentEnv c) $ \db -> DB.query_ db "SELECT count(1), 0 FROM commands"
+      case cnt of
+        [(0 :: Int, _ :: Int)] -> pure ()
+        _ | n > 0 -> threadDelay 100000 >> go (n - 1)
+          | otherwise -> error $ "commands pending: " <> show cnt
 
 testRatchetSync :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
 testRatchetSync ps = withAgentClients2 $ \alice bob ->
@@ -4802,6 +4807,40 @@ testSwitchRepeatedQADDWhileSecuring ps@(t, _) =
             phaseSnd b aId SPSecured [Just SSSendingQEND, Nothing]
             phaseSnd b aId SPCompleted [Nothing]
           noMessages b "nothing else should be delivered to bob"
+
+testDeleteAbortedQueueWithConnection :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testDeleteAbortedQueueWithConnection ps@(t, _) =
+  withSmpServer ps $ withSmpServerConfigOn t cfgS2 testPort2 $ \_ ->
+    withAgent 1 agentCfgV7 initAgentServers testDB $ \a -> do
+      (_, bId) <- withAgent 2 agentCfgV7 initAgentServers testDB2 $ \b -> runRight $ makeConnection a b
+      setProtocolServers a 1 [noAuthSrvCfg testSMPServer2]
+      runRight_ $ do
+        void $ switchConnectionAsync a "" bId
+        phaseRcv a bId SPStarted [Just RSSendingQADD, Nothing]
+      setUserNetworkInfo a $ UserNetworkInfo UNNone False
+      void . runRight $ abortConnectionSwitch a bId
+      waitStoreLogQueues testStoreLogFile2 (1, 0)
+      runRight_ $ do
+        deleteConnectionAsync a False bId
+        get a =##> \case ("", "", DEL_RCVQS [(c, _, _, Nothing), (c', _, _, Nothing)]) -> c == bId && c' == bId; _ -> False
+        get a =##> \case ("", "", DEL_CONNS [c]) -> c == bId; _ -> False
+      waitStoreLogQueues testStoreLogFile2 (1, 1)
+
+testDeleteRemovedQueueStep :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testDeleteRemovedQueueStep ps@(t, _) =
+  withSmpServer ps $ withSmpServerConfigOn t cfgS2 testPort2 $ \_ ->
+    withAgent 1 agentCfgV7 initAgentServers testDB $ \a -> do
+      (_, bId) <- withAgent 2 agentCfgV7 initAgentServers testDB2 $ \b -> runRight $ makeConnection a b
+      setProtocolServers a 1 [noAuthSrvCfg testSMPServer2]
+      runRight_ $ do
+        void $ switchConnectionAsync a "" bId
+        phaseRcv a bId SPStarted [Just RSSendingQADD, Nothing]
+      setUserNetworkInfo a $ UserNetworkInfo UNNone False
+      void . runRight $ abortConnectionSwitch a bId
+      withTransaction (store $ agentEnv a) (`DB.execute_` "DELETE FROM rcv_queues WHERE deleted = 1")
+      setUserNetworkInfo a $ UserNetworkInfo UNOther True
+      waitNoCommands a
+      noMessages a "nothing else should be delivered to alice"
 
 phaseRcv :: AgentClient -> ByteString -> SwitchPhase -> [Maybe RcvSwitchStatus] -> ExceptT AgentErrorType IO ()
 phaseRcv c connId p swchStatuses = phase c connId QDRcv p (\stats -> rcvSwchStatuses' stats `shouldMatchList` swchStatuses)
