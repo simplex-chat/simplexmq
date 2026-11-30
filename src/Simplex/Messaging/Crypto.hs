@@ -1531,14 +1531,14 @@ hkdf salt ikm info n =
    in H.expand prk info n
 {-# INLINE hkdf #-}
 
-xSalsa20 :: ByteArrayAccess key => key -> ByteString -> ByteString -> (ByteString, ByteString)
-xSalsa20 secret nonce msg = (rs, msg')
+xSalsa20 :: ByteArrayAccess key => key -> ByteString -> ByteString -> (Poly1305.Key, ByteString)
+xSalsa20 secret nonce msg = (CE.throwCryptoError $ Poly1305.key rs, msg')
   where
     zero = B.replicate 16 $ toEnum 0
     (iv0, iv1) = B.splitAt 8 nonce
     state0 = XSalsa.initialize 20 secret (zero `B.append` iv0)
     state1 = XSalsa.derive state0 iv1
-    (rs, state2) = XSalsa.generate state1 32
+    (rs :: ByteString, state2) = XSalsa.generate state1 32
     (msg', _) = XSalsa.combine state2 msg
 
 publicToX509 :: PublicKey a -> X.PubKey
