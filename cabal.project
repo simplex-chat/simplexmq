@@ -15,6 +15,9 @@ packages: .
 
 index-state: 2026-11-28T00:00:00Z
 
+package directory
+    hsc2hs-options: --cflag=-D_FILE_OFFSET_BITS=64
+
 source-repository-package
     type: git
     location: https://github.com/evgeny-simplex/aeson.git
@@ -46,3 +49,9 @@ source-repository-package
     location: https://github.com/evgeny-simplex/wai.git
     tag: 4f0c4cb76c2cc77e2f61b0d0010b0c463c4b28d2
     subdir: warp
+
+source-repository-package
+    type: git
+    location: https://github.com/well-typed/cborg.git
+    tag: 60b6b2fe5a0277d03cf48c0d18fc8dcc09c3fb72
+    subdir: cborg serialise
