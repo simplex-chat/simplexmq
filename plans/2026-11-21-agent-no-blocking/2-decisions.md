@@ -81,10 +81,10 @@ D40. A reject with a notice is an asynchronous command: the chat calls rejectCon
 - Place: conversation
 - Words: "it needs to be rebuilt as async, what's the problem?" … "why do we need synchronous reject I am not getting?" … "yes. CLI will show it as event, which is indistinguishable from command result. CEvt instead of CR in constructor. UI sill update the state instead of alert, temp errors will be never shown. This is what was agreed and needs to be built before 2095 can be merged"
 
-D39. Races of master in message delivery that this change also removes, by cause: in simplexmq, resuming stored deliveries and commands without waiting for every server's subscriptions (C2), deleting a queue created while its connection is deleted (C6), the gaps of connection deletion (C7), resubscribing a queue whose message failed before its acknowledgement was stored (C8) and running commands in the order they were created (C10); in simplex-chat, an event never lowering a ready connection (C3). The redelivered direct message (C4) and C9 go to separate pull requests. Rules R2, R5, R12.
+D39. Races of master in message delivery that this change also removes, by cause: in simplexmq, resuming stored deliveries and commands without waiting for every server's subscriptions (C2), deleting a queue created while its connection is deleted (C6), the gaps of connection deletion (C7) and running commands in the order they were created (C10); in simplex-chat, an event never lowering a ready connection (C3). The redelivered direct message (C4), a queue whose message failed before its acknowledgement was stored (C8, found by review, not observed) and C9 go to separate pull requests. Rules R2, R5, R12.
 - Date: 2026-11-28
 - Place: decision page of the races
-- Words: the choices "#2095" for C2, C6, C7, C8, C10; "chat PR of #2095" for C1, C3; "separate PR" for C4, C9
+- Words: the choices "#2095" for C2, C6, C7, C10; "chat PR of #2095" for C1, C3; "separate PR" for C4, C8, C9
 
 D35 (Q16). Commands that wait for space in a full send buffer are dropped when their callers time out; the callers' retries send them again. Rule R1.
 - Date: 2026-11-27
