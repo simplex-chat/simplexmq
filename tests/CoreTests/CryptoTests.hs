@@ -32,6 +32,7 @@ import Data.Type.Equality
 import Data.Word (Word8)
 import qualified Data.X509 as X
 import qualified Data.X509.CertificateStore as XS
+import qualified Data.X509.File as XF
 import qualified Data.X509.Validation as XV
 import Foreign (FunPtr, allocaBytes, fillBytes, freeHaskellFunPtr, nullPtr)
 import Foreign.C.Types (CInt, CSize (..))
@@ -126,6 +127,7 @@ cryptoTests = do
     describe "X448" $ testEncoding C.SX448
   describe "X509 chains" $ do
     it "should validate certificates" testValidateX509
+    it "should validate a session certificate signed by the online certificate" testValidateSessionCertificate
   describe "sntrup761" $ do
     it "should enc/dec key" testSNTRUP761
     it "should reject malformed KEM encodings" testSNTRUP761RejectsMalformedEncodings
@@ -348,6 +350,17 @@ testValidateX509 = do
   otherCA <- genCredentials g Nothing (1, 24) "other"
   otherLeaf <- genCredentials g (Just otherCA) (1, 24) "leaf"
   checkPinned [otherLeaf, ident, otherCA] `shouldReturn` [XV.UnknownCA, XV.UnknownCA]
+
+testValidateSessionCertificate :: IO ()
+testValidateSessionCertificate = do
+  [offline] <- XS.readCertificates "tests/fixtures/ca.crt"
+  [online] <- XS.readCertificates "tests/fixtures/server.crt"
+  [onlineKey] <- XF.readKeyFile "tests/fixtures/server.key"
+  Right onlineSignKey <- pure $ C.x509ToPrivate' onlineKey
+  g <- C.newRandom
+  (_, session) <- genCredentials g (Just (C.signatureKeyPair onlineSignKey, online)) (1, 24) "session"
+  let XV.Fingerprint fp = XV.getFingerprint online X.HashSHA256
+  validateCertificateChain (C.KeyHash fp) "localhost" "5223" (X.CertificateChain [session, online, offline]) `shouldReturn` []
 
 testSNTRUP761 :: IO ()
 testSNTRUP761 = do

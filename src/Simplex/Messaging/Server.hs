@@ -69,7 +69,7 @@ import Data.IORef
 import Data.Int (Int64)
 import qualified Data.IntMap.Strict as IM
 import qualified Data.IntSet as IS
-import Data.List (foldl', intercalate)
+import Data.List (foldl', intercalate, sort)
 import Data.List.NonEmpty (NonEmpty (..), (<|))
 import qualified Data.List.NonEmpty as L
 import Data.Map.Strict (Map)
@@ -88,7 +88,9 @@ import Data.Type.Equality
 import Data.Typeable (cast)
 import qualified Data.X509 as X
 import qualified Data.X509.Validation as XV
+import GHC.Conc (listThreads, threadStatus)
 import GHC.Conc.Signal
+import GHC.Conc.Sync (threadLabel)
 import GHC.IORef (atomicSwapIORef)
 import GHC.Stats (getRTSStats)
 import GHC.TypeLits (KnownNat)
@@ -135,12 +137,6 @@ import UnliftIO.Directory (doesFileExist, renameFile)
 import UnliftIO.Exception
 import UnliftIO.IO
 import UnliftIO.STM
-
-#if MIN_VERSION_base(4,18,0)
-import Data.List (sort)
-import GHC.Conc (listThreads, threadStatus)
-import GHC.Conc.Sync (threadLabel)
-#endif
 
 #if defined(dbServerPostgres)
 import Simplex.Messaging.Server.MsgStore.Postgres (getDbMessageStats)
@@ -687,11 +683,7 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
     getRealTimeMetrics :: Env s -> IO RealTimeMetrics
     getRealTimeMetrics Env {sockets, msgStore_ = ms, server = srv@Server {subscribers, ntfSubscribers}} = do
       socketStats <- mapM (traverse getSocketStats) =<< readTVarIO sockets
-#if MIN_VERSION_base(4,18,0)
       threadsCount <- length <$> listThreads
-#else
-      let threadsCount = 0
-#endif
       clientsCount <- IM.size <$> getServerClients srv
       (deliveredSubs, deliveredTimes) <- getDeliveredMetrics =<< getSystemSeconds
       smpSubs <- getSubscribersMetrics subscribers
@@ -862,16 +854,12 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
                 hPutStrLn h $ "ntfServiceQueuesCount: " <> show ntfServiceQueuesCount
               CPStatsRTS -> getRTSStats >>= hPrint h
               CPThreads -> withAdminRole $ do
-#if MIN_VERSION_base(4,18,0)
                 threads <- liftIO listThreads
                 hPutStrLn h $ "Threads: " <> show (length threads)
                 forM_ (sort threads) $ \tid -> do
                   label <- threadLabel tid
                   status <- threadStatus tid
                   hPutStrLn h $ show tid <> " (" <> show status <> ") " <> fromMaybe "" label
-#else
-                hPutStrLn h "Not available on GHC 8.10"
-#endif
               CPSockets -> withUserRole $ unliftIO u (asks sockets) >>= readTVarIO >>= mapM_ putSockets
                 where
                   putSockets (tcpPort, socketsState) = do
@@ -882,7 +870,6 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
                     hPutStrLn h $ "active: " <> show (socketsActive ss)
                     hPutStrLn h $ "leaked: " <> show (socketsLeaked ss)
               CPSocketThreads -> withAdminRole $ do
-#if MIN_VERSION_base(4,18,0)
                 unliftIO u (asks sockets) >>= readTVarIO >>= mapM_ putSocketThreads
                 where
                   putSocketThreads (tcpPort, (_, _, active')) = do
@@ -894,20 +881,13 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
                           label <- threadLabel tid
                           status <- threadStatus tid
                           hPutStrLn h $ intercalate "," [tcpPort, show sid, show tid, show status, fromMaybe "" label]
-#else
-                hPutStrLn h "Not available on GHC 8.10"
-#endif
               CPServerInfo -> readTVarIO role >>= \case
                 CPRNone -> do
                   logError "Unauthorized control port command"
                   hPutStrLn h "AUTH"
                 r -> do
-#if MIN_VERSION_base(4,18,0)
                   threads <- liftIO listThreads
                   hPutStrLn h $ "Threads: " <> show (length threads)
-#else
-                  hPutStrLn h "Threads: not available on GHC 8.10"
-#endif
                   let Server {subscribers, ntfSubscribers} = srv
                   activeClients <- getServerClients srv
                   hPutStrLn h $ "Clients: " <> show (IM.size activeClients)
@@ -1293,27 +1273,26 @@ verifyLoadedQueue service thAuth t@(tAuth, authorized, (corrId, _, _)) = \case
   Left e -> VRFailed e
 
 verifyQueueTransmission :: forall s. Maybe THPeerClientService -> Maybe (THandleAuth 'TServer) -> SignedTransmission Cmd -> Maybe (StoreQueue s, QueueRec) -> VerificationResult s
-verifyQueueTransmission service thAuth (tAuth, authorized, (corrId, entId, command@(Cmd p cmd))) q_
+verifyQueueTransmission service thAuth (tAuth, authorized, (corrId, entId, command@(Cmd p _))) q_
   | not checkRole = VRFailed $ CMD PROHIBITED
   | not verifyServiceSig = VRFailed SERVICE
-  | otherwise = vc p cmd
+  | otherwise = case command of
+      Cmd SCreator (NEW NewQueueReq {rcvAuthKey = k}) -> verifiedWith k
+      Cmd SRecipient SUB -> verifyQueue $ \q -> verifiedWithKeys $ recipientKeys (snd q)
+      Cmd SRecipient _ -> verifyQueue $ \q -> verifiedWithKeys $ recipientKeys (snd q)
+      Cmd SRecipientService SUBS {} -> verifyServiceCmd
+      Cmd SSender (SKEY k) -> verifySecure k
+      -- SEND will be accepted without authorization before the queue is secured with KEY, SKEY or LSKEY command
+      Cmd SSender SEND {} -> verifyQueue $ \q -> if maybe (isNothing tAuth) verify (senderKey $ snd q) then VRVerified q_ else VRFailed AUTH
+      Cmd SIdleClient PING -> VRVerified Nothing
+      Cmd SSenderLink (LKEY k) -> verifySecure k
+      Cmd SSenderLink LGET -> verifyQueue $ \q -> if isContactQueue (snd q) then VRVerified q_ else VRFailed AUTH
+      Cmd SNotifier NSUB -> verifyQueue $ \q -> maybe dummyVerify (\n -> verifiedWith $ notifierKey n) (notifier $ snd q)
+      Cmd SNotifierService NSUBS {} -> verifyServiceCmd
+      Cmd SProxiedClient _ -> VRVerified Nothing
+      Cmd SProxyService (RFWD _) -> VRVerified Nothing
+      Cmd SResolver (RSLV _) -> VRVerified Nothing
   where
-    vc :: SParty p -> Command p -> VerificationResult s -- this pattern match works with ghc8.10.7, flat case sees it as non-exhastive.
-    vc SCreator (NEW NewQueueReq {rcvAuthKey = k}) = verifiedWith k
-    vc SRecipient SUB = verifyQueue $ \q -> verifiedWithKeys $ recipientKeys (snd q)
-    vc SRecipient _ = verifyQueue $ \q -> verifiedWithKeys $ recipientKeys (snd q)
-    vc SRecipientService SUBS {} = verifyServiceCmd
-    vc SSender (SKEY k) = verifySecure k
-    -- SEND will be accepted without authorization before the queue is secured with KEY, SKEY or LSKEY command
-    vc SSender SEND {} = verifyQueue $ \q -> if maybe (isNothing tAuth) verify (senderKey $ snd q) then VRVerified q_ else VRFailed AUTH
-    vc SIdleClient PING = VRVerified Nothing
-    vc SSenderLink (LKEY k) = verifySecure k
-    vc SSenderLink LGET = verifyQueue $ \q -> if isContactQueue (snd q) then VRVerified q_ else VRFailed AUTH
-    vc SNotifier NSUB = verifyQueue $ \q -> maybe dummyVerify (\n -> verifiedWith $ notifierKey n) (notifier $ snd q)
-    vc SNotifierService NSUBS {} = verifyServiceCmd
-    vc SProxiedClient _ = VRVerified Nothing
-    vc SProxyService (RFWD _) = VRVerified Nothing
-    vc SResolver (RSLV _) = VRVerified Nothing
     checkRole = case (service, partyClientRole p) of
       (Just THClientService {serviceRole}, Just role) -> serviceRole == role
       _ -> True

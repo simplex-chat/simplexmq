@@ -134,6 +134,7 @@ import GHC.IO.Handle.Internals (ioe_EOF)
 import Network.Socket
 import qualified Network.TLS as T
 import qualified Network.TLS.Extra as TE
+import qualified Network.TLS.Internal as TI
 import qualified Paths_simplexmq as SMQ
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding
@@ -370,7 +371,7 @@ getTLS cfg tlsCertSent tlsPeerCert cxt = withTlsUnique @TLS @p cxt newTLS
 withTlsUnique :: forall c p. TransportPeerI p => T.Context -> (ByteString -> IO (c p)) -> IO (c p)
 withTlsUnique cxt f =
   cxtFinished cxt
-    >>= maybe (closeTLS cxt >> ioe_EOF) f
+    >>= maybe (closeTLS cxt >> ioe_EOF) (\(TI.VerifyData d) -> f d)
   where
     cxtFinished = case sTransportPeer @p of
       STServer -> T.getPeerFinished
@@ -387,34 +388,41 @@ defaultSupportedParams =
   def
     { T.supportedVersions = [T.TLS13, T.TLS12],
       T.supportedCiphers =
-        [ TE.cipher_TLS13_CHACHA20POLY1305_SHA256, -- for TLS13
-          TE.cipher_ECDHE_ECDSA_CHACHA20POLY1305_SHA256 -- for TLS12
+        [ TE.cipher13_CHACHA20_POLY1305_SHA256, -- for TLS13
+          TE.cipher_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 -- for TLS12
         ],
-      T.supportedHashSignatures = [(T.HashIntrinsic, T.SignatureEd448), (T.HashIntrinsic, T.SignatureEd25519)],
-      T.supportedGroups = [T.X448, T.X25519],
-      T.supportedSecureRenegotiation = False
+      T.supportedHashSignatures = [T.ED448, T.ED25519],
+      T.supportedGroups = groups,
+      T.supportedGroupsTLS13 = [groups],
+      T.supportedSecureRenegotiation = False,
+      T.supportedClientCertificatePurposes = [T.KeyUsagePurpose_ClientAuth, T.KeyUsagePurpose_ServerAuth]
     }
+  where
+    groups = [T.X448, T.X25519]
 
 -- | A selection of extra parameters to accomodate browser chains
 defaultSupportedParamsHTTPS :: T.Supported
 defaultSupportedParamsHTTPS =
   defaultSupportedParams
     { T.supportedCiphers = TE.ciphersuite_strong,
-      T.supportedGroups = [T.X25519, T.X448, T.FFDHE4096, T.FFDHE6144, T.FFDHE8192, T.P521],
+      T.supportedGroups = groups,
+      T.supportedGroupsTLS13 = [groups],
       T.supportedHashSignatures =
-        [ (T.HashIntrinsic, T.SignatureEd448),
-          (T.HashIntrinsic, T.SignatureEd25519),
-          (T.HashSHA256, T.SignatureECDSA),
-          (T.HashSHA384, T.SignatureECDSA),
-          (T.HashSHA512, T.SignatureECDSA),
-          (T.HashIntrinsic, T.SignatureRSApssRSAeSHA512),
-          (T.HashIntrinsic, T.SignatureRSApssRSAeSHA384),
-          (T.HashIntrinsic, T.SignatureRSApssRSAeSHA256),
-          (T.HashSHA512, T.SignatureRSA),
-          (T.HashSHA384, T.SignatureRSA),
-          (T.HashSHA256, T.SignatureRSA)
+        [ T.ED448,
+          T.ED25519,
+          T.ECDSA_SECP256R1_SHA256,
+          T.ECDSA_SECP384R1_SHA384,
+          T.ECDSA_SECP521R1_SHA512,
+          T.RSA_PSS_RSAE_SHA512,
+          T.RSA_PSS_RSAE_SHA384,
+          T.RSA_PSS_RSAE_SHA256,
+          T.RSA_PKCS1_SHA512,
+          T.RSA_PKCS1_SHA384,
+          T.RSA_PKCS1_SHA256
         ]
     }
+  where
+    groups = [T.X25519, T.X448, T.FFDHE4096, T.FFDHE6144, T.FFDHE8192, T.P521]
 
 instance Transport TLS where
   transportName _ = "TLS"
