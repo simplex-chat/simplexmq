@@ -5,7 +5,7 @@ FROM ubuntu:${TAG} AS build
 ### Build stage
 
 ARG GHC=9.14.1
-ARG CABAL=3.14.1.1
+ARG CABAL=3.16.1.0
 
 # Install curl, git and and simplexmq dependencies
 RUN apt-get update && apt-get install -y curl libpq-dev git sqlite3 libsqlite3-dev build-essential libgmp3-dev zlib1g-dev llvm llvm-dev libnuma-dev libssl-dev
