@@ -1846,7 +1846,6 @@ isPresetServer srv@(SMPServer hs p kh) presetSrvs = case findPresetServer srv pr
       && kh == kh'
   Nothing -> False
 
--- explicit bidirectional is used for ghc 8.10.7 compatibility, [h]/[] patterns are not reversible.
 pattern SMPServerOnlyHost :: TransportHost -> SMPServer
 pattern SMPServerOnlyHost h <- SMPServer [h] "" (C.KeyHash "")
   where

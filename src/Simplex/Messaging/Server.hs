@@ -1278,7 +1278,7 @@ verifyQueueTransmission service thAuth (tAuth, authorized, (corrId, entId, comma
   | not verifyServiceSig = VRFailed SERVICE
   | otherwise = vc p cmd
   where
-    vc :: SParty p -> Command p -> VerificationResult s -- this pattern match works with ghc8.10.7, flat case sees it as non-exhastive.
+    vc :: SParty p -> Command p -> VerificationResult s
     vc SCreator (NEW NewQueueReq {rcvAuthKey = k}) = verifiedWith k
     vc SRecipient SUB = verifyQueue $ \q -> verifiedWithKeys $ recipientKeys (snd q)
     vc SRecipient _ = verifyQueue $ \q -> verifiedWithKeys $ recipientKeys (snd q)

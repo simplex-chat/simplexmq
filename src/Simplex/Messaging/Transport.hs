@@ -392,17 +392,21 @@ defaultSupportedParams =
           TE.cipher_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 -- for TLS12
         ],
       T.supportedHashSignatures = [T.ED448, T.ED25519],
-      T.supportedGroups = [T.X448, T.X25519],
+      T.supportedGroups = groups,
+      T.supportedGroupsTLS13 = [groups],
       T.supportedSecureRenegotiation = False,
       T.supportedClientCertificatePurposes = [T.KeyUsagePurpose_ClientAuth, T.KeyUsagePurpose_ServerAuth]
     }
+  where
+    groups = [T.X448, T.X25519]
 
 -- | A selection of extra parameters to accomodate browser chains
 defaultSupportedParamsHTTPS :: T.Supported
 defaultSupportedParamsHTTPS =
   defaultSupportedParams
     { T.supportedCiphers = TE.ciphersuite_strong,
-      T.supportedGroups = [T.X25519, T.X448, T.FFDHE4096, T.FFDHE6144, T.FFDHE8192, T.P521],
+      T.supportedGroups = groups,
+      T.supportedGroupsTLS13 = [groups],
       T.supportedHashSignatures =
         [ T.ED448,
           T.ED25519,
@@ -417,6 +421,8 @@ defaultSupportedParamsHTTPS =
           T.RSA_PKCS1_SHA256
         ]
     }
+  where
+    groups = [T.X25519, T.X448, T.FFDHE4096, T.FFDHE6144, T.FFDHE8192, T.P521]
 
 instance Transport TLS where
   transportName _ = "TLS"
