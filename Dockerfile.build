@@ -4,7 +4,7 @@ FROM ubuntu:${TAG} AS build
 
 ### Build stage
 
-ARG GHC=9.6.3
+ARG GHC=9.14.1
 ARG CABAL=3.14.1.1
 
 # Install curl, git and and simplexmq dependencies
