@@ -117,28 +117,28 @@ jobs:
             os_underscore: 22_04
             arch: x86-64
             runner: "ubuntu-22.04"
-            ghc: "9.6.3"
+            ghc: "9.14.1"
           - os: 24.04
             os_underscore: 24_04
             arch: x86-64
             runner: "ubuntu-24.04"
-            ghc: "9.6.3"
+            ghc: "9.14.1"
           - os: 24.04
             os_underscore: 24_04
             arch: x86-64
             runner: "ubuntu-24.04"
-            ghc: "9.6.3"
+            ghc: "9.14.1"
             client_postgres: true
           - os: 22.04
             os_underscore: 22_04
             arch: aarch64
             runner: "ubuntu-22.04-arm"
-            ghc: "9.6.3"
+            ghc: "9.14.1"
           - os: 24.04
             os_underscore: 24_04
             arch: aarch64
             runner: "ubuntu-24.04-arm"
-            ghc: "9.6.3"
+            ghc: "9.14.1"
     steps: &build-steps
       - name: Clone project
         uses: actions/checkout@v3
@@ -502,12 +502,12 @@ jobs:
             os_underscore: 24_04
             arch: x86-64
             runner: "ubuntu-24.04"
-            ghc: "9.6.3"
+            ghc: "9.14.1"
           - os: 24.04
             os_underscore: 24_04
             arch: x86-64
             runner: "ubuntu-24.04"
-            ghc: "9.6.3"
+            ghc: "9.14.1"
             client_postgres: true
     steps: *build-steps
 
