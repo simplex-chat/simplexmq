@@ -127,7 +127,7 @@ readFileStore f st = mapM_ (addFileLogRecord . LB.toStrict) . LB.lines =<< LB.re
         | otherwise -> pure $ Left AUTH
       AddRecipients sId rcps -> runExceptT $ addRecipients sId rcps
       DeleteFile sId -> void <$> deleteFile st sId
-      BlockFile sId info -> void <$> blockFile st sId info True
+      BlockFile sId info -> void <$> blockFile st sId info False
       AckFile rId -> ackFile st rId
     addRecipients sId rcps = mapM_ (ExceptT . addRecipient st sId) rcps
 

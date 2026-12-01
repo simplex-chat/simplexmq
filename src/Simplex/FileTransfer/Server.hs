@@ -669,27 +669,28 @@ processXFTPRequest ent HTTP2Body {bodyPart} = \case
       -- pure FROk
 
 deleteServerFile_ :: FileStoreClass s => FileRec -> M s (Either XFTPErrorType ())
-deleteServerFile_ fr@FileRec {senderId} =
-  deleteOrBlockServerFile_ fr filesDeleted (`deleteFile` senderId) (`logDeleteFile` senderId)
+deleteServerFile_ fr@FileRec {senderId} = do
+  withFileLog (`logDeleteFile` senderId)
+  deleteOrBlockServerFile_ fr filesDeleted (`deleteFile` senderId)
 
 -- this also deletes the file from storage, but doesn't include it in delete statistics
 blockServerFile :: FileStoreClass s => FileRec -> BlockingInfo -> M s (Either XFTPErrorType ())
-blockServerFile fr@FileRec {senderId} info =
-  deleteOrBlockServerFile_ fr filesBlocked (\st -> blockFile st senderId info True) (\sl -> logBlockFile sl senderId info)
+blockServerFile fr@FileRec {senderId} info = do
+  withFileLog $ \sl -> logBlockFile sl senderId info
+  deleteOrBlockServerFile_ fr filesBlocked $ \st -> blockFile st senderId info True
 
-deleteOrBlockServerFile_ :: FileStoreClass s => FileRec -> (FileServerStats -> IORef Int) -> (s -> IO (Either XFTPErrorType (Maybe FilePath))) -> (StoreLog 'WriteMode -> IO ()) -> M s (Either XFTPErrorType ())
-deleteOrBlockServerFile_ FileRec {filePath, fileInfo} stat storeAction logAction = mask_ $ runExceptT $ do
+deleteOrBlockServerFile_ :: FileStoreClass s => FileRec -> (FileServerStats -> IORef Int) -> (s -> IO (Either XFTPErrorType (Maybe FilePath))) -> M s (Either XFTPErrorType ())
+deleteOrBlockServerFile_ FileRec {filePath, fileInfo} stat storeAction = mask_ $ runExceptT $ do
   path <- readTVarIO filePath
   stats <- asks serverStats
   ExceptT $ first (\(_ :: SomeException) -> FILE_IO) <$> try (forM_ path $ \p -> whenM (doesFileExist p) (removeFile p >> deletedStats stats))
   st <- asks fileStore
   path' <- ExceptT $ liftIO $ storeAction st
-  lift $ incFileStat stat
   forM_ path' $ \p -> do
     us <- asks usedStorage
     atomically $ modifyTVar' us $ subtract (fromIntegral $ size fileInfo)
     lift $ removeServerFile stats p
-  lift $ withFileLog logAction
+  lift $ incFileStat stat
   where
     removeServerFile stats p = (removeFile p >> deletedStats stats) `catch` \e -> unless (isDoesNotExistError e) $ logError $ "failed to remove file " <> tshow p <> ": " <> tshow e
     deletedStats stats = do
@@ -718,16 +719,17 @@ expireServerFiles itemDelay expCfg = do
       forM_ expired $ \(_, filePath_, _) -> do
         mapM_ threadDelay itemDelay
         mapM_ removeExpiredFile filePath_
-      unless (null expired) $ do
+      let sIds = map (\(sId, _, _) -> sId) expired
+      unless (null sIds) $ do
+        withFileLog $ \sl -> mapM_ (logDeleteFile sl) sIds
         mask_ $ do
-          deleted <- M.fromList <$> liftIO (deleteFiles st $ map (\(sId, _, _) -> sId) expired)
+          deleted <- M.fromList <$> liftIO (deleteFiles st sIds)
           forM_ expired $ \(sId, _, fileSize) ->
             forM_ (M.lookup sId deleted) $ \path -> do
               forM_ path $ \fp -> do
                 removeExpiredFile fp
                 atomically $ modifyTVar' us $ subtract (fromIntegral fileSize)
               incFileStat filesExpired
-          withFileLog $ \sl -> mapM_ (logDeleteFile sl) (M.keys deleted)
         expireLoop st us now old
     removeExpiredFile fp =
       removeFile fp `catch` \e -> unless (isDoesNotExistError e) $ logError $ "failed to remove expired file " <> tshow fp <> ": " <> tshow e

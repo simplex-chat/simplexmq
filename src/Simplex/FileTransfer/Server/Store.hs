@@ -144,10 +144,10 @@ instance FileStoreClass STMFileStore where
         Right <$> readTVar filePath
       _ -> pure $ Left AUTH
 
-  blockFile st senderId info _deleted = atomically $
+  blockFile st senderId info deleted = atomically $
     withFile st senderId $ \FileRec {fileStatus, filePath} -> do
       writeTVar fileStatus $! EntityBlocked info
-      Right <$> swapTVar filePath Nothing
+      Right <$> if deleted then swapTVar filePath Nothing else pure Nothing
 
   deleteRecipient STMFileStore {recipients} rId FileRec {recipientIds} = atomically $ do
     TM.delete rId recipients
