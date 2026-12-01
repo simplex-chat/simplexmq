@@ -409,7 +409,7 @@ library
     , simple-logger ==0.1.*
     , socks ==0.6.*
     , stm ==2.5.*
-    , template-haskell >=2.20 && <2.25
+    , template-haskell ==2.20.*
     , text >=2.0.1 && <2.2
     , time ==1.12.*
     , time-hourglass ==0.3.*
@@ -675,7 +675,7 @@ test-suite simplexmq-test
         sqlcipher-simple
   if !flag(client_postgres) || flag(client_postgres) || flag(server_postgres)
     build-depends:
-        deepseq >=1.4 && <1.6
+        deepseq ==1.4.*
       , process
   if flag(client_postgres) || flag(server_postgres)
     build-depends:

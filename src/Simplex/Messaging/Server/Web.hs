@@ -98,7 +98,11 @@ runHTTPSServer WebHttpsParams {port, cert, key, checkCredential, credentialCheck
     tlsSettings ReloadableCredential {currentCredential} =
       WT.defaultTlsSettings
         { WT.tlsCredentials = Just mempty,
-          WT.tlsServerHooks = def {TLS.onServerNameIndication = \_ -> (\cred -> TLS.Credentials [cred]) <$> readTVarIO currentCredential}
+          WT.tlsServerHooks =
+            def
+              { TLS.onServerNameIndication = \_ -> (\cred -> TLS.Credentials [cred]) <$> readTVarIO currentCredential,
+                TLS.onSelectKeyShare = \_ -> TLS.onSelectKeyShare def [[TLS.X25519, TLS.P256, TLS.P384]]
+              }
         }
 
 -- | Prepare context and prepare HTTP handler for TLS connections that already passed TLS.handshake and ALPN check.

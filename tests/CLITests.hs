@@ -24,6 +24,7 @@ import qualified Network.HTTP.Client as H1
 import qualified Network.HTTP.Types as N
 import qualified Network.HTTP2.Client as H2
 import Network.Socket (ServiceName)
+import qualified Network.TLS as TLS
 import Network.Wai (Application, responseLBS)
 import SMPClient (copyWebCredential, fixtureFile, testCredentialCheckInterval, testWebCredentialReload, testWebCredentialReplaced, testWebCredentials, webServerCfg, withServerCfg)
 import Simplex.FileTransfer.Server.Main (xftpServerCLI)
@@ -104,6 +105,7 @@ cliTests = do
   describe "Static site on HTTPS port" $ do
     it "should serve the replaced web certificate with a 4096-bit RSA key without restart" testStaticSiteCertReload
     it "should throw the error of an invalid credential at start" testStaticSiteInvalidCredential
+    it "should agree X25519 with browsers and reject a client without a supported group" testStaticSiteKeyExchange
   describe "Server start" $ do
     it "should exit with the reason of a rejected web certificate" testStartRejectedWebCertificate
     it "should exit with the reason of an invalid credential" testStartInvalidCredential
@@ -236,14 +238,30 @@ testStaticSiteCertReload = do
     testWebCredentialReload staticSitePort
     testWebCredentialReplaced staticSitePort "web_rsa2048" "web"
     testWebCredentialReplaced staticSitePort "web2" "web2"
-  where
-    httpsServerStartWait = 1000000
 
 testStaticSiteInvalidCredential :: (HasCallStack, HasTestEnv) => IO ()
 testStaticSiteInvalidCredential = do
   copyWebCredential "web"
   writeFile (privateKeyFile testWebCredentials) ""
   runHTTPSServer staticSiteParams emptyApp `shouldThrow` (== CENoPrivateKey)
+
+testStaticSiteKeyExchange :: (HasCallStack, HasTestEnv) => IO ()
+testStaticSiteKeyExchange = do
+  copyWebCredential "web"
+  race_ (runHTTPSServer staticSiteParams emptyApp) $ do
+    threadDelay httpsServerStartWait
+    Fingerprint fp <- loadFileFingerprint "tests/fixtures/web_ca.crt"
+    let connect groups = runTLSTransportClient defaultSupportedParamsHTTPS {TLS.supportedGroups = groups} Nothing defaultTransportClientConfig Nothing "localhost" staticSitePort (Just $ C.KeyHash fp) keyExchange
+    connect [TLS.X25519MLKEM768, TLS.X25519] `shouldReturn` Just (Just TLS.X25519, Just TLS.FullHandshake)
+    connect [TLS.FFDHE2048] `shouldThrow` \case
+      TLS.HandshakeFailed (TLS.Error_Protocol _ TLS.HandshakeFailure) -> True
+      _ -> False
+  where
+    keyExchange :: TLS 'TClient -> IO (Maybe (Maybe TLS.Group, Maybe TLS.HandshakeMode13))
+    keyExchange TLS {tlsContext} = fmap (\i -> (TLS.infoSupportedGroup i, TLS.infoTLS13HandshakeMode i)) <$> TLS.contextGetInformation tlsContext
+
+httpsServerStartWait :: Int
+httpsServerStartWait = 1000000
 
 staticSitePort :: HasTestEnv => ServiceName
 staticSitePort = testServerPort 9
