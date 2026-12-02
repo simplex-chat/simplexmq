@@ -56,10 +56,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BEFORE: ${{ github.event.before }}
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           case "$GITHUB_EVENT_NAME" in
             pull_request)
               base=HEAD^1
+              ;;
+            merge_group)
+              base=$MERGE_GROUP_BASE
+              git fetch -q --depth=1 origin "$base"
               ;;
             workflow_dispatch)
               base=$(gh api "repos/$GITHUB_REPOSITORY/compare/master...$GITHUB_REF_NAME" --jq .merge_base_commit.sha)
