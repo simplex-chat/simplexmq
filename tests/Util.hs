@@ -8,7 +8,7 @@
 
 module Util where
 
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (MVar, newMVar, threadDelay, withMVar)
 import Control.Concurrent.Async
 import Control.Concurrent.STM
 import Control.Exception as E
@@ -32,7 +32,11 @@ import qualified Test.Hspec as Hspec
 import Test.Hspec.Core.Spec (Example (..), Result (..), ResultStatus (..))
 
 withNumCapabilities :: Int -> IO a -> IO a
-withNumCapabilities new a = getNumCapabilities >>= \old -> bracket_ (setNumCapabilities new) (setNumCapabilities old) a
+withNumCapabilities new a = withMVar capabilitiesLock $ \_ -> getNumCapabilities >>= \old -> bracket_ (setNumCapabilities new) (setNumCapabilities old) a
+
+capabilitiesLock :: MVar ()
+capabilitiesLock = unsafePerformIO $ newMVar ()
+{-# NOINLINE capabilitiesLock #-}
 
 withNCPUCapabilities :: IO a -> IO a
 withNCPUCapabilities a = getNumProcessors >>= \p -> withNumCapabilities p a
