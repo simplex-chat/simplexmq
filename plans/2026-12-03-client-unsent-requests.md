@@ -16,7 +16,8 @@ When a server stops reading a connection, its `sndQ` fills and every command sen
 
 - A request that was not sent is removed from `sentCommands` when its sender stops waiting:
   - the thread forked by a full `sndQ` writes the request only while `pending` is `True`, and removes it from `sentCommands` once `pending` is `False`;
-  - the send thread removes a request with `pending = False` from `sentCommands` instead of skipping it.
+  - the send thread removes a request with `pending = False` from `sentCommands` instead of skipping it;
+  - a request that fails the size or authorization check after `mkTransmission_` added it is removed with the error.
 - A request sent before its timeout stays in `sentCommands` until its response arrives, so late responses are still processed as `STResponse`.
 - Batched commands are always sent and are unchanged.
 
