@@ -204,15 +204,16 @@ instance MsgStoreClass PostgresMsgStore where
           DB.query
             db
             [sql|
-              SELECT r.recipient_id, m.msg_id, m.msg_ts, m.msg_quota, m.msg_ntf_flag, m.msg_body
-              FROM unnest(?::bytea[]) AS r(recipient_id)
+              SELECT q.recipient_id, m.msg_id, m.msg_ts, m.msg_quota, m.msg_ntf_flag, m.msg_body
+              FROM msg_queues q
               CROSS JOIN LATERAL (
                 SELECT msg_id, msg_ts, msg_quota, msg_ntf_flag, msg_body
                 FROM messages
-                WHERE recipient_id = r.recipient_id
+                WHERE recipient_id = q.recipient_id
                 ORDER BY message_id ASC
                 LIMIT 1
               ) m
+              WHERE q.recipient_id = ANY(?::bytea[]) AND q.msg_queue_size > 0
             |]
             (Only (PGArray (map recipientId' qs)))
     where
