@@ -1,24 +1,26 @@
-# Queue IDs of server responses copied out of the received block
+# IDs copied out of received transport blocks
 
 ## Problem
 
-`tDecodeClient` parses server responses from the received transport block (16,384 bytes) without copying, so the IDs in `IDS` and `NID` are slices of that block. A slice keeps the whole block in memory for as long as the ID is kept.
+An ID parsed from a received transport block (16,384 bytes for SMP and XFTP, 512 bytes for notifications) is a slice of that block, and the whole block stays allocated while the ID is reachable.
 
-The agent keeps the IDs of `IDS` in `RcvQueue` (`newRcvQueue_`, `Agent/Client.hs`), and `addNewQueueSubscription` keeps that queue in `currentSubs` until the session ends. Each queue created with a subscription then retains up to one block, about 16 KB.
-
-A test client that kept the IDs of 30,000 created queues had 473 MiB of byte arrays at its peak (`+RTS -hT`); with copied IDs, 6 MiB.
-
-The server copies the IDs of received commands since #1906 (`tDecodeServer`).
+The agent stores the IDs of an `IDS` response in `RcvQueue` (`newRcvQueue_`, `Agent/Client.hs`) and in its subscriptions (`addNewQueueSubscription`), where they remain until the queue is unsubscribed or deleted, or the agent stops. One agent that created 20,000 queues used 477 MB of live heap.
 
 ## Decisions
 
-- `protocolP` of `BrokerMsg` copies these IDs:
-  - `IDS`: `rcvId`, `sndId`, `linkId`, `serviceId` and the notifier ID of `serverNtfCreds`;
-  - `NID`: the notifier ID.
-- The `Maybe` fields are copied with `<$!>`, so the copy is made when the response is evaluated.
-- `copyEntityId` is also used by `tDecodeServer`.
-- `SOK`, `LNK` and `PKEY` are unchanged: their IDs are kept one per session or not kept.
+- `Encoding EntityId` (`Transport.hs`) copies the bytes of every parsed ID into a new allocation.
+- The copy is made when the ID is parsed, so a parsed transmission references its own ID bytes.
+- The copy applies to every `EntityId` parsed by SMP, notification and XFTP clients and servers: entity IDs of transmissions and IDs inside commands and responses.
+- `tDecodeServer` is unchanged.
+
+```mermaid
+flowchart LR
+  block["received block<br/>16,384 bytes"] --> parse["smpP @EntityId"]
+  parse --> copy["B.copy<br/>24 bytes"]
+  copy --> kept["RcvQueue,<br/>subscriptions,<br/>server maps"]
+```
 
 ## Test
 
-`BatchingTests`, "tDecodeClient": the IDs of `IDS` and `NID` responses decoded from a batch are equal to the encoded IDs and do not point into the block.
+- `BatchingTests`, "tDecodeClient": the transmission entity ID and the IDs of `IDS` and `NID` responses decoded from a batch are equal to the encoded IDs and are outside the block.
+- `BatchingTests`, "tDecodeServer": the client-side entity ID is outside the block.
