@@ -69,6 +69,7 @@ msgStoreTests = do
     it "should correctly update message counts and canWrite flag" $ withMsgStore testPostgresStoreConfig testUpdateMessageCounts
     it "tryDelPeekMsg (ACK not from NSE) should reset message counts when queue is empty" $ withMsgStore testPostgresStoreConfig testResetMessageCounts
     it "should expire messages across commit batches" $ withMsgStore testPostgresStoreConfig testExpireMessagesInBatches
+    it "should estimate the notifier count from index statistics" $ withMsgStore testPostgresStoreConfig testEstimatedNotifierCount
     it "should fail database operations after the store is closed" $ withMsgStore testPostgresStoreConfig testClosedStore
     it "should time out database operation" $ withMsgStore testPostgresStoreConfig testDBOperationTimeout
     it "should stop when cancelled during reconnect after database error" $ withMsgStore testPostgresStoreConfig testReconnectCancel
@@ -494,6 +495,26 @@ testExpireMessagesInBatches ms = do
     fillPastQuota q = go 0
       where
         go n = write q "fill" >>= maybe (pure n) (const $ go (n + 1))
+
+testEstimatedNotifierCount :: PostgresMsgStore -> IO ()
+testEstimatedNotifierCount ms = do
+  g <- C.newRandom
+  qs@(q1 : q2 : _) <- replicateM queueCount' $ do
+    (rId, qr) <- testNewQueueRec g QMMessaging
+    runRight $ ExceptT $ addQueue ms rId qr
+  runRight_ $ forM_ (take notifierCount' qs) $ \q -> do
+    nId <- liftIO $ atomically $ EntityId <$> C.randomBytes 24 g
+    creds <- liftIO $ testNtfCreds g
+    void $ ExceptT $ addQueueNotifier st q creds {notifierId = nId}
+  runRight_ $ do
+    void $ ExceptT $ deleteQueue ms q1
+    void $ ExceptT $ deleteQueueNotifier st q2
+  void $ withTransaction (dbStore st) (`DB.execute_` "ANALYZE msg_queues")
+  notifierCount <$> getEntityCounts @(StoreQueue PostgresMsgStore) st `shouldReturn` notifierCount' - 2
+  where
+    st = queueStore ms
+    queueCount' = 20
+    notifierCount' = 12
 
 testClosedStore :: PostgresMsgStore -> IO ()
 testClosedStore ms = do
