@@ -602,7 +602,6 @@ jobs:
         working-directory: scripts/resolver/service
         env:
           SNRC_DEV_CHAIN: ${{ runner.temp }}/dev-chain
-          SNRC_MAINNET_RPC: ${{ secrets.SNRC_MAINNET_RPC || 'https://ethereum-rpc.publicnode.com' }}
         run: uv run --frozen pytest -v
 
   build-reduced:
