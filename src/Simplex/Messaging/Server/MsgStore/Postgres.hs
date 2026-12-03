@@ -20,9 +20,7 @@ module Simplex.Messaging.Server.MsgStore.Postgres
     exportDbMessages,
     getDbMessageStats,
     getDbMessageCount,
-    deleteAllMessages,
-    batchInsertMessages,
-    updateQueueCounts,
+    importMessages,
   )
 where
 
@@ -310,63 +308,20 @@ getDbMessageCount ms =
   maybeFirstRow' 0 fromOnly $
     withConnection (dbStore $ queueStore_ ms) (`DB.query_` "SELECT COUNT(*) FROM messages")
 
-deleteAllMessages :: PostgresMsgStore -> IO ()
-deleteAllMessages ms =
-  withConnection (dbStore $ queueStore_ ms) $ \db -> do
-    void $ DB.execute_ db "TRUNCATE messages"
-    void $ DB.execute_
-      db
-      [sql|
-        UPDATE msg_queues
-        SET msg_queue_size = 0, msg_can_write = TRUE
-        WHERE msg_queue_size != 0 OR msg_can_write = FALSE
-      |]
-
-updateQueueCounts :: PostgresMsgStore -> IO ()
-updateQueueCounts ms =
-  withConnection (dbStore $ queueStore_ ms) $ \db -> do
-    void $ DB.execute_
-      db
-      [sql|
-        CREATE TEMP TABLE queue_stats AS
-        SELECT recipient_id,
-          COUNT(*) AS size,
-          SUM(CASE WHEN msg_quota THEN 1 ELSE 0 END) AS quota_count
-        FROM messages
-        GROUP BY recipient_id
-      |]
-    void $ DB.execute_
-      db
-      [sql|
-        UPDATE msg_queues
-        SET msg_queue_size = 0, msg_can_write = TRUE
-        WHERE msg_queue_size != 0 OR msg_can_write = FALSE
-      |]
-    void $ DB.execute_
-      db
-      [sql|
-        UPDATE msg_queues q
-        SET msg_queue_size = s.size,
-            msg_can_write = s.quota_count = 0
-        FROM queue_stats s
-        WHERE q.recipient_id = s.recipient_id
-      |]
-    void $ DB.execute_ db "DROP TABLE queue_stats"
-
-batchInsertMessages :: StoreQueueClass q => Bool -> FilePath -> PostgresQueueStore q -> IO Int64
-batchInsertMessages tty f toStore = do
+importMessages :: Bool -> FilePath -> PostgresMsgStore -> IO Int64
+importMessages tty f ms = do
   putStrLn "Importing messages..."
-  let st = dbStore toStore
-  (_, inserted) <-
-    withTransaction st $ \db -> do
-      DB.copy_
-        db
-        [sql|
-          COPY messages (recipient_id, msg_id, msg_ts, msg_quota, msg_ntf_flag, msg_body)
-          FROM STDIN WITH (FORMAT CSV)
-        |]
-      foldLogLines tty f (putMessage db) (0 :: Int, 0) >>= (DB.putCopyEnd db $>)
-  pure inserted
+  withTransaction (dbStore $ queueStore_ ms) $ \db -> do
+    void $ DB.execute_ db "TRUNCATE messages"
+    DB.copy_
+      db
+      [sql|
+        COPY messages (recipient_id, msg_id, msg_ts, msg_quota, msg_ntf_flag, msg_body)
+        FROM STDIN WITH (FORMAT CSV)
+      |]
+    (_, inserted) <- foldLogLines tty f (putMessage db) (0 :: Int, 0) >>= (DB.putCopyEnd db $>)
+    updateQueueCounts db
+    pure inserted
   where
     putMessage db (!i, !cnt) _eof s  = do
       let i' = i + 1
@@ -374,6 +329,36 @@ batchInsertMessages tty f toStore = do
         Right (MLRv3 rId msg) -> (cnt + 1) <$ DB.putCopyData db (messageRecToText rId msg)
         Left e -> cnt <$ putStrLn ("Error parsing line " <> show i' <> ": " <> e)
       pure (i', cnt')
+
+updateQueueCounts :: DB.Connection -> IO ()
+updateQueueCounts db = do
+  void $ DB.execute_
+    db
+    [sql|
+      CREATE TEMP TABLE queue_stats AS
+      SELECT recipient_id,
+        COUNT(*) AS size,
+        SUM(CASE WHEN msg_quota THEN 1 ELSE 0 END) AS quota_count
+      FROM messages
+      GROUP BY recipient_id
+    |]
+  void $ DB.execute_
+    db
+    [sql|
+      UPDATE msg_queues
+      SET msg_queue_size = 0, msg_can_write = TRUE
+      WHERE msg_queue_size != 0 OR msg_can_write = FALSE
+    |]
+  void $ DB.execute_
+    db
+    [sql|
+      UPDATE msg_queues q
+      SET msg_queue_size = s.size,
+          msg_can_write = s.quota_count = 0
+      FROM queue_stats s
+      WHERE q.recipient_id = s.recipient_id
+    |]
+  void $ DB.execute_ db "DROP TABLE queue_stats"
 
 messageRecToText :: RecipientId -> Message -> B.ByteString
 messageRecToText rId msg =
