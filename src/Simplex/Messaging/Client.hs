@@ -120,12 +120,12 @@ module Simplex.Messaging.Client
     mkTransmission,
     authTransmission,
     smpClientStub,
+    getSentCommandsCount,
 
     -- * For debugging
     TBQueueInfo (..),
     getTBQueueInfo,
     getProtocolClientQueuesInfo,
-    getSentCommandsCount,
     nonBlockingWriteTBQueue,
   )
 where
@@ -666,11 +666,11 @@ getProtocolClient g nm transportSession@(_, srv, _) cfg@ProtocolClientConfig {qS
       where
         sendPending (r, s) = case r of
           Nothing -> void $ tPutLog h s
-          Just Request {corrId, pending, responseVar} ->
+          Just r'@Request {pending, responseVar} ->
             ifM
               (readTVarIO pending)
               (tPutLog h s >>= either responseErr pure)
-              (atomically $ TM.delete corrId sentCommands)
+              (atomically $ removeRequest sentCommands r')
             where
               responseErr = atomically . putTMVar responseVar . Left . PCETransportError
 
@@ -1348,10 +1348,11 @@ streamProtocolCommands c@ProtocolClient {thParams} nm cs cb = do
   mapM_ (cb <=< sendBatch c nm) bs
 
 sendBatch :: ProtocolClient v err msg -> NetworkRequestMode -> TransportBatch (Request err msg) -> IO [Response err msg]
-sendBatch c@ProtocolClient {client_ = PClient {sndQ}} nm b = do
+sendBatch c@ProtocolClient {client_ = PClient {sndQ, sentCommands}} nm b = do
   case b of
-    TBError e Request {entityId} -> do
+    TBError e r@Request {entityId} -> do
       putStrLn "send error: large message"
+      atomically $ removeRequest sentCommands r
       pure [Response entityId $ Left $ PCETransportError e]
     TBTransmissions s n rs
       | n > 0 -> do
@@ -1378,19 +1379,22 @@ sendProtocolCommand_ c@ProtocolClient {client_ = PClient {sndQ, sentCommands}, t
   where
     -- two separate "atomically" needed to avoid blocking
     sendRecv :: Either TransportError SentRawTransmission -> Request err msg -> IO (Either (ProtocolClientError err) msg)
-    sendRecv t_ r@Request {corrId, pending} = case t_ of
+    sendRecv t_ r@Request {pending} = case t_ of
       Left e -> notSent $ PCETransportError e
       Right t
         | B.length s > blockSize - 2 -> notSent $ PCETransportError TELargeMsg
         | otherwise -> do
             queued <- atomically $ tryWriteTBQueue sndQ (Just r, s)
-            unless queued $ void $ forkIO $ atomically $ ifM (readTVar pending) (writeTBQueue sndQ (Just r, s)) removeRequest
-            response <$> getResponse c nm tOut r
+            unless queued $ void $ forkIO $ atomically $ ifM (readTVar pending) (writeTBQueue sndQ (Just r, s)) (removeRequest sentCommands r)
+            response <$> getResponse c nm tOut r `E.onException` atomically (writeTVar pending False)
         where
           s = tEncodeBatch1 serviceAuth t
       where
-        notSent e = Left e <$ atomically removeRequest
-        removeRequest = TM.delete corrId sentCommands
+        notSent e = Left e <$ atomically (removeRequest sentCommands r)
+
+removeRequest :: TMap CorrId (Request err msg) -> Request err msg -> STM ()
+removeRequest sentCommands Request {corrId, pending} =
+  TM.lookup corrId sentCommands >>= mapM_ (\Request {pending = pending'} -> when (pending' == pending) $ TM.delete corrId sentCommands)
 
 nonBlockingWriteTBQueue :: TBQueue a -> a -> IO ()
 nonBlockingWriteTBQueue q x = do
