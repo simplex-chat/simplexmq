@@ -142,6 +142,7 @@ cryptoTests = do
     it "should match known answer tests" testSNTRUP761KnownAnswers
     modifyMaxSuccess (const 20) $ it "should derive implicit rejection key from modified ciphertext" testSNTRUP761ModifiedCiphertext
     it "should derive implicit rejection key from invalid ciphertext and from other secret key" testSNTRUP761RejectedCiphertexts
+    modifyMaxSuccess (const 20) $ it "should derive implicit rejection key for arbitrary secret keys and ciphertexts" testSNTRUP761ArbitrarySecretKeys
   describe "BBS+" $ do
     it "should sign and verify" testBBSSignVerify
     it "should derive public key from secret key" testBBSPublicKeyDerivation
@@ -470,14 +471,13 @@ katRNG :: IORef KATRandom -> RNGFunc
 katRNG drbg _ sz buf = atomicModifyIORef' drbg (swap . katRandomBytes (fromIntegral sz)) >>= (`BA.copyByteArrayToPtr` buf)
 
 testSNTRUP761ModifiedCiphertext :: Property
-testSNTRUP761ModifiedCiphertext = property $ \(i, NonZero (b :: Word8)) -> ioProperty $ do
+testSNTRUP761ModifiedCiphertext = forAll (choose (0, c_SNTRUP761_CIPHERTEXT_SIZE - 1)) $ \pos (NonZero (b :: Word8)) -> ioProperty $ do
   drg <- C.newRandom
   (pk, sk) <- sntrup761Keypair drg
   (c, KEMSharedKey k) <- sntrup761Enc drg pk
   KEMSharedKey k' <- sntrup761Dec c sk
   Right (Large cBytes) <- pure $ smpDecode $ smpEncode c
-  let pos = i `mod` c_SNTRUP761_CIPHERTEXT_SIZE
-      flipped = B.singleton $ toEnum $ fromEnum (B.index cBytes pos) `xor` fromIntegral b
+  let flipped = B.singleton $ toEnum $ fromEnum (B.index cBytes pos) `xor` fromIntegral b
   Right c' <- pure $ smpDecode $ smpEncode $ Large $ B.take pos cBytes <> flipped <> B.drop (pos + 1) cBytes
   KEMSharedKey r <- sntrup761Dec c' sk
   rejectionKey <- implicitRejectionKey sk c'
@@ -500,9 +500,22 @@ implicitRejectionKey :: KEMSecretKey -> KEMCiphertext -> IO B.ByteString
 implicitRejectionKey sk c = do
   Right (Large skBytes) <- pure $ smpDecode $ smpEncode sk
   Right (Large cBytes) <- pure $ smpDecode $ smpEncode c
-  pure $ hashPrefix '\0' $ hashPrefix '\3' (B.take 191 $ B.drop 1540 skBytes) <> cBytes
+  let rho = B.take smallBytes $ B.drop (2 * smallBytes + c_SNTRUP761_PUBLICKEY_SIZE) skBytes
+  pure $ hashPrefix '\0' $ hashPrefix '\3' rho <> cBytes
   where
+    smallBytes = 191
     hashPrefix b = B.take 32 . C.sha512Hash . B.cons b
+
+testSNTRUP761ArbitrarySecretKeys :: Property
+testSNTRUP761ArbitrarySecretKeys =
+  forAll (randomBytes c_SNTRUP761_CIPHERTEXT_SIZE) $ \cBytes ->
+    forAll (randomBytes c_SNTRUP761_SECRETKEY_SIZE) $ \skBytes -> ioProperty $ do
+      Right c <- pure $ smpDecode $ smpEncode $ Large cBytes
+      Right sk <- pure $ smpDecode $ smpEncode $ Large skBytes
+      KEMSharedKey r <- sntrup761Dec c sk
+      (BA.convert r ==) <$> implicitRejectionKey sk c
+  where
+    randomBytes n = B.pack <$> vectorOf n (choose ('\0', '\255'))
 
 -- BBS+ tests
 
