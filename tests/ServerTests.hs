@@ -106,6 +106,7 @@ serverTests = do
     testServiceSubsTotalCountDeleted
     testServiceSubsTotalCountOperatorDeleted
     testServiceSubsTotalCountOtherServiceDeleted
+    testServiceQueuesCount
     testServiceSubSendBlock
     testServiceSubAssociatedQueue
     testServiceDowngradeConnected
@@ -1231,6 +1232,44 @@ testServiceSubsTotalCountOtherServiceDeleted =
         serviceSubsMetric 1
       serviceSubsMetric 0
 
+testServiceQueuesCount :: SpecWith (ASrvTransport, AStoreType)
+testServiceQueuesCount =
+  it "should count the queues associated with receiving and notification services" $ \(at@(ATransport t), msType) -> do
+    g <- C.newRandom
+    creds <- genCredentials g Nothing (0, 2400) "localhost"
+    let (_, tlsCred) = tlsCredentials [creds]
+    serviceKeys@(_, servicePK) <- atomically $ C.generateKeyPair g
+    ntfServiceKeys@(_, ntfServicePK) <- atomically $ C.generateKeyPair g
+    (rPub, rKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+    (dhPub, _ :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
+    (sPub, _) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+    (nPub, nKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+    (rcvNtfPubDhKey, _ :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
+    let cpPort = testServerPort 8
+        cfg' = updateCfg (cfgMS msType) $ \cfg_ -> cfg_ {prometheusInterval = Just 1, controlPort = Just cpPort, controlPortAdminAuth = Just "admin"}
+        serviceQueuesMetrics rcv ntf = do
+          threadDelay 1500000
+          m <- B.unpack <$> B.readFile testPrometheusMetricsFile
+          (readMetric "simplex_smp_rcv_services_queues_count" m, readMetric "simplex_smp_ntf_services_queues_count" m) `shouldBe` (Just rcv, Just ntf)
+    withSmpServerConfigOn at cfg' testPort $ \_ -> do
+      (rId1, sId2) <- runSMPServiceClient t (tlsCred, serviceKeys) $ \sh -> do
+        Resp "1" NoEntity (Ids_ rId1 _ _ _) <- serviceSignSendRecv sh rKey servicePK ("1", NoEntity, New rPub dhPub)
+        Resp "2" NoEntity (Ids_ _ sId2 _ _) <- serviceSignSendRecv sh rKey servicePK ("2", NoEntity, New rPub dhPub)
+        pure (rId1, sId2)
+      runSMPClient t $ \rh -> do
+        (_, rId3, rKey3, _) <- createAndSecureQueue rh sPub
+        Resp "3" _ (NID nId _) <- signSendRecv rh rKey3 ("3", rId3, NKEY nPub rcvNtfPubDhKey)
+        testNtfServiceClient t ntfServiceKeys $ \nh -> do
+          Resp "4" _ (SOK (Just _)) <- serviceSignSendRecv nh nKey ntfServicePK ("4", nId, NSUB)
+          serviceQueuesMetrics 2 1
+        Resp "5" _ OK <- signSendRecv rh rKey ("5", rId1, DEL)
+        serviceQueuesMetrics 1 1
+        [_, deleted] <- controlPortCommands cpPort ["auth admin", "delete " <> B.unpack (strEncode sId2)]
+        deleted `shouldBe` "ok, 0 messages deleted"
+        serviceQueuesMetrics 0 1
+        Resp "6" _ OK <- signSendRecv rh rKey3 ("6", rId3, NDEL)
+        serviceQueuesMetrics 0 0
+
 testServiceSubSendBlock :: SpecWith (ASrvTransport, AStoreType)
 testServiceSubSendBlock =
   it "should deliver message sent in the same block as service SUB" $ \(at@(ATransport t), msType) -> do
@@ -1354,8 +1393,11 @@ testServiceSubsReplacesConnection =
           pure ()
 
 readServiceSubsMetric :: String -> Maybe Int
-readServiceSubsMetric content =
-  case filter ("simplex_smp_subscribtion_service_subs_total " `isPrefixOf`) (lines content) of
+readServiceSubsMetric = readMetric "simplex_smp_subscribtion_service_subs_total"
+
+readMetric :: String -> String -> Maybe Int
+readMetric name content =
+  case filter ((name <> " ") `isPrefixOf`) (lines content) of
     (line : _) -> case words line of
       [_, val, _] -> readMaybe val
       [_, val] -> readMaybe val
