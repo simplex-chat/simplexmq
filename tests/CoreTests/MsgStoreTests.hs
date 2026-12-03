@@ -49,6 +49,7 @@ import Control.Concurrent (forkIO)
 import Control.Concurrent.Async (AsyncCancelled (..), async, cancel, waitCatch)
 import qualified Control.Exception as E
 import qualified Data.ByteString.Char8 as B
+import Data.List (isInfixOf)
 import Database.PostgreSQL.Simple (Only (..))
 import qualified Database.PostgreSQL.Simple as DB
 import Simplex.Messaging.Agent.Store.Postgres.Common
@@ -59,6 +60,7 @@ import Simplex.Messaging.Server.MsgStore (MsgLogRecord (..))
 import Simplex.Messaging.Server.MsgStore.Postgres
 import Simplex.Messaging.Server.QueueStore.Postgres
 import SMPClient (testStoreDBOpts, testStoreMsgsFile)
+import System.IO.Error (ioeGetErrorString, isUserError)
 #endif
 
 msgStoreTests :: Spec
@@ -536,7 +538,7 @@ testImportMessages ms = do
       peek = M.map messageId <$> tryPeekMsgs ms [q1, q2, q3]
 
   writeMsgLog [MLRv3 rId2 msg1, MLRv3 missingId msg2]
-  importMessages False testStoreMsgsFile ms `shouldThrow` (\e -> DB.sqlState e == "23503")
+  importMessages False testStoreMsgsFile ms `shouldThrow` (\e -> isUserError e && "messages_recipient_id_fkey" `isInfixOf` ioeGetErrorString e)
   runRight_ $ do
     checkQueueSize ms q1 (1, True)
     checkQueueSize ms q2 (0, True)
