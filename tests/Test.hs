@@ -7,6 +7,7 @@ import CLITests
 import Control.Exception (bracket_)
 import Control.Logger.Simple
 import CoreTests.BatchingTests
+import CoreTests.ClientTests
 import CoreTests.CryptoFileTests
 import CoreTests.CryptoTests
 import CoreTests.EncodingTests
@@ -89,6 +90,7 @@ main = do
         parallel $ do
           describe "Core tests" $ do
             describe "Batching tests" batchingTests
+            describe "Client tests" clientTests
             describe "Encoding tests" encodingTests
             describe "Version range" versionRangeTests
             describe "Encryption tests" cryptoTests
