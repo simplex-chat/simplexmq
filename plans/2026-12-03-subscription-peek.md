@@ -14,9 +14,10 @@ On a server with 55 M queues, of which 98% have `msg_queue_size = 0`, this query
   - `messages` and `msg_queue_size` were added in one migration;
   - `write_message` adds 1 for each inserted message, under the queue's row lock;
   - `try_del_msg`, `try_del_peek_msg` and `delete_expired_msgs` subtract the number of deleted rows under the same lock, and set 0 only when the queue has no messages;
-  - `updateQueueCounts` sets it from `messages` after the journal import.
+  - `importMessages` (`smp-server database import --table messages`) deletes the messages, copies the message log and sets every `msg_queue_size` from `messages` in one transaction.
 - `tryPeekMsg` and the STM message store are unchanged.
 
 ## Test
 
-`MsgStoreTests`, "should peek the first message of each queue in a batch", for the memory and the PostgreSQL stores: queues emptied by `tryDelMsg`, `tryDelPeekMsg` and expiration, and a queue never written to, are peeked after a message is written to each.
+- `MsgStoreTests`, "should peek the first message of each queue in a batch", for the memory and the PostgreSQL stores: queues emptied by `tryDelMsg`, `tryDelPeekMsg` and expiration, and a queue never written to, are peeked after a message is written to each.
+- `MsgStoreTests`, "should import messages with queue sizes in one transaction": an import that fails on a message of a missing queue keeps the stored messages and sizes; a successful import replaces them and sets the sizes and the quota state.
