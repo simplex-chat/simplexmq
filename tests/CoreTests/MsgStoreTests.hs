@@ -48,13 +48,19 @@ import AgentTests.FunctionalAPITests (runRight)
 import Control.Concurrent (forkIO)
 import Control.Concurrent.Async (AsyncCancelled (..), async, cancel, waitCatch)
 import qualified Control.Exception as E
+import qualified Data.ByteString.Char8 as B
+import Data.List (isInfixOf)
 import Database.PostgreSQL.Simple (Only (..))
 import qualified Database.PostgreSQL.Simple as DB
 import Simplex.Messaging.Agent.Store.Postgres.Common
 import Simplex.Messaging.Agent.Store.Shared (MigrationConfirmation (..))
+import Simplex.Messaging.Encoding.String (strEncode)
+import Simplex.Messaging.Protocol (messageId)
+import Simplex.Messaging.Server.MsgStore (MsgLogRecord (..))
 import Simplex.Messaging.Server.MsgStore.Postgres
 import Simplex.Messaging.Server.QueueStore.Postgres
-import SMPClient (testStoreDBOpts)
+import SMPClient (testStoreDBOpts, testStoreMsgsFile)
+import System.IO.Error (ioeGetErrorString, isUserError)
 #endif
 
 msgStoreTests :: Spec
@@ -69,6 +75,7 @@ msgStoreTests = do
     it "should correctly update message counts and canWrite flag" $ withMsgStore testPostgresStoreConfig testUpdateMessageCounts
     it "tryDelPeekMsg (ACK not from NSE) should reset message counts when queue is empty" $ withMsgStore testPostgresStoreConfig testResetMessageCounts
     it "should expire messages across commit batches" $ withMsgStore testPostgresStoreConfig testExpireMessagesInBatches
+    it "should import messages with queue sizes in one transaction" $ withMsgStore testPostgresStoreConfig testImportMessages
     it "should estimate the notifier count from index statistics" $ withMsgStore testPostgresStoreConfig testEstimatedNotifierCount
     it "should fail database operations after the store is closed" $ withMsgStore testPostgresStoreConfig testClosedStore
     it "should time out database operation" $ withMsgStore testPostgresStoreConfig testDBOperationTimeout
@@ -248,6 +255,19 @@ testPeekMsgs ms = do
     Msg "message 5" <- tryDelMsg ms q2 mId5
     msgs' <- peek [q2, q1, q3]
     liftIO $ msgs' `shouldBe` M.fromList [(rId1, Just "message 2"), (rId2, Nothing)]
+    Just MessageQuota {msgId = mId6} <- tryPeekMsg ms q2
+    Just MessageQuota {} <- tryDelMsg ms q2 mId6
+    now <- liftIO $ systemSeconds <$> getSystemTime
+    1 <- deleteExpiredMsgs ms q1 (now + 1)
+    Just (Message {msgId = mId6a}, True) <- write q3 "message 6a"
+    (Msg "message 6a", Nothing) <- tryDelPeekMsg ms q3 mId6a
+    emptyMsgs <- peek [q1, q2, q3]
+    liftIO $ emptyMsgs `shouldBe` M.empty
+    Just _ <- write q1 "message 7"
+    Just _ <- write q2 "message 8"
+    Just _ <- write q3 "message 9"
+    newMsgs <- peek [q3, q2, q1]
+    liftIO $ newMsgs `shouldBe` M.fromList [(rId1, Just "message 7"), (rId2, Just "message 8"), (rId3, Just "message 9")]
     void $ ExceptT $ deleteQueue ms q1
     void $ ExceptT $ deleteQueue ms q2
     void $ ExceptT $ deleteQueue ms q3
@@ -495,6 +515,44 @@ testExpireMessagesInBatches ms = do
     fillPastQuota q = go 0
       where
         go n = write q "fill" >>= maybe (pure n) (const $ go (n + 1))
+
+testImportMessages :: HasTestEnv => PostgresMsgStore -> IO ()
+testImportMessages ms = do
+  g <- C.newRandom
+  (rId1, qr1) <- testNewQueueRec g QMMessaging
+  (rId2, qr2) <- testNewQueueRec g QMMessaging
+  (rId3, qr3) <- testNewQueueRec g QMMessaging
+  missingId <- atomically $ EntityId <$> C.randomBytes 24 g
+  (q1, q2, q3, stored) <- runRight $ do
+    q1 <- ExceptT $ addQueue ms rId1 qr1
+    q2 <- ExceptT $ addQueue ms rId2 qr2
+    q3 <- ExceptT $ addQueue ms rId3 qr3
+    Just (stored, True) <- writeMsg ms q1 True =<< mkMessage "stored"
+    pure (q1, q2, q3, stored)
+  msg1 <- mkMessage "import 1"
+  msg2 <- mkMessage "import 2"
+  msg3 <- mkMessage "import 3"
+  Message {msgId = quotaId, msgTs = quotaTs} <- mkMessage ""
+  let quotaMsg = MessageQuota {msgId = quotaId, msgTs = quotaTs}
+      writeMsgLog = B.writeFile testStoreMsgsFile . B.unlines . map strEncode
+      peek = M.map messageId <$> tryPeekMsgs ms [q1, q2, q3]
+
+  writeMsgLog [MLRv3 rId2 msg1, MLRv3 missingId msg2]
+  importMessages False testStoreMsgsFile ms `shouldThrow` (\e -> isUserError e && "messages_recipient_id_fkey" `isInfixOf` ioeGetErrorString e)
+  runRight_ $ do
+    checkQueueSize ms q1 (1, True)
+    checkQueueSize ms q2 (0, True)
+    msgs <- peek
+    liftIO $ msgs `shouldBe` M.fromList [(rId1, messageId stored)]
+
+  writeMsgLog [MLRv3 rId2 msg1, MLRv3 rId2 msg2, MLRv3 rId3 msg3, MLRv3 rId3 quotaMsg]
+  importMessages False testStoreMsgsFile ms `shouldReturn` 4
+  runRight_ $ do
+    checkQueueSize ms q1 (0, True)
+    checkQueueSize ms q2 (2, True)
+    checkQueueSize ms q3 (2, False)
+    msgs <- peek
+    liftIO $ msgs `shouldBe` M.fromList [(rId2, messageId msg1), (rId3, messageId msg3)]
 
 testEstimatedNotifierCount :: PostgresMsgStore -> IO ()
 testEstimatedNotifierCount ms = do

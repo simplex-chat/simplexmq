@@ -635,13 +635,11 @@ importMessagesToDatabase msgsLogFile dbOpts = do
   let storeCfg = PostgresStoreCfg {dbOpts, dbStoreLogPath = Nothing, confirmMigrations = MCConsole, deletedTTL = 86400 * defaultDeletedTTL}
   ms <- newMsgStore $ PostgresMsgStoreCfg storeCfg defaultMsgQueueQuota
   mCnt <- getDbMessageCount ms
-  when (mCnt > 0) $ do
+  when (mCnt > 0) $
     confirmOrExit ("WARNING: the database contains messages, they will be deleted.") "Message records not imported"
-    deleteAllMessages ms
-  inserted <- batchInsertMessages True msgsLogFile $ queueStore ms
+  inserted <- importMessages True msgsLogFile ms
   mCnt' <- getDbMessageCount ms
   unless (inserted == mCnt') $ putStrLn $ "WARNING: inserted " <> show inserted <> " rows, table has " <> show mCnt' <> " messages."
-  updateQueueCounts ms
   renameFile msgsLogFile $ msgsLogFile <> ".bak"
   pure mCnt'
 
