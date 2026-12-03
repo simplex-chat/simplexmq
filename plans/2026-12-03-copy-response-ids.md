@@ -11,7 +11,7 @@ The agent stores the IDs of an `IDS` response in `RcvQueue` (`newRcvQueue_`, `Ag
 - `Encoding EntityId` (`Transport.hs`) copies the bytes of every parsed ID into a new allocation.
 - The copy is made when the ID is parsed, so a parsed transmission references its own ID bytes.
 - The copy applies to every `EntityId` parsed by SMP, notification and XFTP clients and servers: entity IDs of transmissions and IDs inside commands and responses.
-- `tDecodeServer` is unchanged.
+- `tDecodeServer` copies the correlation ID only, as the entity ID is copied when it is parsed.
 
 ```mermaid
 flowchart LR
