@@ -140,13 +140,13 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
             SELECT
               -- estimate via reltuples to avoid a full heap scan on every scrape
               (SELECT GREATEST(reltuples, 0)::bigint FROM pg_class WHERE oid = 'msg_queues'::regclass) AS queue_count,
-              (SELECT COUNT(1) FROM msg_queues WHERE deleted_at IS NULL AND notifier_id IS NOT NULL) AS notifier_count,
+              (SELECT GREATEST(reltuples, 0)::bigint FROM pg_class WHERE oid = 'idx_msg_queues_notifier_active'::regclass) AS notifier_count,
               (SELECT COUNT(1) FROM services WHERE service_role = ?) AS rcv_service_count,
               (SELECT COUNT(1) FROM services WHERE service_role = ?) AS ntf_service_count,
-              (SELECT COUNT(1) FROM msg_queues WHERE rcv_service_id IS NOT NULL AND deleted_at IS NULL) AS rcv_service_queues_count,
-              (SELECT COUNT(1) FROM msg_queues WHERE ntf_service_id IS NOT NULL AND deleted_at IS NULL) AS ntf_service_queues_count
+              (SELECT COALESCE(SUM(queue_count), 0)::bigint FROM services WHERE service_role = ?) AS rcv_service_queues_count,
+              (SELECT COALESCE(SUM(queue_count), 0)::bigint FROM services WHERE service_role = ?) AS ntf_service_queues_count
           |]
-          (SRMessaging, SRNotifier)
+          (SRMessaging, SRNotifier, SRMessaging, SRNotifier)
       pure EntityCounts {queueCount, notifierCount, rcvServiceCount, ntfServiceCount, rcvServiceQueuesCount, ntfServiceQueuesCount}
 
   -- this implementation relies on unique constraints in the database to prevent duplicate IDs.
