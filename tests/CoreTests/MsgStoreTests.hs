@@ -251,6 +251,8 @@ testPeekMsgs ms = do
     Just MessageQuota {} <- tryDelMsg ms q2 mId6
     now <- liftIO $ systemSeconds <$> getSystemTime
     1 <- deleteExpiredMsgs ms q1 (now + 1)
+    Just (Message {msgId = mId6a}, True) <- write q3 "message 6a"
+    (Msg "message 6a", Nothing) <- tryDelPeekMsg ms q3 mId6a
     emptyMsgs <- peek [q1, q2, q3]
     liftIO $ emptyMsgs `shouldBe` M.empty
     Just _ <- write q1 "message 7"
