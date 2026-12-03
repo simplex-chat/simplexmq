@@ -240,6 +240,7 @@ where
 import Control.Applicative (optional, (<|>))
 import Control.Concurrent.STM (STM, TVar)
 import Control.Exception (Exception, SomeException, displayException, fromException)
+import Control.Monad ((<$!>))
 import Control.Monad.Except
 import Crypto.Random (ChaChaDRG)
 import Data.Aeson (FromJSON (..), ToJSON (..))
@@ -2088,11 +2089,22 @@ instance ProtocolEncoding SMPVersion ErrorType BrokerMsg where
           linkId <- smpP
           serviceId <- p3
           serverNtfCreds <- p4
-          pure $ IDS QIK {rcvId, sndId, rcvPublicDhKey, queueMode, linkId, serviceId, serverNtfCreds}
+          pure $
+            IDS
+              QIK
+                { rcvId = copyEntityId rcvId,
+                  sndId = copyEntityId sndId,
+                  rcvPublicDhKey,
+                  queueMode,
+                  linkId = copyEntityId <$!> linkId,
+                  serviceId = copyEntityId <$!> serviceId,
+                  serverNtfCreds = copyNtfCreds <$!> serverNtfCreds
+                }
+        copyNtfCreds (ServerNtfCreds nId dhKey) = ServerNtfCreds (copyEntityId nId) dhKey
     LNK_ -> LNK <$> _smpP <*> smpP
     SOK_ -> SOK <$> _smpP
     SOKS_ -> serviceRespP SOKS
-    NID_ -> NID <$> _smpP <*> smpP
+    NID_ -> NID . copyEntityId <$> _smpP <*> smpP
     NMSG_ -> NMSG <$> _smpP <*> smpP
     PKEY_ -> PKEY <$> _smpP <*> smpP <*> smpP
     RRES_ -> fwdRespP RRES EncFwdResponse
@@ -2470,13 +2482,16 @@ tDecodeServer THandleParams {sessionId, thVersion = v, implySessId} = \case
             t :: a -> (CorrId, EntityId, a)
             -- IDs are slices of the ~16 KB received block and are kept as subscription keys,
             -- so without a copy one live key retains the whole block
-            t = (CorrId $ B.copy $ bs corrId,EntityId $ B.copy $ unEntityId entityId,)
+            t = (CorrId $ B.copy $ bs corrId,copyEntityId entityId,)
         Left _ -> tError corrId PEBlock
     | otherwise -> tError corrId PESession
   Left _ -> tError "" PEBlock
   where
     tError :: CorrId -> ProtocolErrorType -> SignedTransmissionOrError err cmd
     tError corrId err = Left (corrId, NoEntity, fromProtocolError @v @err @cmd err)
+
+copyEntityId :: EntityId -> EntityId
+copyEntityId (EntityId s) = EntityId $ B.copy s
 
 tDecodeClient :: forall v err cmd. ProtocolEncoding v err cmd => THandleParams v 'TClient -> Either TransportError RawTransmission -> Transmission (Either err cmd)
 tDecodeClient THandleParams {sessionId, thVersion = v, implySessId} = \case
