@@ -17,7 +17,7 @@ The ubuntu-24.04 x86-64 entry without the PostgreSQL agent store also lints and 
 
 In "Build names dev chain", simplex-network/ens-contracts at the commit set in the step is compiled in a container of the Node.js image set there, after its packages are installed from its lockfile without their install scripts, and Foundry's release asset at the version set in the step is checked against the sha256 set there before anvil is extracted from it. In test_ground_truth.py, anvil is started, the `.simplex` contracts and Multicall3 are deployed from the compiled artifacts and linked as on mainnet, names in each state the tests need are seeded over JSON-RPC, and the resolver's answers for them are checked.
 
-The resolver's answers for known mainnet names are checked (`MainnetTests` in test_ground_truth.py) in the job reproduce of reproduce-schedule.yml, daily and on a manual run, after the release reproduction steps and also when they fail. The RPC is the secret `SNRC_MAINNET_RPC`, or a public endpoint without it. A failure is posted to the status webhook with a link to the run, as a release that did not reproduce is posted.
+The resolver's answers for known mainnet names are checked (`MainnetTests` in test_ground_truth.py) in "Test resolver", and in the job reproduce of reproduce-schedule.yml, daily and on a manual run, after the release reproduction steps and also when they fail. The RPC is the secret `SNRC_MAINNET_RPC`, or a public endpoint without it, as on a pull request from a fork. A failure in the job reproduce is posted to the status webhook with a link to the run, as a release that did not reproduce is posted.
 
 Local run: scripts/resolver/README.md, "Resolver API reference".
 
