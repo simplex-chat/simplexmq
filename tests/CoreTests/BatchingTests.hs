@@ -184,7 +184,7 @@ testDecodeServerCopiesIds = do
     Right (_, _, (corrId', entId', _)) <- pure $ tDecodeServer @SMPVersion @ErrorType @Cmd (testTHandleParams sessId) t
     (corrId', entId') `shouldBe` (corrId, entId)
     sharesBuffer s (bs corrId) `shouldReturn` True
-    sharesBuffer s (unEntityId entId) `shouldReturn` True
+    sharesBuffer s (unEntityId entId) `shouldReturn` False
     sharesBuffer s (bs corrId') `shouldReturn` False
     sharesBuffer s (unEntityId entId') `shouldReturn` False
 
@@ -199,12 +199,12 @@ testDecodeClientCopiesIds = do
       qik = QIK {rcvId = rId, sndId = sId, rcvPublicDhKey = dhKey, queueMode = Just QMContact, linkId = Just lnkId, serviceId = Just srvId, serverNtfCreds = Just $ ServerNtfCreds nId ntfDhKey}
       responses = [(CorrId "1", NoEntity, IDS qik), (CorrId "2", rId, NID nId ntfDhKey)]
   [TBTransmissions s 2 _] <- pure $ batchTransmissions thParams $ L.fromList $ map (\t -> Right (Nothing, encodeTransmission thParams t)) responses
-  [(_, _, Right (IDS qik')), (_, _, Right (NID nId' _))] <- pure $ L.toList $ L.map (tDecodeClient @SMPVersion @ErrorType @BrokerMsg thParams) $ tParse thParams s
+  [(_, _, Right (IDS qik')), (_, entId, Right (NID nId' _))] <- pure $ L.toList $ L.map (tDecodeClient @SMPVersion @ErrorType @BrokerMsg thParams) $ tParse thParams s
   qik' `shouldBe` qik
-  nId' `shouldBe` nId
+  (entId, nId') `shouldBe` (rId, nId)
   let QIK {rcvId, sndId, linkId, serviceId, serverNtfCreds} = qik'
       ntfId = (\(ServerNtfCreds n _) -> n) <$> serverNtfCreds
-  forM_ ([rcvId, sndId, nId'] <> catMaybes [linkId, serviceId, ntfId]) $ \i ->
+  forM_ ([entId, rcvId, sndId, nId'] <> catMaybes [linkId, serviceId, ntfId]) $ \i ->
     sharesBuffer s (unEntityId i) `shouldReturn` False
 
 sharesBuffer :: ByteString -> ByteString -> IO Bool
