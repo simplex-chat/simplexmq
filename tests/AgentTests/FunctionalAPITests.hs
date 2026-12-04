@@ -5484,11 +5484,10 @@ testRatchetKeyHeldWhileQueueSecured ps =
     waitNoSndDeliveries b
     threadDelay 100000
     atomically $ putTMVar release ()
-    runRight_ $ do
-      get b =##> ratchetSyncP aId RSAgreed
-      get a =##> ratchetSyncP bId RSAgreed
-      get a =##> ratchetSyncP bId RSOk
-      get b =##> ratchetSyncP aId RSOk
+    get b =##> ratchetSyncP aId RSAgreed
+    get a =##> ratchetSyncP bId RSAgreed
+    get a =##> ratchetSyncP bId RSOk
+    get b =##> ratchetSyncP aId RSOk
     noMessages a "nothing else should be delivered to alice"
     noMessages b "nothing else should be delivered to bob"
 
@@ -5602,6 +5601,7 @@ testQContHeldWhileQEndDeletesQueue (t, msType@(ASType qsType _)) =
         noMessages a "nothing else should be delivered to alice"
         noMessages b "nothing else should be delivered to bob"
   where
+    sentP :: ConnId -> AgentMsgId -> ATransmission -> Bool
     sentP cId mId = \case
       ("", c, AEvt SAEConn (SENT mId')) -> c == cId && mId' == mId
       _ -> False
