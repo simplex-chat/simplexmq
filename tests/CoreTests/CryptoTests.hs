@@ -547,8 +547,8 @@ testSNTRUP761PreviousRejectionKeys =
 testSNTRUP761ConcurrentThreads :: IO ()
 testSNTRUP761ConcurrentThreads = do
   let seeds = [0 .. 15]
-  sequential <- mapM keysFromSeed seeds
-  mapConcurrently keysFromSeed seeds `shouldReturn` sequential
+  inOneThread <- mapM keysFromSeed seeds
+  mapConcurrently keysFromSeed seeds `shouldReturn` inOneThread
   where
     keysFromSeed seed = do
       random <- streamRandom $ seedBytes seed
