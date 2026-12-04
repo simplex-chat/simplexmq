@@ -76,10 +76,10 @@ D38. The chat commands that hold a group lock across synchronous agent network c
 - Place: conversation
 - Words: "yes", to: "Adding a member, joining a group, creating a group link and adding relays hold the group lock across synchronous agent network calls. Meanwhile the chat's single event thread waits for that lock, so messages of all contacts stop while a server is slow. This is the same class as accept, on the chat side. I recommend the plan's chat pull request."
 
-D40. A reject with a notice is an asynchronous command: the chat calls rejectContactAsync, the agent stores the notice with its command row and retries it, and the synchronous reject functions take no notice. A failure is a state, as for accept: the CLI shows it as an event (a CEvt constructor where the command result was a CR), the apps update the state instead of showing an alert, and temporary errors are never shown. It is built in the chat pull request, before this change is merged. Replaces the synchronous notice of D32. Rule R9.
-- Date: 2026-11-29
-- Place: conversation
-- Words: "it needs to be rebuilt as async, what's the problem?" … "why do we need synchronous reject I am not getting?" … "yes. CLI will show it as event, which is indistinguishable from command result. CEvt instead of CR in constructor. UI sill update the state instead of alert, temp errors will be never shown. This is what was agreed and needs to be built before 2095 can be merged"
+D40. A reject with a notice is an asynchronous command: the chat calls rejectContactAsync, the agent stores the notice with its command row and retries it, and the synchronous reject functions take no notice. A failure is a state, as for accept: the CLI shows it as an event (a CEvt constructor where the command result was a CR), the apps update the state instead of showing an alert, and temporary errors are never shown. It is built in the chat pull request, before this change is merged. Replaces the synchronous notice of D32. The rejection is done when the user rejects: the chat deletes the request when rejectContactAsync returns; the agent emits no OK; a later failure of the notice is shown only in the CLI, as an event. Rule R9.
+- Date: 2026-11-29; the moment the rejection is done, 2026-12-04
+- Place: conversation; decision page, option 1
+- Words: "it needs to be rebuilt as async, what's the problem?" … "why do we need synchronous reject I am not getting?" … "yes. CLI will show it as event, which is indistinguishable from command result. CEvt instead of CR in constructor. UI sill update the state instead of alert, temp errors will be never shown. This is what was agreed and needs to be built before 2095 can be merged"; "agreed with option 1, no need to keep rejecting in the list."
 
 D39. Races of master in message delivery that this change also removes, by cause: in simplexmq, resuming stored deliveries and commands without waiting for every server's subscriptions (C2), deleting a queue created while its connection is deleted (C6), the gaps of connection deletion (C7) and running commands in the order they were created (C10); in simplex-chat, an event never lowering a ready connection (C3). The redelivered direct message (C4), a queue whose message failed before its acknowledgement was stored (C8, found by review, not observed) and C9 go to separate pull requests. Rules R2, R5, R12.
 - Date: 2026-11-28
@@ -190,6 +190,11 @@ D36. Queue rotation behaves as on master. Its steps that wait for a server, its 
 - Date: 2026-11-27
 - Place: conversation
 - Words: "I honestly think we need a wider rething to queue rotation. Simply splitting lock - does it make rotation better or worse or same? was our motivation to fix it here simply because we touch this code or there was regression?" … "can we make them "not worse" cheaper?" … "ok, update the plan and analyse it again"
+
+D41. The rotation steps that send a rotation message after their request (ICQSecure: KEY, then QUSE; ICQSndSecure: SKEY, then QEND) wait for ratchet synchronization: each checks the ratchet synchronization state before and after its request; while a synchronization is in progress it sends nothing and is retried as a temporary error; after the synchronization, it repeats its request with the same key and continues with the new ratchet. "Fix connection" is never delayed, and no address change is stuck in any order of events, including the case stuck on master. Refines D36. Rule R6.
+- Date: 2026-12-04
+- Place: decision page, option 2
+- Words: "agreed with recommendation"
 
 ## Connection establishment
 
