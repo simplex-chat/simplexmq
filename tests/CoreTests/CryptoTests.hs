@@ -45,7 +45,7 @@ import qualified Data.X509 as X
 import qualified Data.X509.CertificateStore as XS
 import qualified Data.X509.Validation as XV
 import Foreign (FunPtr, Ptr, freeHaskellFunPtr, nullPtr)
-import Foreign.C.Types (CInt, CSize (..))
+import Foreign.C.Types (CInt (..), CSize (..))
 import qualified SMPClient
 import qualified Simplex.Messaging.Crypto as C
 import qualified Simplex.Messaging.Crypto.Lazy as LC
