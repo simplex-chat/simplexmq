@@ -3611,29 +3611,48 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
           >>= either (notify' "" . ERR) pure
       where
         deleteCmdOrQueue db = getRcvQueueDeleteCommand db srv rId >>= maybe (Nothing <$ deleteDeletedConnRcvQueue db srv rId) (pure . Just)
+    getConnAgain :: ConnId -> AM (Either StoreError SomeConn)
+    getConnAgain connId = withStore' c (`getConn` connId)
+    establishedQueue :: RcvQueue -> Bool
+    establishedQueue RcvQueue {status, e2eDhSecret, dbReplaceQueueId} = status == Active && isJust e2eDhSecret && isNothing dbReplaceQueueId
     runProcessSMP :: RcvQueue -> Connection c -> ConnData -> BrokerMsg -> AM ()
-    runProcessSMP rq conn cData msg = do
+    runProcessSMP rq@RcvQueue {connId} conn cData msg = do
       pending <- newTVarIO []
-      processSMP rq conn cData msg pending
+      liftIO $ waitRcvMsgHold c connId
+      withConnLock c connId "processSMP" $
+        if readsConnAgain
+          then
+            getConnAgain connId >>= \case
+              Right (SomeConn _ conn') -> processSMP (fromMaybe rq $ find (sameQueue $ qAddress rq) $ connRcvQueues conn') conn' (toConnData conn') msg pending
+              Left e -> atomically $ modifyTVar' pending (("", "", AEvt SAEConn $ ERR $ storeError e) :)
+          else processSMP rq conn cData msg pending
       mapM_ (atomically . writeTBQueue subQ) . reverse =<< readTVarIO pending
+      where
+        readsConnAgain = case (msg, conn) of
+          (SMP.MSG _, DuplexConnection {}) -> not $ establishedQueue rq
+          (SMP.MSG _, RcvConnection {}) -> not $ establishedQueue rq
+          _ -> False
     processSMP :: forall c. RcvQueue -> Connection c -> ConnData -> BrokerMsg -> TVar [ATransmission] -> AM ()
     processSMP
       rq@RcvQueue {rcvId = rId, queueMode, e2ePrivKey, e2eDhSecret, status, smpClientVersion = agreedClientVerion}
       conn
-      cData@ConnData {connId, connAgentVersion = agreedAgentVersion, ratchetSyncState = rss}
+      cData@ConnData {connId, connAgentVersion = agreedAgentVersion}
       smpMsg
       pendingMsgs =
-        withConnLock c connId "processSMP" $ case smpMsg of
+        case smpMsg of
           SMP.MSG msg@SMP.RcvMessage {msgId = srvMsgId} -> do
             incSMPServerStat c userId srv recvMsgs
             void . handleNotifyAck $ do
               msg' <- decryptSMPMessage rq msg
               handleNotifyAck $ case msg' of
                 SMP.ClientRcvMsgBody {msgTs = srvTs, msgFlags, msgBody} -> processClientMsg srvTs msgFlags msgBody
-                SMP.ClientRcvMsgQuota {} -> queueDrained >> ack
+                SMP.ClientRcvMsgQuota {} -> case conn of
+                  DuplexConnection {} | establishedQueue rq -> getConnAgain connId >>= either connReadError (\(SomeConn _ conn') -> queueDrained conn' >> ack)
+                  _ -> queueDrained conn >> ack
             where
-              queueDrained = case conn of
-                DuplexConnection _ _ sqs -> void $ enqueueMessages c cData sqs SMP.noMsgFlags $ A_QCONT (sndAddress rq)
+              queueDrained :: Connection d -> AM ()
+              queueDrained = \case
+                DuplexConnection cData' _ sqs -> void $ enqueueMessages c cData' sqs SMP.noMsgFlags $ A_QCONT (sndAddress rq)
                 _ -> pure ()
               processClientMsg srvTs msgFlags msgBody = do
                 clientMsg@SMP.ClientMsgEnvelope {cmHeader = SMP.PubHeader phVer e2ePubKey_} <-
@@ -3657,7 +3676,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                     decryptClientMessage e2eDh clientMsg >>= \case
                       (SMP.PHEmpty, AgentRatchetKey {agentVersion, e2eEncryption, info}) -> do
                         conn' <- updateConnVersion conn cData agentVersion
-                        qDuplex conn' "AgentRatchetKey" $ \a -> newRatchetKey e2eEncryption info a >> ack
+                        qDuplex conn' "AgentRatchetKey" $ \_ -> newRatchetKey e2eEncryption info >>= either connReadError (const ack)
                       (SMP.PHEmpty, AgentMsgEnvelope {agentVersion, encAgentMessage}) -> do
                         conn' <- updateConnVersion conn cData agentVersion
                         -- primary queue is set as Active in helloMsg, below is to set additional queues Active
@@ -3676,9 +3695,8 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                         let encryptedMsgHash = C.sha256Hash encAgentMessage
                         g <- asks random
                         tryAllErrors (agentClientMsg g encryptedMsgHash) >>= \case
-                          Right (Just (msgId, msgMeta, aMessage, rcPrev)) -> do
-                            conn'' <- resetRatchetSync
-                            case aMessage of
+                          Right (Right (Just (msgId, msgMeta, aMessage, rcPrev, connRead_))) ->
+                            withRatchetSync $ \conn'' -> case aMessage of
                               HELLO -> helloMsg srvMsgId msgMeta conn'' >> ackDel msgId
                               -- note that there is no ACK sent for A_MSG, it is sent with agent's user ACK command
                               A_MSG body -> do
@@ -3696,20 +3714,27 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                               QEND addrs -> qDuplexAckDel conn'' "QEND" $ qEndMsg srvMsgId addrs
                               EREADY _ -> qDuplexAckDel conn'' "EREADY" $ ereadyMsg rcPrev
                             where
-                              qDuplexAckDel :: Connection c -> String -> (Connection 'CDuplex -> AM ()) -> AM ACKd
+                              qDuplexAckDel :: Connection d -> String -> (Connection 'CDuplex -> AM ()) -> AM ACKd
                               qDuplexAckDel conn'' name a = qDuplex conn'' name a >> ackDel msgId
-                              resetRatchetSync :: AM (Connection c)
-                              resetRatchetSync
-                                | rss `notElem` ([RSOk, RSStarted] :: [RatchetSyncState]) = ifM ((RSStarted ==) <$> getRatchetSyncState) (pure conn') $ do
-                                    let cData'' = (toConnData conn') {ratchetSyncState = RSOk} :: ConnData
-                                        conn'' = updateConnection cData'' conn'
+                              withRatchetSync :: (forall d. Connection d -> AM ACKd) -> AM ACKd
+                              withRatchetSync process = case connRead_ of
+                                Just (SomeConn _ connRead) -> process =<< resetRatchetSync connRead pure
+                                Nothing -> process =<< resetRatchetSync conn' (const getRatchetSyncState)
+                              resetRatchetSync :: Connection d -> (RatchetSyncState -> AM RatchetSyncState) -> AM (Connection d)
+                              resetRatchetSync connX currentRss
+                                | rssX `notElem` ([RSOk, RSStarted] :: [RatchetSyncState]) = ifM ((RSStarted ==) <$> currentRss rssX) (pure connX) $ do
+                                    let cData'' = (toConnData connX) {ratchetSyncState = RSOk} :: ConnData
+                                        conn'' = updateConnection cData'' connX
                                     cStats <- connectionStats c conn''
                                     notify $ RSYNC RSOk Nothing cStats
                                     withStore' c $ \db -> setConnRatchetSync db connId RSOk
                                     resumeConnCmds c connId
                                     pure conn''
-                                | otherwise = pure conn'
-                          Right Nothing -> prohibited "msg: bad agent msg" >> ack
+                                | otherwise = pure connX
+                                where
+                                  ConnData {ratchetSyncState = rssX} = toConnData connX
+                          Right (Right Nothing) -> prohibited "msg: bad agent msg" >> ack
+                          Right (Left e) -> connReadError e
                           Left e@(AGENT A_DUPLICATE {}) -> do
                             incSMPServerStat c userId srv recvDuplicates
                             withStore' c (\db -> getLastMsg db connId srvMsgId) >>= \case
@@ -3758,25 +3783,35 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                           checkDuplicateHash e encryptedMsgHash =
                             unlessM (withStore' c $ \db -> checkRcvMsgHashExists db connId encryptedMsgHash) $
                               throwE e
-                          agentClientMsg :: TVar ChaChaDRG -> ByteString -> AM (Maybe (InternalId, MsgMeta, AMessage, CR.RatchetX448))
+                          agentClientMsg :: TVar ChaChaDRG -> ByteString -> AM (Either StoreError (Maybe (InternalId, MsgMeta, AMessage, CR.RatchetX448, Maybe SomeConn)))
                           agentClientMsg g encryptedMsgHash = withStore c $ \db -> runExceptT $ do
                             liftIO $ lockConnForUpdate db connId
                             rc <- ExceptT $ getRatchetForUpdate db connId -- ratchet state pre-decryption - required for processing EREADY
                             (agentMsgBody, pqEncryption) <- agentRatchetDecrypt' g db connId rc encAgentMessage
                             liftEither (parse smpP (SEAgentError $ AGENT $ A_MESSAGE "parse msg body 2") agentMsgBody) >>= \case
                               agentMsg@(AgentMessage APrivHeader {sndMsgId, prevMsgHash} aMessage) -> do
-                                let msgType = agentMessageType agentMsg
-                                    internalHash = C.sha256Hash agentMsgBody
-                                internalTs <- liftIO getCurrentTime
-                                (internalId, internalRcvId, prevExtSndId, prevRcvMsgHash) <- liftIO $ updateRcvIds db connId
-                                let integrity = checkMsgIntegrity prevExtSndId sndMsgId prevRcvMsgHash prevMsgHash
-                                    recipient = (unId internalId, internalTs)
-                                    broker = (srvMsgId, systemToUTCTime srvTs)
-                                    msgMeta = MsgMeta {integrity, recipient, broker, sndMsgId, pqEncryption, redelivered = False}
-                                    rcvMsg = RcvMsgData {msgMeta, msgType, msgFlags, msgBody = agentMsgBody, internalRcvId, internalHash, externalPrevSndHash = prevMsgHash, encryptedMsgHash}
-                                liftIO $ createRcvMsg db connId rq rcvMsg
-                                pure $ Just (internalId, msgMeta, aMessage, rc)
-                              _ -> pure Nothing
+                                connRead <- liftIO $ if establishedQueue rq && readsConn aMessage then fmap Just <$> getConn db connId else pure (Right Nothing)
+                                forM connRead $ \connRead_ -> do
+                                  let msgType = agentMessageType agentMsg
+                                      internalHash = C.sha256Hash agentMsgBody
+                                  internalTs <- liftIO getCurrentTime
+                                  (internalId, internalRcvId, prevExtSndId, prevRcvMsgHash) <- liftIO $ updateRcvIds db connId
+                                  let integrity = checkMsgIntegrity prevExtSndId sndMsgId prevRcvMsgHash prevMsgHash
+                                      recipient = (unId internalId, internalTs)
+                                      broker = (srvMsgId, systemToUTCTime srvTs)
+                                      msgMeta = MsgMeta {integrity, recipient, broker, sndMsgId, pqEncryption, redelivered = False}
+                                      rcvMsg = RcvMsgData {msgMeta, msgType, msgFlags, msgBody = agentMsgBody, internalRcvId, internalHash, externalPrevSndHash = prevMsgHash, encryptedMsgHash}
+                                  liftIO $ createRcvMsg db connId rq rcvMsg
+                                  pure $ Just (internalId, msgMeta, aMessage, rc, connRead_)
+                              _ -> pure $ Right Nothing
+                            where
+                              readsConn = \case
+                                QADD _ -> True
+                                QKEY _ -> True
+                                QUSE _ -> True
+                                QEND _ -> True
+                                EREADY _ -> True
+                                _ -> False
                       _ -> prohibited "msg: bad client msg" >> ack
                   (Just e2eDh, Just _) ->
                     decryptClientMessage e2eDh clientMsg >>= \case
@@ -3803,6 +3838,8 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
               ackDel aId = enqueueCmd (ICAckDel rId srvMsgId aId) $> ACKd
               handleNotifyAck :: AM ACKd -> AM ACKd
               handleNotifyAck m = m `catchAllOwnErrors` \e -> notify (ERR e) >> ack
+              connReadError :: StoreError -> AM ACKd
+              connReadError e = notify_ "" (ERR $ storeError e) $> ACKPending
           SMP.END ->
             atomically (ifM (activeClientSession c tSess sessId) (removeSubscription c tSess connId rq $> True) (pure False))
               >>= notifyEnd
@@ -3984,7 +4021,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
               _ -> logWarn "conf: skipped confirmations"
             pure (agentMsgBody_, rc')
 
-          helloMsg :: SMP.MsgId -> MsgMeta -> Connection c -> AM ()
+          helloMsg :: SMP.MsgId -> MsgMeta -> Connection d -> AM ()
           helloMsg srvMsgId MsgMeta {pqEncryption} conn' = do
             logServer "<--" c srv rId $ "MSG <HELLO>:" <> logSecret' (SMP.unMsgId srvMsgId)
             case status of
@@ -4213,21 +4250,18 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                     unless exists $ addProcessedRatchetKeyHash db connId rkHash
                     pure exists
 
-          qDuplex :: Connection c -> String -> (Connection 'CDuplex -> AM a) -> AM a
+          qDuplex :: Connection d -> String -> (Connection 'CDuplex -> AM a) -> AM a
           qDuplex conn' name action = case conn' of
             DuplexConnection {} -> action conn'
             _ -> qError $ name <> ": message must be sent to duplex connection"
 
-          newRatchetKey :: CR.RcvE2ERatchetParams 'C.X448 -> ByteString -> Connection 'CDuplex -> AM ()
-          newRatchetKey e2eOtherPartyParams@(CR.E2ERatchetParams e2eVersion k1Rcv k2Rcv _) info conn'@(DuplexConnection cData'@ConnData {lastExternalSndId, pqSupport} _ sqs) =
-            unlessM ratchetExists $ do
+          newRatchetKey :: CR.RcvE2ERatchetParams 'C.X448 -> ByteString -> AM (Either StoreError ())
+          newRatchetKey e2eOtherPartyParams@(CR.E2ERatchetParams e2eVersion k1Rcv k2Rcv _) info =
+            ifM ratchetExists (pure $ Right ()) $ do
               AgentConfig {e2eEncryptVRange} <- asks config
               unless (e2eVersion `isCompatible` e2eEncryptVRange) (throwE $ AGENT A_VERSION)
-              keys_ <- getSendRatchetKeys
               let rcVs = CR.RatchetVersions {current = e2eVersion, maxSupported = maxVersion e2eEncryptVRange}
-              case keys_ of
-                Just (keys, replyKey_) -> initRatchet rcVs keys replyKey_ >> notifyAgreed
-                Nothing -> withStore' c $ \db -> addProcessedRatchetKeyHash db connId rkHashRcv
+              getConnAgain connId >>= mapM (\(SomeConn _ conn') -> qDuplex conn' "AgentRatchetKey" $ ratchetKey rcVs)
             where
               rkHashRcv = rkHash k1Rcv k2Rcv
               rkHash k1 k2 = C.sha256Hash $ C.pubKeyBytes k1 <> C.pubKeyBytes k2
@@ -4238,63 +4272,69 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
               ratchetExists = withStore' c $ \db -> do
                 exists <- checkRatchetKeyHashExists db connId rkHashRcv
                 pure exists
-              getSendRatchetKeys :: AM (Maybe (CR.RcvE2EPrivRatchetParams 'C.X448, Maybe (CR.RcvE2ERatchetParams 'C.X448)))
-              getSendRatchetKeys = getRatchetSyncState >>= \rss' -> case (rss', answeredKeyHash_) of
-                (RSStarted, Nothing) -> Just . (,Nothing) <$> withStore c (`getRatchetX3dhKeys` connId) -- initiating client
-                (RSStarted, Just h) -> fmap (,Nothing) . answeredKeys h <$> withStore c (`getRatchetX3dhKeys` connId)
-                (_, Nothing) -> Just <$> sendReplyKey -- receiving client
-                (RSAgreed, Just _) -> do
-                  withStore' c $ \db -> addProcessedRatchetKeyHash db connId rkHashRcv >> setConnRatchetSync db connId RSRequired
-                  notifyRatchetSyncError
-                  -- can communicate for other client to reset to RSRequired
-                  -- - need to add new AgentMsgEnvelope, AgentMessage, AgentMessageType
-                  -- - need to deduplicate on receiving side
-                  throwE $ AGENT (A_CRYPTO RATCHET_SYNC)
-                (_, Just _) -> pure Nothing
+              ratchetKey :: CR.RatchetVersions -> Connection 'CDuplex -> AM ()
+              ratchetKey rcVs conn'@(DuplexConnection cData'@ConnData {lastExternalSndId, pqSupport, ratchetSyncState = rss'} _ sqs) =
+                getSendRatchetKeys >>= \case
+                  Just (keys, replyKey_) -> initRatchet keys replyKey_ >> notifyAgreed
+                  Nothing -> withStore' c $ \db -> addProcessedRatchetKeyHash db connId rkHashRcv
                 where
-                  answeredKeys h keys@(pk1, pk2, _)
-                    | rkHash (C.publicKey pk1) (C.publicKey pk2) == h = Just keys
-                    | otherwise = Nothing
-                  sendReplyKey = do
-                    g <- asks random
-                    (pks, e2eParams) <- liftIO $ CR.generateRcvE2EParams g e2eVersion pqSupport
-                    pure (pks, Just e2eParams)
-                  notifyRatchetSyncError = do
-                    let cData'' = cData' {ratchetSyncState = RSRequired} :: ConnData
+                  getSendRatchetKeys :: AM (Maybe (CR.RcvE2EPrivRatchetParams 'C.X448, Maybe (CR.RcvE2ERatchetParams 'C.X448)))
+                  getSendRatchetKeys = case (rss', answeredKeyHash_) of
+                    (RSStarted, Nothing) -> Just . (,Nothing) <$> withStore c (`getRatchetX3dhKeys` connId) -- initiating client
+                    (RSStarted, Just h) -> fmap (,Nothing) . answeredKeys h <$> withStore c (`getRatchetX3dhKeys` connId)
+                    (_, Nothing) -> Just <$> sendReplyKey -- receiving client
+                    (RSAgreed, Just _) -> do
+                      withStore' c $ \db -> addProcessedRatchetKeyHash db connId rkHashRcv >> setConnRatchetSync db connId RSRequired
+                      notifyRatchetSyncError
+                      -- can communicate for other client to reset to RSRequired
+                      -- - need to add new AgentMsgEnvelope, AgentMessage, AgentMessageType
+                      -- - need to deduplicate on receiving side
+                      throwE $ AGENT (A_CRYPTO RATCHET_SYNC)
+                    (_, Just _) -> pure Nothing
+                    where
+                      answeredKeys h keys@(pk1, pk2, _)
+                        | rkHash (C.publicKey pk1) (C.publicKey pk2) == h = Just keys
+                        | otherwise = Nothing
+                      sendReplyKey = do
+                        g <- asks random
+                        (pks, e2eParams) <- liftIO $ CR.generateRcvE2EParams g e2eVersion pqSupport
+                        pure (pks, Just e2eParams)
+                      notifyRatchetSyncError = do
+                        let cData'' = cData' {ratchetSyncState = RSRequired} :: ConnData
+                            conn'' = updateConnection cData'' conn'
+                        cStats <- connectionStats c conn''
+                        notify $ RSYNC RSRequired (Just RATCHET_SYNC) cStats
+                  notifyAgreed :: AM ()
+                  notifyAgreed = do
+                    let cData'' = cData' {ratchetSyncState = RSAgreed} :: ConnData
                         conn'' = updateConnection cData'' conn'
                     cStats <- connectionStats c conn''
-                    notify $ RSYNC RSRequired (Just RATCHET_SYNC) cStats
-              notifyAgreed :: AM ()
-              notifyAgreed = do
-                let cData'' = cData' {ratchetSyncState = RSAgreed} :: ConnData
-                    conn'' = updateConnection cData'' conn'
-                cStats <- connectionStats c conn''
-                notify $ RSYNC RSAgreed Nothing cStats
-              recreateRatchet :: Maybe (CR.RcvE2ERatchetParams 'C.X448) -> Maybe AMessage -> CR.Ratchet 'C.X448 -> AM ()
-              recreateRatchet replyKey_ eready_ rc = do
-                cfg@AgentConfig {smpAgentVRange} <- asks config
-                (keySqs_, r_) <- withStore c $ \db -> runExceptT $ do
-                  keySqs_ <- forM replyKey_ $ \e2eParams -> storeRatchetKey db cData' sqs (maxVersion smpAgentVRange) e2eParams (Just rkHashRcv)
-                  liftIO $ do
-                    addProcessedRatchetKeyHash db connId rkHashRcv
-                    setConnRatchetSync db connId RSAgreed
-                    deleteRatchet db connId
-                    createRatchet db connId rc
-                  r_ <- forM eready_ $ \msg -> liftIO $ storeSentMsg db cfg IM.empty (Right (Right (cData', sqs), Nothing, SMP.MsgFlags {notification = True}, vrValue msg)) >>= either E.throwIO pure . snd
-                  pure (keySqs_, r_)
-                forM_ keySqs_ $ lift . mapM_ (submitPendingMsg c)
-                forM_ r_ $ lift . submitSentMsg c
-              -- compare public keys `k1` in AgentRatchetKey messages sent by self and other party
-              -- to determine ratchet initilization ordering
-              initRatchet :: CR.RatchetVersions -> CR.RcvE2EPrivRatchetParams 'C.X448 -> Maybe (CR.RcvE2ERatchetParams 'C.X448) -> AM ()
-              initRatchet rcVs (pk1, pk2, pKem) replyKey_
-                | rkHash (C.publicKey pk1) (C.publicKey pk2) <= rkHashRcv = do
-                    rcParams <- liftError cryptoError $ CR.pqX3dhRcv (pk1, pk2, pKem) e2eOtherPartyParams
-                    recreateRatchet replyKey_ Nothing $ CR.initRcvRatchet rcVs pk2 rcParams pqSupport
-                | otherwise = do
-                    (_, rcDHRs) <- atomically . C.generateKeyPair =<< asks random
-                    rcParams <- liftEitherWith cryptoError $ CR.pqX3dhSnd (pk1, pk2, CR.APRKP CR.SRKSProposed <$> pKem) e2eOtherPartyParams
-                    recreateRatchet replyKey_ (Just $ EREADY lastExternalSndId) $ CR.initSndRatchet rcVs k2Rcv rcDHRs rcParams
+                    notify $ RSYNC RSAgreed Nothing cStats
+                  recreateRatchet :: Maybe (CR.RcvE2ERatchetParams 'C.X448) -> Maybe AMessage -> CR.Ratchet 'C.X448 -> AM ()
+                  recreateRatchet replyKey_ eready_ rc = do
+                    cfg@AgentConfig {smpAgentVRange} <- asks config
+                    (keySqs_, r_) <- withStore c $ \db -> runExceptT $ do
+                      keySqs_ <- forM replyKey_ $ \e2eParams -> storeRatchetKey db cData' sqs (maxVersion smpAgentVRange) e2eParams (Just rkHashRcv)
+                      liftIO $ do
+                        addProcessedRatchetKeyHash db connId rkHashRcv
+                        setConnRatchetSync db connId RSAgreed
+                        deleteRatchet db connId
+                        createRatchet db connId rc
+                      r_ <- forM eready_ $ \msg -> liftIO $ storeSentMsg db cfg IM.empty (Right (Right (cData', sqs), Nothing, SMP.MsgFlags {notification = True}, vrValue msg)) >>= either E.throwIO pure . snd
+                      pure (keySqs_, r_)
+                    forM_ keySqs_ $ lift . mapM_ (submitPendingMsg c)
+                    forM_ r_ $ lift . submitSentMsg c
+                  -- compare public keys `k1` in AgentRatchetKey messages sent by self and other party
+                  -- to determine ratchet initilization ordering
+                  initRatchet :: CR.RcvE2EPrivRatchetParams 'C.X448 -> Maybe (CR.RcvE2ERatchetParams 'C.X448) -> AM ()
+                  initRatchet (pk1, pk2, pKem) replyKey_
+                    | rkHash (C.publicKey pk1) (C.publicKey pk2) <= rkHashRcv = do
+                        rcParams <- liftError cryptoError $ CR.pqX3dhRcv (pk1, pk2, pKem) e2eOtherPartyParams
+                        recreateRatchet replyKey_ Nothing $ CR.initRcvRatchet rcVs pk2 rcParams pqSupport
+                    | otherwise = do
+                        (_, rcDHRs) <- atomically . C.generateKeyPair =<< asks random
+                        rcParams <- liftEitherWith cryptoError $ CR.pqX3dhSnd (pk1, pk2, CR.APRKP CR.SRKSProposed <$> pKem) e2eOtherPartyParams
+                        recreateRatchet replyKey_ (Just $ EREADY lastExternalSndId) $ CR.initSndRatchet rcVs k2Rcv rcDHRs rcParams
 
           checkMsgIntegrity :: PrevExternalSndId -> ExternalSndId -> PrevRcvMsgHash -> ByteString -> MsgIntegrity
           checkMsgIntegrity prevExtSndId extSndId internalPrevMsgHash receivedPrevMsgHash

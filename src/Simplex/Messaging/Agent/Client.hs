@@ -34,6 +34,7 @@ module Simplex.Messaging.Agent.Client
     withInvLock,
     withLockMap,
     withLocksMap,
+    waitRcvMsgHold,
     ipAddressProtected,
     closeAgentClient,
     closeProtocolServerClients,
@@ -392,6 +393,7 @@ data AgentClient = AgentClient
 #if defined(conn_lock_checks)
     connLockHolders :: TMap ThreadId Text,
     connLockViolations :: TVar [Text],
+    rcvMsgHolds :: TMap ConnId (TMVar (), TMVar ()),
 #endif
     -- locks to prevent concurrent operations with connection request invitations
     invLocks :: TMap ByteString Lock,
@@ -566,6 +568,7 @@ newAgentClient clientId InitialAgentServers {smp, ntf, xftp, entitlements, netCf
 #if defined(conn_lock_checks)
   connLockHolders <- TM.emptyIO
   connLockViolations <- newTVarIO []
+  rcvMsgHolds <- TM.emptyIO
 #endif
   invLocks <- TM.emptyIO
   deleteLock <- createLockIO
@@ -616,6 +619,7 @@ newAgentClient clientId InitialAgentServers {smp, ntf, xftp, entitlements, netCf
 #if defined(conn_lock_checks)
         connLockHolders,
         connLockViolations,
+        rcvMsgHolds,
 #endif
         invLocks,
         deleteLock,
@@ -1160,6 +1164,10 @@ checkNoConnLock AgentClient {connLockHolders, connLockViolations} = do
 
 checkBatchOutsideConnLock :: AgentClient -> [q] -> AM' [(q, Either AgentErrorType r)] -> AM' [(q, Either AgentErrorType r)]
 checkBatchOutsideConnLock c qs batch = tryAllErrors' (checkNoConnLock c) >>= either (\e -> pure $ map (,Left e) qs) (const batch)
+
+waitRcvMsgHold :: AgentClient -> ConnId -> IO ()
+waitRcvMsgHold AgentClient {rcvMsgHolds} connId =
+  atomically (TM.lookupDelete connId rcvMsgHolds) >>= mapM_ (\(held, release) -> atomically (putTMVar held ()) >> atomically (readTMVar release))
 #else
 withLockHolder :: AgentClient -> Text -> m a -> m a
 withLockHolder _ _ = id
@@ -1172,6 +1180,10 @@ checkNoConnLock _ = pure ()
 checkBatchOutsideConnLock :: AgentClient -> [q] -> AM' [(q, Either AgentErrorType r)] -> AM' [(q, Either AgentErrorType r)]
 checkBatchOutsideConnLock _ _ = id
 {-# INLINE checkBatchOutsideConnLock #-}
+
+waitRcvMsgHold :: AgentClient -> ConnId -> IO ()
+waitRcvMsgHold _ _ = pure ()
+{-# INLINE waitRcvMsgHold #-}
 #endif
 
 withClient_ :: forall a v err msg. ProtocolServerClient v err msg => AgentClient -> NetworkRequestMode -> TransportSession msg -> (Client msg -> AM a) -> AM a
