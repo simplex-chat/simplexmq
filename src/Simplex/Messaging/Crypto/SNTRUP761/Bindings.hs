@@ -20,6 +20,7 @@ module Simplex.Messaging.Crypto.SNTRUP761.Bindings
 import Control.Concurrent (MVar, newMVar, withMVar)
 import Control.Concurrent.STM
 import Control.Exception (throwIO)
+import Control.Monad (when)
 import Crypto.Random (ChaChaDRG)
 import Data.Aeson (FromJSON (..), ToJSON (..))
 import Data.Bifunctor (bimap)
@@ -101,6 +102,7 @@ drgRandom drg n = atomically $ C.randomBytes' n drg
 withRandom :: (Int -> IO ScrubbedBytes) -> Int -> (Ptr Word8 -> IO a) -> IO a
 withRandom random n action = do
   bytes <- random n
+  when (BA.length bytes /= n) $ throwIO $ userError $ "SNTRUP761 randomness must be " <> show n <> " bytes, got " <> show (BA.length bytes)
   withMVar randomLock $ \_ -> BA.withByteArray bytes action
 
 randomLock :: MVar ()

@@ -57,6 +57,7 @@ import Simplex.Messaging.Encoding (Encoding, Large (..), smpDecode, smpEncode)
 import Simplex.Messaging.Encoding.String (strDecode, strEncode)
 import Simplex.Messaging.Transport.Client
 import Simplex.Messaging.Transport.Credentials (genCredentials)
+import System.IO.Error (isUserError)
 import System.Timeout (timeout)
 import Test.Hspec hiding (fit, it)
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
@@ -139,6 +140,7 @@ cryptoTests = do
     it "should enc/dec key" testSNTRUP761
     it "should reject malformed KEM encodings" testSNTRUP761RejectsMalformedEncodings
     it "should fail key generation with degenerate RNG" testSNTRUP761KeypairDegenerateRNG
+    it "should fail with randomness of a wrong size" testSNTRUP761RandomnessSize
     it "should match known answer tests" testSNTRUP761KnownAnswers
     modifyMaxSuccess (const 20) $ it "should derive implicit rejection key from modified ciphertext" testSNTRUP761ModifiedCiphertext
     it "should derive implicit rejection key from invalid ciphertext and from other secret key" testSNTRUP761RejectedCiphertexts
@@ -389,6 +391,14 @@ testSNTRUP761KeypairDegenerateRNG = do
         count <- readIORef attempts
         putMVar result (count, either Just (const Nothing) r)
       timeout 10000000 $ takeMVar result
+
+testSNTRUP761RandomnessSize :: IO ()
+testSNTRUP761RandomnessSize = do
+  drg <- C.newRandom
+  (pk, _) <- sntrup761Keypair drg
+  let shortRandom n = pure $ BA.replicate (n - 1) 0
+  sntrup761KeypairWith shortRandom `shouldThrow` isUserError
+  sntrup761EncWith shortRandom pk `shouldThrow` isUserError
 
 testSNTRUP761RejectsMalformedEncodings :: IO ()
 testSNTRUP761RejectsMalformedEncodings = do
