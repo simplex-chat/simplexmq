@@ -182,6 +182,7 @@ module Simplex.Messaging.Agent.Store.AgentStore
     -- Async commands
     createCommand,
     createCommand_,
+    getSecureQueueCommandServers,
     getAllPendingCommandConns,
     getPendingServerCommand,
     updateCommandServer,
@@ -1743,6 +1744,21 @@ insertedRowId db = fromOnly . head <$> DB.query_ db q
     q = "SELECT last_insert_rowid()"
 #endif
 
+getSecureQueueCommandServers :: DB.Connection -> ConnId -> IO [Maybe SMPServer]
+getSecureQueueCommandServers db connId =
+  map toServer
+    <$> DB.query
+      db
+      [sql|
+        SELECT DISTINCT c.host, c.port, COALESCE(c.server_key_hash, s.key_hash)
+        FROM commands c
+        LEFT JOIN servers s ON s.host = c.host AND s.port = c.port
+        WHERE c.conn_id = ? AND c.command_tag IN (?,?)
+      |]
+      (connId, AInternalCommandTag ICQSecure_, AInternalCommandTag ICQSndSecure_)
+  where
+    toServer (host, port, keyHash) = SMPServer <$> host <*> port <*> keyHash
+
 getAllPendingCommandConns :: DB.Connection -> IO [(ConnId, Maybe SMPServer)]
 getAllPendingCommandConns db =
   map toResult
@@ -1778,12 +1794,14 @@ getPendingServerCommand db connId srv_ = getWorkItem "command" getCmdId getComma
           DB.query
             db
             [sql|
-              SELECT command_id FROM commands
-              WHERE conn_id = ? AND host = ? AND port = ? AND failed = 0
-              ORDER BY created_at ASC, command_id ASC
+              SELECT c.command_id FROM commands c
+              JOIN connections cs ON cs.conn_id = c.conn_id
+              WHERE c.conn_id = ? AND c.host = ? AND c.port = ? AND c.failed = 0
+                AND NOT (c.command_tag IN (?,?) AND cs.ratchet_sync_state IN (?,?,?))
+              ORDER BY c.created_at ASC, c.command_id ASC
               LIMIT 1
             |]
-            (connId, host, port)
+            ((connId, host, port, AInternalCommandTag ICQSecure_, AInternalCommandTag ICQSndSecure_) :. sendProhibitedSyncStates)
     getCommand :: Int64 -> IO (Either StoreError PendingCommand)
     getCommand cmdId =
       firstRow pendingCommand err $

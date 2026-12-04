@@ -2022,6 +2022,10 @@ resumeSrvCmds :: AgentClient -> ConnId -> Maybe SMPServer -> AM' ()
 resumeSrvCmds = void .:. getAsyncCmdWorker False
 {-# INLINE resumeSrvCmds #-}
 
+resumeConnCmds :: AgentClient -> ConnId -> AM ()
+resumeConnCmds c connId =
+  withStore' c (`getSecureQueueCommandServers` connId) >>= lift . mapM_ (getAsyncCmdWorker True c connId)
+
 resumeAllCommands :: AgentClient -> AM ()
 resumeAllCommands c = do
   connSrvs <- withStore' c getAllPendingCommandConns `catchAllErrors` (\e -> liftIO (print e) >> throwE e)
@@ -2191,11 +2195,14 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
                 Left e -> pure $ Left e
         ICQSecure rId senderKey ->
           withServer $ \srv -> tryAtomicCommand . withStepLock c connId "ICQSecure" $ do
-            rq_ <- withConnLock c connId "ICQSecure" . withDuplexConn $ \(DuplexConnection _ rqs _) ->
+            rq_ <- withConnLock c connId "ICQSecure" . withDuplexConn $ \(DuplexConnection cData rqs _) ->
               case find (sameQueue (srv, rId)) rqs of
                 Just rq'@RcvQueue {status, dbReplaceQueueId = Just replaceQId} ->
                   case find ((replaceQId ==) . dbQId) rqs of
-                    Just _ -> if status /= Confirmed then Nothing <$ withStore' c (`deleteCommand` cmdId) else pure $ Just rq'
+                    Just _
+                      | status /= Confirmed -> Nothing <$ withStore' c (`deleteCommand` cmdId)
+                      | ratchetSyncSendProhibited cData -> pure Nothing
+                      | otherwise -> pure $ Just rq'
                     _ -> Nothing <$ internalErr "ICQSecure: no switching queue found"
                 _ -> Nothing <$ internalErr "ICQSecure: queue address not found in connection"
             forM_ rq_ $ \rq -> do
@@ -2207,7 +2214,7 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
                 getDuplexConn c connId >>= \case
                   Just (DuplexConnection cData rqs sqs)
                     | Just rq'@RcvQueue {server, sndId, status = Confirmed, dbReplaceQueueId = Just replaceQId} <- find (sameQueue (srv, rId)) rqs,
-                      Just rq1 <- find ((replaceQId ==) . dbQId) rqs -> do
+                      Just rq1 <- find ((replaceQId ==) . dbQId) rqs -> unless (ratchetSyncSendProhibited cData) $ do
                         rq1' <- withStore' c $ \db -> setRcvQueueStatus db rq' Secured >> setRcvSwitchStatus db rq1 (Just RSSendingQUSE)
                         void . enqueueMessages c cData sqs SMP.noMsgFlags $ QUSE [((server, sndId), True)]
                         withStore' c (`deleteCommand` cmdId)
@@ -2217,17 +2224,19 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
                         notify $ SWITCH QDRcv SPSecured cStats
                   _ -> withStore' c (`deleteCommand` cmdId)
         ICQSndSecure sId ->
-          withServer $ \srv -> tryCommand . withStepLock c connId "ICQSndSecure" $ do
+          withServer $ \srv -> tryAtomicCommand . withStepLock c connId "ICQSndSecure" $ do
             sq_ <- withConnLock c connId "ICQSndSecure" . withDuplexConn $ \(DuplexConnection cData _ sqs) ->
               case findQ (srv, sId) sqs of
                 Nothing -> Nothing <$ internalErr "ICQSndSecure: queue address not found in connection"
-                Just sq'@SndQueue {dbReplaceQueueId} ->
-                  case dbReplaceQueueId >>= \replaceQId -> find ((replaceQId ==) . dbQId) sqs of
-                    Just _ -> pure $ Just (cData, sq')
-                    Nothing -> do
-                      forM_ (find (\q -> sndSwchStatus q == Just SSSendingQEND) sqs) $ \oldSq ->
-                        void $ enqueueMessages c cData [oldSq, sq'] SMP.noMsgFlags $ QEND [qAddress oldSq]
-                      pure Nothing
+                Just sq'@SndQueue {dbReplaceQueueId}
+                  | ratchetSyncSendProhibited cData -> pure Nothing
+                  | otherwise ->
+                      case dbReplaceQueueId >>= \replaceQId -> find ((replaceQId ==) . dbQId) sqs of
+                        Just _ -> pure $ Just (cData, sq')
+                        Nothing -> do
+                          forM_ (find (\q -> sndSwchStatus q == Just SSSendingQEND) sqs) $ \oldSq ->
+                            void $ enqueueMessages c cData [oldSq, sq'] SMP.noMsgFlags $ QEND [qAddress oldSq]
+                          Nothing <$ withStore' c (`deleteCommand` cmdId)
             forM_ sq_ $ \(ConnData {connAgentVersion}, sq) -> do
               secureSndQueue c NRMBackground sq
               let confMsg = smpEncode $ AgentConfirmation {agentVersion = connAgentVersion, e2eEncryption_ = Nothing, encConnInfo = ""}
@@ -2236,7 +2245,7 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
                 getDuplexConn c connId >>= \case
                   Just (DuplexConnection cData rqs sqs)
                     | Just sq'@SndQueue {dbReplaceQueueId = Just replaceQId} <- findQ (srv, sId) sqs,
-                      Just oldSq <- find ((replaceQId ==) . dbQId) sqs -> do
+                      Just oldSq <- find ((replaceQId ==) . dbQId) sqs -> unless (ratchetSyncSendProhibited cData) $ do
                         oldSq' <- withStore' c $ \db -> do
                           setSndQueueStatus db sq' Active
                           setSndQueuePrimary db connId sq'
@@ -2246,10 +2255,11 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
                         atomically $ modifyTVar' (msgDeliveryOp c) $ \s -> s {opsInProgress = opsInProgress s + pending}
                         lift $ resumeMsgDelivery c sq''
                         void $ enqueueMessages c cData [oldSq, sq''] SMP.noMsgFlags $ QEND [qAddress oldSq]
+                        withStore' c (`deleteCommand` cmdId)
                         let conn' = DuplexConnection cData rqs (updatedQs oldSq' $ updatedQs sq'' sqs)
                         cStats <- connectionStats c conn'
                         notify $ SWITCH QDSnd SPSecured cStats
-                  _ -> pure ()
+                  _ -> withStore' c (`deleteCommand` cmdId)
         ICQDelete rId -> do
           withServer $ \srv -> tryAtomicCommand . withStepLock c connId "ICQDelete" $ do
             rq_ <- withConnLock c connId "ICQDelete" . withDuplexConn $ \(DuplexConnection _ rqs _) ->
@@ -3696,6 +3706,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                                     cStats <- connectionStats c conn''
                                     notify $ RSYNC RSOk Nothing cStats
                                     withStore' c $ \db -> setConnRatchetSync db connId RSOk
+                                    resumeConnCmds c connId
                                     pure conn''
                                 | otherwise = pure conn'
                           Right Nothing -> prohibited "msg: bad agent msg" >> ack
@@ -3738,6 +3749,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                                   cStats <- connectionStats c conn''
                                   notify $ RSYNC rss' (Just e) cStats
                                   withStore' c $ \db -> setConnRatchetSync db connId rss'
+                                  when (rss' == RSAllowed) $ resumeConnCmds c connId
                           Left e -> do
                             incSMPServerStat c userId srv recvErrs
                             checkDuplicateHash e encryptedMsgHash >> ack

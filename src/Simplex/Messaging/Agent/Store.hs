@@ -87,6 +87,7 @@ module Simplex.Messaging.Agent.Store
     connType,
     ratchetSyncAllowed,
     ratchetSyncSendProhibited,
+    sendProhibitedSyncStates,
     agentCommandTag,
     internalCmdTag,
   ) where
@@ -491,8 +492,10 @@ ratchetSyncAllowed ConnData {ratchetSyncState} =
 
 -- this function should be mirrored in the clients
 ratchetSyncSendProhibited :: ConnData -> Bool
-ratchetSyncSendProhibited ConnData {ratchetSyncState} =
-  ratchetSyncState `elem` ([RSRequired, RSStarted, RSAgreed] :: [RatchetSyncState])
+ratchetSyncSendProhibited ConnData {ratchetSyncState} = ratchetSyncState `elem` sendProhibitedSyncStates
+
+sendProhibitedSyncStates :: [RatchetSyncState]
+sendProhibitedSyncStates = [RSRequired, RSStarted, RSAgreed]
 
 data PendingCommand = PendingCommand
   { cmdId :: AsyncCmdId,

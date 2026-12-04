@@ -686,6 +686,16 @@ functionalAPITests ps = do
       testSwitchMessagesWhileNewQueue ps
     it "should write nothing in the securing step when the contact adds a queue again during its request" $
       testSwitchRepeatedQADDWhileSecuring ps
+    it "should send SKEY again and complete the switch after ratchet synchronization that starts during SKEY" $
+      testSwitchRatchetSyncDuringSKEY ps
+    it "should send SKEY and complete the switch only after ratchet synchronization that starts before SKEY" $
+      testSwitchRatchetSyncBeforeSKEY ps
+    it "should send KEY again and complete the switch after ratchet synchronization that starts during KEY" $
+      testSwitchRatchetSyncDuringKEY ps
+    it "should send KEY and complete the switch only after ratchet synchronization that starts before KEY" $
+      testSwitchRatchetSyncBeforeKEY ps
+    it "should run the rows behind a skipped SKEY step during ratchet synchronization when the clock is set back" $
+      testSwitchRatchetSyncSkippedStepClockBack ps
     it "should delete the queue marked deleted by an abort with its connection" $
       testDeleteAbortedQueueWithConnection ps
     it "should end the deletion of a queue marked deleted without error when the queue is already removed" $
@@ -1747,6 +1757,9 @@ storeLogQueues storeLogFile = do
   pure (count "CREATE " records, count "DELETE " records)
   where
     count tag = length . filter (tag `B.isPrefixOf`)
+
+storeLogSecured :: FilePath -> IO Int
+storeLogSecured storeLogFile = length . filter ("SECURE " `B.isPrefixOf`) . B.lines . B.pack <$> readProcess "cat" [storeLogFile] ""
 
 waitStoreLogQueues :: HasCallStack => FilePath -> (Int, Int) -> Expectation
 waitStoreLogQueues storeLogFile expected = go (50 :: Int)
@@ -4763,16 +4776,7 @@ testSwitchRepeatedQADDWhileSecuring ps@(t, _) =
   withSmpServer ps $ withSmpServerConfigOn t cfgS2 testPort3 $ \_ ->
     withAgent 2 agentCfg initAgentServersLongConnect testDB2 $ \b -> do
       (aId, bId) <- withProxyOn testPort2 testPort3 $
-        withAgent 1 agentCfg initAgentServers testDB $ \a -> runRight $ do
-          (aId, bId) <- makeConnection a b
-          exchangeGreetings a bId b aId
-          liftIO $ do
-            setProtocolServers a 1 [noAuthSrvCfg testSMPServer2]
-            setUserNetworkInfo b $ UserNetworkInfo UNNone False
-          void $ switchConnectionAsync a "" bId
-          phaseRcv a bId SPStarted [Just RSSendingQADD, Nothing]
-          phaseSnd b aId SPStarted [Just SSSecuringQueue, Nothing]
-          pure (aId, bId)
+        withAgent 1 agentCfg initAgentServers testDB $ \a -> runRight $ startSwitchSenderOffline testSMPServer2 a b
       withPausedProxyOn testPort2 testPort3 $ \accepted resume -> do
         setUserNetworkInfo b $ UserNetworkInfo UNWifi True
         timeout 5_000000 (atomically $ takeTMVar accepted) `shouldReturn` Just ()
@@ -4789,6 +4793,150 @@ testSwitchRepeatedQADDWhileSecuring ps@(t, _) =
             phaseSnd b aId SPSecured [Just SSSendingQEND, Nothing]
             phaseSnd b aId SPCompleted [Nothing]
           noMessages b "nothing else should be delivered to bob"
+
+startSwitchSenderOffline :: HasCallStack => SMPServer -> AgentClient -> AgentClient -> ExceptT AgentErrorType IO (ConnId, ConnId)
+startSwitchSenderOffline srv a b = do
+  (aId, bId) <- makeConnection a b
+  exchangeGreetings a bId b aId
+  liftIO $ do
+    setProtocolServers a 1 [noAuthSrvCfg srv]
+    setUserNetworkInfo b $ UserNetworkInfo UNNone False
+  void $ switchConnectionAsync a "" bId
+  phaseRcv a bId SPStarted [Just RSSendingQADD, Nothing]
+  phaseSnd b aId SPStarted [Just SSSecuringQueue, Nothing]
+  pure (aId, bId)
+
+testSwitchRatchetSyncDuringSKEY :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testSwitchRatchetSyncDuringSKEY ps@(t, _) =
+  withSmpServer ps $ withSmpServerConfigOn t cfgS2 testPort3 $ \_ ->
+    withAgent 2 agentCfg initAgentServersLongConnect testDB2 $ \b -> do
+      (aId, bId) <- withProxyOn testPort2 testPort3 $
+        withAgent 1 agentCfg initAgentServers testDB $ \a -> runRight $ startSwitchSenderOffline testSMPServer2 a b
+      withPausedProxyOn testPort2 testPort3 $ \accepted resume -> do
+        setUserNetworkInfo b $ UserNetworkInfo UNWifi True
+        timeout 5_000000 (atomically $ takeTMVar accepted) `shouldReturn` Just ()
+        Just (Right ConnectionStats {ratchetSyncState = RSStarted}) <- timeout 5_000000 . runExceptT $ synchronizeRatchet b aId PQSupportOn True
+        atomically $ putTMVar resume ()
+        waitResult (storeLogSecured testStoreLogFile2) 1
+        threadDelay 3000000
+        runRight (getConnectionServers b aId) >>= (`shouldMatchList` [Just SSSecuringQueue, Nothing]) . sndSwchStatuses'
+        withAgent 1 agentCfg initAgentServers testDB $ \a -> do
+          runRight_ $ subscribeAllConnections a False Nothing
+          switchCompletedAfterRatchetSync [SPCompleted] a bId b aId
+      storeLogSecured testStoreLogFile2 `shouldReturn` 2
+
+testSwitchRatchetSyncBeforeSKEY :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testSwitchRatchetSyncBeforeSKEY ps@(t, _) =
+  withSmpServer ps $ withSmpServerConfigOn t cfgS2 testPort2 $ \_ ->
+    withAgent 2 agentCfg initAgentServers testDB2 $ \b -> do
+      (aId, bId) <- withAgent 1 agentCfg initAgentServers testDB $ \a -> runRight $ startSwitchSenderOffline testSMPServer2 a b
+      Just (Right ConnectionStats {ratchetSyncState = RSStarted}) <- timeout 5_000000 . runExceptT $ synchronizeRatchet b aId PQSupportOn True
+      setUserNetworkInfo b $ UserNetworkInfo UNWifi True
+      threadDelay 3000000
+      storeLogSecured testStoreLogFile2 `shouldReturn` 0
+      runRight (getConnectionServers b aId) >>= (`shouldMatchList` [Just SSSecuringQueue, Nothing]) . sndSwchStatuses'
+      withAgent 1 agentCfg initAgentServers testDB $ \a -> do
+        runRight_ $ subscribeAllConnections a False Nothing
+        switchCompletedAfterRatchetSync [SPCompleted] a bId b aId
+      storeLogSecured testStoreLogFile2 `shouldReturn` 1
+
+testSwitchRatchetSyncDuringKEY :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testSwitchRatchetSyncDuringKEY ps@(t, _) =
+  withSmpServer ps $ withSmpServerConfigOn t cfgS2 testPort3 $ \_ ->
+    withHoldingProxyOn testPort2 testPort3 $ \_ holdResponses ->
+      withAgent 1 agentCfgV7 aServers testDB $ \a -> do
+        (aId, bId) <- withAgent 2 agentCfgV7 initAgentServers testDB2 $ \b -> runRight $ do
+          (aId, bId) <- makeConnection a b
+          exchangeGreetings a bId b aId
+          liftIO $ do
+            setProtocolServers a 1 [noAuthSrvCfg testSMPServer2]
+            setUserNetworkInfo b $ UserNetworkInfo UNNone False
+          void $ switchConnectionAsync a "" bId
+          phaseRcv a bId SPStarted [Just RSSendingQADD, Nothing]
+          phaseSnd b aId SPStarted [Just SSSendingQKEY, Nothing]
+          liftIO $ do
+            atomically $ writeTVar holdResponses True
+            setUserNetworkInfo b $ UserNetworkInfo UNWifi True
+          phaseSnd b aId SPConfirmed [Just SSSendingQKEY, Nothing]
+          phaseRcv a bId SPConfirmed [Just RSSendingQADD, Nothing]
+          liftIO $ waitResult (storeLogSecured testStoreLogFile2) 1
+          pure (aId, bId)
+        Just (Right ConnectionStats {ratchetSyncState = RSStarted}) <- timeout 5_000000 . runExceptT $ synchronizeRatchet a bId PQSupportOn True
+        atomically $ writeTVar holdResponses False
+        threadDelay 3000000
+        runRight (getConnectionServers a bId) >>= (`shouldMatchList` [Just RSSendingQADD, Nothing]) . rcvSwchStatuses'
+        withAgent 2 agentCfgV7 initAgentServers testDB2 $ \b -> do
+          runRight_ $ subscribeAllConnections b False Nothing
+          switchCompletedAfterRatchetSync [SPSecured, SPCompleted] a bId b aId
+        storeLogSecured testStoreLogFile2 `shouldReturn` 2
+  where
+    aServers = initAgentServers {netCfg = (netCfg initAgentServers) {tcpTimeout = NetworkTimeout 15_000000 15_000000}}
+
+testSwitchRatchetSyncBeforeKEY :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testSwitchRatchetSyncBeforeKEY ps@(t, _) =
+  withSmpServer ps $ withSmpServerConfigOn t cfgS2 testPort2 $ \_ ->
+    withAgent 1 agentCfgV7 initAgentServers testDB $ \a -> do
+      (aId, bId) <- withAgent 2 agentCfgV7 initAgentServers testDB2 $ \b -> runRight $ do
+        (aId, bId) <- makeConnection a b
+        exchangeGreetings a bId b aId
+        liftIO $ do
+          setProtocolServers a 1 [noAuthSrvCfg testSMPServer2]
+          setUserNetworkInfo b $ UserNetworkInfo UNNone False
+        void $ switchConnectionAsync a "" bId
+        phaseRcv a bId SPStarted [Just RSSendingQADD, Nothing]
+        phaseSnd b aId SPStarted [Just SSSendingQKEY, Nothing]
+        liftIO $ do
+          setUserNetworkInfo a $ UserNetworkInfo UNNone False
+          setUserNetworkInfo b $ UserNetworkInfo UNWifi True
+        phaseSnd b aId SPConfirmed [Just SSSendingQKEY, Nothing]
+        phaseRcv a bId SPConfirmed [Just RSSendingQADD, Nothing]
+        pure (aId, bId)
+      Just (Right ConnectionStats {ratchetSyncState = RSStarted}) <- timeout 5_000000 . runExceptT $ synchronizeRatchet a bId PQSupportOn True
+      setUserNetworkInfo a $ UserNetworkInfo UNWifi True
+      threadDelay 3000000
+      storeLogSecured testStoreLogFile2 `shouldReturn` 0
+      runRight (getConnectionServers a bId) >>= (`shouldMatchList` [Just RSSendingQADD, Nothing]) . rcvSwchStatuses'
+      withAgent 2 agentCfgV7 initAgentServers testDB2 $ \b -> do
+        runRight_ $ subscribeAllConnections b False Nothing
+        switchCompletedAfterRatchetSync [SPSecured, SPCompleted] a bId b aId
+      storeLogSecured testStoreLogFile2 `shouldReturn` 1
+
+testSwitchRatchetSyncSkippedStepClockBack :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testSwitchRatchetSyncSkippedStepClockBack ps =
+  withSmpServer ps $ withAgentClients2 $ \a b -> do
+    (aId, bId) <- runRight $ startSwitchSenderOffline testSMPServer a b
+    waitResult (commandCount b) [2]
+    withTransaction (store $ agentEnv b) (`DB.execute_` "UPDATE commands SET created_at = '2100-01-01 00:00:00' WHERE command_id > (SELECT MIN(command_id) FROM commands)")
+    Just (Right ConnectionStats {ratchetSyncState = RSStarted}) <- timeout 5_000000 . runExceptT $ synchronizeRatchet b aId PQSupportOn True
+    setUserNetworkInfo b $ UserNetworkInfo UNWifi True
+    switchCompletedAfterRatchetSync [SPCompleted] a bId b aId
+    waitNoCommands b
+  where
+    commandCount c = withTransaction (store $ agentEnv c) $ \db -> map fst <$> (DB.query_ db "SELECT count(1), 0 FROM commands" :: IO [(Int, Int)])
+
+switchCompletedAfterRatchetSync :: HasCallStack => [SwitchPhase] -> AgentClient -> ConnId -> AgentClient -> ConnId -> IO ()
+switchCompletedAfterRatchetSync rcvPhases a bId b aId =
+  concurrently_
+    (waitEventsInOrder a $ ratchetSyncP' bId RSOk : map (switchP bId QDRcv) rcvPhases)
+    (waitEventsInOrder b $ ratchetSyncP' aId RSOk : map (switchP aId QDSnd) [SPSecured, SPCompleted])
+  where
+    switchP cId d p = switchPhaseP cId d p (const True)
+
+waitEventsInOrder :: HasCallStack => AgentClient -> [ATransmission -> Bool] -> IO ()
+waitEventsInOrder _ [] = pure ()
+waitEventsInOrder c ps@(p : ps') =
+  timeout 10_000000 (pGet c) >>= \case
+    Just t
+      | p t -> waitEventsInOrder c ps'
+      | unexpectedErr t -> error $ "unexpected error: " <> show t
+      | otherwise -> waitEventsInOrder c ps
+    Nothing -> error "waitEventsInOrder timeout"
+  where
+    unexpectedErr :: ATransmission -> Bool
+    unexpectedErr = \case
+      (_, _, AEvt _ (ERR (AGENT A_DUPLICATE {}))) -> False
+      (_, _, AEvt _ (ERR _)) -> True
+      _ -> False
 
 testDeleteAbortedQueueWithConnection :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
 testDeleteAbortedQueueWithConnection ps@(t, _) =
