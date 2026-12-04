@@ -11,27 +11,30 @@ module Simplex.Messaging.Crypto.SNTRUP761.Bindings
     pattern KEMSharedKey,
     KEMKeyPair,
     sntrup761Keypair,
+    sntrup761KeypairWith,
     sntrup761Enc,
+    sntrup761EncWith,
     sntrup761Dec,
   ) where
 
+import Control.Concurrent (MVar, newMVar, withMVar)
 import Control.Concurrent.STM
 import Control.Exception (throwIO)
-import Control.Monad (when)
 import Crypto.Random (ChaChaDRG)
 import Data.Aeson (FromJSON (..), ToJSON (..))
 import Data.Bifunctor (bimap)
 import Data.ByteArray (ScrubbedBytes)
 import qualified Data.ByteArray as BA
 import Data.ByteString (ByteString)
+import Foreign (Ptr, Word8)
 import Simplex.Messaging.Agent.Store.DB (FromField (..), ToField (..))
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.Defines
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI
-import Simplex.Messaging.Crypto.SNTRUP761.Bindings.RNG (rngFuncPtr, withDRG)
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Util ((<$?>))
+import System.IO.Unsafe (unsafePerformIO)
 
 newtype KEMPublicKey = KEMPublicKey_ ByteString
   deriving (Eq, Show)
@@ -58,23 +61,31 @@ pattern KEMSharedKey s <- KEMSharedKey_ s
 type KEMKeyPair = (KEMPublicKey, KEMSecretKey)
 
 sntrup761Keypair :: TVar ChaChaDRG -> IO KEMKeyPair
-sntrup761Keypair drg = do
-  ((r, pk), sk) <-
-    BA.allocRet c_SNTRUP761_SECRETKEY_SIZE $ \skPtr ->
-      BA.allocRet c_SNTRUP761_PUBLICKEY_SIZE $ \pkPtr ->
-        withDRG drg $ \cxtPtr -> c_sntrup761_keypair pkPtr skPtr cxtPtr rngFuncPtr
-  when (r /= 0) $ throwIO C.CryptoKEMKeyGenError
-  pure (KEMPublicKey_ pk, KEMSecretKey sk)
+sntrup761Keypair = sntrup761KeypairWith . drgRandom
+
+sntrup761KeypairWith :: (Int -> IO ScrubbedBytes) -> IO KEMKeyPair
+sntrup761KeypairWith random = keypair (10 :: Int)
+  where
+    keypair 0 = throwIO C.CryptoKEMKeyGenError
+    keypair attempts = do
+      ((r, pk), sk) <-
+        BA.allocRet c_SNTRUP761_SECRETKEY_SIZE $ \skPtr ->
+          BA.allocRet c_SNTRUP761_PUBLICKEY_SIZE $ \pkPtr ->
+            withRandom random c_SNTRUP761_KEYPAIR_RANDOM_SIZE $ c_sntrup761_keypair pkPtr skPtr
+      if r == 0 then pure (KEMPublicKey_ pk, KEMSecretKey sk) else keypair (attempts - 1)
 
 sntrup761Enc :: TVar ChaChaDRG -> KEMPublicKey -> IO (KEMCiphertext, KEMSharedKey)
-sntrup761Enc drg (KEMPublicKey pk) =
+sntrup761Enc = sntrup761EncWith . drgRandom
+
+sntrup761EncWith :: (Int -> IO ScrubbedBytes) -> KEMPublicKey -> IO (KEMCiphertext, KEMSharedKey)
+sntrup761EncWith random (KEMPublicKey pk) =
   BA.withByteArray pk $ \pkPtr ->
     bimap KEMCiphertext KEMSharedKey_
       <$> BA.allocRet
         c_SNTRUP761_SIZE
         ( \kPtr ->
             BA.alloc c_SNTRUP761_CIPHERTEXT_SIZE $ \cPtr ->
-              withDRG drg $ \cxtPtr -> c_sntrup761_enc cPtr kPtr pkPtr cxtPtr rngFuncPtr
+              withRandom random c_SNTRUP761_ENC_RANDOM_SIZE $ c_sntrup761_enc cPtr kPtr pkPtr
         )
 
 sntrup761Dec :: KEMCiphertext -> KEMSecretKey -> IO KEMSharedKey
@@ -83,6 +94,18 @@ sntrup761Dec (KEMCiphertext c) (KEMSecretKey sk) =
     BA.withByteArray c $ \cPtr ->
       KEMSharedKey_
         <$> BA.alloc c_SNTRUP761_SIZE (\kPtr -> c_sntrup761_dec kPtr cPtr skPtr)
+
+drgRandom :: TVar ChaChaDRG -> Int -> IO ScrubbedBytes
+drgRandom drg n = atomically $ C.randomBytes' n drg
+
+withRandom :: (Int -> IO ScrubbedBytes) -> Int -> (Ptr Word8 -> IO a) -> IO a
+withRandom random n action = do
+  bytes <- random n
+  withMVar randomLock $ \_ -> BA.withByteArray bytes action
+
+randomLock :: MVar ()
+randomLock = unsafePerformIO $ newMVar ()
+{-# NOINLINE randomLock #-}
 
 parseKey :: BA.ByteArrayAccess bs => (bs -> key) -> String -> Int -> bs -> Either String key
 parseKey kCon name expected s
