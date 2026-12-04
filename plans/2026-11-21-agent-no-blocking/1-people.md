@@ -24,7 +24,7 @@ The agent API and its events, and one place in the apps: accepting a contact req
 
 Accept returns at once and the contact shows "connecting…" until it can be messaged; auto-accepted contacts show the same, where they show "Open to accept" today. The agent retries network failures for 2 days; then the chat list shows "failed to accept", and the chat shows the request's Reject and Accept actions again, without an alert. Bots send to the contact after the ContactSndReady event, as the apps do.
 
-Rejecting a contact request without a notice and changing an address work as today (D32, D36). A rejection with a notice is sent in the background; its failure is a state, not an error of the command (D40).
+Rejecting a contact request without a notice works as today (D32). A rejection with a notice is done when the user rejects; the notice is sent in the background, and its failure is shown only in the CLI (D40). Changing an address works as today (D36), except that an address change no longer gets stuck when ratchet synchronization starts during, or before, the step that secures its new queue: that step waits for the synchronization and then completes (D41).
 
 ## 4. Flows
 
@@ -102,7 +102,7 @@ sequenceDiagram
 - R3 (U6). A step that this change splits around its request writes its outcome only while its command row exists; an operation that makes it obsolete deletes the row, and the step then undoes what its request created.
 - R4 (U2, U5). The acknowledgements of one queue are sent through stored commands, one at a time, in their order. The receipt is stored after the server ACK, as on master; it is skipped when the next message starts ratchet synchronization first (D23).
 - R5 (U5). Messages of a connection are encrypted in the order they are stored, and delivered on each send queue in that order. The messages of one receive queue are processed in the order the server delivers them.
-- R6 (U3). Address changes behave as on master (D36). Their steps that wait for a server, their start and cancel take a step lock of the connection, which only they and link updates take; each step checks again, after its request, the state master checks before it, and a new queue created while ratchet synchronization started is deleted again.
+- R6 (U3). Address changes behave as on master (D36), except that the KEY and SKEY steps wait for ratchet synchronization and then complete (D41). Their steps that wait for a server, their start and cancel take a step lock of the connection, which only they and link updates take; each step checks again, after its request, the state master checks before it, and a new queue created while ratchet synchronization started is deleted again.
 - R7 (U4). A stored message and all its deliveries are committed together.
 - R8 (U6, U1). Late responses are processed: a late ACK or DEL completes its command, and a queue created by a late NEW is deleted from its server with the recipient key stored before the request (D26, D34).
 - R9 (U7). The agent API keeps only the synchronous functions that the chat uses (D13). Contact requests are accepted asynchronously, and an acceptance that fails for 2 days becomes a visible state (D24, D33); a rejection without a notice stays synchronous and sends nothing (D32), a rejection with a notice is asynchronous (D40). A synchronous call holds no contested lock across its server requests (D28).
@@ -111,7 +111,7 @@ sequenceDiagram
 - R12 (U6). Connection deletion keeps master's structure. A queue already marked deleted is deleted with its connection.
 - R13 (U5). The link updates of one connection are sent one at a time, as on master (D7, D9, D22). The order of link data across agents is a separate change (D3).
 
-No regression from master (D22). Accepted by ep: a receipt skipped when ratchet synchronization starts (D23); a connection in the middle of the old KEY handshake ends with a version error (D20); two DELs for one queue, one with AUTH (D5); bots wait for ContactSndReady after a manual accept (D33); a manual accept whose confirmation expires after the acceptance ended never connects and shows no failure (D37). Left as on master: queues whose creation response never arrives (D25); address changes (D36).
+No regression from master (D22). Accepted by ep: a receipt skipped when ratchet synchronization starts (D23); a connection in the middle of the old KEY handshake ends with a version error (D20); two DELs for one queue, one with AUTH (D5); bots wait for ContactSndReady after a manual accept (D33); a manual accept whose confirmation expires after the acceptance ended never connects and shows no failure (D37). Left as on master: queues whose creation response never arrives (D25); address changes (D36), apart from D41.
 
 ## 6. System design
 

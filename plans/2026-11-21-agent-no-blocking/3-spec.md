@@ -136,24 +136,43 @@ Message processing, the delivery workers and connection deletion do not take it.
 ```
 rotation step(row):
   with step lock:
-    with connection lock: master's reads and checks before the request
+    with connection lock: master's reads and checks before the request; KEY, SKEY: kept while the ratchet does not allow sending
     request                                   -- no connection lock
     with connection lock:
       the same reads and checks again, by the table below; the writes use the connection read here
       passed: master's writes after the request, in master's transactions; the row deleted as on master
       failed: the action of the table; the row deleted; no event unless the table names one
+      kept: nothing written; the row kept
+
+next row of a worker (connection, server), as on master, except:
+  rows of KEY and SKEY steps are not selected while the connection's ratchet_sync_state is one of the states that prohibit sending
+
+resume(connection), after RSOk or RSAllowed is written (A:3781, 3823):
+  the work flags set of the connection's workers of the servers of its KEY and SKEY rows
 ```
 
 | Step | Checked again after the request | Changed by | When the check fails |
 |---|---|---|---|
 | SWCH (NEW) | connection present and not deleted; the queue at RSSwitchStarted (A:2907); the ratchet allows sending (A:2488) | connection deletion; a ratchet synchronization state written by message processing (A:3816-3823, 4320-4322, 4354) or by the API (A:2947-2964) | ratchet or status: the new queue recorded with deleted = 1 and a DELETE_RCV_QUEUE row (A:2935-2938), the status cleared while it is still RSSwitchStarted, ERR; deleted connection, or the replaced queue gone: one DEL from a forked thread with the new queue's key |
-| ICQSecure (KEY) | the new queue by address, Confirmed, with its replaced queue (A:2369-2371); the ratchet allows sending (A:2488) | connection deletion; a ratchet synchronization state written by message processing or by the API | queue: nothing written; ratchet synchronization: nothing written, the row is retried as a temporary error and repeats KEY with the same key after the synchronization (D41) |
-| ICQSndSecure (SKEY, confirmation) | the new send queue by address, with its replaced queue (A:2387-2391); the ratchet allows sending (A:2488) | a repeated QADD of the contact, which deletes that queue (A:4131, 4137); connection deletion; a ratchet synchronization state written by message processing or by the API | queue: nothing written; ratchet synchronization: nothing written, the row is retried as a temporary error and repeats SKEY with the same key after the synchronization (D41) |
+| ICQSecure (KEY) | the new queue by address, Confirmed, with its replaced queue (A:2369-2371); the ratchet allows sending (A:2488) | connection deletion; a ratchet synchronization state written by message processing or by the API | queue: nothing written; ratchet synchronization: kept, and the attempt after the synchronization repeats KEY with the same key (D41) |
+| ICQSndSecure (SKEY, confirmation) | the new send queue by address, with its replaced queue (A:2387-2391); the ratchet allows sending (A:2488) | a repeated QADD of the contact, which deletes that queue (A:4131, 4137); connection deletion; a ratchet synchronization state written by message processing or by the API | queue: nothing written; ratchet synchronization: kept, and the attempt after the synchronization repeats SKEY and the confirmation with the same key (D41) |
 | ICQDelete (DEL) | the queue by address at RSReceivedMessage (A:2412-2417) | connection deletion | nothing written |
 
 SWCH also checks the ratchet before NEW: when it does not allow sending, the status is cleared and the row ends with ERR, without a request, so that no queue is created and deleted again. Master checks it only when the switch is started (A:1051) and after NEW (A:2918, 2488).
 
-ICQSecure and ICQSndSecure also check the ratchet before their request: while a synchronization is in progress they send nothing and the row is retried as a temporary error (A:2459-2471), so a synchronization never leaves QUSE or QEND refused after the writes, as it does on master (D41). The server accepts the repeated KEY or SKEY with the same key (QueueStore/STM.hs:213-214); a repeated SKEY sends its confirmation again, and the contact's agent acknowledges the copy without effect (A:3853-3855).
+ICQSecure and ICQSndSecure also check the ratchet before their request (D41). While it does not allow sending (RSRequired, RSStarted or RSAgreed, the states refused at A:2488), the step sends and writes nothing and keeps its row; ICQSndSecure deletes its row itself on its other exits, as ICQSecure does, instead of after its action (A:2385). The states are one list in Store.hs, used by ratchetSyncSendProhibited and passed as parameters to the selection of a worker's next row (section 5, query 5), which does not select the connection's KEY and SKEY rows while the ratchet is in one of them. The other rows of the worker then run, the acknowledgements of the queues on that server included, so the messages that end the synchronization are received; when none is left, the worker sleeps until a new row. When RSOk (A:3781) or RSAllowed (A:3823) is written, the workers of the servers of the connection's KEY and SKEY rows are woken; the write commits before the wake-up, and a worker reads the state when it selects, after it clears its work flag, so the selection after a wake-up reads the new state. A state written by another process that shares the database, such as the iOS notification service extension, wakes that process's workers only: the app selects the row when its worker is woken by a new row of the same connection and server, by a write of RSOk or RSAllowed in the app, or when its agent starts, including a chat stop and start (A:2234-2237); app activation does not wake an existing worker. RSRequired ends with "fix connection", the contact's synchronization, a message that decrypts (RSOk, A:3776-3781) or a crypto error that allows synchronization (RSAllowed, A:3816-3823), so the step runs after them. The ratchet is checked for both branches of ICQSndSecure, the QEND re-send after a crash included. Between attempts the step holds no lock, so the abort and the start of a rotation follow master's rules on the state before the step; "fix connection" takes only the connection lock (A:2948), which the step holds only for its reads and writes. A synchronization never leaves the step's QUSE or QEND refused after the writes, as it does on master. The handlers of the contact's QADD, QKEY and QUSE still refuse them during a synchronization (A:4124, 4162, 4185), as on master (D36): the message is acknowledged with ERR and the address change stays where master leaves it. The server accepts the repeated KEY or SKEY with the same key (Server.hs:1349-1350; QueueStore/STM.hs:213-214; QueueStore/Postgres.hs:239, 245); a repeated SKEY sends its confirmation again, and the contact's agent acknowledges the copy without effect (A:3853-3855).
+
+```mermaid
+flowchart LR
+  P[KEY or SKEY step: checks before the request] -->|ratchet does not allow sending| W[Row kept: nothing sent or written]
+  P -->|passed| R[KEY or SKEY request]
+  R --> C[Checks after the request]
+  C -->|ratchet does not allow sending| W
+  C -->|passed| M[Writes; QUSE or QEND]
+  W --> O[Next selections skip the row; other rows of the worker run, acknowledgements included]
+  O --> S[Synchronization ends: RSOk or RSAllowed written]
+  S -->|workers of the step servers woken; the row is selected| P
+```
 
 The handlers of rotation messages (A:4121-4233) and the delivery worker's rotation branches (A:2690-2693, 2749-2795) are unchanged; they do not take the step lock.
 
@@ -290,8 +309,8 @@ sequenceDiagram
    - suspendConnection (A:686-687, 2995-3003) and AC.suspendQueue;
    - switchConnection (A:671-672, 2893-2903); switchDuplexConnection stays.
 4. Code left without a user by item 3, removed with it:
-   - resumeConnCmds (A:2229-2232);
    - getPendingCommandServers (AS:1671), getConnSubs (AS:2666, 2731), getRcvQueueSubsByConnIds_ (AS:2701), getRcvQueueSubsByConnId_ (AS:2919), getConnectionsForDelivery (AS:1103).
+   resumeConnCmds (A:2229-2232) remains, for the KEY and SKEY rows of one connection (section 2.2): it reads their servers with getSecureQueueCommandServers (section 5, query 6) and sets the work flag of existing workers too.
    The protocol client keeps deleteSMPQueueLink and suspendSMPQueue (D4). The agent then sends no LDEL.
 5. simplex-chat accepts contact requests asynchronously (section 6.6) and rejects with a notice asynchronously (D40); the synchronous rejectContact takes no notice and only deletes the request (D32); the chat drops a service request with deleteRequestInvitation, so rejectServiceRequest is removed; sendReplySync is removed with the notice.
 6. The transport specification (https://github.com/simplex-chat/simplexmq/pull/2105) is changed to match, in that pull request:
@@ -330,6 +349,8 @@ Added queries:
 2. Marking a drained queue deleted: `UPDATE rcv_queues SET deleted = 1 WHERE ... AND deleted = 0 AND switch_status = ?`, by primary key; the DELETE_RCV_QUEUE row is created only when a row changed.
 3. Connection deletion reads the receive queues of the deleted connections without the deleted filter, on SQLite and PostgreSQL: on SQLite with a reader of its own beside the shared one (AS:2872-2875), on PostgreSQL by changing the reader at AS:2692-2694, whose only user is connection deletion.
 4. Queue creation records: insert; delete by primary key; select by host, port and rcv_public_key (the unique index); delete where created_at is older than the cutoff (the created_at index). SQLite's query plans for the last three use those indexes.
+5. The selection of a worker's next row with a server (AS:1722-1731) becomes `SELECT c.command_id FROM commands c JOIN connections cs ON cs.conn_id = c.conn_id WHERE c.conn_id = ? AND c.host = ? AND c.port = ? AND c.failed = 0 AND NOT (c.command_tag IN (?,?) AND cs.ratchet_sync_state IN (?,?,?)) ORDER BY c.created_at ASC, c.command_id ASC LIMIT 1`, with the tags of ICQSecure and ICQSndSecure and the list of section 2.2 as parameters, on SQLite and PostgreSQL. SQLite plan on agent_schema.sql: `SEARCH cs USING PRIMARY KEY (conn_id=?)`, `SEARCH c USING INDEX idx_commands_server_commands (host=? AND port=?)`; master's plan is the second line alone, and neither sorts. PostgreSQL has the same indexes (agent_postgres_schema.sql: idx_commands_server_commands, the primary key of connections).
+6. getSecureQueueCommandServers: `SELECT DISTINCT c.host, c.port, COALESCE(c.server_key_hash, s.key_hash) FROM commands c LEFT JOIN servers s ON s.host = c.host AND s.port = c.port WHERE c.conn_id = ? AND c.command_tag IN (?,?)`; SQLite plan: `SEARCH c USING INDEX idx_commands_conn_id (conn_id=?)`, `SEARCH s USING PRIMARY KEY (host=? AND port=?) LEFT-JOIN`, `USE TEMP B-TREE FOR DISTINCT`.
 
 Store reads and transactions per path, against master (D14):
 
@@ -346,7 +367,9 @@ Store reads and transactions per path, against master (D14):
 | Delivery of one message by its worker | 2 / 1 | 2 / 1 |
 | Agent message queued by the agent for its send queues (QADD, QKEY, QUSE, QEND, QTEST, A_QCONT, EREADY) | 2 transactions | 1 transaction |
 | Command attempt | 1 or 2 reads, then 1 to 4 writes | P 1, C 1 |
-| Rotation step | as master | one more read of the connection after the request; the rotation lock is in memory |
+| Selection of a worker's next row with a server | 1 query | 1 query, with 1 more primary-key lookup of the connection (section 5, query 5) |
+| Rotation step | as master | one more read of the connection after the request; the rotation lock is in memory; a KEY or SKEY attempt that finds the ratchet not allowing sending writes nothing, and its row is not selected again until a wake-up after RSOk or RSAllowed |
+| Write of RSOk or RSAllowed | as master | 1 more read (section 5, query 6) at every such write in this process: RSOk from RSAllowed, RSRequired or RSAgreed (A:3776-3781), and every RSAllowed write, from RSOk, RSAllowed or RSRequired (A:3816-3823); a write by another process that shares the database reads nothing here and wakes no worker of this process |
 | Queue creation | the queue stored | 1 more transaction, the record inserted before NEW; in the recording transaction, 1 more read of the connection's deletion marks and 1 more statement deleting the record; after an error response 1 more transaction deleting it |
 | Asynchronous join | as master | 1 more read in the confirmation's transaction: the pending deliveries counted |
 | Late ACK or DEL response | 1 read | 1 read of the connection's pending ACK rows (usually one), then C 1 / 1 in message processing; the retry that follows writes nothing |
@@ -502,7 +525,7 @@ ICReplyDel retries a temporary error until the reply is secured, as on master: a
 | R3 | "should delete the new queue when the connection is deleted waiting for delivery while the queue is created"; added: a service request whose call ends while its NEW is in flight deletes the created queue |
 | R4 | "should acknowledge message twice while the server does not respond"; added: an ACK row kept across a restart; an ACK retried across a server outage; an ACK with a receipt during ratchet synchronization; a late ACK response that arrives while its retry is in flight, followed by the next message's ACK, with the messages received in order and none received twice |
 | R5 | the existing message tests, with ackMessageAsync; added: messages and receipts stored while ICAllowSecure waits for its server are delivered after the confirmation, in order; the confirmation of an asynchronous join and of acceptContactAsync is delivered without a restart; a session that ends while a response with a message is passed loses no message |
-| R6 | the existing rotation tests, slow and fast, with abort, unchanged; "should refuse the switch when ratchet synchronization starts before the new queue is created"; added: an abort while SWCH waits for its server waits for the step and then follows master's rules; the contact's rotation messages are processed while a rotation step waits for its server; a repeated QADD of the contact during ICQSndSecure's request leaves nothing written by the step; a ratchet synchronization started during the KEY or SKEY request, and one in progress when the step starts, delays the step, and the address change completes after the synchronization (D41) |
+| R6 | the existing rotation tests, slow and fast, with abort, unchanged; "should refuse the switch when ratchet synchronization starts before the new queue is created"; added: an abort while SWCH waits for its server waits for the step and then follows master's rules; the contact's rotation messages are processed while a rotation step waits for its server; a repeated QADD of the contact during ICQSndSecure's request leaves nothing written by the step; for KEY and for SKEY, a ratchet synchronization started during the request and one started before the step: "fix connection" returns while the step waits, the step starts no request while the synchronization is in progress and sends its request with the same key after it, and the address change completes; with all queues on one server and the acknowledgement of QADD dated after every later row, as after the clock is set back, a synchronization started before SKEY: the acknowledgements of that server run while the SKEY row is skipped, the synchronization and the address change complete, and no row is left (D41) |
 | R7 | added: a message stored for two send queues has both deliveries, or neither, when its transaction fails |
 | R8 | added: a late IDS deletes the queue on the server, for a NEW row and for a synchronous createConnection; the queue creation record is deleted after a response, used for a late IDS, and deleted by the cleanup manager after 2 days; a late ACK OK completes its row; a late DEL completes the queue deletion |
 | R9 | the tests of removed functions move to ackMessageAsync, subscribeAllConnections, sendServiceRequestAsync, sendServiceReplyAsync and deleteConnectionsAsync; acceptContact tests move to acceptContactAsync with JOINED; added: the NSE GET path with ackMessageAsync and MSGNTF; an acceptance ends with ERR after the bound and is accepted again (section 6.6 items 2, 3); simplex-chat and app tests of section 6.6 item 9 |
@@ -538,6 +561,6 @@ Removed:
    9. connection deletion of marked queues (6.2 item 5);
    9a. synchronous rejections without a notice, and removal of sendReplySync (D32, D40, section 4 item 5);
    10. the second read of rare received messages (6.2 item 2), with the hook of 6.3 item 3;
-   11. the KEY and SKEY rotation steps wait for ratchet synchronization (D41, section 2.2);
+   11. the KEY and SKEY rotation steps keep their rows during ratchet synchronization, the selection skips them, and they are selected after it (D41, section 2.2; section 5, queries 5 and 6), with the tests of section 7, R6;
    12. the other races of D39, one commit each: start order (6.2 item 8), deferred events (6.2 item 9), a queue created while its connection is deleted (6.2 item 10), connection deletion (6.2 item 11), command order (6.2 item 12).
 2. simplex-chat, a pull request titled "DO NOT MERGE" until the simplexmq one is merged: section 6.6.
