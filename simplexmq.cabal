@@ -632,6 +632,8 @@ test-suite simplexmq-test
       apps/smp-server
       apps/xftp-server
       apps/common
+  include-dirs:
+      cbits
   c-sources:
       tests/cbits/sntrup761.c
   default-extensions:
