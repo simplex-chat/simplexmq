@@ -11,7 +11,7 @@ OpenSSH generates this file with `sntrup761.sh` from the compact sntrup761 code 
 The file is compiled as part of [simplex_sntrup761.c](./simplex_sntrup761.c), which defines the functions of [simplex_sntrup761.h](./simplex_sntrup761.h) called from Haskell. These files are written for simplexmq:
 
 - `sntrup761/includes.h` and `sntrup761/crypto_api.h`, included by the OpenSSH file: the integer types, the sizes, SHA-512 by OpenSSL ([sha512.c](./sha512.c)), the randomness and zeroing functions of `simplex_sntrup761.c`, and internal linkage of the functions and variables declared by the OpenSSH file.
-- `simplex_sntrup761.c`: the randomness of one operation is a buffer passed by the caller, 6279 bytes for a key pair and 3044 bytes for an encapsulation. A draw beyond the buffer receives zero bytes, with which key generation ends. A key pair is accepted when exactly the whole buffer was drawn. During a call the buffer is referenced by a static variable, so [Bindings.hs](../src/Simplex/Messaging/Crypto/SNTRUP761/Bindings.hs) makes the calls of key generation and encapsulation under one lock.
+- `simplex_sntrup761.c`: the randomness of one call is a buffer passed by the caller, 6279 bytes for a key pair and 3044 bytes for an encapsulation. A draw beyond the buffer is filled with zero bytes, with which key generation ends. A key pair is accepted when exactly the whole buffer was drawn. During a call the buffer is referenced by a static variable, so [Bindings.hs](../src/Simplex/Messaging/Crypto/SNTRUP761/Bindings.hs) makes the calls of key generation and encapsulation under one lock.
 
 To compare the file with its source:
 
