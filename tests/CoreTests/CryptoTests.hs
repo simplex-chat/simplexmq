@@ -145,9 +145,10 @@ cryptoTests = do
     modifyMaxSuccess (const 20) $ it "should derive implicit rejection key from modified ciphertext" testSNTRUP761ModifiedCiphertext
     it "should derive implicit rejection key from invalid ciphertext and from other secret key" testSNTRUP761RejectedCiphertexts
     modifyMaxSuccess (const 20) $ it "should derive implicit rejection key for arbitrary secret keys and ciphertexts" testSNTRUP761ArbitrarySecretKeys
-    it "should generate the keys, ciphertexts and shared keys of the previous implementation" testSNTRUP761PreviousImplementation
-    it "should derive the implicit rejection keys of the previous implementation" testSNTRUP761PreviousRejectionKeys
+    it "should generate the keys, ciphertexts and shared keys of the previous implementation and libntruprime" testSNTRUP761Implementations
+    it "should derive the implicit rejection keys of the previous implementation and libntruprime" testSNTRUP761ImplementationRejectionKeys
     it "should generate equal keys and ciphertexts in concurrent threads" testSNTRUP761ConcurrentThreads
+    it "should time key pairs, encapsulations and decapsulations of each implementation" testSNTRUP761Times
   describe "BBS+" $ do
     it "should sign and verify" testBBSSignVerify
     it "should derive public key from secret key" testBBSPublicKeyDerivation
@@ -438,9 +439,9 @@ testSNTRUP761KnownAnswers = do
 katEntry :: Int -> B.ByteString -> IO B.ByteString
 katEntry count seed = do
   drbg <- newIORef $ katRandom seed
-  (pk, sk) <- keypairBytes $ katRequests drbg $ replicate (2 * 761) 4 <> [191]
-  (ct, ss) <- encBytes (katRequests drbg $ replicate 761 4) pk
-  decBytes ct sk `shouldReturn` ss
+  (pk, sk) <- keypairBytes openSSHKEM $ katRequests drbg $ replicate (2 * 761) 4 <> [191]
+  (ct, ss) <- encBytes openSSHKEM (katRequests drbg $ replicate 761 4) pk
+  decBytes openSSHKEM ct sk `shouldReturn` ss
   pure $ B.concat ["count = ", B.pack (show count), "\nseed = ", hex seed, "\npk = ", hex pk, "\nsk = ", hex sk, "\nct = ", hex ct, "\nss = ", hex ss, "\n\n"]
   where
     hex :: B.ByteString -> B.ByteString
@@ -516,33 +517,40 @@ testSNTRUP761ArbitrarySecretKeys =
       KEMSharedKey r <- sntrup761Dec c sk
       (BA.convert r ==) <$> implicitRejectionKey sk c
 
-testSNTRUP761PreviousImplementation :: IO ()
-testSNTRUP761PreviousImplementation =
+testSNTRUP761Implementations :: IO ()
+testSNTRUP761Implementations =
   forM_ [0 .. 99] $ \seed -> do
     let (arbitraryPk, bytes) = B.splitAt c_SNTRUP761_PUBLICKEY_SIZE $ seedBytes seed
     random <- streamRandom bytes
     previousRandom <- streamRandom bytes
-    (pk, sk) <- keypairBytes random
+    libntruprimeRandom <- streamRandom bytes
+    (pk, sk) <- keypairBytes openSSHKEM random
     previousKeypair previousRandom `shouldReturn` (pk, sk)
-    (ct, ss) <- encBytes random pk
+    keypairBytes libntruprimeKEM libntruprimeRandom `shouldReturn` (pk, sk)
+    (ct, ss) <- encBytes openSSHKEM random pk
     previousEnc previousRandom pk `shouldReturn` (ct, ss)
-    decBytes ct sk `shouldReturn` ss
+    encBytes libntruprimeKEM libntruprimeRandom pk `shouldReturn` (ct, ss)
+    decBytes openSSHKEM ct sk `shouldReturn` ss
     previousDec ct sk `shouldReturn` ss
-    arbitraryEnc <- encBytes random arbitraryPk
+    decBytes libntruprimeKEM ct sk `shouldReturn` ss
+    arbitraryEnc <- encBytes openSSHKEM random arbitraryPk
     previousEnc previousRandom arbitraryPk `shouldReturn` arbitraryEnc
+    encBytes libntruprimeKEM libntruprimeRandom arbitraryPk `shouldReturn` arbitraryEnc
 
-testSNTRUP761PreviousRejectionKeys :: Property
-testSNTRUP761PreviousRejectionKeys =
+testSNTRUP761ImplementationRejectionKeys :: Property
+testSNTRUP761ImplementationRejectionKeys =
   forAll (randomBytes c_SNTRUP761_CIPHERTEXT_SIZE) $ \arbitraryCt ->
     forAll (choose (0, c_SNTRUP761_CIPHERTEXT_SIZE - 1)) $ \pos (NonZero (b :: Word8)) seed -> ioProperty $ do
       random <- streamRandom $ seedBytes seed
-      (pk, sk) <- keypairBytes random
-      (ct, _) <- encBytes random pk
-      (otherPk, _) <- keypairBytes random
-      (otherCt, _) <- encBytes random otherPk
+      (pk, sk) <- keypairBytes openSSHKEM random
+      (ct, _) <- encBytes openSSHKEM random pk
+      (otherPk, _) <- keypairBytes openSSHKEM random
+      (otherCt, _) <- encBytes openSSHKEM random otherPk
       let modified = B.take pos ct <> B.singleton (toEnum $ fromEnum (B.index ct pos) `xor` fromIntegral b) <> B.drop (pos + 1) ct
           ciphertexts = [modified, arbitraryCt, B.replicate c_SNTRUP761_CIPHERTEXT_SIZE '\0', B.replicate c_SNTRUP761_CIPHERTEXT_SIZE '\255', otherCt]
-      and <$> forM ciphertexts (\c -> (==) <$> decBytes c sk <*> previousDec c sk)
+      fmap and . forM ciphertexts $ \c -> do
+        k <- decBytes openSSHKEM c sk
+        all (== k) <$> sequence [previousDec c sk, decBytes libntruprimeKEM c sk]
 
 testSNTRUP761ConcurrentThreads :: IO ()
 testSNTRUP761ConcurrentThreads = do
@@ -552,9 +560,16 @@ testSNTRUP761ConcurrentThreads = do
   where
     keysFromSeed seed = do
       random <- streamRandom $ seedBytes seed
-      (pk, sk) <- keypairBytes random
-      (ct, ss) <- encBytes random pk
+      (pk, sk) <- keypairBytes openSSHKEM random
+      (ct, ss) <- encBytes openSSHKEM random pk
       pure (pk, sk, ct, ss)
+
+testSNTRUP761Times :: IO ()
+testSNTRUP761Times = do
+  drg <- C.newRandom
+  times <- sntrup761Times drg 1
+  map implementation times `shouldBe` ["previous", "OpenSSH, used for messages", "libntruprime"]
+  times `shouldSatisfy` all ((> 0) . totalMs)
 
 randomBytes :: Int -> Gen B.ByteString
 randomBytes n = B.pack <$> vectorOf n (choose ('\0', '\255'))
@@ -567,22 +582,22 @@ streamRandom bytes = do
   stream <- newIORef bytes
   pure $ \n -> BA.convert <$> atomicModifyIORef' stream (swap . B.splitAt n)
 
-keypairBytes :: (Int -> IO BA.ScrubbedBytes) -> IO (B.ByteString, B.ByteString)
-keypairBytes random = do
-  (pk, sk) <- sntrup761KeypairWith random
+keypairBytes :: BufferKEM -> (Int -> IO BA.ScrubbedBytes) -> IO (B.ByteString, B.ByteString)
+keypairBytes kem random = do
+  (pk, sk) <- bufferKeypair kem random
   (,) <$> kemBytes pk <*> kemBytes sk
 
-encBytes :: (Int -> IO BA.ScrubbedBytes) -> B.ByteString -> IO (B.ByteString, B.ByteString)
-encBytes random pk = do
-  (ct, KEMSharedKey ss) <- sntrup761EncWith random =<< kemFromBytes pk
+encBytes :: BufferKEM -> (Int -> IO BA.ScrubbedBytes) -> B.ByteString -> IO (B.ByteString, B.ByteString)
+encBytes kem random pk = do
+  (ct, KEMSharedKey ss) <- bufferEnc kem random =<< kemFromBytes pk
   ctBytes <- kemBytes ct
   pure (ctBytes, BA.convert ss)
 
-decBytes :: B.ByteString -> B.ByteString -> IO B.ByteString
-decBytes ct sk = do
+decBytes :: BufferKEM -> B.ByteString -> B.ByteString -> IO B.ByteString
+decBytes kem ct sk = do
   c <- kemFromBytes ct
   key <- kemFromBytes sk
-  KEMSharedKey ss <- sntrup761Dec c key
+  KEMSharedKey ss <- bufferDec kem c key
   pure $ BA.convert ss
 
 kemBytes :: Encoding k => k -> IO B.ByteString
