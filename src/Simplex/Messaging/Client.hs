@@ -120,6 +120,7 @@ module Simplex.Messaging.Client
     mkTransmission,
     authTransmission,
     smpClientStub,
+    getSentCommandsCount,
 
     -- * For debugging
     TBQueueInfo (..),
@@ -661,12 +662,15 @@ getProtocolClient g nm transportSession@(_, srv, _) cfg@ProtocolClientConfig {qS
           whenM (swapTVar pending False) $ void $ tryPutTMVar responseVar $ Left $ PCENetworkError NEFailedError
 
     send :: Transport c => ProtocolClient v err msg -> THandle v c 'TClient -> IO ()
-    send ProtocolClient {client_ = PClient {sndQ}} h = forever $ atomically (readTBQueue sndQ) >>= sendPending
+    send ProtocolClient {client_ = PClient {sndQ, sentCommands}} h = forever $ atomically (readTBQueue sndQ) >>= sendPending
       where
         sendPending (r, s) = case r of
           Nothing -> void $ tPutLog h s
-          Just Request {pending, responseVar} ->
-            whenM (readTVarIO pending) $ tPutLog h s >>= either responseErr pure
+          Just r'@Request {pending, responseVar} ->
+            ifM
+              (readTVarIO pending)
+              (tPutLog h s >>= either responseErr pure)
+              (atomically $ removeRequest sentCommands r')
             where
               responseErr = atomically . putTMVar responseVar . Left . PCETransportError
 
@@ -1344,10 +1348,11 @@ streamProtocolCommands c@ProtocolClient {thParams} nm cs cb = do
   mapM_ (cb <=< sendBatch c nm) bs
 
 sendBatch :: ProtocolClient v err msg -> NetworkRequestMode -> TransportBatch (Request err msg) -> IO [Response err msg]
-sendBatch c@ProtocolClient {client_ = PClient {sndQ}} nm b = do
+sendBatch c@ProtocolClient {client_ = PClient {sndQ, sentCommands}} nm b = do
   case b of
-    TBError e Request {entityId} -> do
+    TBError e r@Request {entityId} -> do
       putStrLn "send error: large message"
+      atomically $ removeRequest sentCommands r
       pure [Response entityId $ Left $ PCETransportError e]
     TBTransmissions s n rs
       | n > 0 -> do
@@ -1369,20 +1374,27 @@ sendProtocolCommand c nm = sendProtocolCommand_ c nm Nothing Nothing
 --
 -- Please note: if nonce is passed it is also used as a correlation ID
 sendProtocolCommand_ :: forall v err msg. Protocol v err msg => ProtocolClient v err msg -> NetworkRequestMode -> Maybe C.CbNonce -> Maybe Int -> Maybe C.APrivateAuthKey -> EntityId -> ProtoCommand msg -> ExceptT (ProtocolClientError err) IO msg
-sendProtocolCommand_ c@ProtocolClient {client_ = PClient {sndQ}, thParams = THandleParams {blockSize, serviceAuth}} nm nonce_ tOut pKey entId cmd =
+sendProtocolCommand_ c@ProtocolClient {client_ = PClient {sndQ, sentCommands}, thParams = THandleParams {blockSize, serviceAuth}} nm nonce_ tOut pKey entId cmd =
   ExceptT $ uncurry sendRecv =<< mkTransmission_ c nonce_ (entId, pKey, cmd)
   where
     -- two separate "atomically" needed to avoid blocking
     sendRecv :: Either TransportError SentRawTransmission -> Request err msg -> IO (Either (ProtocolClientError err) msg)
-    sendRecv t_ r = case t_ of
-      Left e -> pure . Left $ PCETransportError e
+    sendRecv t_ r@Request {pending} = case t_ of
+      Left e -> notSent $ PCETransportError e
       Right t
-        | B.length s > blockSize - 2 -> pure . Left $ PCETransportError TELargeMsg
+        | B.length s > blockSize - 2 -> notSent $ PCETransportError TELargeMsg
         | otherwise -> do
-            nonBlockingWriteTBQueue sndQ (Just r, s)
-            response <$> getResponse c nm tOut r
+            queued <- atomically $ tryWriteTBQueue sndQ (Just r, s)
+            unless queued $ void $ forkIO $ atomically $ ifM (readTVar pending) (writeTBQueue sndQ (Just r, s)) (removeRequest sentCommands r)
+            response <$> getResponse c nm tOut r `E.onException` atomically (writeTVar pending False)
         where
           s = tEncodeBatch1 serviceAuth t
+      where
+        notSent e = Left e <$ atomically (removeRequest sentCommands r)
+
+removeRequest :: TMap CorrId (Request err msg) -> Request err msg -> STM ()
+removeRequest sentCommands Request {corrId, pending} =
+  TM.lookup corrId sentCommands >>= mapM_ (\Request {pending = pending'} -> when (pending' == pending) $ TM.delete corrId sentCommands)
 
 nonBlockingWriteTBQueue :: TBQueue a -> a -> IO ()
 nonBlockingWriteTBQueue q x = do
@@ -1459,6 +1471,9 @@ getTBQueueInfo q = do
   qLength <- fromIntegral <$> lengthTBQueue q
   qFull <- isFullTBQueue q
   pure TBQueueInfo {qLength, qFull}
+
+getSentCommandsCount :: ProtocolClient v err msg -> IO Int
+getSentCommandsCount ProtocolClient {client_ = PClient {sentCommands}} = length <$> readTVarIO sentCommands
 
 getProtocolClientQueuesInfo :: ProtocolClient v err msg -> IO (TBQueueInfo, TBQueueInfo)
 getProtocolClientQueuesInfo ProtocolClient {client_ = PClient {sndQ, rcvQ}} = do
