@@ -24,9 +24,9 @@ extra-source-files:
     CHANGELOG.md
     cbits/sha512.h
     cbits/simplex_sntrup761.h
-    cbits/sntrup761/crypto_api.h
-    cbits/sntrup761/includes.h
-    cbits/sntrup761/sntrup761.c
+    cbits/openssh-portable/crypto_api.h
+    cbits/openssh-portable/includes.h
+    cbits/openssh-portable/sntrup761.c
     cbits/blst/**/*.c
     cbits/blst/**/*.h
     cbits/blst/**/*.s
