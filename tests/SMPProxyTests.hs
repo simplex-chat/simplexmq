@@ -21,6 +21,7 @@ import Control.Logger.Simple
 import Control.Monad (forM, forM_, forever, replicateM_)
 import Control.Monad.Trans.Except (ExceptT, runExceptT)
 import Data.ByteString.Char8 (ByteString)
+import qualified Data.ByteString.Char8 as B
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as L
 import Data.Time.Clock (getCurrentTime)
@@ -50,7 +51,6 @@ import UnliftIO
 import Util
 
 #if defined(dbServerPostgres)
-import qualified Data.ByteString.Char8 as B
 import Data.Hashable (hash)
 import Data.Int (Int64)
 import Database.PostgreSQL.Simple (Binary (..), Only (..))
@@ -72,6 +72,14 @@ smpProxyTests = do
       testProxyReconnectAfterRelayRestart
     it "closes connection to relay after sender disconnects mid-connection" $ \_ ->
       testProxyClosesRelayConnectionAfterDisconnect
+    it "does not keep oversized forwarded command" $ \_ ->
+      testForwardOversizedNotKept
+    it "fails commands of closed client at once" $ \_ ->
+      testClosedClientCommandsFail
+    it "delivers late response to the message queue" $ \_ ->
+      testLateResponseDelivered
+    it "passes no response without its message when the session ends" $ \_ ->
+      testSessionEndResponseMessage
   describe "agent client reconnection" $ do
     it "reconnects after a connect is cancelled mid-flight" $ \_ ->
       testAgentClientReconnectAfterCancel
@@ -269,8 +277,7 @@ agentDeliverMessageViaProxy aTestCfg@(aSrvs, _, aViaProxy) bTestCfg@(bSrvs, _, b
       2 <- msgId <$> A.sendMessage alice bobId pqEnc noMsgFlags msg2
       get alice ##> ("", bobId, A.SENT (baseId + 2) aProxySrv)
       get bob =##> \case ("", c, Msg' _ pq msg1') -> c == aliceId && pq == pqEnc && msg1 == msg1'; _ -> False
-      ackMessage bob aliceId (baseId + 1) Nothing
-      get bob =##> \case ("", c, Msg' _ pq msg2') -> c == aliceId && pq == pqEnc && msg2 == msg2'; _ -> False
+      ackGetNext bob aliceId (baseId + 1) $ \case ("", c, Msg' _ pq msg2') -> c == aliceId && pq == pqEnc && msg2 == msg2'; _ -> False
       ackMessage bob aliceId (baseId + 2) Nothing
       let bProxySrv = if bViaProxy then Just $ L.head bSrvs else Nothing
       3 <- msgId <$> A.sendMessage bob aliceId pqEnc noMsgFlags msg1
@@ -278,8 +285,7 @@ agentDeliverMessageViaProxy aTestCfg@(aSrvs, _, aViaProxy) bTestCfg@(bSrvs, _, b
       4 <- msgId <$> A.sendMessage bob aliceId pqEnc noMsgFlags msg2
       get bob ##> ("", aliceId, A.SENT (baseId + 4) bProxySrv)
       get alice =##> \case ("", c, Msg' _ pq msg1') -> c == bobId && pq == pqEnc && msg1 == msg1'; _ -> False
-      ackMessage alice bobId (baseId + 3) Nothing
-      get alice =##> \case ("", c, Msg' _ pq msg2') -> c == bobId && pq == pqEnc && msg2 == msg2'; _ -> False
+      ackGetNext alice bobId (baseId + 3) $ \case ("", c, Msg' _ pq msg2') -> c == bobId && pq == pqEnc && msg2 == msg2'; _ -> False
       ackMessage alice bobId (baseId + 4) Nothing
   where
     msgId = subtract baseId . fst
@@ -330,7 +336,7 @@ agentDeliverMessagesViaProxyConc agentServers msgs =
           forever $
             get bob >>= \case
               ("", _, A.SENT _ _) -> pure ()
-              ("", _, Msg' mId' _ _) -> runExceptT' $ ackMessage alice bobId mId' Nothing
+              ("", _, Msg' mId' _ _) -> runExceptT' $ ackMessageAsync alice "" bobId mId' Nothing
               huh -> fail (show huh)
       bSender <- async $ forM_ msgs $ runExceptT' . A.sendMessage bob aliceId pqEnc noMsgFlags
       aRecipient <-
@@ -338,7 +344,8 @@ agentDeliverMessagesViaProxyConc agentServers msgs =
           forever $
             get alice >>= \case
               ("", _, A.SENT _ _) -> pure ()
-              ("", _, Msg' mId' _ _) -> runExceptT' $ ackMessage alice bobId mId' Nothing
+              ("", _, Msg' mId' _ _) -> runExceptT' $ ackMessageAsync alice "" bobId mId' Nothing
+              ("", _, OK) -> pure ()
               huh -> fail (show huh)
       logDebug "run waiting..."
       a2b <- async $ (waitCatch aSender >>= either throwIO pure) `finally` cancel bRecipient -- stopped sender cancels paired recipient loop
@@ -622,6 +629,75 @@ testProxyClosesRelayConnectionAfterDisconnect =
     withStallingServerOn' testPort2 $ \accepted closed -> do
       race_ (atomically $ takeTMVar accepted) requestRelaySession
       timeout 1000000 (atomically $ takeTMVar closed) `shouldReturn` Just ()
+
+testForwardOversizedNotKept :: HasTestEnv => IO ()
+testForwardOversizedNotKept =
+  withSmpServerConfigOn (transport @TLS) proxyCfg testPort $ \_ -> do
+    g <- C.newRandom
+    ts <- getCurrentTime
+    let proxyClientCfg = defaultSMPClientConfig {serverVRange = supportedProxyClientSMPRelayVRange, agreeSecret = True, proxyServer = True}
+    c <- either (fail . show) pure =<< getProtocolClient g NRMBackground (1, testSMPServer, Nothing) proxyClientCfg [] Nothing ts (\_ -> pure ())
+    (k, _) <- atomically $ C.generateKeyPair @'C.X25519 g
+    let et = SMP.EncTransmission $ B.replicate smpBlockSize 'a'
+    runExceptT (forwardSMPTransmission c (either error id $ C.corrCbNonce "123456789012345678901234") currentClientSMPRelayVersion k et)
+      `shouldReturn` Left (PCETransportError TELargeMsg)
+    pClientSentCommandsCount c `shouldReturn` 0
+
+testClosedClientCommandsFail :: HasTestEnv => IO ()
+testClosedClientCommandsFail =
+  withSmpServerConfigOn (transport @TLS) cfg testPort $ \_ -> do
+    g <- C.newRandom
+    ts <- getCurrentTime
+    closed <- newEmptyTMVarIO
+    c <- either (fail . show) pure =<< getProtocolClient g NRMBackground (1, testSMPServer, Nothing) defaultSMPClientConfig [] Nothing ts (\_ -> atomically $ putTMVar closed ())
+    closeProtocolClient c
+    atomically $ takeTMVar closed
+    Just rs <- timeout 1000000 $ sendProtocolCommands c NRMBackground $ L.fromList $ replicate 300 (NoEntity, Nothing, SMP.Cmd SMP.SIdleClient SMP.PING)
+    forM_ rs $ \(Response _ r) -> r `shouldBe` Left (PCENetworkError SMP.NEFailedError)
+    pClientSentCommandsCount c `shouldReturn` 0
+    atomically (lengthTBQueue $ pClientSndQ c) `shouldReturn` 0
+
+testLateResponseDelivered :: HasTestEnv => IO ()
+testLateResponseDelivered =
+  withSmpServerConfigOn (transport @TLS) (updateCfg cfg $ \cfg_ -> cfg_ {authErrorDelay = 2000000}) testPort $ \_ -> do
+    g <- C.newRandom
+    ts <- getCurrentTime
+    msgQ <- newTBQueueIO 4
+    c <- either (fail . show) pure =<< getProtocolClient g NRMBackground (1, testSMPServer, Nothing) defaultSMPClientConfig [] (Just msgQ) ts (\_ -> pure ())
+    rId <- atomically $ SMP.EntityId <$> C.randomBytes 24 g
+    (_, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+    runExceptT (sendProtocolCommand_ c NRMBackground Nothing (Just 100000) (Just rpKey) rId (SMP.Cmd SMP.SRecipient SMP.SUB))
+      `shouldReturn` Left PCEResponseTimeout
+    pClientSentCommandsCount c `shouldReturn` 1
+    (_, _, [(_, STResponse _ (Left (PCEProtocolError SMP.AUTH)))]) <- atomically $ readTBQueue msgQ
+    pClientSentCommandsCount c `shouldReturn` 0
+
+testSessionEndResponseMessage :: HasTestEnv => IO ()
+testSessionEndResponseMessage =
+  withSmpServerConfigOn (transport @TLS) cfg testPort $ \_ -> do
+    g <- C.newRandom
+    ts <- getCurrentTime
+    let connect clientId msgQ_ = either (fail . show) pure =<< getProtocolClient g NRMBackground (clientId, testSMPServer, Nothing) defaultSMPClientConfig [] msgQ_ ts (\_ -> pure ())
+    sc <- connect 1 Nothing
+    (rPub, rPriv) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+    (rdhPub, rdhPriv :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
+    SMP.QIK {rcvId, sndId, rcvPublicDhKey = srvDh} <- runExceptT' $ createSMPQueue sc NRMBackground Nothing (rPub, rPriv) rdhPub Nothing SMOnlyCreate (QRMessaging Nothing) Nothing
+    runExceptT' $ sendSMPMessage sc NRMBackground Nothing sndId noMsgFlags "hello"
+    msgQ <- newTBQueueIO 1
+    c <- connect 2 $ Just msgQ
+    atomically $ writeTBQueue msgQ (transportSession' c, thParams c, [(NoEntity, STEvent (Right SMP.OK))])
+    get1 <- async $ runExceptT $ getSMPMessage c rPriv rcvId
+    threadDelay 500000
+    closeProtocolClient c
+    timeout 1000000 (wait get1) `shouldReturn` Just (Left $ PCENetworkError SMP.NEFailedError)
+    (_, _, [(_, STEvent (Right SMP.OK))]) <- atomically $ readTBQueue msgQ
+    atomically (isEmptyTBQueue msgQ) `shouldReturn` True
+    msgQ' <- newTBQueueIO 1
+    c' <- connect 3 $ Just msgQ'
+    Just RcvMessage {msgId, msgBody = EncRcvMsgBody body} <- runExceptT' $ getSMPMessage c' rPriv rcvId
+    decryptMsgV3 (C.dh' srvDh rdhPriv) msgId body `shouldBe` Right "hello"
+    (_, _, [(_, STEvent (Right (SMP.MSG RcvMessage {msgId = msgId'})))]) <- atomically $ readTBQueue msgQ'
+    msgId' `shouldBe` msgId
 
 -- Bug B (same root cause as the proxy, in the messaging agent): getSMPServerClient inserts an
 -- empty SessionVar into smpClients, then connects inside newProtocolClient's tryAllErrors, which
