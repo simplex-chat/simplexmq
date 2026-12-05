@@ -7,3 +7,7 @@
 [submodule "cbits/libsecp256k1"]
 	path = cbits/libsecp256k1
 	url = https://github.com/bitcoin-core/secp256k1.git
+[submodule "cbits/openssh-portable"]
+	path = cbits/openssh-portable
+	url = https://github.com/openssh/openssh-portable.git
+	shallow = true
