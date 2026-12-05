@@ -307,7 +307,10 @@ testUpdateQueuesTime ms = do
     q3 <- ExceptT $ addQueue ms rId3 qr3
     void $ ExceptT $ deleteQueue ms q3
     ExceptT $ updateQueuesTime (queueStore ms) [(q1, today), (q2, yesterday), (q3, today)]
-    liftIO $ mapM storedDate [q1, q2, q3] `shouldReturn` [Just (Just today), Just (Just yesterday), Nothing]
+    liftIO $ do
+      storedDate q1 `shouldReturn` Just (Just today)
+      storedDate q2 `shouldReturn` Just (Just yesterday)
+      storedDate q3 `shouldReturn` Nothing
 
 testQueueDateDaily :: IO ()
 testQueueDateDaily = do
