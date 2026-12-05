@@ -270,7 +270,7 @@ instance StoreQueueClass q => QueueStoreClass q (STMQueueStore q) where
         | changed = q <$$ withLog "updateQueueTime" st (\sl -> logUpdateQueueTime sl (recipientId sq) t)
         | otherwise = pure $ Right q
 
-  updateQueuesTime :: STMQueueStore q -> SystemDate -> [q] -> IO (Either ErrorType ())
+  updateQueuesTime :: STMQueueStore q -> SystemDate -> NonEmpty q -> IO (Either ErrorType ())
   updateQueuesTime st t = fmap Right . mapM_ (\sq -> updateQueueTime st sq t)
 
   deleteStoreQueue :: STMQueueStore q -> q -> IO (Either ErrorType QueueRec)

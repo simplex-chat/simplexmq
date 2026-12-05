@@ -6,7 +6,7 @@ An SMP server with PostgreSQL storage writes `msg_queues.updated_at` on the firs
 
 ## Decisions
 
-- `updateQueuesTime` (`QueueStoreClass`) sets one date for several queues:
+- `updateQueuesTime` (`QueueStoreClass`) sets one date for a `NonEmpty` list of queues; `prepareBatchSubs` calls it only when the batch has queues to update:
   - PostgreSQL: one `UPDATE … WHERE recipient_id IN ?` statement in one transaction, as `setQueueServices`;
   - memory: `updateQueueTime` for each queue.
 - `prepareBatchSubs` (`Server.hs`) calls `updateQueuesTime` with the UTC date for the queues that `subscribable` selects (not blocked, with a successful service association) whose date differs from it.

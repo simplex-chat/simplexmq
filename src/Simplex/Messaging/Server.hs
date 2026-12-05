@@ -1445,7 +1445,7 @@ client
         subs <- lift $ M.fromList <$> mapM (\(q, qr) -> (recipientId q,) <$> subscribeQueue clntServiceId_ q qr) subQs
         msgs <- ifNotNull (map fst subMsgQs) $ mapExceptT liftIO . tryPeekMsgs ms
         t <- liftIO getSystemDate
-        void $ liftIO $ updateQueuesTime (queueStore ms) t [q | (q, QueueRec {updatedAt}) <- subQs, updatedAt /= Just t]
+        mapM_ (liftIO . void . updateQueuesTime (queueStore ms) t) $ L.nonEmpty [q | (q, QueueRec {updatedAt}) <- subQs, updatedAt /= Just t]
         pure (msgs, rcvAssocs, ntfAssocs, subs)
       where
         ifNotNull qs f = if null qs then pure M.empty else f qs

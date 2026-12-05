@@ -48,6 +48,7 @@ import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy as LB
 import Data.Bitraversable (bimapM)
 import Data.Either (fromRight)
+import Data.Foldable (toList)
 import Data.Functor (($>))
 import Data.Int (Int64)
 import Data.List (foldl', intersperse, partition)
@@ -326,11 +327,10 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
     where
       rId = recipientId sq
 
-  updateQueuesTime :: PostgresQueueStore q -> SystemDate -> [q] -> IO (Either ErrorType ())
-  updateQueuesTime _ _ [] = pure $ Right ()
+  updateQueuesTime :: PostgresQueueStore q -> SystemDate -> NonEmpty q -> IO (Either ErrorType ())
   updateQueuesTime st t qs = E.uninterruptibleMask_ $ runExceptT $ do
     updated <- S.fromList <$> withDB' "updateQueuesTime" st (\db ->
-      map fromOnly <$> DB.query db "UPDATE msg_queues SET updated_at = ? WHERE recipient_id IN ? AND deleted_at IS NULL RETURNING recipient_id" (t, In (map recipientId qs)))
+      map fromOnly <$> DB.query db "UPDATE msg_queues SET updated_at = ? WHERE recipient_id IN ? AND deleted_at IS NULL RETURNING recipient_id" (t, In (map recipientId $ toList qs)))
     liftIO $ forM_ qs $ \sq -> do
       let rId = recipientId sq
       when (S.member rId updated) $ readTVarIO (queueRec sq) >>= mapM_ (\q -> do
