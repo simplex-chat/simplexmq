@@ -5581,30 +5581,24 @@ testQContHeldWhileQEndDeletesQueue (t, msType@(ASType qsType _)) =
           (held, release) <- holdRcvMessage b aId
           runRight_ $ ackMessageAsync a "" bId am1 Nothing
           am2 <- getInAnyOrderWith a [\case ("", c, AEvt SAEConn OK) -> c == bId; _ -> False] $ m2MsgId bId
-          runRight_ $ ackMessage a bId am2 Nothing
+          runRight_ $ do
+            ackMessage a bId am2 Nothing
+            get b ##> ("", aId, SENT bm3)
+            ("", _, Msg' am3 _ "m3") <- get a
+            ackMessage a bId am3 Nothing
           waitHeld held
           pure release
-        am3 <-
-          getInAnyOrderWith a [switchPhaseRcvP bId SPConfirmed [Just RSSendingQADD, Nothing], switchPhaseRcvP bId SPCompleted [Nothing]] $ \case
-            ("", c, AEvt SAEConn (Msg' mId _ "m3")) | c == bId -> Just mId
-            _ -> Nothing
         getInAnyOrder
           b
-          [ sentP aId bm3,
+          [ \case ("", c, AEvt SAEConn (SENT mId)) -> c == aId && mId == bm3; _ -> False,
             switchPhaseSndP aId SPSecured [Just SSSendingQEND, Nothing],
-            sentP aId bm3,
             switchPhaseSndP aId SPCompleted [Nothing]
           ]
         atomically $ putTMVar release ()
         get b =##> \case ("", c, QCONT) -> c == aId; _ -> False
-        runRight_ $ ackMessage a bId am3 Nothing
+        getInAnyOrder a [switchPhaseP bId QDRcv SPConfirmed (const True), switchPhaseRcvP bId SPCompleted [Nothing]]
         noMessages a "nothing else should be delivered to alice"
         noMessages b "nothing else should be delivered to bob"
-  where
-    sentP :: ConnId -> AgentMsgId -> ATransmission -> Bool
-    sentP cId mId = \case
-      ("", c, AEvt SAEConn (SENT mId')) -> c == cId && mId' == mId
-      _ -> False
 
 testQContHeldWhileOldQueueDeleted :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
 testQContHeldWhileOldQueueDeleted (t, msType@(ASType qsType _)) =
