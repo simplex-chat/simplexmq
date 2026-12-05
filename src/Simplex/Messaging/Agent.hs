@@ -1815,6 +1815,7 @@ type QCmdResult = (QueueStatus, Either AgentErrorType ())
 subscribeAllConnections' :: AgentClient -> Bool -> Maybe UserId -> AM ()
 subscribeAllConnections' c onlyNeeded activeUserId_ = handleErr $ do
   userSrvs <- withStore' c (`getSubscriptionServers` onlyNeeded)
+  subCmds <- resumeBeforeSubs (S.fromList userSrvs) `catchAllErrors` \e -> M.empty <$ notifySub' c "" (ERR e)
   unless (null userSrvs) $ do
     batchSize <- asks $ subsBatchSize . config
     let userSrvs' = case activeUserId_ of
@@ -1828,14 +1829,24 @@ subscribeAllConnections' c onlyNeeded activeUserId_ = handleErr $ do
     -- On successful service subscription, only unassociated queues will be subscribed.
     userSrvs2 <- withStore' c $ \db -> mapM (getService db useServices) userSrvs'
     userSrvs3 <- lift $ mapConcurrently subscribeService userSrvs2
-    rs <- lift $ mapConcurrently (subscribeUserServer batchSize) userSrvs3
+    let subscribeResume us@((userId, srv), _) =
+          subscribeUserServer batchSize us <* mapM_ (resumeCmds $ Just srv) (M.lookup (userId, Just srv) subCmds)
+    rs <- lift $ mapConcurrently subscribeResume userSrvs3
     let (errs, oks) = partitionEithers rs
     logInfo $ "subscribed " <> tshow (sum oks) <> " queues"
     forM_ (L.nonEmpty errs) $ notifySub c . ERRS . L.map ("",)
     withStore' c unsetQueuesToSubscribe
-  resumeAllDelivery
-  resumeAllCommands c
   where
+    resumeBeforeSubs :: Set (UserId, SMPServer) -> AM (Map (UserId, Maybe SMPServer) [ConnId])
+    resumeBeforeSubs srvSet = do
+      resumeAllDelivery
+      pendingCmds <- withStore' c getAllPendingCommandConns `catchAllErrors` (\e -> liftIO (print e) >> throwE e)
+      let (subCmds, cmds) =
+            M.partitionWithKey (\(userId, srv_) _ -> any (\srv -> (userId, srv) `S.member` srvSet) srv_) $
+              M.fromListWith (<>) [((userId, srv_), [connId]) | (userId, connId, srv_) <- pendingCmds]
+      subCmds <$ lift (M.traverseWithKey (resumeCmds . snd) cmds)
+    resumeCmds :: Maybe SMPServer -> [ConnId] -> AM' ()
+    resumeCmds srv_ = mapM_ $ \connId -> resumeSrvCmds c connId srv_
     handleErr = (`catchAllErrors` \e -> notifySub' c "" (ERR e) >> throwE e)
     getService :: DB.Connection -> Map UserId Bool -> (UserId, SMPServer) -> IO ((UserId, SMPServer), Maybe ServiceSub)
     getService db useServices us@(userId, srv) =
@@ -2024,11 +2035,6 @@ resumeSrvCmds = void .:. getAsyncCmdWorker False
 resumeConnCmds :: AgentClient -> ConnId -> AM ()
 resumeConnCmds c connId =
   withStore' c (`getSecureQueueCommandServers` connId) >>= lift . mapM_ (getAsyncCmdWorker True c connId)
-
-resumeAllCommands :: AgentClient -> AM ()
-resumeAllCommands c = do
-  connSrvs <- withStore' c getAllPendingCommandConns `catchAllErrors` (\e -> liftIO (print e) >> throwE e)
-  lift $ mapM_ (uncurry $ resumeSrvCmds c) connSrvs
 
 getAsyncCmdWorker :: Bool -> AgentClient -> ConnId -> Maybe SMPServer -> AM' Worker
 getAsyncCmdWorker hasWork c connId server =

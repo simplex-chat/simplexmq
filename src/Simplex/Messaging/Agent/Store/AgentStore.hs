@@ -1761,20 +1761,20 @@ getSecureQueueCommandServers db connId =
   where
     toServer (host, port, keyHash) = SMPServer <$> host <*> port <*> keyHash
 
-getAllPendingCommandConns :: DB.Connection -> IO [(ConnId, Maybe SMPServer)]
+getAllPendingCommandConns :: DB.Connection -> IO [(UserId, ConnId, Maybe SMPServer)]
 getAllPendingCommandConns db =
   map toResult
     <$> DB.query_
       db
       [sql|
-        SELECT DISTINCT c.conn_id, c.host, c.port, COALESCE(c.server_key_hash, s.key_hash)
+        SELECT DISTINCT cs.user_id, c.conn_id, c.host, c.port, COALESCE(c.server_key_hash, s.key_hash)
         FROM commands c
         JOIN connections cs ON c.conn_id = cs.conn_id
         LEFT JOIN servers s ON s.host = c.host AND s.port = c.port
         WHERE cs.deleted = 0
       |]
   where
-    toResult (connId, host, port, keyHash) = (connId, SMPServer <$> host <*> port <*> keyHash)
+    toResult (userId, connId, host, port, keyHash) = (userId, connId, SMPServer <$> host <*> port <*> keyHash)
 
 getPendingServerCommand :: DB.Connection -> ConnId -> Maybe SMPServer -> IO (Either StoreError (Maybe PendingCommand))
 getPendingServerCommand db connId srv_ = getWorkItem "command" getCmdId getCommand markCommandFailed

@@ -537,6 +537,8 @@ functionalAPITests ps = do
     -- TODO PQ tests for upgrading connection to PQ encryption
     it "should deliver message after client restart" $
       testDeliverClientRestart ps
+    it "should deliver message after client restart while another server does not respond to subscriptions" $
+      testDeliverBeforeSubscriptions ps
     it "should deliver messages to the user once, even if repeat delivery is made by the server (no ACK)" $
       testDuplicateMessage ps
     it "should deliver message again after client restart when a message was sent after it" $
@@ -639,6 +641,8 @@ functionalAPITests ps = do
       testAsyncCommandsRestore ps
     it "should run async commands in the order they were created when the clock is set back" $
       testAsyncCommandsOrder ps
+    it "should run async commands of a server after its subscriptions while another server does not respond" $
+      testAsyncCommandsAfterServerSubscriptions ps
     describe "accept connection using async command" $
       testBasicMatrix2 ps testAcceptContactAsync
     it "should delete connections using async command when server connection fails" $
@@ -2822,12 +2826,37 @@ testDeliverClientRestart ps = do
     runRight_ $ do
       ("", "", UP _ _) <- nGet alice
 
-      subscribeConnection bob2 aliceId
+      subscribeWithUP bob2 [aliceId] [\case ("", c, AEvt SAEConn (SENT 4)) -> c == aliceId; _ -> False]
 
-      get bob2 ##> ("", aliceId, SENT 4)
       get alice =##> \case ("", c, Msg "hello") -> c == bobId; _ -> False
   disposeAgentClient alice
   disposeAgentClient bob2
+
+testDeliverBeforeSubscriptions :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testDeliverBeforeSubscriptions ps@(t, _) =
+  withSmpServerConfigOn t cfgS2 testPort3 $ \_ ->
+    withAgent 2 agentCfg initAgentServers testDB2 $ \b -> do
+      (aId, bId) <- withAgent 1 agentCfg aServers testDB $ \a -> do
+        ids@(_, bId) <- withSmpServerStoreLogOn ps testPort $ \_ -> withProxyOn testPort2 testPort3 $ runRight $ makeConnection a b
+        nGet b =##> \case ("", "", DOWN {}) -> True; _ -> False
+        void . runRight $ sendMessage a bId SMP.noMsgFlags "hello"
+        pure ids
+      withSmpServerStoreLogOn ps testPort $ \_ -> do
+        nGet b =##> \case ("", "", UP {}) -> True; _ -> False
+        withAgent 1 agentCfg aServers testDB $ \a ->
+          withPausedProxyOn testPort2 testPort3 $ \accepted resume ->
+            withAsync (runExceptT $ subscribeAllConnections a False Nothing) $ \subscribed -> do
+              timeout 5_000000 (atomically $ takeTMVar accepted) `shouldReturn` Just ()
+              get b =##> \case ("", c, Msg "hello") -> c == aId; _ -> False
+              atomically $ putTMVar resume ()
+              timeout 5_000000 (wait subscribed) `shouldReturn` Just (Right ())
+              getInAnyOrder
+                a
+                [ \case ("", c, AEvt SAEConn (SENT _)) -> c == bId; _ -> False,
+                  \case ("", "", AEvt SAENone (UP _ [c])) -> c == bId; _ -> False
+                ]
+  where
+    aServers = initAgentServersLongConnect {smp = userServers [testSMPServer2]}
 
 testDuplicateMessage :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
 testDuplicateMessage ps = do
@@ -3385,9 +3414,8 @@ testRatchetSyncClientRestart ps = do
   withSmpServerStoreMsgLogOn ps testPort $ \_ -> do
     runRight_ $ do
       ("", "", UP _ _) <- nGet alice
-      subscribeConnection bob3 aliceId
+      subscribeWithUP bob3 [aliceId] [ratchetSyncP' aliceId RSAgreed]
       get alice =##> ratchetSyncP bobId RSAgreed
-      get bob3 =##> ratchetSyncP aliceId RSAgreed
       get alice =##> ratchetSyncP bobId RSOk
       get bob3 =##> ratchetSyncP aliceId RSOk
       exchangeGreetingsMsgIds alice bobId 10 bob3 aliceId 7
@@ -4228,6 +4256,32 @@ testAsyncCommandsOrder ps = do
       get bob =##> \case ("2", c, LDATA {}) -> c == connId; _ -> False
   where
     linkData = UserContactLinkData UserContactData {direct = True, owners = [], relays = [], userData = UserLinkData "link data", ratchetKeys = Nothing}
+
+testAsyncCommandsAfterServerSubscriptions :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testAsyncCommandsAfterServerSubscriptions ps@(t, _) =
+  withSmpServerConfigOn t cfgS2 testPort3 $ \_ -> do
+    cId <- withAgent 1 agentCfg initAgentServersLongConnect testDB $ \a -> do
+      cId <- withSmpServer ps $ withProxyOn testPort2 testPort3 $ runRight $ do
+        (cId, CCLink _ (Just _)) <- A.createConnection a NRMInteractive 1 True True SCMContact (Just $ linkData "data 1") Nothing IKPQOn False SMSubscribe
+        liftIO $ setProtocolServers a 1 [noAuthSrvCfg testSMPServer2]
+        void $ A.createConnection a NRMInteractive 1 True True SCMContact Nothing Nothing IKPQOn False SMSubscribe
+        pure cId
+      runRight_ $ setConnShortLinkAsync a "1" cId (linkData "data 2") Nothing
+      pure cId
+    withSmpServer ps $
+      withAgent 1 agentCfg initAgentServersLongConnect testDB $ \a ->
+        withPausedProxyOn testPort2 testPort3 $ \accepted resume ->
+          withAsync (runExceptT $ subscribeAllConnections a False Nothing) $ \subscribed -> do
+            timeout 5_000000 (atomically $ takeTMVar accepted) `shouldReturn` Just ()
+            getInAnyOrder
+              a
+              [ \case ("", "", AEvt SAENone (UP _ [c])) -> c == cId; _ -> False,
+                \case ("1", c, AEvt SAEConn (LINK _ (UserContactLinkData UserContactData {userData = UserLinkData "data 2"}))) -> c == cId; _ -> False
+              ]
+            atomically $ putTMVar resume ()
+            timeout 5_000000 (wait subscribed) `shouldReturn` Just (Right ())
+  where
+    linkData d = UserContactLinkData UserContactData {direct = True, owners = [], relays = [], userData = UserLinkData d, ratchetKeys = Nothing}
 
 testAcceptContactAsync :: AgentClient -> AgentClient -> AgentMsgId -> IO ()
 testAcceptContactAsync alice bob baseId =
