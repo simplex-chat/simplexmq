@@ -1786,7 +1786,7 @@ getPendingServerCommand db connId srv_ = getWorkItem "command" getCmdId getComma
             [sql|
               SELECT command_id FROM commands
               WHERE conn_id = ? AND host IS NULL AND port IS NULL AND failed = 0
-              ORDER BY created_at ASC, command_id ASC
+              ORDER BY command_id ASC
               LIMIT 1
             |]
             (Only connId)
@@ -1798,7 +1798,7 @@ getPendingServerCommand db connId srv_ = getWorkItem "command" getCmdId getComma
               JOIN connections cs ON cs.conn_id = c.conn_id
               WHERE c.conn_id = ? AND c.host = ? AND c.port = ? AND c.failed = 0
                 AND NOT (c.command_tag IN (?,?) AND cs.ratchet_sync_state IN (?,?,?))
-              ORDER BY c.created_at ASC, c.command_id ASC
+              ORDER BY c.command_id ASC
               LIMIT 1
             |]
             ((connId, host, port, AInternalCommandTag ICQSecure_, AInternalCommandTag ICQSndSecure_) :. sendProhibitedSyncStates)

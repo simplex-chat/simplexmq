@@ -633,6 +633,8 @@ functionalAPITests ps = do
       testGetConnShortLinkAsync ps
     it "should restore and complete async commands on restart" $
       testAsyncCommandsRestore ps
+    it "should run async commands in the order they were created when the clock is set back" $
+      testAsyncCommandsOrder ps
     describe "accept connection using async command" $
       testBasicMatrix2 ps testAcceptContactAsync
     it "should delete connections using async command when server connection fails" $
@@ -695,8 +697,8 @@ functionalAPITests ps = do
       testSwitchRatchetSyncDuringKEY ps
     it "should send KEY and complete the switch only after ratchet synchronization that starts before KEY" $
       testSwitchRatchetSyncBeforeKEY ps
-    it "should run the rows behind a skipped SKEY step during ratchet synchronization when the clock is set back" $
-      testSwitchRatchetSyncSkippedStepClockBack ps
+    it "should run the rows behind a skipped SKEY step during ratchet synchronization on one server" $
+      testSwitchRatchetSyncSkippedStepOneServer ps
     it "should delete the queue marked deleted by an abort with its connection" $
       testDeleteAbortedQueueWithConnection ps
     it "should end the deletion of a queue marked deleted without error when the queue is already removed" $
@@ -4160,6 +4162,25 @@ testAsyncCommandsRestore ps = do
       get alice' =##> \case ("1", _, INV _) -> True; _ -> False
       pure ()
 
+testAsyncCommandsOrder :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testAsyncCommandsOrder ps = do
+  shortLink <- withSmpServer ps $
+    withAgent 1 agentCfg initAgentServers testDB $ \alice -> runRight $ do
+      (_, CCLink _ (Just shortLink)) <- A.createConnection alice NRMInteractive 1 True True SCMContact (Just linkData) Nothing IKPQOn False SMOnlyCreate
+      pure shortLink
+  connId <- withAgent 2 agentCfg initAgentServers testDB2 $ \bob -> do
+    connId <- runRight $ getConnShortLinkAsync bob 1 "1" Nothing shortLink
+    void . runRight $ getConnShortLinkAsync bob 1 "2" (Just connId) shortLink
+    withTransaction (store $ agentEnv bob) (`DB.execute_` "UPDATE commands SET created_at = '2100-01-01 00:00:00' WHERE command_id = (SELECT MIN(command_id) FROM commands)")
+    pure connId
+  withSmpServer ps $
+    withAgent 2 agentCfg initAgentServers testDB2 $ \bob -> runRight_ $ do
+      subscribeAllConnections bob False Nothing
+      get bob =##> \case ("1", c, LDATA {}) -> c == connId; _ -> False
+      get bob =##> \case ("2", c, LDATA {}) -> c == connId; _ -> False
+  where
+    linkData = UserContactLinkData UserContactData {direct = True, owners = [], relays = [], userData = UserLinkData "link data", ratchetKeys = Nothing}
+
 testAcceptContactAsync :: AgentClient -> AgentClient -> AgentMsgId -> IO ()
 testAcceptContactAsync alice bob baseId =
   runRight_ $ do
@@ -4916,12 +4937,11 @@ testSwitchRatchetSyncBeforeKEY ps@(t, _) =
         switchCompletedAfterRatchetSync [SPSecured, SPCompleted] a bId b aId
       storeLogSecured testStoreLogFile2 `shouldReturn` 1
 
-testSwitchRatchetSyncSkippedStepClockBack :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
-testSwitchRatchetSyncSkippedStepClockBack ps =
+testSwitchRatchetSyncSkippedStepOneServer :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testSwitchRatchetSyncSkippedStepOneServer ps =
   withSmpServer ps $ withAgentClients2 $ \a b -> do
     (aId, bId) <- runRight $ startSwitchSenderOffline testSMPServer a b
     waitResult (commandCount b) [2]
-    withTransaction (store $ agentEnv b) (`DB.execute_` "UPDATE commands SET created_at = '2100-01-01 00:00:00' WHERE command_id > (SELECT MIN(command_id) FROM commands)")
     Just (Right ConnectionStats {ratchetSyncState = RSStarted}) <- timeout 5_000000 . runExceptT $ synchronizeRatchet b aId PQSupportOn True
     setUserNetworkInfo b $ UserNetworkInfo UNWifi True
     switchCompletedAfterRatchetSync [SPCompleted] a bId b aId
