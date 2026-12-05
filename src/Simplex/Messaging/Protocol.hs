@@ -327,7 +327,7 @@ currentSMPClientVersion :: VersionSMPC
 currentSMPClientVersion = VersionSMPC 4
 
 supportedSMPClientVRange :: VersionRangeSMPC
-supportedSMPClientVRange = mkVersionRange sndAuthKeySMPClientVersion currentSMPClientVersion
+supportedSMPClientVRange = mkVersionRange initialSMPClientVersion currentSMPClientVersion
 
 maxMessageLength :: Int
 maxMessageLength = 16048 -- max 16048
