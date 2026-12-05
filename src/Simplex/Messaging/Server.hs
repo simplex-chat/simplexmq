@@ -1445,7 +1445,7 @@ client
         subs <- lift $ M.fromList <$> mapM (\(q, qr) -> (recipientId q,) <$> subscribeQueue clntServiceId_ q qr) subQs
         msgs <- ifNotNull (map fst subMsgQs) $ mapExceptT liftIO . tryPeekMsgs ms
         now <- liftIO getSystemTime
-        let dueQs = mapMaybe (\(q, qr) -> (q,) <$> dueQueueDate now (recipientId q) qr) subQs
+        let dueQs = mapMaybe (\(q, qr) -> (q,) <$> dueQueueDate (recipientId q) now qr) subQs
         void $ liftIO $ updateQueuesTime (queueStore ms) dueQs
         pure (msgs, rcvAssocs, ntfAssocs, subs)
       where
@@ -1906,7 +1906,7 @@ client
             EntityBlocked info | queueNotBlocked -> pure $ err' $ BLOCKED info
             _ -> do
               now <- liftIO getSystemTime
-              case dueQueueDate now (recipientId q) qr of
+              case dueQueueDate (recipientId q) now qr of
                 Nothing -> action q qr
                 Just t -> liftIO (updateQueueTime (queueStore ms) q t) >>= either (pure . err') (action q)
 

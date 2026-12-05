@@ -61,10 +61,10 @@ isSecuredMsgQueue QueueRec {queueMode, senderKey} = case queueMode of
   _ -> isJust senderKey
 
 queueDate :: RecipientId -> SystemTime -> SystemDate
-queueDate (EntityId rId) = roundSystemTime $ B.foldl' (\h c -> h * 256 + fromIntegral (ord c)) 0 rId
+queueDate (EntityId rId) = roundSystemTime $ B.foldl' (\h c -> h * 256 + fromIntegral (ord c)) 0 (B.take 4 rId)
 
-dueQueueDate :: SystemTime -> RecipientId -> QueueRec -> Maybe SystemDate
-dueQueueDate now rId QueueRec {updatedAt} = t <$ guard (updatedAt < Just t)
+dueQueueDate :: RecipientId -> SystemTime -> QueueRec -> Maybe SystemDate
+dueQueueDate rId now QueueRec {updatedAt} = t <$ guard (updatedAt < Just t)
   where
     t = queueDate rId now
 

@@ -317,7 +317,7 @@ testQueueDateDaily = do
   g <- C.newRandom
   rId <- atomically $ EntityId <$> C.randomBytes 24 g
   RoundedSystemTime today <- getSystemDate
-  let times = [today .. today + 2 * dayLength - 1]
+  let times = [today .. today + 2 * dayLength]
       dates = map (roundedSeconds . queueDate rId . (`MkSystemTime` 0)) times
       changes = [d' - d | (d, d') <- zip dates (drop 1 dates), d' /= d]
       invalid (t, d) = d `mod` dayLength /= 0 || t - d < 0 || t - d >= 2 * dayLength
@@ -341,7 +341,7 @@ testDueQueueDate = do
   let t = queueDate rId now
       dayBefore = RoundedSystemTime $ roundedSeconds t - dayLength
       dayAfter = RoundedSystemTime $ roundedSeconds t + dayLength
-      due d = dueQueueDate now rId qr {updatedAt = d}
+      due d = dueQueueDate rId now qr {updatedAt = d}
   map due [Nothing, Just dayBefore, Just t, Just dayAfter] `shouldBe` [Just t, Just t, Nothing, Nothing]
 
 dayLength :: Int64

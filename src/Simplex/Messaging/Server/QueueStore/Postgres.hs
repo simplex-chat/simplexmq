@@ -335,7 +335,8 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
     liftIO $ forM_ qts $ \(sq, t) -> do
       let rId = recipientId sq
       when (S.member rId updated) $ readTVarIO (queueRec sq) >>= mapM_ (\q -> do
-        atomically $ writeTVar (queueRec sq) $ Just q {updatedAt = Just t}
+        let !q' = q {updatedAt = Just t}
+        atomically $ writeTVar (queueRec sq) $ Just q'
         withLog "updateQueuesTime" st $ \sl -> logUpdateQueueTime sl rId t)
     where
       updateQuery =
