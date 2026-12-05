@@ -48,6 +48,7 @@ import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy as LB
 import Data.Bitraversable (bimapM)
 import Data.Either (fromRight)
+import Data.Foldable (toList)
 import Data.Functor (($>))
 import Data.Int (Int64)
 import Data.List (foldl', intersperse, partition)
@@ -325,6 +326,18 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
           pure q'
     where
       rId = recipientId sq
+
+  updateQueuesTime :: PostgresQueueStore q -> SystemDate -> NonEmpty q -> IO (Either ErrorType ())
+  updateQueuesTime st t qs = E.uninterruptibleMask_ $ runExceptT $ do
+    updated <- withDB' "updateQueuesTime" st $ \db ->
+      DB.query db "UPDATE msg_queues SET updated_at = ? WHERE recipient_id IN ? AND deleted_at IS NULL RETURNING recipient_id" (t, In (map recipientId $ toList qs))
+    liftIO $ forM_ qs $ \sq -> do
+      q_ <- readTVarIO (queueRec sq)
+      forM_ q_ $ \q@QueueRec {updatedAt} ->
+        unless (updatedAt == Just t) $ do
+          let !q' = q {updatedAt = Just t}
+          atomically $ writeTVar (queueRec sq) $ Just q'
+    withLog "updateQueuesTime" st $ \sl -> forM_ updated $ \(Only rId) -> logUpdateQueueTime sl rId t
 
   deleteStoreQueue :: PostgresQueueStore q -> q -> IO (Either ErrorType QueueRec)
   deleteStoreQueue st sq = E.uninterruptibleMask_ $ runExceptT $ do
