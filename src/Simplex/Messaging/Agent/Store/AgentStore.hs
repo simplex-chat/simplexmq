@@ -551,7 +551,7 @@ updateNewConnRcv db connId rq subMode =
     (SomeConn c _) -> pure . Left . SEBadConnType "updateNewConnRcv" $ connType c
   where
     updateConn :: IO (Either StoreError RcvQueue)
-    updateConn = ifM (checkConnDeletedWaitingDelivery db connId) (pure $ Left SEConnNotFound) (Right <$> addConnRcvQueue_ db connId rq subMode)
+    updateConn = addConnRcvQueue_ db connId rq subMode
 
 updateNewConnSnd :: DB.Connection -> ConnId -> NewSndQueue -> IO (Either StoreError SndQueue)
 updateNewConnSnd db connId sq =
@@ -646,21 +646,22 @@ upgradeRcvConnToDuplex db connId sq =
 upgradeSndConnToDuplex :: DB.Connection -> ConnId -> NewRcvQueue -> SubscriptionMode -> IO (Either StoreError RcvQueue)
 upgradeSndConnToDuplex db connId rq subMode =
   getConnForUpdate db connId >>= \case
-    Right (SomeConn _ SndConnection {}) -> ifM (checkConnDeletedWaitingDelivery db connId) (pure $ Left SEConnNotFound) (Right <$> addConnRcvQueue_ db connId rq subMode)
+    Right (SomeConn _ SndConnection {}) -> addConnRcvQueue_ db connId rq subMode
     Right (SomeConn c _) -> pure . Left . SEBadConnType "upgradeSndConnToDuplex" $ connType c
     _ -> pure $ Left SEConnNotFound
 
 addConnRcvQueue :: DB.Connection -> ConnId -> NewRcvQueue -> SubscriptionMode -> IO (Either StoreError RcvQueue)
 addConnRcvQueue db connId rq subMode =
   getConnForUpdate db connId >>= \case
-    Right (SomeConn _ DuplexConnection {}) -> ifM (checkConnDeletedWaitingDelivery db connId) (pure $ Left SEConnNotFound) (Right <$> addConnRcvQueue_ db connId rq subMode)
+    Right (SomeConn _ DuplexConnection {}) -> addConnRcvQueue_ db connId rq subMode
     Right (SomeConn c _) -> pure . Left . SEBadConnType "addConnRcvQueue" $ connType c
     _ -> pure $ Left SEConnNotFound
 
-addConnRcvQueue_ :: DB.Connection -> ConnId -> NewRcvQueue -> SubscriptionMode -> IO RcvQueue
-addConnRcvQueue_ db connId rq@RcvQueue {server} subMode = do
-  serverKeyHash_ <- createServer db server
-  insertRcvQueue_ db connId rq subMode serverKeyHash_
+addConnRcvQueue_ :: DB.Connection -> ConnId -> NewRcvQueue -> SubscriptionMode -> IO (Either StoreError RcvQueue)
+addConnRcvQueue_ db connId rq@RcvQueue {server} subMode =
+  ifM (checkConnDeletedWaitingDelivery db connId) (pure $ Left SEConnNotFound) $ do
+    serverKeyHash_ <- createServer db server
+    Right <$> insertRcvQueue_ db connId rq subMode serverKeyHash_
 
 addConnSndQueue :: DB.Connection -> ConnId -> NewSndQueue -> IO (Either StoreError SndQueue)
 addConnSndQueue db connId sq =
@@ -1788,7 +1789,6 @@ getPendingServerCommand db connId srv_ = getWorkItem "command" getCmdId getComma
             [sql|
               SELECT command_id FROM commands
               WHERE conn_id = ? AND host IS NULL AND port IS NULL AND failed = 0
-                AND NOT EXISTS (SELECT 1 FROM connections cs WHERE cs.conn_id = commands.conn_id AND cs.deleted = 1)
               ORDER BY command_id ASC
               LIMIT 1
             |]

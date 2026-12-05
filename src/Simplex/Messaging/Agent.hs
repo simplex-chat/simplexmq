@@ -2934,7 +2934,8 @@ prepareDeleteConnections_ ::
   AM (Map ConnId (Either AgentErrorType ()), [RcvQueue], [ConnId])
 prepareDeleteConnections_ getConnections c waitDelivery connIds = do
   conns <- withStore' c (`getConnections` connIds)
-  let res@(delRs, rqs, connIds') = foldr partitionResultsConns (M.empty, [], []) $ zip connIds conns
+  let res@(_, rqs, connIds') = foldr partitionResultsConns (M.empty, [], []) $ zip connIds conns
+      delConnIds = M.keys . M.filter deleteRecord . M.fromList $ zip connIds conns
   atomically $ removeSubscriptions c connIds' rqs
   lift $ forM_ (L.nonEmpty connIds') unsubNtfConnIds
   -- ! delRs is not used to notify about the result in any of the calling functions,
@@ -2942,10 +2943,15 @@ prepareDeleteConnections_ getConnections c waitDelivery connIds = do
   -- ! if it was used to notify about the result, it might be necessary to differentiate
   -- ! between completed deletions of connections, and deletions delayed due to wait for delivery (see deleteConn)
   deliveryTimeout <- if waitDelivery then asks (Just . connDeleteDeliveryTimeout . config) else pure Nothing
-  cIds_ <- lift $ L.nonEmpty . catMaybes . rights <$> withStoreBatch' c (\db -> map (deleteConn db deliveryTimeout) (M.keys $ M.filter isRight delRs))
+  cIds_ <- lift $ L.nonEmpty . catMaybes . rights <$> withStoreBatch' c (\db -> map (deleteConn db deliveryTimeout) delConnIds)
   forM_ cIds_ $ \cIds -> notify ("", "", AEvt SAEConn $ DEL_CONNS cIds)
   pure res
   where
+    deleteRecord :: Either StoreError SomeConn -> Bool
+    deleteRecord = \case
+      Right (SomeConn _ conn) -> null $ connRcvQueues conn
+      Left SEConnNotFound -> False
+      Left _ -> True
     partitionResultsConns ::
       (ConnId, Either StoreError SomeConn) ->
       (Map ConnId (Either AgentErrorType ()), [RcvQueue], [ConnId]) ->
