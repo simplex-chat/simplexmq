@@ -331,9 +331,10 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
   updateQueuesTime st t qs = E.uninterruptibleMask_ $ runExceptT $ do
     updated <- withDB' "updateQueuesTime" st $ \db ->
       DB.query db "UPDATE msg_queues SET updated_at = ? WHERE recipient_id IN ? AND deleted_at IS NULL RETURNING recipient_id" (t, In (map recipientId $ toList qs))
-    liftIO $ forM_ qs $ \sq -> readTVarIO (queueRec sq) >>= mapM_ (\q -> do
-      let !q' = q {updatedAt = Just t}
-      atomically $ writeTVar (queueRec sq) $ Just q')
+    liftIO $ forM_ qs $ \sq -> readTVarIO (queueRec sq) >>= mapM_ (\q@QueueRec {updatedAt} ->
+      unless (updatedAt == Just t) $ do
+        let !q' = q {updatedAt = Just t}
+        atomically $ writeTVar (queueRec sq) $ Just q')
     withLog "updateQueuesTime" st $ \sl -> forM_ updated $ \(Only rId) -> logUpdateQueueTime sl rId t
 
   deleteStoreQueue :: PostgresQueueStore q -> q -> IO (Either ErrorType QueueRec)
