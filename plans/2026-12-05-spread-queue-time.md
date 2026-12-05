@@ -6,13 +6,14 @@ An SMP server with PostgreSQL storage writes `msg_queues.updated_at` on the firs
 
 ## Decisions
 
-- `queueDate` (`QueueStore.hs`) returns the date of a queue at a time: the time is rounded down to a day boundary shifted by a value of the recipient ID, from 0 to 86,399 seconds.
-- `roundSystemTime` (`SystemTime.hs`) rounds a time down to a period boundary shifted by a number of seconds; `getRoundedSystemTime` uses it with no shift.
-- The queue date is set when a queue is created and compared before each queue command (`withQueue_`, `Server.hs`), in place of the UTC date.
+- `queueDate` (`QueueStore.hs`) returns the date of a queue at a time: the UTC date of that time moved back by a value of the recipient ID, from 0 to 86,399 seconds.
+- `roundSystemTime` (`SystemTime.hs`) rounds a time, moved back by a number of seconds modulo the period, down to the period; `getRoundedSystemTime` uses it with 0 seconds.
+- `dueQueueDate` (`QueueStore.hs`) returns the queue date when the stored date is earlier, so a stored date never decreases, also for the UTC dates stored before the upgrade.
+- The queue date is set when a queue is created; `dueQueueDate` is checked before each queue command (`withQueue_`, `Server.hs`), in place of a comparison with the UTC date.
 - `updateQueuesTime` (`QueueStoreClass`) sets the dates of several queues:
   - PostgreSQL: one `UPDATE … FROM unnest(…)` statement in one transaction;
   - memory: `updateQueueTime` for each queue.
-- `prepareBatchSubs` (`Server.hs`) calls `updateQueuesTime` for the queues of SUB commands that are subscribed, whose date differs from the queue date.
+- `prepareBatchSubs` (`Server.hs`) calls `updateQueuesTime` for the queues of SUB commands that are subscribed, with the dates `dueQueueDate` returns.
 - `withQueue_` finds these queues updated in memory and makes no further database write.
 - The stored date of a queue is at most one day earlier than its UTC date.
 
@@ -22,7 +23,7 @@ sequenceDiagram
   participant S as SMP server
   participant D as PostgreSQL
   C->>S: batch of SUB
-  S->>S: prepareBatchSubs: queues with queueDate ≠ updatedAt
+  S->>S: prepareBatchSubs: queues with a due date (dueQueueDate)
   S->>D: one UPDATE for these queues
   S->>S: withQueue_ per SUB: dates equal, no write
   S-->>C: responses
@@ -30,9 +31,10 @@ sequenceDiagram
 
 ## Test
 
-- `MsgStoreTests`, "queue date":
-  - the date of a queue changes once in every 86,400 seconds;
-  - the times of day when the dates of 1,000 random queues change are spread over all 24 hours.
+- `MsgStoreTests`, "Queue date":
+  - the date of a queue changes once in every 86,400 seconds, to a day-aligned value at most one day before the UTC date;
+  - the hours of the day when the dates of 1,000 random queues change include all 24 hours;
+  - a stored date is due only when it is earlier than the queue date.
 - `MsgStoreTests`, "should update the dates of several queues", memory and PostgreSQL stores: dates are set in the store; a deleted queue is unchanged.
 - Sandbox, PostgreSQL store, a server clock set to 23:58 UTC, 2,000 queues used every minute:
   - writes of `updated_at` in the first minutes of the day;
