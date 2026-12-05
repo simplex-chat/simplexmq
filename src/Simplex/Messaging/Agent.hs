@@ -2055,8 +2055,7 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
   where
     runProcessCmd ri cmd = do
       pending <- newTVarIO []
-      processCmd ri cmd pending
-      mapM_ (atomically . writeTBQueue subQ) . reverse =<< readTVarIO pending
+      processCmd ri cmd pending `allFinally` writeDeferredEvents subQ pending
     processCmd :: RetryInterval2 -> PendingCommand -> TVar [ATransmission] -> AM ()
     processCmd ri PendingCommand {cmdId, corrId, userId, command, createdAt} pendingCmds = case command of
       AClientCommand cmd -> case cmd of
@@ -2348,10 +2347,14 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
         notify :: forall e. AEntityI e => AEvent e -> AM ()
         notify = notify_ corrId
         notify_ :: forall e. AEntityI e => ACorrId -> AEvent e -> AM ()
-        notify_ corrId' cmd =
-          let t = (corrId', connId, AEvt (sAEntity @e) cmd)
-           in atomically $ ifM (isFullTBQueue subQ) (modifyTVar' pendingCmds (t :)) (writeTBQueue subQ t)
+        notify_ corrId' cmd = atomically $ writeOrDeferEvent subQ pendingCmds (corrId', connId, AEvt (sAEntity @e) cmd)
 -- ^ ^ ^ async command processing /
+
+writeOrDeferEvent :: TBQueue ATransmission -> TVar [ATransmission] -> ATransmission -> STM ()
+writeOrDeferEvent q pending t = ifM (anyM [not . null <$> readTVar pending, isFullTBQueue q]) (modifyTVar' pending (t :)) (writeTBQueue q t)
+
+writeDeferredEvents :: MonadIO m => TBQueue ATransmission -> TVar [ATransmission] -> m ()
+writeDeferredEvents q pending = mapM_ (atomically . writeTBQueue q) . reverse =<< readTVarIO pending
 
 enqueueMessages :: AgentClient -> ConnData -> NonEmpty SndQueue -> MsgFlags -> AMessage -> AM (AgentMsgId, PQEncryption)
 enqueueMessages c cData sqs msgFlags aMessage = do
@@ -3594,8 +3597,8 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
           r <- tryAllErrors $ ackQueueResult c rq r_
           events <- newTVarIO []
           let notifyLate corrId e = atomically $ modifyTVar' events ((corrId, connId, AEvt SAEConn e) :)
-          withStore' c (\db -> foldr (ackCommit db notifyLate) (pure Nothing) =<< getConnAckCommands db connId) >>= mapM_ ($ r)
-          mapM_ (atomically . writeTBQueue subQ) . reverse =<< readTVarIO events
+          (withStore' c (\db -> foldr (ackCommit db notifyLate) (pure Nothing) =<< getConnAckCommands db connId) >>= mapM_ ($ r))
+            `allFinally` writeDeferredEvents subQ events
         ackCommit db notifyLate (cmdId, corrId, cmd) next = case cmd of
           AClientCommand (ACK msgId rcptInfo_) ->
             getRcvMsg db connId (InternalId msgId) >>= \case
@@ -3624,14 +3627,15 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
     runProcessSMP rq@RcvQueue {connId} conn cData msg = do
       pending <- newTVarIO []
       liftIO $ waitRcvMsgHold c connId
-      withConnLock c connId "processSMP" $
-        if readsConnAgain
-          then
-            getConnAgain connId >>= \case
-              Right (SomeConn _ conn') -> processSMP (fromMaybe rq $ find (sameQueue $ qAddress rq) $ connRcvQueues conn') conn' (toConnData conn') msg pending
-              Left e -> atomically $ modifyTVar' pending (("", "", AEvt SAEConn $ ERR $ storeError e) :)
-          else processSMP rq conn cData msg pending
-      mapM_ (atomically . writeTBQueue subQ) . reverse =<< readTVarIO pending
+      ( withConnLock c connId "processSMP" $
+          if readsConnAgain
+            then
+              getConnAgain connId >>= \case
+                Right (SomeConn _ conn') -> processSMP (fromMaybe rq $ find (sameQueue $ qAddress rq) $ connRcvQueues conn') conn' (toConnData conn') msg pending
+                Left e -> atomically $ modifyTVar' pending (("", "", AEvt SAEConn $ ERR $ storeError e) :)
+            else processSMP rq conn cData msg pending
+        )
+        `allFinally` writeDeferredEvents subQ pending
       where
         readsConnAgain = case (msg, conn) of
           (SMP.MSG _, DuplexConnection {}) -> not $ establishedQueue rq
@@ -3870,9 +3874,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
           notify :: forall e m. (AEntityI e, MonadIO m) => AEvent e -> m ()
           notify = notify_ connId
           notify_ :: forall e m. (AEntityI e, MonadIO m) => ConnId -> AEvent e -> m ()
-          notify_ connId' msg =
-            let t = ("", connId', AEvt (sAEntity @e) msg)
-             in atomically $ ifM (isFullTBQueue subQ) (modifyTVar' pendingMsgs (t :)) (writeTBQueue subQ t)
+          notify_ connId' msg = atomically $ writeOrDeferEvent subQ pendingMsgs ("", connId', AEvt (sAEntity @e) msg)
 
           prohibited :: Text -> AM ()
           prohibited s = do
