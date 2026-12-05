@@ -149,7 +149,7 @@ import Fixtures
 import Simplex.Messaging.Agent.Client (withStoreIsolation', withWork, withWorkItems)
 import Simplex.Messaging.Agent.Env.SQLite (AM)
 import Simplex.Messaging.Agent.Store (AgentCommand (AClientCommand), InternalId (..), RcvQueue, RcvQueueSub (..), ServiceAssoc)
-import Simplex.Messaging.Agent.Store.AgentStore (createNtfSubscription, createServer, createSndFile, deleteClientService, deleteConn, deleteSndMsgDelivery, getNextNtfSubNTFActions, getNextNtfSubSMPActions, getNextSndFileToPrepare, getPendingServerCommand, getSubscriptionService, getUserServerRcvQueueSubs, removeRcvServiceAssocs, setRcvServiceAssocs, startPreparedSndFile)
+import Simplex.Messaging.Agent.Store.AgentStore (addConnRcvQueue, createNtfSubscription, createServer, createSndFile, deleteClientService, deleteConn, deleteSndMsgDelivery, getNextNtfSubNTFActions, getNextNtfSubSMPActions, getNextSndFileToPrepare, getPendingServerCommand, getSubscriptionService, getUserServerRcvQueueSubs, lockConnForUpdate, removeRcvServiceAssocs, setRcvServiceAssocs, startPreparedSndFile, updateNewConnRcv, upgradeRcvConnToDuplex)
 import Simplex.Messaging.Agent.Store.Common (IsolationLevel (..))
 import Simplex.Messaging.Agent.Store.Entity (DBEntityId' (..))
 import Simplex.Messaging.Notifications.Types (NtfAgentSubStatus (NASNew), NtfSubAction (NSANtf, NSASMP), NtfSubNTFAction (NSACreate), NtfSubSMPAction (NSASmpKey), newNtfSubscription)
@@ -6345,7 +6345,7 @@ waitForLock st holder waitingQuery = timeout 5000000 waitLoop `shouldReturn` Jus
       unless waiting $ threadDelay 10000 >> waitLoop
 
 connectionDeletionTests :: Spec
-connectionDeletionTests =
+connectionDeletionTests = do
   it "should delete a connection while the delivery of its sent message is deleted" $
     withAgent 1 agentCfg initAgentServers testDB $ \a -> do
       let st = store $ agentEnv a
@@ -6389,6 +6389,75 @@ connectionDeletionTests =
         pure (delivery, deletion)
       wait delivery `shouldReturn` ()
       wait deletion `shouldReturn` Just connId
+  it "should delete the queue recorded while the connection deletion waits for the connection lock" $
+    withAgent 1 agentCfg {deleteErrorCount = 1} initAgentServers testDB $ \a -> do
+      let st = store $ agentEnv a
+          connId = "conn1"
+      g <- C.newRandom
+      let newQueue qId = do
+            rcvPrivateKey <- atomically $ C.generatePrivateAuthKey C.SEd25519 g
+            (dhPubKey, dhPrivKey) <- atomically $ C.generateKeyPair g
+            pure
+              RcvQueue
+                { userId = 1,
+                  connId,
+                  server = testSMPServer,
+                  rcvId = SMP.EntityId qId,
+                  rcvPrivateKey,
+                  rcvDhSecret = C.dh' dhPubKey dhPrivKey,
+                  e2ePrivKey = dhPrivKey,
+                  e2eDhSecret = Nothing,
+                  sndId = SMP.EntityId qId,
+                  queueMode = Nothing,
+                  shortLink = Nothing,
+                  rcvServiceAssoc = False,
+                  status = Active,
+                  enableNtfs = False,
+                  clientNoticeId = Nothing,
+                  dbQueueId = DBNewEntity,
+                  primary = True,
+                  dbReplaceQueueId = Nothing,
+                  rcvSwchStatus = Nothing,
+                  smpClientVersion = Version 1,
+                  clientNtfCreds = Nothing,
+                  deleteErrors = 0
+                }
+      rq1 <- newQueue "1"
+      rq2 <- newQueue "2"
+      sndPrivateKey <- atomically $ C.generatePrivateAuthKey C.SEd25519 g
+      (dhPubKey, dhPrivKey) <- atomically $ C.generateKeyPair g
+      let sq =
+            SndQueue
+              { userId = 1,
+                connId,
+                server = testSMPServer,
+                sndId = SMP.EntityId "3",
+                queueMode = Nothing,
+                sndPrivateKey,
+                e2ePubKey = Nothing,
+                e2eDhSecret = C.dh' dhPubKey dhPrivKey,
+                status = Active,
+                dbQueueId = DBNewEntity,
+                primary = True,
+                dbReplaceQueueId = Nothing,
+                sndSwchStatus = Nothing,
+                smpClientVersion = Version 1
+              }
+      withTransaction st $ \db -> do
+        DB.execute db "INSERT INTO connections (user_id, conn_id, conn_mode) VALUES (1,?,?)" (connId, SCMInvitation)
+        Right _ <- updateNewConnRcv db connId rq1 SMSubscribe
+        Right _ <- upgradeRcvConnToDuplex db connId sq
+        pure ()
+      deletion <- withTransaction st $ \db -> do
+        lockConnForUpdate db connId
+        [Only holder] <- DB.query_ db "SELECT pg_backend_pid()"
+        deletion <- async $ runExceptT $ deleteConnectionsAsync a False [connId]
+        waitForLock st holder "connections"
+        Right _ <- addConnRcvQueue db connId rq2 SMSubscribe
+        pure deletion
+      wait deletion `shouldReturn` Right ()
+      get a =##> \case ("", "", DEL_RCVQS rs) -> length rs == 2 && all (\(c, _, _, _) -> c == connId) rs; _ -> False
+      get a =##> \case ("", "", DEL_CONNS [c]) -> c == connId; _ -> False
 #endif
 
 testClientServiceConnection :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
