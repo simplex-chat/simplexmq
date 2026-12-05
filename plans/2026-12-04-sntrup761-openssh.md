@@ -6,9 +6,10 @@
 
 ## Solution
 
-- `cbits/sntrup761/sntrup761.c` is OpenSSH's `sntrup761.c`, unmodified: openssh-portable commit `1cc936b2fabffeac7fff14ca1070d7d7a317ab7b`, SHA-256 `61560b7d7f0a6749090ebe807321baab5bfe7d69a861ff28e65b1b459b6549b0`. It is the compact code of SUPERCOP-20240808 by the authors of NTRU Prime, in OpenSSH since 9.9.
-- `includes.h` and `crypto_api.h` beside it are written for simplexmq. They supply the integer types, the sizes, SHA-512 by OpenSSL (`cbits/sha512.c`), the randomness from a buffer and zeroing, and give the functions of the OpenSSH file internal linkage.
+- OpenSSH's `sntrup761.c` is compiled unmodified from `cbits/openssh-portable`, a shallow git submodule of openssh-portable pinned at commit `1cc936b2fabffeac7fff14ca1070d7d7a317ab7b`; the SHA-256 of the file is `61560b7d7f0a6749090ebe807321baab5bfe7d69a861ff28e65b1b459b6549b0`. It is the compact code of SUPERCOP-20240808 by the authors of NTRU Prime, in OpenSSH since 9.9.
+- `cbits/simplex_sntrup761.c` defines `INCLUDES_H` and `crypto_api_h`, the include guards of OpenSSH's `includes.h` and `crypto_api.h`, so that both headers are empty where the OpenSSH file includes them. In their place it declares the integer types, the sizes, SHA-512 by OpenSSL (`cbits/sha512.c`), the randomness from a buffer and zeroing, and gives the functions of the OpenSSH file internal linkage.
 - `cbits/simplex_sntrup761.c` includes the OpenSSH file and defines the three functions called from Haskell.
+- `extra-source-files` of `simplexmq.cabal` lists the OpenSSH file and both headers, as it lists the files of the submodules blst, libbbs and libsecp256k1.
 - The randomness of one call is one buffer: 6279 bytes for a key pair (g 3044, f 3044, rho 191) and 3044 bytes for an encapsulation (r). A draw beyond the buffer is filled with zero bytes, with which key generation ends. A key pair is accepted when exactly the whole buffer was drawn, that is when the first g is invertible.
 - In `Bindings.hs`, each buffer is drawn from the ChaChaDRG as `ScrubbedBytes`, and its size is checked. At most 10 key generation attempts are made, each with a new buffer; then `CryptoKEMKeyGenError` is thrown, as before.
 - During a call, the buffer is referenced by a static variable of `simplex_sntrup761.c`. Key generation and encapsulation therefore run under one lock in `Bindings.hs`; decapsulation runs without it. `Bindings/FFI.hs` becomes an internal module of the library.
@@ -18,9 +19,9 @@
 
 ```mermaid
 flowchart LR
-  H["Bindings.hs<br/>buffer from ChaChaDRG<br/>lock, up to 10 key pair attempts"] -->|FFI| W["cbits/simplex_sntrup761.c"]
-  W -->|"#include"| U["cbits/sntrup761/sntrup761.c<br/>OpenSSH, unmodified"]
-  U -->|"#include"| S["cbits/sntrup761/includes.h<br/>cbits/sntrup761/crypto_api.h"]
+  H["Bindings.hs<br/>buffer from ChaChaDRG<br/>lock, up to 10 key pair attempts"] -->|FFI| W["cbits/simplex_sntrup761.c<br/>INCLUDES_H, crypto_api_h defined<br/>declarations in their place"]
+  W -->|"#include"| U["cbits/openssh-portable/sntrup761.c<br/>submodule at 1cc936b2, unmodified"]
+  U -->|"#include, empty"| S["cbits/openssh-portable/includes.h<br/>cbits/openssh-portable/crypto_api.h"]
   U -->|randombytes| W
   U -->|crypto_hash_sha512| O["cbits/sha512.c<br/>OpenSSL SHA512"]
   T["tests/cbits/sntrup761.c<br/>previous code"] -.->|"compared in tests"| W
@@ -43,7 +44,7 @@ sequenceDiagram
 
 ## Acceptance
 
-1. `cbits/sntrup761/sntrup761.c` equals `sntrup761.c` of openssh-portable at `1cc936b2`; the commit and the SHA-256 are in cbits/README.md and protocol/crypto-registry.md.
+1. `cbits/openssh-portable` is a submodule of openssh-portable pinned at `1cc936b2`, with `shallow = true`; no file of it is modified, and its `sntrup761.c` is compiled as part of `cbits/simplex_sntrup761.c`. The commit and the SHA-256 of `sntrup761.c` are in cbits/README.md and protocol/crypto-registry.md.
 2. The types of `Simplex.Messaging.Crypto.SNTRUP761.Bindings` and of its callers are unchanged. With every random byte equal to 0x20, key generation throws `CryptoKEMKeyGenError` after 10 attempts; with every byte equal to 0, it returns a key pair at the first attempt. Key generation and encapsulation with a buffer of a wrong size fail with an error.
 3. For 100 seeds of a deterministic byte stream, read in order by both implementations, the previous and the new code give equal public keys, secret keys, ciphertexts and shared keys, also for encapsulation to arbitrary public keys. Ciphertexts of each are decapsulated by the other with the secret keys of each. Modified, invalid and arbitrary ciphertexts give the same implicit rejection key in both.
 4. The 100 known-answer tests of ntruprime-20201007 pass with the new code; each buffer is filled as the NIST DRBG serves the requests of the reference code: 4 bytes per coefficient, 191 bytes for rho.
