@@ -211,8 +211,8 @@ data PClient v err msg = PClient
     msgQ :: Maybe (TBQueue (ServerTransmissionBatch v err msg))
   }
 
-smpClientStub :: TVar ChaChaDRG -> ByteString -> VersionSMP -> Maybe (THandleAuth 'TClient) -> IO SMPClient
-smpClientStub g sessionId thVersion thAuth = do
+smpClientStub :: TVar ChaChaDRG -> ByteString -> VersionSMP -> Maybe (THandleAuth 'TClient) -> Maybe (TBQueue (ServerTransmissionBatch SMPVersion ErrorType BrokerMsg)) -> IO SMPClient
+smpClientStub g sessionId thVersion thAuth msgQ = do
   let ts = UTCTime (read "2024-03-31") 0
   connected <- newTVarIO True
   clientCorrId <- atomically $ C.newRandomDRG g
@@ -254,7 +254,7 @@ smpClientStub g sessionId thVersion thAuth = do
               sentCommands,
               sndQ,
               rcvQ,
-              msgQ = Nothing
+              msgQ
             }
       }
 
@@ -667,12 +667,12 @@ getProtocolClient g nm transportSession@(_, srv, _) cfg@ProtocolClientConfig {qS
       swapTVar sentCommands mempty >>= mapM_ failRequest
 
     send :: Transport c => ProtocolClient v err msg -> THandle v c 'TClient -> IO ()
-    send ProtocolClient {client_ = PClient {sndQ}} h = forever $ atomically (readTBQueue sndQ) >>= sendPending
+    send ProtocolClient {client_ = PClient {sndQ, sentCommands}} h = forever $ atomically (readTBQueue sndQ) >>= sendPending
       where
         sendPending (r, s) = case r of
           Nothing -> void $ tPutLog h s
-          Just Request {pending, responseVar} ->
-            whenM (readTVarIO pending) $ tPutLog h s >>= either responseErr pure
+          Just Request {corrId, pending, responseVar} ->
+            ifM (readTVarIO pending) (tPutLog h s >>= either responseErr pure) (atomically $ TM.delete corrId sentCommands)
             where
               responseErr = atomically . putTMVar responseVar . Left . PCETransportError
 
@@ -1381,10 +1381,11 @@ sendBlock ProtocolClient {client_ = PClient {connected, sentCommands, sndQ, msgQ
   -- two separate "atomically" needed to avoid blocking
   case msgQ of
     Just _ -> send >>= get
-    Nothing -> E.bracketOnError send (\_ -> atomically $ forM_ rs $ \Request {corrId} -> TM.delete corrId sentCommands) get
+    Nothing -> E.bracketOnError send (const removeRequests) get
   where
     send = sendOrFail $ forM_ rs (\r@Request {corrId} -> TM.insert corrId r sentCommands) >> tryWriteTBQueue sndQ t
-    get sent = if sent then getResponses else withAsync (sendOrFail $ True <$ writeTBQueue sndQ t) (const getResponses)
+    get sent = if sent then getResponses else withAsync (sendOrFail (True <$ writeTBQueue sndQ t) `E.onException` removeRequests) (const getResponses)
+    removeRequests = atomically $ forM_ rs $ \Request {corrId} -> TM.delete corrId sentCommands
     sendOrFail a = atomically $ ifM (readTVar connected) a (True <$ mapM_ failRequest rs)
 
 failRequest :: Request err msg -> STM ()
