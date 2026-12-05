@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DuplicateRecordFields #-}
@@ -1385,11 +1386,11 @@ sendBlock ProtocolClient {client_ = PClient {connected, sentCommands, sndQ, msgQ
     Nothing -> E.bracketOnError send (const removeRequests) get
   where
     send = do
-      reqs <- E.evaluate $ M.fromList $ map (\r@Request {corrId} -> (corrId, r)) rs
+      let !reqs = M.fromList $ map (\r@Request {corrId} -> (corrId, r)) rs
       sendOrFail $ TM.union reqs sentCommands >> tryWriteTBQueue sndQ t
     get sent = if sent then getResponses else withAsync (sendOrFail (True <$ writeTBQueue sndQ t) `E.onException` removeRequests) (const getResponses)
     removeRequests = do
-      corrIds <- E.evaluate $ S.fromList $ map (\Request {corrId} -> corrId) rs
+      let !corrIds = S.fromList $ map (\Request {corrId} -> corrId) rs
       atomically $ TM.withoutKeys corrIds sentCommands
     sendOrFail a = atomically $ ifM (readTVar connected) a (True <$ mapM_ failRequest rs)
 
