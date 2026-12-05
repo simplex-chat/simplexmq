@@ -16,6 +16,7 @@ import qualified Data.ByteString as B
 import Data.ByteString.Char8 (ByteString)
 import Data.ByteString.Unsafe (unsafeUseAsCString)
 import qualified Data.List.NonEmpty as L
+import Data.Maybe (catMaybes)
 import Data.Time.Clock.System (SystemTime, getSystemTime)
 import qualified Data.X509 as X
 import qualified Data.X509.CertificateStore as XS
@@ -44,6 +45,8 @@ batchingTests = do
     it "should break on large message" testClientBatchWithLargeMessage
   describe "tDecodeServer" $
     it "should copy IDs out of received block" testDecodeServerCopiesIds
+  describe "tDecodeClient" $
+    it "should copy queue IDs of IDS and NID out of received block" testDecodeClientCopiesIds
 
 testBatchSubscriptions :: IO ()
 testBatchSubscriptions = do
@@ -181,9 +184,28 @@ testDecodeServerCopiesIds = do
     Right (_, _, (corrId', entId', _)) <- pure $ tDecodeServer @SMPVersion @ErrorType @Cmd (testTHandleParams sessId) t
     (corrId', entId') `shouldBe` (corrId, entId)
     sharesBuffer s (bs corrId) `shouldReturn` True
-    sharesBuffer s (unEntityId entId) `shouldReturn` True
+    sharesBuffer s (unEntityId entId) `shouldReturn` False
     sharesBuffer s (bs corrId') `shouldReturn` False
     sharesBuffer s (unEntityId entId') `shouldReturn` False
+
+testDecodeClientCopiesIds :: IO ()
+testDecodeClientCopiesIds = do
+  g <- C.newRandom
+  sessId <- atomically $ C.randomBytes 32 g
+  [rId, sId, lnkId, srvId, nId] <- replicateM 5 $ atomically $ EntityId <$> C.randomBytes 24 g
+  (dhKey, _) <- atomically $ C.generateKeyPair @'C.X25519 g
+  (ntfDhKey, _) <- atomically $ C.generateKeyPair @'C.X25519 g
+  let thParams = testTHandleParams sessId
+      qik = QIK {rcvId = rId, sndId = sId, rcvPublicDhKey = dhKey, queueMode = Just QMContact, linkId = Just lnkId, serviceId = Just srvId, serverNtfCreds = Just $ ServerNtfCreds nId ntfDhKey}
+      responses = [(CorrId "1", NoEntity, IDS qik), (CorrId "2", rId, NID nId ntfDhKey)]
+  [TBTransmissions s 2 _] <- pure $ batchTransmissions thParams $ L.fromList $ map (\t -> Right (Nothing, encodeTransmission thParams t)) responses
+  [(_, _, Right (IDS qik')), (_, entId, Right (NID nId' _))] <- pure $ L.toList $ L.map (tDecodeClient @SMPVersion @ErrorType @BrokerMsg thParams) $ tParse thParams s
+  qik' `shouldBe` qik
+  (entId, nId') `shouldBe` (rId, nId)
+  let QIK {rcvId, sndId, linkId, serviceId, serverNtfCreds} = qik'
+      ntfId = (\(ServerNtfCreds n _) -> n) <$> serverNtfCreds
+  forM_ ([entId, rcvId, sndId, nId'] <> catMaybes [linkId, serviceId, ntfId]) $ \i ->
+    sharesBuffer s (unEntityId i) `shouldReturn` False
 
 sharesBuffer :: ByteString -> ByteString -> IO Bool
 sharesBuffer block s =
