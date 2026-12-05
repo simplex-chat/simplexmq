@@ -32,7 +32,6 @@ for os in 22.04 24.04; do
 	docker build \
 		--no-cache \
 		--build-arg TAG=${os} \
-		--build-arg GHC=9.6.3 \
 		-f "$tempdir/simplexmq/Dockerfile.build" \
 		-t local \
 		.
