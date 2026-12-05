@@ -91,8 +91,7 @@ Per-statement WAL from `pg_stat_statements` (`wal_bytes`), leaf statements only 
    primary disk and the backup repository. The load peaks
    at 00:00 UTC because `getSystemDate` rounds `updated_at` to the UTC day, so the first send to each
    active queue after midnight runs `updateQueueTime`, clustering these writes and the `archive-push`
-   volume in the 00h hour. With `queueDate`, the date of each queue changes at a time of day set by its
-   recipient ID, and the dates of the queues of a subscription batch are written in one statement.
+   volume in the 00h hour.
 
 ## Index bloat and autovacuum
 
