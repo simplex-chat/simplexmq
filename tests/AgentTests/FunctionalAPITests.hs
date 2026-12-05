@@ -422,6 +422,8 @@ functionalAPITests ps = do
       withSmpServer ps testX25519SndKeys
     it "should delete the reply queue when the connection is deleted while the queue is created" $
       testJoinConnectionDeletedWhileReplyQueue ps
+    it "should delete the reply queue when the connection is deleted waiting for delivery while the queue is created" $
+      testJoinConnectionDeletedWaitingDeliveryWhileReplyQueue ps
     it "should deliver the confirmation and the messages after a restart before the queue is secured" $
       testAllowConnectionRestartBeforeSecured ps
   describe "Duplex connection - delivery stress test" $ do
@@ -639,6 +641,12 @@ functionalAPITests ps = do
       testBasicMatrix2 ps testAcceptContactAsync
     it "should delete connections using async command when server connection fails" $
       testDeleteConnectionAsync ps
+    it "should keep the queue deletion of a deleted connection when the connection is deleted again" $
+      testDeleteDeletedConnectionAsync ps
+    it "should not run the commands of a deleted connection" $
+      testDeletedConnectionCommands ps
+    it "should not deliver the messages of a deleted connection" $
+      testDeletedConnectionDeliveries ps
     it "join connection when reply queue creation fails" $
       testJoinConnectionAsyncReplyError ps
     describe "delete connection waiting for delivery" $ do
@@ -1193,6 +1201,26 @@ testJoinConnectionDeletedWhileReplyQueue ps@(t, _) =
               atomically $ putTMVar resume ()
               timeout 5_000000 (wait joined) `shouldReturn` Just (Left $ CONN NOT_FOUND "")
               waitStoreLogQueues testStoreLogFile2 (1, 1)
+  where
+    bServers = initAgentServersLongConnect {smp = userServers [testSMPServer2]}
+
+testJoinConnectionDeletedWaitingDeliveryWhileReplyQueue :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testJoinConnectionDeletedWaitingDeliveryWhileReplyQueue ps@(t, _) =
+  withSmpServerConfigOn t cfgS2 testPort3 $ \_ ->
+    withAgent 1 agentCfg initAgentServers testDB $ \a ->
+      withAgent 2 agentCfg bServers testDB2 $ \b ->
+        withPausedProxyOn testPort2 testPort3 $ \accepted resume -> do
+          (aId, joined) <- withSmpServer ps $ do
+            (_, cReq) <- runRight $ createConnection a 1 True SCMInvitation Nothing SMSubscribe
+            (aId, _) <- runRight $ A.prepareConnectionToJoin b 1 True cReq PQSupportOn
+            joined <- async $ runExceptT $ A.joinConnection b NRMInteractive 1 aId True cReq "bob's connInfo" PQSupportOn SMSubscribe
+            timeout 5_000000 (atomically $ takeTMVar accepted) `shouldReturn` Just ()
+            pure (aId, joined)
+          void . runRight $ A.sendMessage b aId PQEncOn SMP.noMsgFlags "hello"
+          runRight_ $ deleteConnectionsAsync b True [aId]
+          atomically $ putTMVar resume ()
+          timeout 5_000000 (wait joined) `shouldReturn` Just (Left $ CONN NOT_FOUND "")
+          waitStoreLogQueues testStoreLogFile2 (1, 1)
   where
     bServers = initAgentServersLongConnect {smp = userServers [testSMPServer2]}
 
@@ -4231,6 +4259,64 @@ testDeleteConnectionAsync ps =
       get a =##> \case ("", "", DEL_RCVQS rs) -> length rs == 3 && all delOk rs; _ -> False
       get a =##> \case ("", "", DEL_CONNS cs) -> length cs == 3 && all (`elem` connIds) cs; _ -> False
       liftIO $ noMessages a "nothing else should be delivered to alice"
+
+testDeleteDeletedConnectionAsync :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testDeleteDeletedConnectionAsync ps = do
+  bId <- withAgent 1 agentCfg initAgentServers testDB $ \a -> do
+    bId <- withSmpServerStoreLogOn ps testPort $ \_ -> runRight $ fst <$> createConnection a 1 True SCMInvitation Nothing SMSubscribe
+    runRight_ $ do
+      nGet a =##> \case ("", "", DOWN {}) -> True; _ -> False
+      deleteConnectionAsync a False bId
+      deleteConnectionAsync a False bId
+    noMessages a "nothing else should be delivered to alice"
+    pure bId
+  withSmpServerStoreLogOn ps testPort $ \_ ->
+    withAgent 1 agentCfg {initialCleanupDelay = 10000, cleanupInterval = 10000} initAgentServers testDB $ \a -> runRight_ $ do
+      get a =##> \case ("", "", DEL_RCVQS [(c, _, _, Nothing)]) -> c == bId; _ -> False
+      get a =##> \case ("", "", DEL_CONNS [c]) -> c == bId; _ -> False
+
+testDeletedConnectionCommands :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testDeletedConnectionCommands ps@(t, _) =
+  withSmpServerConfigOn t cfgS2 testPort3 $ \_ -> do
+    shortLink <- withProxyOn testPort2 testPort3 $
+      withAgent 2 agentCfg bServers testDB2 $ \b -> runRight $ do
+        (_, CCLink _ (Just shortLink)) <- A.createConnection b NRMInteractive 1 True True SCMContact (Just linkData) Nothing IKPQOn False SMOnlyCreate
+        pure shortLink
+    withAgent 1 agentCfg initAgentServersLongConnect testDB $ \a -> do
+      cId <- withSmpServer ps $ runRight $ fst <$> createConnection a 1 True SCMContact Nothing SMOnlyCreate
+      withPausedProxyOn testPort2 testPort3 $ \accepted resume -> do
+        runRight_ $ do
+          void $ getConnShortLinkAsync a 1 "1" (Just cId) shortLink
+          void $ getConnShortLinkAsync a 1 "2" (Just cId) shortLink
+        timeout 5_000000 (atomically $ takeTMVar accepted) `shouldReturn` Just ()
+        runRight_ $ deleteConnectionAsync a False cId
+        atomically $ putTMVar resume ()
+        get a =##> \case ("1", c, LDATA {}) -> c == cId; _ -> False
+        threadDelay 1000000
+        noMessages a "nothing else should be delivered to alice"
+  where
+    bServers = initAgentServers {smp = userServers [testSMPServer2]}
+    linkData = UserContactLinkData UserContactData {direct = True, owners = [], relays = [], userData = UserLinkData "link data", ratchetKeys = Nothing}
+
+testDeletedConnectionDeliveries :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testDeletedConnectionDeliveries ps@(t, _) =
+  withSmpServerConfigOn t cfgS2 testPort3 $ \_ ->
+    withAgent 1 agentCfg initAgentServersLongConnect testDB $ \a -> do
+      bId <- withSmpServer ps $ withProxyOn testPort2 testPort3 $
+        withAgent 2 agentCfg bServers testDB2 $ \b -> runRight $ snd <$> makeConnection a b
+      nGet a =##> \case ("", "", DOWN {}) -> True; _ -> False
+      withPausedProxyOn testPort2 testPort3 $ \accepted resume -> do
+        msgId <- runRight $ do
+          msgId <- sendMessage a bId SMP.noMsgFlags "hello 1"
+          msgId <$ sendMessage a bId SMP.noMsgFlags "hello 2"
+        timeout 5_000000 (atomically $ takeTMVar accepted) `shouldReturn` Just ()
+        runRight_ $ deleteConnectionAsync a False bId
+        atomically $ putTMVar resume ()
+        get a =##> \case ("", c, SENT mId) -> c == bId && mId == msgId; _ -> False
+        threadDelay 1000000
+        noMessages a "nothing else should be delivered to alice"
+  where
+    bServers = initAgentServers {smp = userServers [testSMPServer2]}
 
 testWaitDeliveryNoPending :: HasTestEnv => (ASrvTransport, AStoreType) -> IO ()
 testWaitDeliveryNoPending ps = withAgentClients2 $ \alice bob ->

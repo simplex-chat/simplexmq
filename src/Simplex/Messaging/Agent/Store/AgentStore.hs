@@ -66,6 +66,7 @@ module Simplex.Messaging.Agent.Store.AgentStore
     getConnsData,
     lockConnForUpdate,
     setConnDeleted,
+    getConnsSetDeleted,
     setConnUserId,
     setConnAgentVersion,
     setConnPQSupport,
@@ -645,7 +646,7 @@ upgradeRcvConnToDuplex db connId sq =
 upgradeSndConnToDuplex :: DB.Connection -> ConnId -> NewRcvQueue -> SubscriptionMode -> IO (Either StoreError RcvQueue)
 upgradeSndConnToDuplex db connId rq subMode =
   getConnForUpdate db connId >>= \case
-    Right (SomeConn _ SndConnection {}) -> Right <$> addConnRcvQueue_ db connId rq subMode
+    Right (SomeConn _ SndConnection {}) -> ifM (checkConnDeletedWaitingDelivery db connId) (pure $ Left SEConnNotFound) (Right <$> addConnRcvQueue_ db connId rq subMode)
     Right (SomeConn c _) -> pure . Left . SEBadConnType "upgradeSndConnToDuplex" $ connType c
     _ -> pure $ Left SEConnNotFound
 
@@ -1181,6 +1182,7 @@ getPendingQueueMsg db connId SndQueue {dbQueueId} =
             SELECT internal_id
             FROM snd_message_deliveries d
             WHERE conn_id = ? AND snd_queue_id = ? AND failed = 0
+              AND NOT EXISTS (SELECT 1 FROM connections c WHERE c.conn_id = d.conn_id AND c.deleted = 1)
             ORDER BY internal_id ASC
             LIMIT 1
           |]
@@ -1786,6 +1788,7 @@ getPendingServerCommand db connId srv_ = getWorkItem "command" getCmdId getComma
             [sql|
               SELECT command_id FROM commands
               WHERE conn_id = ? AND host IS NULL AND port IS NULL AND failed = 0
+                AND NOT EXISTS (SELECT 1 FROM connections cs WHERE cs.conn_id = commands.conn_id AND cs.deleted = 1)
               ORDER BY command_id ASC
               LIMIT 1
             |]
@@ -1797,6 +1800,7 @@ getPendingServerCommand db connId srv_ = getWorkItem "command" getCmdId getComma
               SELECT c.command_id FROM commands c
               JOIN connections cs ON cs.conn_id = c.conn_id
               WHERE c.conn_id = ? AND c.host = ? AND c.port = ? AND c.failed = 0
+                AND cs.deleted = 0
                 AND NOT (c.command_tag IN (?,?) AND cs.ratchet_sync_state IN (?,?,?))
               ORDER BY c.command_id ASC
               LIMIT 1
@@ -2880,6 +2884,15 @@ setConnDeleted db waitDelivery connId
       DB.execute db "UPDATE connections SET deleted_at_wait_delivery = ? WHERE conn_id = ?" (currentTs, connId)
   | otherwise =
       DB.execute db "UPDATE connections SET deleted = ? WHERE conn_id = ?" (BI True, connId)
+
+getConnsSetDeleted :: Bool -> DB.Connection -> [ConnId] -> IO [Either StoreError SomeConn]
+getConnsSetDeleted waitDelivery db connIds = do
+#if defined(dbPostgres)
+  _ :: [Only Int] <- DB.query db "SELECT 1 FROM connections WHERE conn_id IN ? FOR NO KEY UPDATE" (Only (In connIds))
+#endif
+  conns <- getConns db connIds
+  forM_ [connId | (connId, Right _) <- zip connIds conns] $ setConnDeleted db waitDelivery
+  pure conns
 
 setConnUserId :: DB.Connection -> UserId -> ConnId -> UserId -> IO ()
 setConnUserId db oldUserId connId newUserId =
