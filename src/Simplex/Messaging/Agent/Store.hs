@@ -19,6 +19,8 @@ module Simplex.Messaging.Agent.Store
     NewRcvQueue,
     StoredRcvQueue (..),
     RcvQueueSub (..),
+    RcvQueueCreation (..),
+    RcvQueueCreationId,
     ClientNtfCreds (..),
     InvShortLink (..),
     SndQueue,
@@ -32,7 +34,6 @@ module Simplex.Messaging.Agent.Store
     SConnType (..),
     SomeConn' (..),
     SomeConn,
-    SomeConnSub,
     ConnData (..),
     NoticeId,
     PendingCommand (..),
@@ -86,6 +87,7 @@ module Simplex.Messaging.Agent.Store
     connType,
     ratchetSyncAllowed,
     ratchetSyncSendProhibited,
+    sendProhibitedSyncStates,
     agentCommandTag,
     internalCmdTag,
   ) where
@@ -123,6 +125,7 @@ import Simplex.Messaging.Protocol
     RcvDhSecret,
     RcvNtfDhSecret,
     RcvPrivateAuthKey,
+    RcvPublicAuthKey,
     SndPrivateAuthKey,
     VersionSMPC,
   )
@@ -202,6 +205,15 @@ rcvQueueSub RcvQueue {userId, connId, server, rcvId, rcvPrivateKey, status, enab
   RcvQueueSub {userId, connId, server, rcvId, rcvPrivateKey, status, enableNtfs, clientNoticeId, dbQueueId, primary, dbReplaceQueueId}
 
 type ServiceAssoc = Bool
+
+data RcvQueueCreation = RcvQueueCreation
+  { server :: SMPServer,
+    rcvPublicKey :: RcvPublicAuthKey,
+    rcvPrivateKey :: RcvPrivateAuthKey,
+    createdAt :: UTCTime
+  }
+
+type RcvQueueCreationId = Int64
 
 rcvSMPQueueAddress :: RcvQueue -> SMPQueueAddress
 rcvSMPQueueAddress RcvQueue {server, sndId, e2ePrivKey, queueMode} =
@@ -457,8 +469,6 @@ deriving instance (Show rq, Show sq) => Show (SomeConn' rq sq)
 
 type SomeConn = SomeConn' RcvQueue SndQueue
 
-type SomeConnSub = SomeConn' RcvQueueSub SndQueue
-
 data ConnData = ConnData
   { connId :: ConnId,
     userId :: UserId,
@@ -482,8 +492,10 @@ ratchetSyncAllowed ConnData {ratchetSyncState} =
 
 -- this function should be mirrored in the clients
 ratchetSyncSendProhibited :: ConnData -> Bool
-ratchetSyncSendProhibited ConnData {ratchetSyncState} =
-  ratchetSyncState `elem` ([RSRequired, RSStarted, RSAgreed] :: [RatchetSyncState])
+ratchetSyncSendProhibited ConnData {ratchetSyncState} = ratchetSyncState `elem` sendProhibitedSyncStates
+
+sendProhibitedSyncStates :: [RatchetSyncState]
+sendProhibitedSyncStates = [RSRequired, RSStarted, RSAgreed]
 
 data PendingCommand = PendingCommand
   { cmdId :: AsyncCmdId,

@@ -28,7 +28,7 @@ import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.Ratchet
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
-import Simplex.Messaging.Protocol (EntityId (..), ProtocolServer (..), QueueMode (..), currentSMPClientVersion, supportedSMPClientVRange, pattern VersionSMPC)
+import Simplex.Messaging.Protocol (EntityId (..), ProtocolServer (..), QueueMode (..), currentSMPClientVersion, pattern VersionSMPC)
 import Simplex.Messaging.ServiceScheme (ServiceScheme (..))
 import Simplex.Messaging.Version
 import Test.Hspec hiding (fit, it)
@@ -67,15 +67,15 @@ queueAddrNoPortNoQM = queueAddrNoQM {smpServer = srv {port = ""}}
 queueAddrNoPort1 :: SMPQueueAddress
 queueAddrNoPort1 = queueAddr {smpServer = srv1 {port = ""}}
 
--- current version range includes version 1 and it uses legacy encoding
+-- version range includes version 1 and it uses legacy encoding
 queue :: SMPQueueUri
-queue = SMPQueueUri supportedSMPClientVRange queueAddr
+queue = SMPQueueUri (mkVersionRange (VersionSMPC 1) currentSMPClientVersion) queueAddr
 
 queueNoQM :: SMPQueueUri
-queueNoQM = SMPQueueUri supportedSMPClientVRange queueAddrNoQM
+queueNoQM = SMPQueueUri (mkVersionRange (VersionSMPC 1) currentSMPClientVersion) queueAddrNoQM
 
 queueContact :: SMPQueueUri
-queueContact = SMPQueueUri supportedSMPClientVRange queueAddrContact
+queueContact = SMPQueueUri (mkVersionRange (VersionSMPC 1) currentSMPClientVersion) queueAddrContact
 
 queueStr :: ByteString
 queueStr = "smp://1234-w==@smp.simplex.im:5223/3456-w==#/?v=1-4&dh=" <> url testDhKeyStr <> "&q=m&k=s" <> "&srv=jjbyvoemxysm7qxap7m5d5m35jzv5qq6gnlv7s4rsn7tdwwmuqciwpid.onion"
@@ -87,7 +87,7 @@ queueStrContact :: ByteString
 queueStrContact = "smp://1234-w==@smp.simplex.im:5223/3456-w==#/?v=1-4&dh=" <> url testDhKeyStr <> "&q=c" <> "&srv=jjbyvoemxysm7qxap7m5d5m35jzv5qq6gnlv7s4rsn7tdwwmuqciwpid.onion"
 
 queue1 :: SMPQueueUri
-queue1 = SMPQueueUri supportedSMPClientVRange queueAddr1
+queue1 = SMPQueueUri (mkVersionRange (VersionSMPC 1) currentSMPClientVersion) queueAddr1
 
 queue1Str :: ByteString
 queue1Str = "smp://1234-w==@smp.simplex.im:5223/3456-w==#/?v=1-4&dh=" <> url testDhKeyStr <> "&q=m&k=s"
