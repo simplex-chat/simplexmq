@@ -11,6 +11,7 @@ module Simplex.Messaging.SystemTime
     SystemDate,
     SystemSeconds,
     getRoundedSystemTime,
+    roundSystemTime,
     getSystemDate,
     getSystemSeconds,
     roundedToUTCTime,
@@ -38,7 +39,10 @@ instance StrEncoding (RoundedSystemTime t) where
   strP = RoundedSystemTime <$> strP
 
 getRoundedSystemTime :: forall t. KnownNat t => IO (RoundedSystemTime t)
-getRoundedSystemTime = (\t -> RoundedSystemTime $ (systemSeconds t `div` prec) * prec) <$> getSystemTime
+getRoundedSystemTime = roundSystemTime 0 <$> getSystemTime
+
+roundSystemTime :: forall t. KnownNat t => Int64 -> SystemTime -> RoundedSystemTime t
+roundSystemTime shift t = RoundedSystemTime $ ((systemSeconds t - shift `mod` prec) `div` prec) * prec
   where
     prec = fromIntegral $ natVal $ Proxy @t
 

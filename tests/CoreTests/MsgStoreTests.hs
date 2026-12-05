@@ -24,6 +24,7 @@ import Control.Monad.Trans.Except
 import Crypto.Random (ChaChaDRG)
 import Data.ByteString.Char8 (ByteString)
 import Data.Int (Int64)
+import Data.List (nub, sort)
 import qualified Data.Map.Strict as M
 import Data.Time.Clock.System (SystemTime (..), getSystemTime)
 import Simplex.Messaging.Crypto (pattern MaxLenBS)
@@ -37,6 +38,7 @@ import Simplex.Messaging.Server.QueueStore.QueueInfo
 import Simplex.Messaging.Server.QueueStore.STM (STMQueueStore (..), withLog')
 import Simplex.Messaging.Server.QueueStore.Types
 import Simplex.Messaging.Server.StoreLog (closeStoreLog, openWriteStoreLog)
+import Simplex.Messaging.SystemTime (RoundedSystemTime (..), getSystemDate)
 import Simplex.Messaging.TMap (TMap)
 import qualified Simplex.Messaging.TMap as TM
 import System.Timeout (timeout)
@@ -54,6 +56,7 @@ import Simplex.Messaging.Agent.Store.Postgres.Common
 import Simplex.Messaging.Agent.Store.Shared (MigrationConfirmation (..))
 import Simplex.Messaging.Server.MsgStore.Postgres
 import Simplex.Messaging.Server.QueueStore.Postgres
+import Simplex.Messaging.SystemTime (SystemDate)
 import SMPClient (testStoreDBOpts)
 #endif
 
@@ -69,6 +72,7 @@ msgStoreTests = do
     it "should correctly update message counts and canWrite flag" $ withMsgStore testPostgresStoreConfig testUpdateMessageCounts
     it "tryDelPeekMsg (ACK not from NSE) should reset message counts when queue is empty" $ withMsgStore testPostgresStoreConfig testResetMessageCounts
     it "should expire messages across commit batches" $ withMsgStore testPostgresStoreConfig testExpireMessagesInBatches
+    it "should store the dates of several queues in the database" $ withMsgStore testPostgresStoreConfig testUpdateQueuesTimeDB
     it "should estimate the notifier count from index statistics" $ withMsgStore testPostgresStoreConfig testEstimatedNotifierCount
     it "should fail database operations after the store is closed" $ withMsgStore testPostgresStoreConfig testClosedStore
     it "should time out database operation" $ withMsgStore testPostgresStoreConfig testDBOperationTimeout
@@ -77,6 +81,10 @@ msgStoreTests = do
   describe "Notification store" $ do
     it "should remove keys of expired notifications" testExpireNtfs
     it "should remove keys of delivered notifications" testDeleteEmptyNtfs
+  describe "Queue date" $ do
+    it "should change the queue date once a day" testQueueDateDaily
+    it "should change the dates of random queues in every hour of the day" testQueueDateSpread
+    it "should return a due date only for an earlier stored date" testDueQueueDate
   where
     someMsgStoreTests :: MsgStoreClass s => (HasTestEnv => MsgStoreConfig s) -> Spec
     someMsgStoreTests cfg = do
@@ -84,6 +92,7 @@ msgStoreTests = do
       it "should write/ack messages" $ withMsgStore cfg testWriteAckMessages
       it "should peek the first message of each queue in a batch" $ withMsgStore cfg testPeekMsgs
       it "should not add link data to secured messaging queue" $ withMsgStore cfg testLinkDataSecuredQueue
+      it "should update the dates of several queues" $ withMsgStore cfg testUpdateQueuesTime
 
 -- TODO constrain to STM stores?
 withMsgStore :: MsgStoreClass s => MsgStoreConfig s -> (s -> IO ()) -> IO ()
@@ -282,6 +291,61 @@ testLinkDataSecuredQueue ms = do
     liftIO $ ld' `shouldBe` ld
     void $ ExceptT $ deleteQueue ms q
     void $ ExceptT $ deleteQueue ms cq
+
+testUpdateQueuesTime :: MsgStoreClass s => s -> IO ()
+testUpdateQueuesTime ms = do
+  g <- C.newRandom
+  (rId1, qr1) <- testNewQueueRec g QMMessaging
+  (rId2, qr2) <- testNewQueueRec g QMMessaging
+  (rId3, qr3) <- testNewQueueRec g QMMessaging
+  today <- getSystemDate
+  let yesterday = RoundedSystemTime $ roundedSeconds today - dayLength
+      storedDate q = fmap (\QueueRec {updatedAt} -> updatedAt) <$> readTVarIO (queueRec q)
+  runRight_ $ do
+    q1 <- ExceptT $ addQueue ms rId1 qr1
+    q2 <- ExceptT $ addQueue ms rId2 qr2
+    q3 <- ExceptT $ addQueue ms rId3 qr3
+    void $ ExceptT $ deleteQueue ms q3
+    ExceptT $ updateQueuesTime (queueStore ms) [(q1, today), (q2, yesterday), (q3, today)]
+    liftIO $ mapM storedDate [q1, q2, q3] `shouldReturn` [Just (Just today), Just (Just yesterday), Nothing]
+
+testQueueDateDaily :: IO ()
+testQueueDateDaily = do
+  g <- C.newRandom
+  rId <- atomically $ EntityId <$> C.randomBytes 24 g
+  RoundedSystemTime today <- getSystemDate
+  let times = [today .. today + 2 * dayLength - 1]
+      dates = map (roundedSeconds . queueDate rId . (`MkSystemTime` 0)) times
+      changes = [d' - d | (d, d') <- zip dates (drop 1 dates), d' /= d]
+      invalid (t, d) = d `mod` dayLength /= 0 || t - d < 0 || t - d >= 2 * dayLength
+  changes `shouldBe` [dayLength, dayLength]
+  filter invalid (zip times dates) `shouldBe` []
+
+testQueueDateSpread :: IO ()
+testQueueDateSpread = do
+  g <- C.newRandom
+  rIds <- replicateM 1000 $ atomically $ EntityId <$> C.randomBytes 24 g
+  today <- getSystemDate
+  let beforeChange rId h = queueDate rId (MkSystemTime (roundedSeconds today + h * hourLength) 0) < today
+      changeHour rId = length $ takeWhile (beforeChange rId) [1 .. 24]
+  sort (nub $ map changeHour rIds) `shouldBe` [0 .. 23]
+
+testDueQueueDate :: IO ()
+testDueQueueDate = do
+  g <- C.newRandom
+  (rId, qr) <- testNewQueueRec g QMMessaging
+  now <- getSystemTime
+  let t = queueDate rId now
+      dayBefore = RoundedSystemTime $ roundedSeconds t - dayLength
+      dayAfter = RoundedSystemTime $ roundedSeconds t + dayLength
+      due d = dueQueueDate now rId qr {updatedAt = d}
+  map due [Nothing, Just dayBefore, Just t, Just dayAfter] `shouldBe` [Just t, Just t, Nothing, Nothing]
+
+dayLength :: Int64
+dayLength = 86400
+
+hourLength :: Int64
+hourLength = 3600
 
 -- sizes of queues, senders, links and notifiers maps
 type QueueMapSizes = (Int, Int, Int, Int)
@@ -515,6 +579,25 @@ testEstimatedNotifierCount ms = do
     st = queueStore ms
     queueCount' = 20
     notifierCount' = 12
+
+testUpdateQueuesTimeDB :: PostgresMsgStore -> IO ()
+testUpdateQueuesTimeDB ms = do
+  g <- C.newRandom
+  (rId1, qr1) <- testNewQueueRec g QMMessaging
+  (rId2, qr2) <- testNewQueueRec g QMMessaging
+  today <- getSystemDate
+  runRight_ $ do
+    q1 <- ExceptT $ addQueue ms rId1 qr1
+    q2 <- ExceptT $ addQueue ms rId2 qr2
+    void $ ExceptT $ deleteQueue ms q2
+    ExceptT $ updateQueuesTime (queueStore ms) [(q1, today), (q2, today)]
+  storedDate rId1 `shouldReturn` [Just today]
+  storedDate rId2 `shouldReturn` [Nothing]
+  where
+    storedDate :: RecipientId -> IO [Maybe SystemDate]
+    storedDate rId =
+      withTransaction (dbStore $ queueStore ms) $ \db ->
+        map fromOnly <$> DB.query db "SELECT updated_at FROM msg_queues WHERE recipient_id = ?" (Only rId)
 
 testClosedStore :: PostgresMsgStore -> IO ()
 testClosedStore ms = do

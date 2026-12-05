@@ -67,6 +67,7 @@ import Database.PostgreSQL.Simple.FromField (FromField (..))
 import Database.PostgreSQL.Simple.ToField (Action (..), ToField (..))
 import Database.PostgreSQL.Simple.Errors (ConstraintViolation (..), constraintViolation)
 import Database.PostgreSQL.Simple.SqlQQ (sql)
+import Database.PostgreSQL.Simple.Types (PGArray (..))
 import GHC.IO (catchAny)
 import Simplex.Messaging.Agent.Client (withLockMap)
 import Simplex.Messaging.Agent.Lock (Lock)
@@ -325,6 +326,26 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
           pure q'
     where
       rId = recipientId sq
+
+  updateQueuesTime :: PostgresQueueStore q -> [(q, SystemDate)] -> IO (Either ErrorType ())
+  updateQueuesTime _ [] = pure $ Right ()
+  updateQueuesTime st qts = E.uninterruptibleMask_ $ runExceptT $ do
+    updated <- S.fromList <$> withDB' "updateQueuesTime" st (\db ->
+      map fromOnly <$> DB.query db updateQuery (PGArray $ map (recipientId . fst) qts, PGArray $ map snd qts))
+    liftIO $ forM_ qts $ \(sq, t) -> do
+      let rId = recipientId sq
+      when (S.member rId updated) $ readTVarIO (queueRec sq) >>= mapM_ (\q -> do
+        atomically $ writeTVar (queueRec sq) $ Just q {updatedAt = Just t}
+        withLog "updateQueuesTime" st $ \sl -> logUpdateQueueTime sl rId t)
+    where
+      updateQuery =
+        [sql|
+          UPDATE msg_queues q
+          SET updated_at = u.updated_at
+          FROM unnest(?::bytea[], ?::bigint[]) AS u(recipient_id, updated_at)
+          WHERE q.recipient_id = u.recipient_id AND q.deleted_at IS NULL
+          RETURNING q.recipient_id
+        |]
 
   deleteStoreQueue :: PostgresQueueStore q -> q -> IO (Either ErrorType QueueRec)
   deleteStoreQueue st sq = E.uninterruptibleMask_ $ runExceptT $ do
