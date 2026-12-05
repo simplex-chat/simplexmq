@@ -528,7 +528,11 @@ type ServiceId = EntityId
 -- this type is used for server entities only
 newtype EntityId = EntityId {unEntityId :: ByteString}
   deriving (Eq, Ord, Show)
-  deriving newtype (Encoding, StrEncoding)
+  deriving newtype (StrEncoding)
+
+instance Encoding EntityId where
+  smpEncode (EntityId s) = smpEncode s
+  smpP = smpP >>= \s -> pure $! EntityId (B.copy s)
 
 pattern NoEntity :: EntityId
 pattern NoEntity = EntityId ""
