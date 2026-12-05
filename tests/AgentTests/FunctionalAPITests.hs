@@ -424,6 +424,8 @@ functionalAPITests ps = do
       testJoinConnectionDeletedWhileReplyQueue ps
     it "should delete the reply queue when the connection is deleted waiting for delivery while the queue is created" $
       testJoinConnectionDeletedWaitingDeliveryWhileReplyQueue ps
+    it "should delete the queue when the connection is deleted while its NEW command waits for the server" $
+      testCreateConnectionDeletedWhileNewQueue ps
     it "should deliver the confirmation and the messages after a restart before the queue is secured" $
       testAllowConnectionRestartBeforeSecured ps
   describe "Duplex connection - delivery stress test" $ do
@@ -1223,6 +1225,24 @@ testJoinConnectionDeletedWaitingDeliveryWhileReplyQueue ps@(t, _) =
           waitStoreLogQueues testStoreLogFile2 (1, 1)
   where
     bServers = initAgentServersLongConnect {smp = userServers [testSMPServer2]}
+
+testCreateConnectionDeletedWhileNewQueue :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testCreateConnectionDeletedWhileNewQueue (t, _) =
+  withSmpServerConfigOn t cfgS2 testPort3 $ \_ ->
+    withAgent 1 agentCfg aServers testDB $ \a ->
+      withPausedProxyOn testPort2 testPort3 $ \accepted resume -> do
+        connId <- runRight $ do
+          connId <- prepareConnectionToCreate a 1 True SCMInvitation PQSupportOn
+          connId <$ createConnectionAsync a "1" connId True SCMInvitation IKPQOn False SMSubscribe
+        timeout 5_000000 (atomically $ takeTMVar accepted) `shouldReturn` Just ()
+        runRight_ $ do
+          deleteConnectionAsync a False connId
+          get a =##> \case ("", "", DEL_CONNS [c]) -> c == connId; _ -> False
+        atomically $ putTMVar resume ()
+        get a =##> \case ("1", c, ERR (CONN NOT_FOUND _)) -> c == connId; _ -> False
+        waitStoreLogQueues testStoreLogFile2 (1, 1)
+  where
+    aServers = initAgentServersLongConnect {smp = userServers [testSMPServer2]}
 
 testAllowConnectionRestartBeforeSecured :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
 testAllowConnectionRestartBeforeSecured ps@(t, _) =
