@@ -74,7 +74,7 @@ import Data.List.NonEmpty (NonEmpty (..), (<|))
 import qualified Data.List.NonEmpty as L
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Semigroup (Sum (..))
 import qualified Data.Set as S
 import Data.Text (Text)
@@ -1444,9 +1444,8 @@ client
         let subQs = filter (subscribable rcvAssocs) subMsgQs
         subs <- lift $ M.fromList <$> mapM (\(q, qr) -> (recipientId q,) <$> subscribeQueue clntServiceId_ q qr) subQs
         msgs <- ifNotNull (map fst subMsgQs) $ mapExceptT liftIO . tryPeekMsgs ms
-        now <- liftIO getSystemTime
-        let dueQs = mapMaybe (\(q, qr) -> (q,) <$> dueQueueDate (recipientId q) now qr) subQs
-        void $ liftIO $ updateQueuesTime (queueStore ms) dueQs
+        t <- liftIO getSystemDate
+        void $ liftIO $ updateQueuesTime (queueStore ms) t [q | (q, QueueRec {updatedAt}) <- subQs, updatedAt /= Just t]
         pure (msgs, rcvAssocs, ntfAssocs, subs)
       where
         ifNotNull qs f = if null qs then pure M.empty else f qs
@@ -1714,7 +1713,7 @@ client
           | otherwise = do
               g <- asks random
               idSize <- asks $ queueIdBytes . config
-              now <- liftIO getSystemTime
+              updatedAt <- Just <$> liftIO getSystemDate
               (rcvPublicDhKey, privDhKey) <- atomically $ C.generateKeyPair g
               ntfKeys_ <- forM ntfCreds $ \(NewNtfCreds notifierKey dhKey) -> do
                 (ntfPubDhKey, ntfPrivDhKey) <- atomically $ C.generateKeyPair g
@@ -1750,7 +1749,7 @@ client
                                   queueData,
                                   notifier = fst <$> ntf,
                                   status = EntityActive,
-                                  updatedAt = Just $ queueDate rcvId now,
+                                  updatedAt,
                                   rcvServiceId = clntServiceId
                                 }
                         liftIO (addQueue ms rcvId qr) >>= \case
@@ -1902,13 +1901,13 @@ client
         withQueue_ :: Bool -> (ErrorType -> r) -> (StoreQueue s -> QueueRec -> M s r) -> M s r
         withQueue_ queueNotBlocked err' action = case q_ of
           Nothing -> pure $ err' INTERNAL
-          Just (q, qr@QueueRec {status}) -> case status of
+          Just (q, qr@QueueRec {status, updatedAt}) -> case status of
             EntityBlocked info | queueNotBlocked -> pure $ err' $ BLOCKED info
             _ -> do
-              now <- liftIO getSystemTime
-              case dueQueueDate (recipientId q) now qr of
-                Nothing -> action q qr
-                Just t -> liftIO (updateQueueTime (queueStore ms) q t) >>= either (pure . err') (action q)
+              t <- liftIO getSystemDate
+              if updatedAt == Just t
+                then action q qr
+                else liftIO (updateQueueTime (queueStore ms) q t) >>= either (pure . err') (action q)
 
         subscribeNotifications :: StoreQueue s -> NtfCreds -> M s BrokerMsg
         subscribeNotifications q NtfCreds {ntfServiceId} = do

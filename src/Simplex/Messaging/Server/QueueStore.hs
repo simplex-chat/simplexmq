@@ -14,18 +14,13 @@ module Simplex.Messaging.Server.QueueStore
     CertFingerprint,
     ServerEntityStatus (..),
     isSecuredMsgQueue,
-    queueDate,
-    dueQueueDate,
   ) where
 
 import Control.Applicative (optional, (<|>))
-import Control.Monad (guard)
 import qualified Data.ByteString.Char8 as B
-import Data.Char (ord)
 import Data.Functor (($>))
 import Data.List.NonEmpty (NonEmpty)
 import Data.Maybe (isJust)
-import Data.Time.Clock.System (SystemTime)
 import qualified Data.X509 as X
 import qualified Data.X509.Validation as XV
 import Simplex.Messaging.Encoding
@@ -59,14 +54,6 @@ isSecuredMsgQueue :: QueueRec -> Bool
 isSecuredMsgQueue QueueRec {queueMode, senderKey} = case queueMode of
   Just QMContact -> False
   _ -> isJust senderKey
-
-queueDate :: RecipientId -> SystemTime -> SystemDate
-queueDate (EntityId rId) = roundSystemTime $ B.foldl' (\h c -> h * 256 + fromIntegral (ord c)) 0 (B.take 4 rId)
-
-dueQueueDate :: RecipientId -> SystemTime -> QueueRec -> Maybe SystemDate
-dueQueueDate rId now QueueRec {updatedAt} = t <$ guard (updatedAt < Just t)
-  where
-    t = queueDate rId now
 
 data NtfCreds = NtfCreds
   { notifierId :: NotifierId,
