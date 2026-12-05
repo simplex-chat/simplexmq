@@ -7,7 +7,7 @@
 ## Solution
 
 - OpenSSH's `sntrup761.c` is compiled unmodified from `cbits/openssh-portable`, a shallow git submodule of openssh-portable pinned at commit `1cc936b2fabffeac7fff14ca1070d7d7a317ab7b`; the SHA-256 of the file is `61560b7d7f0a6749090ebe807321baab5bfe7d69a861ff28e65b1b459b6549b0`. It is the compact code of SUPERCOP-20240808 by the authors of NTRU Prime, in OpenSSH since 9.9.
-- `cbits/simplex_sntrup761.c` defines `INCLUDES_H` and `crypto_api_h`, the include guards of OpenSSH's `includes.h` and `crypto_api.h`, so that both headers are empty where the OpenSSH file includes them. In their place it declares the integer types, the sizes, SHA-512 by OpenSSL (`cbits/sha512.c`), the randomness from a buffer and zeroing, and gives the functions of the OpenSSH file internal linkage.
+- `cbits/simplex_sntrup761.c` defines `INCLUDES_H` and `crypto_api_h`, the include guards of OpenSSH's `includes.h` and `crypto_api.h`, so that the preprocessor skips the content of both headers. In their place it defines `USE_SNTRUP761X25519` and the sizes of public keys and ciphertexts, declares the integer types and `crypto_hash_sha512`, SHA-512 by OpenSSL (`cbits/sha512.c`), defines `randombytes` and `explicit_bzero` as its randomness and zeroing functions, and declares the three KEM functions and the three optblocker variables of the OpenSSH file `static`, so that they have internal linkage.
 - `cbits/simplex_sntrup761.c` includes the OpenSSH file and defines the three functions called from Haskell.
 - `extra-source-files` of `simplexmq.cabal` lists the OpenSSH file and both headers, as it lists the files of the submodules blst, libbbs and libsecp256k1.
 - The randomness of one call is one buffer: 6279 bytes for a key pair (g 3044, f 3044, rho 191) and 3044 bytes for an encapsulation (r). A draw beyond the buffer is filled with zero bytes, with which key generation ends. A key pair is accepted when exactly the whole buffer was drawn, that is when the first g is invertible.
@@ -19,9 +19,9 @@
 
 ```mermaid
 flowchart LR
-  H["Bindings.hs<br/>buffer from ChaChaDRG<br/>lock, up to 10 key pair attempts"] -->|FFI| W["cbits/simplex_sntrup761.c<br/>INCLUDES_H, crypto_api_h defined<br/>declarations in their place"]
+  H["Bindings.hs<br/>buffer from ChaChaDRG<br/>lock, up to 10 key pair attempts"] -->|FFI| W["cbits/simplex_sntrup761.c<br/>INCLUDES_H, crypto_api_h defined<br/>macros and declarations in their place"]
   W -->|"#include"| U["cbits/openssh-portable/sntrup761.c<br/>submodule at 1cc936b2, unmodified"]
-  U -->|"#include, empty"| S["cbits/openssh-portable/includes.h<br/>cbits/openssh-portable/crypto_api.h"]
+  U -->|"#include, content skipped"| S["cbits/openssh-portable/includes.h<br/>cbits/openssh-portable/crypto_api.h"]
   U -->|randombytes| W
   U -->|crypto_hash_sha512| O["cbits/sha512.c<br/>OpenSSL SHA512"]
   T["tests/cbits/sntrup761.c<br/>previous code"] -.->|"compared in tests"| W
