@@ -8,6 +8,8 @@ on:
 jobs:
   reproduce:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout code
         uses: actions/checkout@v3
@@ -45,3 +47,28 @@ jobs:
               "$url"
             exit 1
           fi
+
+      - name: Set up uv
+        if: ${{ !cancelled() }}
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
+
+      - name: Test resolver on mainnet
+        id: resolver-mainnet
+        if: ${{ !cancelled() }}
+        working-directory: scripts/resolver/service
+        env:
+          SNRC_MAINNET_RPC: ${{ secrets.SNRC_MAINNET_RPC || 'https://ethereum-rpc.publicnode.com' }}
+        run: uv run --frozen pytest -v test_ground_truth.py -k MainnetTests
+
+      - name: Report a failure of the resolver on mainnet
+        if: ${{ !cancelled() && steps.resolver-mainnet.outcome == 'failure' }}
+        env:
+          url: ${{ secrets.STATUS_SIMPLEX_WEBHOOK_URL }}
+          user: ${{ secrets.STATUS_SIMPLEX_WEBHOOK_USER }}
+          pass: ${{ secrets.STATUS_SIMPLEX_WEBHOOK_PASS }}
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf \
+            -u "${user}:${pass}" \
+            -H 'Content-Type: application/json' \
+            -d '{"title": "👾 GitHub: Runner", "description": "⛔️ resolver mainnet check failed: '"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"'"}' \
+            "$url"
