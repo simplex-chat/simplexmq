@@ -4271,7 +4271,7 @@ testDeleteDeletedConnectionAsync ps = do
     noMessages a "nothing else should be delivered to alice"
     pure bId
   withSmpServerStoreLogOn ps testPort $ \_ ->
-    withAgent 1 agentCfg {initialCleanupDelay = 10000, cleanupInterval = 10000} initAgentServers testDB $ \a -> runRight_ $ do
+    withAgent 1 agentCfg {initialCleanupDelay = 10000, cleanupInterval = 10000} initAgentServers testDB $ \a -> do
       get a =##> \case ("", "", DEL_RCVQS [(c, _, _, Nothing)]) -> c == bId; _ -> False
       get a =##> \case ("", "", DEL_CONNS [c]) -> c == bId; _ -> False
 
