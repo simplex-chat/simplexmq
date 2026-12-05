@@ -156,6 +156,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
 import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, fromMaybe, isNothing)
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Time.Clock (UTCTime (..), diffUTCTime, getCurrentTime)
@@ -1383,9 +1384,13 @@ sendBlock ProtocolClient {client_ = PClient {connected, sentCommands, sndQ, msgQ
     Just _ -> send >>= get
     Nothing -> E.bracketOnError send (const removeRequests) get
   where
-    send = sendOrFail $ forM_ rs (\r@Request {corrId} -> TM.insert corrId r sentCommands) >> tryWriteTBQueue sndQ t
+    send = do
+      reqs <- E.evaluate $ M.fromList $ map (\r@Request {corrId} -> (corrId, r)) rs
+      sendOrFail $ TM.union reqs sentCommands >> tryWriteTBQueue sndQ t
     get sent = if sent then getResponses else withAsync (sendOrFail (True <$ writeTBQueue sndQ t) `E.onException` removeRequests) (const getResponses)
-    removeRequests = atomically $ forM_ rs $ \Request {corrId} -> TM.delete corrId sentCommands
+    removeRequests = do
+      corrIds <- E.evaluate $ S.fromList $ map (\Request {corrId} -> corrId) rs
+      atomically $ TM.withoutKeys corrIds sentCommands
     sendOrFail a = atomically $ ifM (readTVar connected) a (True <$ mapM_ failRequest rs)
 
 failRequest :: Request err msg -> STM ()
