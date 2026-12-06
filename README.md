@@ -220,7 +220,7 @@ On Linux, you can build smp server using Docker.
    ```sh
    # On Ubuntu. Depending on your distribution, use your package manager to determine package names.
    sudo apt-get update && apt-get install -y build-essential curl libffi-dev libffi7 libgmp3-dev libgmp10 libncurses-dev libncurses5 libtinfo5 pkg-config zlib1g-dev libnuma-dev libssl-dev
-   export BOOTSTRAP_HASKELL_GHC_VERSION=9.14.1
+   export BOOTSTRAP_HASKELL_GHC_VERSION=9.14.2
    export BOOTSTRAP_HASKELL_CABAL_VERSION=3.16.1.0
    curl --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org | BOOTSTRAP_HASKELL_NONINTERACTIVE=1 sh
    ghcup set ghc "${BOOTSTRAP_HASKELL_GHC_VERSION}"
