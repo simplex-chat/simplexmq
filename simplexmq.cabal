@@ -364,11 +364,13 @@ library
       cbits/libsecp256k1/src/secp256k1.c
       cbits/libsecp256k1/src/precomputed_ecmult.c
       cbits/libsecp256k1/src/precomputed_ecmult_gen.c
-  asm-sources:
-      cbits/blst/build/assembly.S
+  if !os(windows)
+    asm-sources:
+        cbits/blst/build/assembly.S
   extra-libraries:
       crypto
   if os(windows)
+    cc-options: -D__BLST_NO_ASM__
     c-sources:
         cbits/getentropy_win.c
     extra-libraries:
