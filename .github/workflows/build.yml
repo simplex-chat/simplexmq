@@ -556,6 +556,122 @@ jobs:
     steps: *build-steps
 
 # =============================
+#        macOS test job
+# =============================
+
+  build-macos:
+    name: "macos-latest-aarch64, GHC: 9.6.3"
+    needs: maybe-release
+    if: needs.maybe-release.outputs.reduced != 'true' || (github.event_name == 'workflow_dispatch' && inputs.tests != '') || contains(github.event.pull_request.body, '```ci-tests')
+    runs-on: macos-latest
+    env:
+      ghc: "9.6.3"
+      openssl_dir: "/opt/homebrew/opt/openssl@3.0"
+      branch: ${{ github.base_ref || github.event.merge_group.base_ref || github.ref_name }}
+    steps:
+      - name: Clone project
+        uses: actions/checkout@v3
+        with:
+          submodules: recursive
+
+      - name: Point Command Line Tools SDK to Xcode SDK
+        shell: bash
+        run: sudo ln -sfn "$(xcrun --sdk macosx --show-sdk-path)" /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk
+
+      - name: Setup Haskell
+        id: setup
+        uses: simplex-chat/setup-haskell-action@v2
+        with:
+          ghc-version: ${{ env.ghc }}
+          cabal-version: "3.10.2.0"
+
+      - name: Install OpenSSL
+        run: brew install openssl@3.0
+
+      - name: Prepare cabal.project.local
+        shell: bash
+        run: |
+          {
+            echo "package simplexmq"
+            echo "    extra-include-dirs: ${{ env.openssl_dir }}/include"
+            echo "    extra-lib-dirs: ${{ env.openssl_dir }}/lib"
+            echo ""
+            echo "package direct-sqlcipher"
+            echo "    extra-include-dirs: ${{ env.openssl_dir }}/include"
+            echo "    extra-lib-dirs: ${{ env.openssl_dir }}/lib"
+            echo "    flags: +openssl"
+          } >> cabal.project.local
+
+      - name: Compute cache key prefix
+        id: keys
+        shell: bash
+        run: echo "target=macos-aarch64-ghc${{ env.ghc }}-$({ sw_vers -productVersion; clang --version; } | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore dependencies from cache
+        id: restore-deps
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.setup.outputs.cabal-store }}
+          key: deps-${{ steps.keys.outputs.target }}-${{ env.branch }}-${{ github.sha }}
+          restore-keys: |
+            deps-${{ steps.keys.outputs.target }}-${{ env.branch }}-
+            deps-${{ steps.keys.outputs.target }}-
+
+      - name: Restore build directory from cache
+        id: restore-build
+        uses: actions/cache/restore@v4
+        with:
+          path: dist-newstyle
+          key: dist-${{ steps.keys.outputs.target }}-${{ env.branch }}-${{ github.sha }}
+          restore-keys: |
+            dist-${{ steps.keys.outputs.target }}-${{ env.branch }}-
+            dist-${{ steps.keys.outputs.target }}-
+
+      - name: Build tests
+        shell: bash
+        run: |
+          cabal update
+          cabal build --jobs=$(sysctl -n hw.ncpu) --enable-tests --ghc-options=-O0 simplexmq-test
+
+      - name: Save dependencies to cache
+        if: steps.restore-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.setup.outputs.cabal-store }}
+          key: deps-${{ steps.keys.outputs.target }}-${{ env.branch }}-${{ github.sha }}
+
+      - name: Save build directory to cache
+        if: steps.restore-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: dist-newstyle
+          key: dist-${{ steps.keys.outputs.target }}-${{ env.branch }}-${{ github.sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Build xftp-web for tests
+        working-directory: xftp-web
+        run: |
+          npm install
+          ln -sf ../../../libsodium-sumo/dist/modules-sumo-esm/libsodium-sumo.mjs node_modules/libsodium-wrappers-sumo/dist/modules-sumo-esm/libsodium-sumo.mjs
+          npm run build
+
+      - name: Test
+        timeout-minutes: 120
+        shell: bash
+        env:
+          REDUCED: ${{ needs.maybe-release.outputs.reduced }}
+          TESTS: ${{ github.event_name == 'workflow_dispatch' && inputs.tests || '' }}
+          PR_BODY: ${{ github.event.pull_request.draft == true && github.event.pull_request.body || '' }}
+          ATTEMPTS: ${{ (github.ref == 'refs/heads/stable' || startsWith(github.ref, 'refs/tags/v')) && 3 || 1 }}
+        run: |
+          ulimit -n 10240
+          scripts/ci/run-tests.sh "$(cabal list-bin simplexmq-test --ghc-options=-O0)"
+
+# =============================
 #      Resolver test job
 # =============================
 
@@ -582,7 +698,7 @@ jobs:
         run: uv run --frozen pytest -v
 
   all-ok:
-    needs: [maybe-release, build, build-reduced, resolver-test]
+    needs: [maybe-release, build, build-reduced, build-macos, resolver-test]
     if: always()
     runs-on: ubuntu-latest
     steps:
