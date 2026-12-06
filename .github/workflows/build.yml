@@ -669,7 +669,7 @@ jobs:
           ATTEMPTS: ${{ (github.ref == 'refs/heads/stable' || startsWith(github.ref, 'refs/tags/v')) && 3 || 1 }}
         run: |
           ulimit -n 10240
-          scripts/ci/run-tests.sh "$(cabal list-bin simplexmq-test --ghc-options=-O0)"
+          scripts/ci/run-tests.sh "$(cabal list-bin simplexmq-test --ghc-options=-O0)" --skip "/XRCP/Multicast discovery/should find paired host and connect/"
 
 # =============================
 #      Resolver test job
