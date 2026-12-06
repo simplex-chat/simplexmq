@@ -43,6 +43,7 @@ import Data.Type.Equality
 import qualified Data.X509 as X
 import qualified Data.X509.Validation as XV
 import GHC.Stack (withFrozenCallStack)
+import qualified Network.TLS as T
 import SMPClient
 import Simplex.Messaging.Client (authTransmission)
 import qualified Simplex.Messaging.Crypto as C
@@ -56,8 +57,9 @@ import Simplex.Messaging.Server.MsgStore.Types (SMSType (..), SQSType (..))
 import Simplex.Messaging.Server.QueueStore.QueueInfo (QSub (..), QSubThread (..), QueueInfo (..))
 import Simplex.Messaging.Server.Stats (PeriodStatsData (..), ServerStatsData (..))
 import Simplex.Messaging.Transport
+import Simplex.Messaging.Transport.Client (TransportClientConfig (..), defaultTransportClientConfig, runTLSTransportClient, runTransportClient)
 import Simplex.Messaging.Transport.Credentials
-import Simplex.Messaging.Transport.Server (CredentialError (..), ReloadDecision (..), ServerCredentials (..), TLSServerCredential (..), TransportServerConfig (..), acceptCredential, checkKeyPair, checkLoadedCredential, loadCredential, loadServerCredential, mkTransportServerConfig, newReloadableCredential, newSocketState, runTransportServerState_)
+import Simplex.Messaging.Transport.Server (CredentialError (..), ReloadDecision (..), ServerCredentials (..), TLSServerCredential (..), TransportServerConfig (..), acceptCredential, checkKeyPair, checkLoadedCredential, loadCredential, loadFileFingerprint, loadServerCredential, mkTransportServerConfig, newReloadableCredential, newSocketState, runTransportServerState_)
 import System.Directory (doesFileExist, removeFile)
 import qualified Network.Socket as N
 import System.IO (BufferMode (..), IOMode (..), hClose, hGetLine, hPutStrLn, hSetBuffering, withFile)
@@ -189,9 +191,6 @@ signSend_ h@THandle {params} (C.APrivateAuthKey a pk) serviceKey_ (corrId, qId, 
       C.SEd25519 -> Just . TASignature . C.ASignature C.SEd25519 $ C.sign' pk t'
       C.SEd448 -> Just . TASignature . C.ASignature C.SEd448 $ C.sign' pk t'
       C.SX25519 -> (\THAuthClient {peerServerPubKey = k} -> TAAuthenticator $ C.cbAuthenticate k pk (C.unsafeCbNonce corrId) t') <$> thAuth params
-#if !MIN_VERSION_base(4,18,0)
-      _sx448 -> undefined -- ghc8107 fails to the branch excluded by types
-#endif
       where
         t' = case (serviceKey_, thAuth params >>= clientService) of
           (Just _, Just THClientService {serviceCertHash = XV.Fingerprint fp}) -> fp <> t
@@ -1719,6 +1718,31 @@ testPrometheusMetrics = do
     withSmpServerConfigOn at cfg' testPort $ \_ -> do
       threadDelay 1500000
       runSMPClient t $ \_ -> pure ()
+
+tlsKeyExchangeTests :: Spec
+tlsKeyExchangeTests = do
+  it "should agree X448 without HelloRetryRequest" $
+    withSmpServerConfigOn (transport @TLS) cfg testPort $ \_ ->
+      runTransportClient defaultTransportClientConfig Nothing "localhost" testPort (Just testKeyHash) keyExchange
+        `shouldReturn` Just (Just T.X448, Just T.FullHandshake)
+  it "should agree X448 with clients and X25519 with browsers on the shared port without HelloRetryRequest" $ do
+    copyWebCredential "web"
+    withSmpServerWebConfigOn (transport @TLS) webServerCfg testPort $ \_ -> do
+      runTransportClient defaultTransportClientConfig {useSNI = False} Nothing "localhost" testPort (Just testKeyHash) keyExchange
+        `shouldReturn` Just (Just T.X448, Just T.FullHandshake)
+      XV.Fingerprint fp <- loadFileFingerprint "tests/fixtures/web_ca.crt"
+      runTLSTransportClient browserParams Nothing defaultTransportClientConfig Nothing "localhost" testPort (Just $ C.KeyHash fp) keyExchange
+        `shouldReturn` Just (Just T.X25519, Just T.FullHandshake)
+  it "should reject a client without a supported group" $
+    withSmpServerConfigOn (transport @TLS) cfg testPort $ \_ ->
+      runTLSTransportClient defaultSupportedParams {T.supportedGroups = [T.FFDHE2048]} Nothing defaultTransportClientConfig Nothing "localhost" testPort (Just testKeyHash) keyExchange
+        `shouldThrow` \case
+          T.HandshakeFailed (T.Error_Protocol _ T.HandshakeFailure) -> True
+          _ -> False
+  where
+    browserParams = defaultSupportedParamsHTTPS {T.supportedGroups = [T.X25519MLKEM768, T.X25519]}
+    keyExchange :: TLS 'TClient -> IO (Maybe (Maybe T.Group, Maybe T.HandshakeMode13))
+    keyExchange TLS {tlsContext} = fmap (\i -> (T.infoSupportedGroup i, T.infoTLS13HandshakeMode i)) <$> T.contextGetInformation tlsContext
 
 webCredentialTests :: Spec
 webCredentialTests = do

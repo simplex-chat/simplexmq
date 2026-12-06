@@ -9,8 +9,8 @@ FROM ubuntu:${TAG} AS build
 RUN apt-get update && apt-get install -y curl git build-essential libgmp3-dev zlib1g-dev llvm-18 llvm-18-dev libnuma-dev libssl-dev
 
 # Specify bootstrap Haskell versions
-ENV BOOTSTRAP_HASKELL_GHC_VERSION=9.6.3
-ENV BOOTSTRAP_HASKELL_CABAL_VERSION=3.12.1.0
+ENV BOOTSTRAP_HASKELL_GHC_VERSION=9.14.1
+ENV BOOTSTRAP_HASKELL_CABAL_VERSION=3.16.1.0
 
 # Do not install Stack
 ENV BOOTSTRAP_HASKELL_INSTALL_NO_STACK=true

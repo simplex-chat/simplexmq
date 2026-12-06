@@ -208,7 +208,7 @@ kcbInit (KEMHybridSecret k) (CbNonce nonce) = sbInit_ k nonce
 {-# INLINE kcbInit #-}
 
 sbInit_ :: ByteArrayAccess key => key -> ByteString -> Either CryptoError SbState
-sbInit_ secret nonce = (state2,) <$> cryptoPassed (Poly1305.initialize rs)
+sbInit_ secret nonce = (state2,) . Poly1305.initialize <$> cryptoPassed (Poly1305.key rs)
   where
     zero = B.replicate 16 $ toEnum 0
     (iv0, iv1) = B.splitAt 8 nonce
