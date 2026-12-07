@@ -50,4 +50,4 @@ sequenceDiagram
 4. The 100 known-answer tests of ntruprime-20201007 pass with the new code; each buffer is filled as the NIST DRBG serves the requests of the reference code: 4 bytes per coefficient, 191 bytes for rho.
 5. Key pairs generated in concurrent threads equal those generated in one thread from the same bytes.
 6. `/Core tests/Encryption tests/sntrup761/`, `/Core tests/Agent core tests/Double ratchet tests/` and `/XRCP/` pass in the reduced build.
-7. With this change in simplex-chat, the workflows android-emu (with the 32-bit Arm core library built), ios-sim and desktop-linux pass, and on a 32-bit Arm Android phone the app exchanges messages with post-quantum encryption with a contact that uses the current release.
+7. With this change in simplex-chat, the workflows android-emu (with the 32-bit Arm core library built), ios-sim and desktop-linux pass, the CLI and desktop core builds on macOS (aarch64 and x86-64) and Windows pass, and on a 32-bit Arm Android phone the app exchanges messages with post-quantum encryption with a contact that uses the current release.
