@@ -39,16 +39,8 @@ for os in 22.04 24.04; do
 	# Run container in background
 	docker run -t -d \
 		--name builder \
-		--device /dev/fuse \
-		--cap-add SYS_ADMIN \
-		--security-opt apparmor:unconfined \
 		-v "$tempdir/${repo_name}:/project" \
 		local
-
-	docker exec \
-		-t \
-		builder \
-		sh -c '[ ! -f scripts/ci/sort-dir-listings.sh ] || scripts/ci/sort-dir-listings.sh'
 
 	# PostgreSQL build (only smp-server)
 	docker exec \
