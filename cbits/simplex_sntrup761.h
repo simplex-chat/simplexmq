@@ -9,6 +9,6 @@
 
 int simplex_sntrup761_keypair(uint8_t *pk, uint8_t *sk, const uint8_t *random);
 
-void simplex_sntrup761_enc(uint8_t *c, uint8_t *k, const uint8_t *pk, const uint8_t *random);
+int simplex_sntrup761_enc(uint8_t *c, uint8_t *k, const uint8_t *pk, const uint8_t *random);
 
 void simplex_sntrup761_dec(uint8_t *k, const uint8_t *c, const uint8_t *sk);

@@ -23,7 +23,6 @@ import Control.Exception (throwIO)
 import Control.Monad (when)
 import Crypto.Random (ChaChaDRG)
 import Data.Aeson (FromJSON (..), ToJSON (..))
-import Data.Bifunctor (bimap)
 import Data.ByteArray (ScrubbedBytes)
 import qualified Data.ByteArray as BA
 import Data.ByteString (ByteString)
@@ -79,15 +78,14 @@ sntrup761Enc :: TVar ChaChaDRG -> KEMPublicKey -> IO (KEMCiphertext, KEMSharedKe
 sntrup761Enc = sntrup761EncWith . drgRandom
 
 sntrup761EncWith :: (Int -> IO ScrubbedBytes) -> KEMPublicKey -> IO (KEMCiphertext, KEMSharedKey)
-sntrup761EncWith random (KEMPublicKey pk) =
-  BA.withByteArray pk $ \pkPtr ->
-    bimap KEMCiphertext KEMSharedKey_
-      <$> BA.allocRet
-        c_SNTRUP761_SIZE
-        ( \kPtr ->
-            BA.alloc c_SNTRUP761_CIPHERTEXT_SIZE $ \cPtr ->
-              withRandom random c_SNTRUP761_ENC_RANDOM_SIZE $ c_sntrup761_enc cPtr kPtr pkPtr
-        )
+sntrup761EncWith random (KEMPublicKey pk) = do
+  ((r, c), k) <-
+    BA.withByteArray pk $ \pkPtr ->
+      BA.allocRet c_SNTRUP761_SIZE $ \kPtr ->
+        BA.allocRet c_SNTRUP761_CIPHERTEXT_SIZE $ \cPtr ->
+          withRandom random c_SNTRUP761_ENC_RANDOM_SIZE $ c_sntrup761_enc cPtr kPtr pkPtr
+  when (r /= 0) $ throwIO $ userError $ "SNTRUP761 encapsulation must draw " <> show c_SNTRUP761_ENC_RANDOM_SIZE <> " bytes of randomness"
+  pure (KEMCiphertext c, KEMSharedKey_ k)
 
 sntrup761Dec :: KEMCiphertext -> KEMSecretKey -> IO KEMSharedKey
 sntrup761Dec (KEMCiphertext c) (KEMSecretKey sk) =
