@@ -18,8 +18,10 @@ module AgentTests.NotificationTests where
 
 -- import Control.Logger.Simple (LogConfig (..), LogLevel (..), setLogLevel, withGlobalLogging)
 import AgentTests.FunctionalAPITests
-  ( agentCfgV7,
+  ( ackMessage,
+    agentCfgV7,
     agentCfgVPrevPQ,
+    allowConnection,
     createConnection,
     exchangeGreetings,
     get,
@@ -29,6 +31,7 @@ import AgentTests.FunctionalAPITests
     runRight,
     runRight_,
     sendMessage,
+    subscribeConnection,
     switchComplete,
     fastSwitchComplete,
     testServerMatrix2,
