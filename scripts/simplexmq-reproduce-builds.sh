@@ -48,7 +48,7 @@ for os in 22.04 24.04; do
 	docker exec \
 		-t \
 		builder \
-		sh -c '[ ! -f scripts/sort-dir-listings.sh ] || scripts/sort-dir-listings.sh'
+		sh -c '[ ! -f scripts/ci/sort-dir-listings.sh ] || scripts/ci/sort-dir-listings.sh'
 
 	# PostgreSQL build (only smp-server)
 	docker exec \

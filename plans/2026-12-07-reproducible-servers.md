@@ -9,7 +9,7 @@ GHC 9.14.1 links the packages of an executable in the order of the unique number
 ## Decisions
 
 - disorderfs, of the Reproducible Builds project, lists the entries of a directory in name order (`--sort-dirents=yes --reverse-dirents=no`).
-- scripts/sort-dir-listings.sh, in the builder container, as root: the project, the cabal directory and GHC's global package database are mounted through disorderfs over their own paths, then `ghc-pkg recache --global` writes the global package.cache in name order.
+- scripts/ci/sort-dir-listings.sh, in the builder container, as root: the project, the cabal directory and GHC's global package database are mounted through disorderfs over their own paths, with `-o nonempty,hard_remove`, then `ghc-pkg recache --global` writes the global package.cache in name order.
 - Dockerfile.build installs disorderfs.
 - build.yml runs the script after the container starts, in every build.
 - scripts/simplexmq-reproduce-builds.sh starts the container with FUSE, as build.yml does, and runs the script of a tag that has it.
