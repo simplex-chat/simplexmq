@@ -149,6 +149,13 @@ uv run pytest
 uv run ruff check .
 ```
 
+In `test_ground_truth.py`, `LocalChainTests` run only with `SNRC_DEV_CHAIN` set and `MainnetTests` only with `SNRC_MAINNET_RPC` set. `SNRC_DEV_CHAIN` is a directory with `anvil` and `ens-contracts/artifacts`, prepared on Linux x86-64 with Docker by the commands of the CI step "Build names dev chain" in build.yml, with the variables of its `env`. `SNRC_MAINNET_RPC` is a mainnet JSON-RPC endpoint:
+
+```sh
+SNRC_DEV_CHAIN=/tmp/dev-chain uv run pytest test_ground_truth.py
+SNRC_MAINNET_RPC=https://ethereum-rpc.publicnode.com uv run pytest test_ground_truth.py -k MainnetTests
+```
+
 Dependencies are locked in `uv.lock`; the Docker image installs exactly those.
 
 Three routes, versioned separately from the protocol so each only changes when
