@@ -462,6 +462,14 @@ jobs:
           ATTEMPTS: ${{ (github.ref == 'refs/heads/stable' || startsWith(github.ref, 'refs/tags/v')) && 3 || 1 }}
         run: scripts/ci/run-tests.sh ./simplexmq-test
 
+      - name: Test sntrup761 on aarch64
+        if: matrix.should_run == true && matrix.arch == 'aarch64'
+        timeout-minutes: 30
+        shell: bash
+        env:
+          TESTS: /Core tests/Encryption tests/sntrup761/
+        run: scripts/ci/run-tests.sh ./simplexmq-test
+
       - name: Test with PostgreSQL agent store
         if: ${{ !cancelled() && steps.build-client-postgres.outcome == 'success' }}
         timeout-minutes: 120

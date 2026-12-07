@@ -7,20 +7,30 @@
 module CoreTests.CryptoTests (cryptoTests) where
 
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent.Async (mapConcurrently)
 import Control.Concurrent.STM
-import Control.Exception (bracket, evaluate)
-import Control.Monad (forM_)
+import Control.Exception (bracket, evaluate, try)
+import Control.Monad (forM, forM_, zipWithM)
 import Control.Monad.Except
+import Crypto.Cipher.AES (AES256)
+import qualified Crypto.Cipher.Types as AES
 import Crypto.Error (throwCryptoError)
+import qualified Crypto.Number.Serialize as BE
 import Crypto.Number.Serialize.LE (i2ospOf_)
 import qualified Crypto.PubKey.Curve25519 as X25519
 import qualified Crypto.PubKey.RSA as RSA
+import Crypto.Random (drgNewSeed, randomBytesGenerate, seedFromInteger)
 import qualified Data.Aeson as J
 import Data.Bits (xor)
+import qualified Data.ByteArray as BA
+import qualified Data.ByteArray.Encoding as BAE
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
+import Data.Char (toUpper)
 import Data.Either (isLeft, isRight)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
+import Data.List (unfoldr)
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
@@ -28,13 +38,14 @@ import Data.Time.Calendar (fromGregorian)
 import Data.Time.Clock (UTCTime (..))
 import qualified Data.Text.Lazy as LT
 import qualified Data.Text.Lazy.Encoding as LE
+import Data.Tuple (swap)
 import Data.Type.Equality
 import Data.Word (Word8)
 import qualified Data.X509 as X
 import qualified Data.X509.CertificateStore as XS
 import qualified Data.X509.Validation as XV
-import Foreign (FunPtr, allocaBytes, fillBytes, freeHaskellFunPtr, nullPtr)
-import Foreign.C.Types (CInt, CSize (..))
+import Foreign (FunPtr, Ptr, freeHaskellFunPtr, nullPtr)
+import Foreign.C.Types (CInt (..), CSize (..))
 import qualified SMPClient
 import qualified Simplex.Messaging.Crypto as C
 import qualified Simplex.Messaging.Crypto.Lazy as LC
@@ -42,12 +53,11 @@ import Simplex.Messaging.Crypto.BBS
 import Simplex.Messaging.Crypto.Entitlement
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.Defines
-import Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI (c_sntrup761_keypair)
-import Simplex.Messaging.Crypto.SNTRUP761.Bindings.RNG (RNGFunc)
-import Simplex.Messaging.Encoding (Large (..), smpDecode, smpEncode)
+import Simplex.Messaging.Encoding (Encoding, Large (..), smpDecode, smpEncode)
 import Simplex.Messaging.Encoding.String (strDecode, strEncode)
 import Simplex.Messaging.Transport.Client
 import Simplex.Messaging.Transport.Credentials (genCredentials)
+import System.IO.Error (isUserError)
 import System.Timeout (timeout)
 import Test.Hspec hiding (fit, it)
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
@@ -130,6 +140,14 @@ cryptoTests = do
     it "should enc/dec key" testSNTRUP761
     it "should reject malformed KEM encodings" testSNTRUP761RejectsMalformedEncodings
     it "should fail key generation with degenerate RNG" testSNTRUP761KeypairDegenerateRNG
+    it "should fail with randomness of a wrong size" testSNTRUP761RandomnessSize
+    it "should match known answer tests" testSNTRUP761KnownAnswers
+    modifyMaxSuccess (const 20) $ it "should derive implicit rejection key from modified ciphertext" testSNTRUP761ModifiedCiphertext
+    it "should derive implicit rejection key from invalid ciphertext and from other secret key" testSNTRUP761RejectedCiphertexts
+    modifyMaxSuccess (const 20) $ it "should derive implicit rejection key for arbitrary secret keys and ciphertexts" testSNTRUP761ArbitrarySecretKeys
+    it "should generate the keys, ciphertexts and shared keys of the previous implementation" testSNTRUP761PreviousImplementation
+    it "should derive the implicit rejection keys of the previous implementation" testSNTRUP761PreviousRejectionKeys
+    it "should generate equal keys and ciphertexts in concurrent threads" testSNTRUP761ConcurrentThreads
   describe "BBS+" $ do
     it "should sign and verify" testBBSSignVerify
     it "should derive public key from secret key" testBBSPublicKeyDerivation
@@ -357,25 +375,30 @@ testSNTRUP761 = do
   KEMSharedKey k' <- sntrup761Dec c sk
   k' `shouldBe` k
 
-foreign import ccall "wrapper"
-  mkRNGFunc :: RNGFunc -> IO (FunPtr RNGFunc)
-
 testSNTRUP761KeypairDegenerateRNG :: IO ()
 testSNTRUP761KeypairDegenerateRNG = do
   -- constant byte 0 draws invertible g = -(1 + x + ... + x^760), byte 0x20 draws g = 0
-  keypairWithConstantRNG 0 `shouldReturn` Just 0
-  keypairWithConstantRNG 0x20 `shouldReturn` Just (-1)
+  keypairWithConstantRNG 0 `shouldReturn` Just (1, Nothing)
+  keypairWithConstantRNG 0x20 `shouldReturn` Just (10, Just C.CryptoKEMKeyGenError)
   where
-    keypairWithConstantRNG :: Word8 -> IO (Maybe CInt)
+    keypairWithConstantRNG :: Word8 -> IO (Maybe (Int, Maybe C.CryptoError))
     keypairWithConstantRNG b = do
+      attempts <- newIORef 0
       result <- newEmptyMVar
       -- timeout cannot interrupt a foreign call, so the call runs in another thread
-      _ <- forkIO $
-        bracket (mkRNGFunc $ \_ sz buf -> fillBytes buf b (fromIntegral sz)) freeHaskellFunPtr $ \rng ->
-          allocaBytes c_SNTRUP761_PUBLICKEY_SIZE $ \pkPtr ->
-            allocaBytes c_SNTRUP761_SECRETKEY_SIZE $ \skPtr ->
-              c_sntrup761_keypair pkPtr skPtr nullPtr rng >>= putMVar result
+      _ <- forkIO $ do
+        r <- try $ sntrup761KeypairWith $ \n -> BA.replicate n b <$ modifyIORef' attempts (+ 1)
+        count <- readIORef attempts
+        putMVar result (count, either Just (const Nothing) r)
       timeout 10000000 $ takeMVar result
+
+testSNTRUP761RandomnessSize :: IO ()
+testSNTRUP761RandomnessSize = do
+  drg <- C.newRandom
+  (pk, _) <- sntrup761Keypair drg
+  let shortRandom n = pure $ BA.replicate (n - 1) 0
+  sntrup761KeypairWith shortRandom `shouldThrow` isUserError
+  sntrup761EncWith shortRandom pk `shouldThrow` isUserError
 
 testSNTRUP761RejectsMalformedEncodings :: IO ()
 testSNTRUP761RejectsMalformedEncodings = do
@@ -404,6 +427,212 @@ validCiphertext = B.replicate c_SNTRUP761_CIPHERTEXT_SIZE 'c'
 
 shortSecretKey :: B.ByteString
 shortSecretKey = B.replicate (c_SNTRUP761_SECRETKEY_SIZE - 1) 's'
+
+testSNTRUP761KnownAnswers :: IO ()
+testSNTRUP761KnownAnswers = do
+  let seeds = unfoldr (Just . katRandomBytes 48) $ katRandom $ B.pack ['\0' .. '\47']
+  entries <- zipWithM katEntry [0 .. 99] seeds
+  BAE.convertToBase BAE.Base16 (C.sha256Hash $ B.concat $ "# kem/sntrup761\n\n" : entries)
+    `shouldBe` ("e720b256c12c50fa4281708342aae2c6a47b01ae83b152f3fd03d7680e376172" :: B.ByteString)
+
+katEntry :: Int -> B.ByteString -> IO B.ByteString
+katEntry count seed = do
+  drbg <- newIORef $ katRandom seed
+  (pk, sk) <- keypairBytes $ katRequests drbg $ replicate (2 * 761) 4 <> [191]
+  (ct, ss) <- encBytes (katRequests drbg $ replicate 761 4) pk
+  decBytes ct sk `shouldReturn` ss
+  pure $ B.concat ["count = ", B.pack (show count), "\nseed = ", hex seed, "\npk = ", hex pk, "\nsk = ", hex sk, "\nct = ", hex ct, "\nss = ", hex ss, "\n\n"]
+  where
+    hex :: B.ByteString -> B.ByteString
+    hex = B.map toUpper . BAE.convertToBase BAE.Base16
+
+data KATRandom = KATRandom AES256 Integer
+
+katRandom :: B.ByteString -> KATRandom
+katRandom seed = katRandomState $ BA.xor seed $ katBlocks 3 $ KATRandom (katCipher $ B.replicate 32 '\0') 0
+
+katRandomBytes :: Int -> KATRandom -> (B.ByteString, KATRandom)
+katRandomBytes n r = (B.take n s, katRandomState $ B.drop (16 * k) s)
+  where
+    k = (n + 15) `div` 16
+    s = katBlocks (k + 3) r
+
+katBlocks :: Int -> KATRandom -> B.ByteString
+katBlocks k (KATRandom cipher v) = AES.ecbEncrypt cipher $ B.concat [BE.i2ospOf_ 16 $ (v + i) `mod` 2 ^ (128 :: Int) | i <- [1 .. toInteger k]]
+
+katRandomState :: B.ByteString -> KATRandom
+katRandomState s = KATRandom (katCipher $ B.take 32 s) (BE.os2ip $ B.drop 32 s)
+
+katCipher :: B.ByteString -> AES256
+katCipher = throwCryptoError . AES.cipherInit
+
+katRequests :: IORef KATRandom -> [Int] -> Int -> IO BA.ScrubbedBytes
+katRequests drbg sizes n = do
+  sum sizes `shouldBe` n
+  BA.convert . B.concat <$> mapM (\size -> atomicModifyIORef' drbg $ swap . katRandomBytes size) sizes
+
+testSNTRUP761ModifiedCiphertext :: Property
+testSNTRUP761ModifiedCiphertext = forAll (choose (0, c_SNTRUP761_CIPHERTEXT_SIZE - 1)) $ \pos (NonZero (b :: Word8)) -> ioProperty $ do
+  drg <- C.newRandom
+  (pk, sk) <- sntrup761Keypair drg
+  (c, KEMSharedKey k) <- sntrup761Enc drg pk
+  KEMSharedKey k' <- sntrup761Dec c sk
+  cBytes <- kemBytes c
+  let flipped = B.singleton $ toEnum $ fromEnum (B.index cBytes pos) `xor` fromIntegral b
+  c' <- kemFromBytes $ B.take pos cBytes <> flipped <> B.drop (pos + 1) cBytes
+  KEMSharedKey r <- sntrup761Dec c' sk
+  rejectionKey <- implicitRejectionKey sk c'
+  pure $ k' == k && r /= k && BA.convert r == rejectionKey
+
+testSNTRUP761RejectedCiphertexts :: IO ()
+testSNTRUP761RejectedCiphertexts = do
+  drg <- C.newRandom
+  (pk, sk) <- sntrup761Keypair drg
+  (_, otherSk) <- sntrup761Keypair drg
+  (c, _) <- sntrup761Enc drg pk
+  zeroes <- kemFromBytes $ B.replicate c_SNTRUP761_CIPHERTEXT_SIZE '\0'
+  ones <- kemFromBytes $ B.replicate c_SNTRUP761_CIPHERTEXT_SIZE '\255'
+  forM_ [(c, otherSk), (zeroes, sk), (ones, sk)] $ \(ct, key) -> do
+    KEMSharedKey r <- sntrup761Dec ct key
+    rejectionKey <- implicitRejectionKey key ct
+    BA.convert r `shouldBe` rejectionKey
+
+implicitRejectionKey :: KEMSecretKey -> KEMCiphertext -> IO B.ByteString
+implicitRejectionKey sk c = do
+  skBytes <- kemBytes sk
+  cBytes <- kemBytes c
+  let rho = B.take smallBytes $ B.drop (2 * smallBytes + c_SNTRUP761_PUBLICKEY_SIZE) skBytes
+  pure $ hashPrefix '\0' $ hashPrefix '\3' rho <> cBytes
+  where
+    smallBytes = 191
+    hashPrefix b = B.take 32 . C.sha512Hash . B.cons b
+
+testSNTRUP761ArbitrarySecretKeys :: Property
+testSNTRUP761ArbitrarySecretKeys =
+  forAll (randomBytes c_SNTRUP761_CIPHERTEXT_SIZE) $ \cBytes ->
+    forAll (randomBytes c_SNTRUP761_SECRETKEY_SIZE) $ \skBytes -> ioProperty $ do
+      c <- kemFromBytes cBytes
+      sk <- kemFromBytes skBytes
+      KEMSharedKey r <- sntrup761Dec c sk
+      (BA.convert r ==) <$> implicitRejectionKey sk c
+
+testSNTRUP761PreviousImplementation :: IO ()
+testSNTRUP761PreviousImplementation =
+  forM_ [0 .. 99] $ \seed -> do
+    let (arbitraryPk, bytes) = B.splitAt c_SNTRUP761_PUBLICKEY_SIZE $ seedBytes seed
+    random <- streamRandom bytes
+    previousRandom <- streamRandom bytes
+    (pk, sk) <- keypairBytes random
+    previousKeypair previousRandom `shouldReturn` (pk, sk)
+    (ct, ss) <- encBytes random pk
+    previousEnc previousRandom pk `shouldReturn` (ct, ss)
+    decBytes ct sk `shouldReturn` ss
+    previousDec ct sk `shouldReturn` ss
+    arbitraryEnc <- encBytes random arbitraryPk
+    previousEnc previousRandom arbitraryPk `shouldReturn` arbitraryEnc
+
+testSNTRUP761PreviousRejectionKeys :: Property
+testSNTRUP761PreviousRejectionKeys =
+  forAll (randomBytes c_SNTRUP761_CIPHERTEXT_SIZE) $ \arbitraryCt ->
+    forAll (choose (0, c_SNTRUP761_CIPHERTEXT_SIZE - 1)) $ \pos (NonZero (b :: Word8)) seed -> ioProperty $ do
+      random <- streamRandom $ seedBytes seed
+      (pk, sk) <- keypairBytes random
+      (ct, _) <- encBytes random pk
+      (otherPk, _) <- keypairBytes random
+      (otherCt, _) <- encBytes random otherPk
+      let modified = B.take pos ct <> B.singleton (toEnum $ fromEnum (B.index ct pos) `xor` fromIntegral b) <> B.drop (pos + 1) ct
+          ciphertexts = [modified, arbitraryCt, B.replicate c_SNTRUP761_CIPHERTEXT_SIZE '\0', B.replicate c_SNTRUP761_CIPHERTEXT_SIZE '\255', otherCt]
+      and <$> forM ciphertexts (\c -> (==) <$> decBytes c sk <*> previousDec c sk)
+
+testSNTRUP761ConcurrentThreads :: IO ()
+testSNTRUP761ConcurrentThreads = do
+  let seeds = [0 .. 15]
+  inOneThread <- mapM keysFromSeed seeds
+  mapConcurrently keysFromSeed seeds `shouldReturn` inOneThread
+  where
+    keysFromSeed seed = do
+      random <- streamRandom $ seedBytes seed
+      (pk, sk) <- keypairBytes random
+      (ct, ss) <- encBytes random pk
+      pure (pk, sk, ct, ss)
+
+randomBytes :: Int -> Gen B.ByteString
+randomBytes n = B.pack <$> vectorOf n (choose ('\0', '\255'))
+
+seedBytes :: Int -> B.ByteString
+seedBytes seed = fst $ randomBytesGenerate 32768 $ drgNewSeed $ seedFromInteger $ toInteger seed
+
+streamRandom :: BA.ByteArray ba => B.ByteString -> IO (Int -> IO ba)
+streamRandom bytes = do
+  stream <- newIORef bytes
+  pure $ \n -> BA.convert <$> atomicModifyIORef' stream (swap . B.splitAt n)
+
+keypairBytes :: (Int -> IO BA.ScrubbedBytes) -> IO (B.ByteString, B.ByteString)
+keypairBytes random = do
+  (pk, sk) <- sntrup761KeypairWith random
+  (,) <$> kemBytes pk <*> kemBytes sk
+
+encBytes :: (Int -> IO BA.ScrubbedBytes) -> B.ByteString -> IO (B.ByteString, B.ByteString)
+encBytes random pk = do
+  (ct, KEMSharedKey ss) <- sntrup761EncWith random =<< kemFromBytes pk
+  ctBytes <- kemBytes ct
+  pure (ctBytes, BA.convert ss)
+
+decBytes :: B.ByteString -> B.ByteString -> IO B.ByteString
+decBytes ct sk = do
+  c <- kemFromBytes ct
+  key <- kemFromBytes sk
+  KEMSharedKey ss <- sntrup761Dec c key
+  pure $ BA.convert ss
+
+kemBytes :: Encoding k => k -> IO B.ByteString
+kemBytes k = do
+  Right (Large bytes) <- pure $ smpDecode $ smpEncode k
+  pure bytes
+
+kemFromBytes :: Encoding k => B.ByteString -> IO k
+kemFromBytes bytes = do
+  Right k <- pure $ smpDecode $ smpEncode $ Large bytes
+  pure k
+
+type RNGFunc = Ptr () -> CSize -> Ptr Word8 -> IO ()
+
+foreign import ccall "wrapper"
+  mkRNGFunc :: RNGFunc -> IO (FunPtr RNGFunc)
+
+foreign import ccall "sntrup761_keypair"
+  c_previous_sntrup761_keypair :: Ptr Word8 -> Ptr Word8 -> Ptr () -> FunPtr RNGFunc -> IO CInt
+
+foreign import ccall "sntrup761_enc"
+  c_previous_sntrup761_enc :: Ptr Word8 -> Ptr Word8 -> Ptr Word8 -> Ptr () -> FunPtr RNGFunc -> IO ()
+
+foreign import ccall "sntrup761_dec"
+  c_previous_sntrup761_dec :: Ptr Word8 -> Ptr Word8 -> Ptr Word8 -> IO ()
+
+previousKeypair :: (Int -> IO B.ByteString) -> IO (B.ByteString, B.ByteString)
+previousKeypair random =
+  withPreviousRNG random $ \rng -> do
+    ((r, pk), sk) <-
+      BA.allocRet c_SNTRUP761_SECRETKEY_SIZE $ \skPtr ->
+        BA.allocRet c_SNTRUP761_PUBLICKEY_SIZE $ \pkPtr -> c_previous_sntrup761_keypair pkPtr skPtr nullPtr rng
+    r `shouldBe` 0
+    pure (pk, sk)
+
+previousEnc :: (Int -> IO B.ByteString) -> B.ByteString -> IO (B.ByteString, B.ByteString)
+previousEnc random pk =
+  withPreviousRNG random $ \rng ->
+    BA.withByteArray pk $ \pkPtr ->
+      BA.allocRet c_SNTRUP761_SIZE $ \ssPtr ->
+        BA.alloc c_SNTRUP761_CIPHERTEXT_SIZE $ \ctPtr -> c_previous_sntrup761_enc ctPtr ssPtr pkPtr nullPtr rng
+
+previousDec :: B.ByteString -> B.ByteString -> IO B.ByteString
+previousDec ct sk =
+  BA.withByteArray ct $ \ctPtr ->
+    BA.withByteArray sk $ \skPtr ->
+      BA.alloc c_SNTRUP761_SIZE $ \ssPtr -> c_previous_sntrup761_dec ssPtr ctPtr skPtr
+
+withPreviousRNG :: (Int -> IO B.ByteString) -> (FunPtr RNGFunc -> IO a) -> IO a
+withPreviousRNG random = bracket (mkRNGFunc $ \_ sz buf -> random (fromIntegral sz) >>= (`BA.copyByteArrayToPtr` buf)) freeHaskellFunPtr
 
 -- BBS+ tests
 

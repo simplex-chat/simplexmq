@@ -23,7 +23,10 @@ extra-source-files:
     README.md
     CHANGELOG.md
     cbits/sha512.h
-    cbits/sntrup761.h
+    cbits/simplex_sntrup761.h
+    cbits/openssh-portable/crypto_api.h
+    cbits/openssh-portable/includes.h
+    cbits/openssh-portable/sntrup761.c
     cbits/blst/**/*.c
     cbits/blst/**/*.h
     cbits/blst/**/*.s
@@ -34,6 +37,7 @@ extra-source-files:
     cbits/libsecp256k1/**/*.c
     cbits/libsecp256k1/**/*.h
     src/Simplex/Messaging/Crypto/BIP39/english.txt
+    tests/cbits/sntrup761.h
     tests/fixtures/bip39-vectors.json
     tests/fixtures/bip-0032.mediawiki
     apps/common/Web/static/index.html
@@ -154,8 +158,6 @@ library
       Simplex.Messaging.Crypto.SNTRUP761
       Simplex.Messaging.Crypto.SNTRUP761.Bindings
       Simplex.Messaging.Crypto.SNTRUP761.Bindings.Defines
-      Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI
-      Simplex.Messaging.Crypto.SNTRUP761.Bindings.RNG
       Simplex.Messaging.Crypto.ShortLink
       Simplex.Messaging.Encoding
       Simplex.Messaging.Encoding.String
@@ -340,6 +342,7 @@ library
               Simplex.Messaging.Server.QueueStore.Postgres.Migrations
   other-modules:
       Paths_simplexmq
+      Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI
   hs-source-dirs:
       src
   default-extensions:
@@ -358,7 +361,7 @@ library
     frameworks: Security
   c-sources:
       cbits/sha512.c
-      cbits/sntrup761.c
+      cbits/simplex_sntrup761.c
       cbits/blst/src/server.c
       cbits/libbbs/src/bbs.c
       cbits/libbbs/src/bbs_ciphersuites.c
@@ -629,6 +632,10 @@ test-suite simplexmq-test
       apps/smp-server
       apps/xftp-server
       apps/common
+  include-dirs:
+      cbits
+  c-sources:
+      tests/cbits/sntrup761.c
   default-extensions:
       StrictData
   -- add -fhpc to ghc-options to run tests with coverage
