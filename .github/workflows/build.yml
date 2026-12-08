@@ -621,8 +621,30 @@ jobs:
         shell: bash
         run: scripts/ci/sntrup761-c.sh "$RUNNER_TEMP/sntrup761-c" ${{ matrix.targets }}
 
+  libntruprime-tarball:
+    name: "libntruprime tarball"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone project
+        uses: actions/checkout@v3
+        with:
+          fetch-depth: 0
+
+      - name: Compare the files with the tarball when SOURCE or the script changed
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2> /dev/null && git diff --quiet "$BASE" HEAD -- cbits/libntruprime/SOURCE scripts/libntruprime.sh; then
+            echo "cbits/libntruprime/SOURCE and scripts/libntruprime.sh are unchanged since $BASE"
+            exit 0
+          fi
+          scripts/libntruprime.sh "$(sed -n 's/^version //p' cbits/libntruprime/SOURCE)" "$(sed -n 's/^sha256 //p' cbits/libntruprime/SOURCE)"
+          git status --porcelain --untracked-files=all
+          test -z "$(git status --porcelain --untracked-files=all)"
+
   all-ok:
-    needs: [maybe-release, build, build-reduced, resolver-test, sntrup761-c]
+    needs: [maybe-release, build, build-reduced, resolver-test, sntrup761-c, libntruprime-tarball]
     if: always()
     runs-on: ubuntu-latest
     steps:

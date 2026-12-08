@@ -35,7 +35,7 @@ The fixtures of the previous implementation, [tests/fixtures/sntrup761](../tests
 [scripts/libntruprime.sh](../scripts/libntruprime.sh) runs from the repository root:
 
 - Without arguments, it checks the files against SOURCE: the SHA-256 of each file, and that the directory holds no other file. Each entry of the CI build runs this check before it builds.
-- With a version and the SHA-256 of its tarball, it downloads the tarball, checks its SHA-256, replaces the files listed in SOURCE with the files of the tarball, rewrites SOURCE, and touches the C files that include them. [libntruprime.yml](../.github/workflows/libntruprime.yml) runs it with the version and SHA-256 of SOURCE on pull requests and on pushes to master or stable that change SOURCE or the script, and fails when a file differs.
+- With a version and the SHA-256 of its tarball, it downloads the tarball, checks its SHA-256, replaces the files listed in SOURCE with the files of the tarball, rewrites SOURCE, and touches the C files that include them. Job libntruprime-tarball of [build.yml](../.github/workflows/build.yml), which all-ok requires, runs it with the version and SHA-256 of SOURCE when SOURCE or the script changed, and fails when a file differs.
 
 To move to another release, the script is run with its version and the SHA-256 of its tarball, and the version is updated in [protocol/crypto-registry.md](../protocol/crypto-registry.md):
 
