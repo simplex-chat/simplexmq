@@ -9,7 +9,9 @@
 | a push to a draft pull request<br>a manual run (workflow_dispatch)<br>a push to master or stable in a fork | reduced | build-reduced: 2 entries, ubuntu-24.04 x86-64, GHC 9.6.3, at -O0 (-O2 on pushes), without the standard build |
 | a pull request marked ready for review, and later pushes to it<br>a merge queue run (merge_group)<br>a push to master or stable in simplex-chat/simplexmq<br>a push of a v* tag | full | build: 6 entries (GHC 8.10.7 and 9.6.3, x86-64 and aarch64), at -O0 on pull requests and -O2 on pushes |
 
-Both builds also run maybe-release, resolver (python), sntrup761-c and libntruprime-tarball (section "libntruprime files"). Each entry checks the files of cbits/libntruprime against cbits/libntruprime/SOURCE before it builds, in step "Check libntruprime files" (section "libntruprime files"). Tests run on the x86-64 entries, after xftp-web is built with Node.js 22 (`npm install`, `npm run build`) for the XFTP Web Client tests. The aarch64 entries of the full build run `/Core tests/Encryption tests/sntrup761/` only, in step "Test sntrup761 on aarch64", because the cryptoint headers of libntruprime contain aarch64 assembly. In both builds, the ubuntu-24.04 x86-64 entry named "PostgreSQL agent store" builds and runs only the tests built with `-fclient_postgres -fslow_servers` (agent with the PostgreSQL store, and XFTP servers that delay responses for the slow-server test, which the other builds skip), in the build directory dist-client-postgres, in step "Test with PostgreSQL agent store", in parallel with the other entries; its build directory has its own cache key. After the tests, step "Check generated files" fails if a test changed a tracked file: the schema dump and query plan tests overwrite their files, so a stale file fails here even when the test passes on retry. The reduced build restores the -O0 build caches saved by master pushes; the Docker image cache is tagged by ISO week, so the first run of a week rebuilds the image.
+Both builds also run maybe-release and resolver (python). Tests run on every entry, x86-64 and aarch64, after xftp-web is built with Node.js 22 (`npm install`, `npm run build`) for the XFTP Web Client tests. In both builds, the ubuntu-24.04 x86-64 entry named "PostgreSQL agent store" builds and runs only the tests built with `-fclient_postgres -fslow_servers` (agent with the PostgreSQL store, and XFTP servers that delay responses for the slow-server test, which the other builds skip), in the build directory dist-client-postgres, in step "Test with PostgreSQL agent store", in parallel with the other entries; its build directory has its own cache key. After the tests, step "Check generated files" fails if a test changed a tracked file: the schema dump and query plan tests overwrite their files, so a stale file fails here even when the test passes on retry. The reduced build restores the -O0 build caches saved by master pushes; the Docker image cache is tagged by ISO week, so the first run of a week rebuilds the image.
+
+Job sntrup761-c is run in both builds (section "sntrup761 fixtures in C").
 
 ## Required check
 
@@ -53,10 +55,24 @@ cabal build --enable-tests --ghc-options=-O0 simplexmq-test
 TESTS='/Core tests/Encoding tests/' scripts/ci/run-tests.sh "$(cabal list-bin simplexmq-test --ghc-options=-O0)"
 ```
 
-## libntruprime files
+## sntrup761 fixtures in C
 
-scripts/libntruprime.sh without arguments checks the files of cbits/libntruprime against cbits/libntruprime/SOURCE, offline: the SHA-256 of each listed file, and that the directory holds no other file. Each entry of build.yml runs it.
+In job sntrup761-c of build.yml, scripts/ci/sntrup761-c.sh is run in a debian:bookworm container.
+The compilers, qemu-user and OpenSSL's libssl-dev for amd64, i386 and armhf are installed from Debian's archive.
 
-Job libntruprime-tarball of build.yml compares cbits/libntruprime/SOURCE and scripts/libntruprime.sh with the base of the run: the pull request's base, the merge queue's base, or the commit before a push. When either changed, or when the run has no such base, as a manual run and a tag push, it runs scripts/libntruprime.sh with the version and SHA-256 of SOURCE, which downloads the release tarball and replaces the files, and fails when a file differs from the committed one. all-ok requires it.
+tests/cbits/sntrup761_fixtures.c is compiled with:
 
-Job sntrup761-c of build.yml runs scripts/ci/sntrup761-c.sh, which compiles tests/cbits/sntrup761_fixtures.c with cbits/simplex_sntrup761.c, the libntruprime code and libbbs's SHAKE256 and SHA-256, in two entries: x86-64 and i686 (`gcc -m32`, with gcc-multilib), and armv7 as Arm code and as Thumb code (`arm-linux-gnueabihf-gcc -march=armv7-a+fp` with `-marm` and with `-mthumb`, run with qemu-arm), as apt-get does not install gcc-multilib and the Arm cross compiler together. Each program regenerates tests/fixtures/sntrup761/hashes.rsp and full.rsp and fails when a byte differs. The Arm build compiles the 32-bit Arm assembly of cryptoint, the Thumb build its C code. SHA-512 inside the KEM is libntruprime's portable code (`crypto_hash/sha512/ref`, `crypto_hashblocks/sha512/compact`) in place of OpenSSL, through the headers in tests/cbits. A run of the Haskell test suite on these targets would need a 32-bit GHC and all Haskell dependencies built for it.
+- cbits/sntrup761.c;
+- cbits/sha512.c, linked with OpenSSL's libcrypto;
+- SHAKE256 and SHA-256 of libbbs.
+
+The program is built and run for each target:
+
+- x86-64: `gcc`;
+- i686: `i686-linux-gnu-gcc`;
+- armv7 as Arm code: `arm-linux-gnueabihf-gcc -marm`, run with qemu-arm;
+- armv7 as Thumb code: `arm-linux-gnueabihf-gcc -mthumb`, run with qemu-arm.
+
+On each target, tests/fixtures/sntrup761/hashes.rsp and full.rsp are regenerated and compared byte for byte.
+The job fails on a difference.
+A run of the Haskell test suite on these targets would require a 32-bit GHC and all Haskell dependencies built for it.

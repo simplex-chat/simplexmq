@@ -160,11 +160,6 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Check libntruprime files
-        if: matrix.should_run == true
-        shell: bash
-        run: scripts/libntruprime.sh
-
       - name: Set up Docker Buildx
         if: matrix.should_run == true
         uses: simplex-chat/docker-setup-buildx-action@v3
@@ -426,7 +421,7 @@ jobs:
           key: ${{ steps.keys.outputs.dist }}-${{ env.opt }}-${{ env.branch }}-${{ github.sha }}
 
       - name: Increase PostgreSQL connection limit
-        if: matrix.should_run == true && matrix.arch == 'x86-64'
+        if: matrix.should_run == true
         shell: bash
         run: |
           docker exec ${{ job.services.postgres.id }} psql -U postgres -c "ALTER SYSTEM SET max_connections = 500"
@@ -434,7 +429,7 @@ jobs:
           timeout 60 sh -c 'until docker exec ${{ job.services.postgres.id }} pg_isready -U postgres; do sleep 1; done'
 
       - name: Mount RAM disk for tests
-        if: matrix.should_run == true && matrix.arch == 'x86-64'
+        if: matrix.should_run == true
         shell: bash
         run: |
           mkdir -p tests/tmp
@@ -442,13 +437,13 @@ jobs:
           sudo chown $(id -u):$(id -g) tests/tmp
 
       - name: Setup Node.js
-        if: matrix.should_run == true && matrix.arch == 'x86-64'
+        if: matrix.should_run == true
         uses: actions/setup-node@v7
         with:
           node-version: 22
 
       - name: Build xftp-web for tests
-        if: matrix.should_run == true && matrix.arch == 'x86-64'
+        if: matrix.should_run == true
         working-directory: xftp-web
         run: |
           npm install
@@ -456,7 +451,7 @@ jobs:
           npm run build
 
       - name: Test
-        if: matrix.should_run == true && matrix.arch == 'x86-64' && matrix.client_postgres != true
+        if: matrix.should_run == true && matrix.client_postgres != true
         timeout-minutes: 120
         shell: bash
         env: &test-env
@@ -467,14 +462,6 @@ jobs:
           ATTEMPTS: ${{ (github.ref == 'refs/heads/stable' || startsWith(github.ref, 'refs/tags/v')) && 3 || 1 }}
         run: scripts/ci/run-tests.sh ./simplexmq-test
 
-      - name: Test sntrup761 on aarch64
-        if: matrix.should_run == true && matrix.arch == 'aarch64'
-        timeout-minutes: 30
-        shell: bash
-        env:
-          TESTS: /Core tests/Encryption tests/sntrup761/
-        run: scripts/ci/run-tests.sh ./simplexmq-test
-
       - name: Test with PostgreSQL agent store
         if: ${{ !cancelled() && steps.build-client-postgres.outcome == 'success' }}
         timeout-minutes: 120
@@ -483,7 +470,7 @@ jobs:
         run: scripts/ci/run-tests.sh ./simplexmq-test-client-postgres
 
       - name: Check generated files
-        if: ${{ !cancelled() && matrix.should_run == true && matrix.arch == 'x86-64' }}
+        if: ${{ !cancelled() && matrix.should_run == true }}
         shell: bash
         run: git diff --exit-code
 
@@ -595,56 +582,28 @@ jobs:
         run: uv run --frozen pytest -v
 
   sntrup761-c:
-    name: "sntrup761 fixtures in C: ${{ matrix.targets }}"
+    name: "sntrup761 fixtures in C"
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - targets: x86-64 i686
-            packages: gcc-multilib
-          - targets: armv7-arm armv7-thumb
-            packages: gcc-arm-linux-gnueabihf qemu-user
+    container: debian:bookworm
     steps:
+      - name: Install compilers and OpenSSL
+        run: |
+          dpkg --add-architecture i386
+          dpkg --add-architecture armhf
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git gcc libc6-dev libssl-dev gcc-i686-linux-gnu libssl-dev:i386 gcc-arm-linux-gnueabihf libssl-dev:armhf qemu-user
+
       - name: Clone project
         uses: actions/checkout@v3
         with:
           submodules: recursive
 
-      - name: Install compilers
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ${{ matrix.packages }}
-
       - name: Check the fixtures
         shell: bash
-        run: scripts/ci/sntrup761-c.sh "$RUNNER_TEMP/sntrup761-c" ${{ matrix.targets }}
-
-  libntruprime-tarball:
-    name: "libntruprime tarball"
-    runs-on: ubuntu-latest
-    steps:
-      - name: Clone project
-        uses: actions/checkout@v3
-        with:
-          fetch-depth: 0
-
-      - name: Compare the files with the tarball when SOURCE or the script changed
-        shell: bash
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-        run: |
-          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2> /dev/null && git diff --quiet "$BASE" HEAD -- cbits/libntruprime/SOURCE scripts/libntruprime.sh; then
-            echo "cbits/libntruprime/SOURCE and scripts/libntruprime.sh are unchanged since $BASE"
-            exit 0
-          fi
-          scripts/libntruprime.sh "$(sed -n 's/^version //p' cbits/libntruprime/SOURCE)" "$(sed -n 's/^sha256 //p' cbits/libntruprime/SOURCE)"
-          git status --porcelain --untracked-files=all
-          test -z "$(git status --porcelain --untracked-files=all)"
+        run: scripts/ci/sntrup761-c.sh "$RUNNER_TEMP/sntrup761-c" x86-64 i686 armv7-arm armv7-thumb
 
   all-ok:
-    needs: [maybe-release, build, build-reduced, resolver-test, sntrup761-c, libntruprime-tarball]
+    needs: [maybe-release, build, build-reduced, resolver-test, sntrup761-c]
     if: always()
     runs-on: ubuntu-latest
     steps:

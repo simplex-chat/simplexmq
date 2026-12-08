@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "simplex_sntrup761.h"
+#include "sntrup761.h"
 #include "sha256.h"
 #include "shake256.h"
 
@@ -111,16 +111,16 @@ int main(int argc, char **argv) {
     uint8_t ones_pk[SNTRUP761_PUBLICKEY_SIZE], ct_pk_ones[SNTRUP761_CIPHERTEXT_SIZE], ss_pk_ones[SNTRUP761_SIZE];
     const uint8_t *r = random;
     memset(ones_pk, 0xff, sizeof ones_pk);
-    if (simplex_sntrup761_keypair(pk, sk, r) != 0) fail(n, "key generation did not read exactly its randomness");
+    if (sntrup761_keypair(pk, sk, r) != 0) fail(n, "key generation did not read exactly its randomness");
     r += SNTRUP761_KEYPAIR_RANDOM_SIZE;
-    if (simplex_sntrup761_enc(ct, ss, pk, r) != 0) fail(n, "encapsulation did not read exactly its randomness");
+    if (sntrup761_enc(ct, ss, pk, r) != 0) fail(n, "encapsulation did not read exactly its randomness");
     r += SNTRUP761_ENC_RANDOM_SIZE;
-    if (simplex_sntrup761_enc(ct_pk_arbitrary, ss_pk_arbitrary, arbitrary_pk, r) != 0) fail(n, "encapsulation to the arbitrary key did not read exactly its randomness");
+    if (sntrup761_enc(ct_pk_arbitrary, ss_pk_arbitrary, arbitrary_pk, r) != 0) fail(n, "encapsulation to the arbitrary key did not read exactly its randomness");
     r += SNTRUP761_ENC_RANDOM_SIZE;
-    if (simplex_sntrup761_enc(ct_pk_ones, ss_pk_ones, ones_pk, r) != 0) fail(n, "encapsulation to the 0xFF key did not read exactly its randomness");
+    if (sntrup761_enc(ct_pk_ones, ss_pk_ones, ones_pk, r) != 0) fail(n, "encapsulation to the 0xFF key did not read exactly its randomness");
 
     uint8_t dec[SNTRUP761_SIZE];
-    simplex_sntrup761_dec(dec, ct, sk);
+    sntrup761_dec(dec, ct, sk);
     if (memcmp(dec, ss, sizeof ss) != 0) fail(n, "decapsulation returned another key");
 
     uint8_t zero_ct[SNTRUP761_CIPHERTEXT_SIZE], ones_ct[SNTRUP761_CIPHERTEXT_SIZE], modified_ct[SNTRUP761_CIPHERTEXT_SIZE];
@@ -129,11 +129,11 @@ int main(int argc, char **argv) {
     memcpy(modified_ct, ct, sizeof ct);
     modified_ct[n * SNTRUP761_CIPHERTEXT_SIZE / 100] ^= 1;
     uint8_t dec_zero[SNTRUP761_SIZE], dec_ones[SNTRUP761_SIZE], dec_arbitrary[SNTRUP761_SIZE], dec_modified[SNTRUP761_SIZE], dec_other[SNTRUP761_SIZE];
-    simplex_sntrup761_dec(dec_zero, zero_ct, sk);
-    simplex_sntrup761_dec(dec_ones, ones_ct, sk);
-    simplex_sntrup761_dec(dec_arbitrary, arbitrary_ct, sk);
-    simplex_sntrup761_dec(dec_modified, modified_ct, sk);
-    simplex_sntrup761_dec(dec_other, ct_pk_arbitrary, sk);
+    sntrup761_dec(dec_zero, zero_ct, sk);
+    sntrup761_dec(dec_ones, ones_ct, sk);
+    sntrup761_dec(dec_arbitrary, arbitrary_ct, sk);
+    sntrup761_dec(dec_modified, modified_ct, sk);
+    sntrup761_dec(dec_other, ct_pk_arbitrary, sk);
 
     const value values[] = {
       {"pk", pk, sizeof pk},

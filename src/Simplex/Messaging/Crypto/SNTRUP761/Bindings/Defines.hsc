@@ -1,6 +1,6 @@
 module Simplex.Messaging.Crypto.SNTRUP761.Bindings.Defines where
 
-#include "simplex_sntrup761.h"
+#include "sntrup761.h"
 
 c_SNTRUP761_SECRETKEY_SIZE :: Int
 c_SNTRUP761_SECRETKEY_SIZE = #{const SNTRUP761_SECRETKEY_SIZE}
