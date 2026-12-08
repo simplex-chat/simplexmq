@@ -31,8 +31,8 @@ flowchart LR
 | D1 | VACUUM gives nothing when, in both measured databases, no read is faster after it by more than 20% and 2 ms, warm or cold, and the file shrinks by at most 1% |
 | D2 | VACUUM is kept for a database whose `auto_vacuum` is not FULL |
 | D3 | an aged database is measured with the fresh one |
-| D4 | VACUUM is kept and runs with temp_store FILE; the connection's setting is restored after it (2026-12-08) |
-| D5 | VACUUM with FILE that fails is repeated with the connection's previous temp_store; simplex-chat sets `SQLITE_TMPDIR` to the directory of the database files when neither `SQLITE_TMPDIR` nor `TMPDIR` is set (2026-12-08) |
+| D4 | VACUUM is kept and runs with temp_store FILE; temp_store is set back to DEFAULT after it, the value of `connectDB` (2026-12-08) |
+| D5 | VACUUM with FILE that fails is repeated with temp_store DEFAULT; simplex-chat sets `SQLITE_TMPDIR` to the directory of the database files when neither `SQLITE_TMPDIR` nor `TMPDIR` is set (2026-12-08) |
 
 ## 3. Measurement
 
@@ -120,20 +120,19 @@ At 1,000,000 items, VACUUM with temp_store MEMORY: 15.6 s, max RSS 1,576 MB; wit
 flowchart LR
   U["up migrations"] --> V{"vacuum set"}
   V -->|no| E["store opened"]
-  V -->|yes| R["temp_store of the connection read"]
-  R --> F["PRAGMA temp_store = FILE<br>VACUUM"]
-  F -->|ok| S["temp_store restored"]
-  F -->|SQLError| M["temp_store restored<br>VACUUM"] --> S
+  V -->|yes| F["PRAGMA temp_store = FILE<br>VACUUM"]
+  F -->|ok| S["PRAGMA temp_store = DEFAULT"]
+  F -->|SQLError| M["PRAGMA temp_store = DEFAULT<br>VACUUM"] --> S
   S --> E
 ```
 
-- `run`, branch `MTRUp`: VACUUM with `PRAGMA temp_store = FILE`. When it fails with an SQLError, the error is logged as a warning, the connection's previous temp_store is restored and VACUUM runs again with it (D5). The previous value is restored after VACUUM in every case.
-- VACUUM with FILE needs free space of about the size of the database in the temporary directory; without it, VACUUM fails with `SQLITE_FULL` and runs again with the previous temp_store.
+- `run`, branch `MTRUp`: VACUUM with `PRAGMA temp_store = FILE`. When it fails with an SQLError, the error is logged as a warning, temp_store is set to DEFAULT and VACUUM runs again (D5). temp_store is set to DEFAULT after VACUUM in every case: `connectDB` leaves it at DEFAULT, 0, and the compile-time `SQLITE_TEMP_STORE` applies.
+- VACUUM with FILE needs free space of about the size of the database in the temporary directory; without it, VACUUM fails with `SQLITE_FULL` and runs again with temp_store DEFAULT.
 - The temporary database of VACUUM is attached without a key, so SQLCipher encrypts it with the key of the main database (ATTACH, direct-sqlcipher cbits/sqlite3.c:119656-119664).
 - Temporary file directory, in SQLite's order (cbits/sqlite3.c:41379-41417): `sqlite3_temp_directory`, `SQLITE_TMPDIR`, `TMPDIR`, /var/tmp, /usr/tmp, /tmp, the current directory. `SQLITE_TMPDIR` and `TMPDIR` are read once, at the first database open of the process (`unixTempFileInit` in `sqlite3_os_init`, cbits/sqlite3.c:41391-41394, 43644).
 - Android sets `TMPDIR` for app processes from Android 13 (ActivityThread, android13-release); android12L-release sets only `java.io.tmpdir`. Without `TMPDIR`, no directory of SQLite's list is writable for an app: VACUUM with FILE fails with `SQLITE_IOERR_GETTEMPPATH` once the temporary database needs a file, beyond its page cache, and the repeated VACUUM keeps the memory use of today.
 - simplex-chat, Mobile.hs (D5): `SQLITE_TMPDIR` set to the directory of the database files before the first open, when neither `SQLITE_TMPDIR` nor `TMPDIR` is set.
-- Test, tests/AgentTests/MigrationTests.hs, SQLite: a database created without `auto_vacuum = FULL`, with free pages, is in mode 1 without free pages after up migrations, and `temp_store` of the store's connection is 0, as before. Its VACUUM opens no temporary file, as the temporary database stays within its page cache, so the test guards only that VACUUM runs and that temp_store is restored; the effect of FILE is shown by the measurement of section 3.
+- Test, tests/AgentTests/MigrationTests.hs, SQLite: a database created without `auto_vacuum = FULL`, with free pages, is in mode 1 without free pages after up migrations, and `temp_store` of the store's connection is 0, as before. Its VACUUM opens no temporary file, as the temporary database stays within its page cache, so the test guards only that VACUUM runs and that temp_store is DEFAULT after it; the effect of FILE is shown by the measurement of section 3.
 - The repeated VACUUM is not tested: SQLite skips a temporary directory that is not writable and takes the first writable directory of its list (/var/tmp in the CI container); the one setting a test could change, `sqlite3_temp_directory` (`PRAGMA temp_store_directory`), refuses a directory that is not writable (cbits/sqlite3.c:138015-138021) and is a process-wide value that SQLite allows to change only while no other thread uses SQLite, while the tests run in parallel.
 - simplex-chat: `cabal.project` and `scripts/nix/sha256map.nix` after the merge, with the Mobile.hs change of D5.
 

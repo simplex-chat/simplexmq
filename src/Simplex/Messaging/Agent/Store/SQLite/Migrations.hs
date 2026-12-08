@@ -67,17 +67,17 @@ run st migrationsTable vacuum = \case
     runDown DownMigration {downName, downQuery} = withTransaction' st $ \db -> do
       execSQL db downQuery
       SQL.execute db ("DELETE FROM " <> table <> " WHERE name = ?") (Only downName)
-    vacuumWithTempFile db = do
-      tempStore :: [Only Int] <- SQL.query_ db "PRAGMA temp_store;"
-      let restoreTempStore = forM_ tempStore $ \(Only ts) -> execSQL db $ "PRAGMA temp_store = " <> tshow ts <> ";"
-          vacuumDB = execSQL db "VACUUM;"
+    vacuumWithTempFile db =
       (execSQL db "PRAGMA temp_store = FILE;" >> vacuumDB)
         `catch` ( \(e :: SQL.SQLError) -> do
-                    logWarn $ "VACUUM with temp_store FILE failed, repeated with the previous temp_store: " <> tshow e
-                    restoreTempStore
+                    logWarn $ "VACUUM with temp_store FILE failed, repeated with temp_store DEFAULT: " <> tshow e
+                    resetTempStore
                     vacuumDB
                 )
-        `finally` restoreTempStore
+        `finally` resetTempStore
+      where
+        resetTempStore = execSQL db "PRAGMA temp_store = DEFAULT;"
+        vacuumDB = execSQL db "VACUUM;"
     execSQL db = SQLite3.exec $ SQL.connectionHandle db
 
 initialize :: DBStore -> Maybe Query -> IO ()
