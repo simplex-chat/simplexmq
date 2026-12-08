@@ -69,7 +69,8 @@ In each container, gcc and OpenSSL's libssl-dev are installed from Debian's arch
 Then scripts/ci/sntrup761-c.sh is run.
 tests/cbits/sntrup761_fixtures.c is compiled by gcc with `-O2 -fwrapv`, the option of the entry, and:
 
-- cbits/sntrup761.c, which includes the libntruprime code;
+- cbits/sntrup761.c, which includes the KEM code of libntruprime;
+- the other libntruprime code: cbits/simplex_libntruprime/*.c and the optblocker files of cryptoint;
 - cbits/sha512.c, linked with OpenSSL's libcrypto;
 - SHAKE256 and SHA-256 of libbbs.
 
@@ -82,13 +83,13 @@ A run of the Haskell test suite on these targets would require a 32-bit GHC and 
 
 Job libntruprime of build.yml has two steps:
 
-- "Check the files against SOURCE": scripts/libntruprime.sh without arguments, offline.
-  The SHA-256 of each file of cbits/libntruprime is checked against cbits/libntruprime/SOURCE.
-  The step fails unless the directory holds only the files that SOURCE lists, and SOURCE.
-- "Compare the files with the tarball when SOURCE or the script changed".
+- "Regenerate the files of cbits/simplex_libntruprime", in every run.
+  scripts/libntruprime-generate.py is run, and the step fails when git shows a changed or new file.
+- "Compare the release folder with the tarball when it, SOURCE or the scripts changed".
   The base of the run is the pull request's base, the merge queue's base, or the commit before a push.
-  Without a change of cbits/libntruprime/SOURCE or scripts/libntruprime.sh since the base, the step passes at once.
-  Otherwise, and in a run without such a base, as a manual run and a tag push,
-  scripts/libntruprime.sh is run with the version and SHA-256 of SOURCE.
-  The release tarball is downloaded, its SHA-256 is checked, and the listed files are replaced with its files.
-  The step fails when a file differs from the committed one.
+  Without a change of cbits/libntruprime-* or of the two scripts since the base, the step passes at once.
+  Otherwise, and in a run without such a base, as a manual run and a tag push, scripts/libntruprime.sh is run:
+  - the tarball of the URL in cbits/libntruprime-SOURCE is downloaded, and its SHA-256 is checked;
+  - the tarball is extracted to a temporary folder;
+  - the folder is compared with the release folder of cbits by `diff -r --no-dereference`.
+  The step fails on any difference, symbolic links included.

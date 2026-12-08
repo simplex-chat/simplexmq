@@ -13,61 +13,59 @@ The functions of [sntrup761.h](./sntrup761.h), called from [Bindings.hs](../src/
   From zero bytes, every coefficient of g is −1, and g = −(1 + x + … + x^760) is invertible in R/3, so the draws of g end at the latest at the first draw beyond the buffer.
 - `sntrup761_keypair` and `sntrup761_enc` return 0 when exactly the whole buffer was drawn, and −1 otherwise.
   In Bindings.hs, a key pair is accepted only with 0, after at most 10 attempts, and an encapsulation with −1 fails with an error.
-- During a call, the position in the buffer is kept in static variables, so in Bindings.hs key generation and encapsulation are called under one lock.
+- The position in the buffer and the remaining count are `_Thread_local` variables of sntrup761.c.
+  They are set and consumed within one C call, which runs on one OS thread.
 
 The fixtures in [tests/fixtures/sntrup761](../tests/fixtures/sntrup761) and the 100 known-answer tests of the NTRU Prime submission are checked through `sntrup761KeypairWith`, `sntrup761EncWith` and `sntrup761Dec` ([CryptoTests.hs](../tests/CoreTests/CryptoTests.hs)).
 The fixtures are also checked in C, through the functions of sntrup761.h, on x86-64, i686 and armv7 as Arm and as Thumb code ([scripts/ci/sntrup761-c.sh](../scripts/ci/sntrup761-c.sh), CI guide, section "sntrup761 fixtures in C").
 
 ## libntruprime
 
-[libntruprime](./libntruprime) holds the files of a libntruprime release that its portable sntrup761 code compiles, and its licence files (`doc/license.md`, `cryptoint/LICENSE`: public domain), unmodified, at their paths in the release tarball, with symbolic links replaced by their targets.
-[libntruprime/SOURCE](./libntruprime/SOURCE) holds the version, the URL and the SHA-256 of the tarball, and the SHA-256 of each file.
+[libntruprime-20260717](./libntruprime-20260717) is the release tarball, extracted unmodified, with its symbolic links.
+[libntruprime-SOURCE](./libntruprime-SOURCE) holds the URL and the SHA-256 of the tarball.
+With [scripts/libntruprime.sh](../scripts/libntruprime.sh), the tarball is downloaded, its SHA-256 is checked, and it is extracted to a temporary folder and compared with the release folder by `diff -r`.
 
-Implementations: `crypto_kem/sntrup761/factored`; `crypto_core` `inv3sntrup761/bits64`, `invsntrup761/portable`, `mult3sntrup761/compact`, `multsntrup761/compact`, `scale3sntrup761/ref`, `weightsntrup761/ref`, `wforcesntrup761/simpler`; `crypto_decode` and `crypto_encode` `761x1531` and `761x4591` (`int16`, `portable`), the others `ref`; `crypto_verify/1039/ref`; `crypto_sort/int32/portable4`, `crypto_sort/uint32/useint32`; `cryptoint`.
-
-[sntrup761.c](./sntrup761.c) is the one translation unit of this code, and includes each compiled libntruprime `.c` file:
-
-- Before each file, the generic name of its operation, such as `crypto_decode`, is defined as the name of its primitive, such as `crypto_decode_761x1531`.
-  `crypto_decode_STRBYTES` and `crypto_verify_BYTES` are defined as the size of the primitive.
-- `params_H` is undefined before each file whose `params.h` has this include guard, as the `params.h` of each implementation directory has the same guard.
-- The static functions `mullo` and `mulhi` of `crypto_decode/761x4591`, `F3_freeze` of `crypto_core/mult3sntrup761` and `Fq_freeze` of `crypto_core/multsntrup761` are renamed, as functions with the same names are defined in earlier files.
-- `crypto_sort/int32` and `crypto_core/inv3sntrup761` are included before the files in which `p`, `q` and `w` are defined as macros, as these names are variable names in them.
-
-All functions of the libntruprime code have internal linkage.
-In the `*_optblocker.c` files of cryptoint, variables with external linkage are defined under upstream's names: `ntruprime_int8_optblocker`, `ntruprime_int16_optblocker`, `ntruprime_int32_optblocker`, `ntruprime_int64_optblocker`, and `ntruprime_uint8_signed_optblocker` to `ntruprime_uint64_signed_optblocker`.
-
-The libntruprime files include by name headers that are generated in the build of libntruprime, or provided by librandombytes.
-In their place, the headers in [simplex_libntruprime](./simplex_libntruprime) are included:
+[simplex_libntruprime](./simplex_libntruprime) is written by [scripts/libntruprime-generate.py](../scripts/libntruprime-generate.py) from the release folder, and is never edited by hand.
+In the build of libntruprime, the files of each implementation are linked into a build directory, and headers are generated from the `api` file of the release.
+The same parts are written as files by the generator:
 
 | Files | Content |
 |---|---|
-| `crypto_core.h`, `crypto_decode.h`, `crypto_encode.h`, `crypto_sort.h`, `crypto_verify.h` | the function of an operation, with internal linkage, under the name that sntrup761.c defines before each file |
-| `crypto_core_inv3sntrup761.h`, `crypto_core_invsntrup761.h`, `crypto_core_mult3sntrup761.h`, `crypto_core_multsntrup761.h`, `crypto_core_scale3sntrup761.h`, `crypto_core_weightsntrup761.h`, `crypto_core_wforcesntrup761.h`, `crypto_decode_761x1531.h`, `crypto_decode_761x3.h`, `crypto_decode_761x4591.h`, `crypto_decode_761xint16.h`, `crypto_decode_761xint32.h`, `crypto_decode_int16.h`, `crypto_encode_761x1531.h`, `crypto_encode_761x1531round.h`, `crypto_encode_761x3.h`, `crypto_encode_761x4591.h`, `crypto_encode_761xfreeze3.h`, `crypto_encode_761xint16.h`, `crypto_encode_int16.h`, `crypto_sort_int32.h`, `crypto_sort_uint32.h`, `crypto_verify_1039.h` | the function of a primitive, with internal linkage, and the size of the primitive where the code uses it |
-| `crypto_kem.h` | the KEM functions, with internal linkage, called from the functions of sntrup761.h |
+| `<operation>_<primitive>_<implementation>/` | the `.c` and `.h` files of the implementation, with symbolic links resolved, so that each `.c` file includes its own `params.h` |
+| `<operation>_<primitive>.c` | the symbol prefix of the primitive (`CRYPTO_NAMESPACE`), the generic sizes that its code uses, and the `.c` file of its implementation |
+| `crypto_<operation>.h`, `crypto_<operation>_<primitive>.h` | the names, sizes and prototypes of the `api` file, as the build of libntruprime writes them, with the prefix `simplex_libntruprime` |
+| `crypto_kem.h` | the KEM functions with internal linkage, called from the functions of sntrup761.h |
 | `crypto_hash_sha512.h` | SHA-512 by OpenSSL ([sha512.c](./sha512.c)) |
 | `randombytes.h` | randomness from the buffer of the call (`draw_random` of sntrup761.c) |
 
+A symbolic link of the release is never read by the build: on Windows, git checks links out as text files.
+Included through its link target, an implementation file would include a `params.h` template of the release's `src` folder.
+
+Implementations: `crypto_kem/sntrup761/factored`; `crypto_core` `inv3sntrup761/bits64`, `invsntrup761/portable`, `mult3sntrup761/compact`, `multsntrup761/compact`, `scale3sntrup761/ref`, `weightsntrup761/ref`, `wforcesntrup761/simpler`; `crypto_decode` and `crypto_encode` `761x1531` and `761x4591` (`int16`, `portable`), the others `ref`; `crypto_verify/1039/ref`; `crypto_sort/int32/portable4`, `crypto_sort/uint32/useint32`; `cryptoint`.
+
+Each implementation file is a separate translation unit, as in the build of libntruprime; `crypto_kem/sntrup761/factored` is included in sntrup761.c.
+The `*_optblocker.c` files of cryptoint are compiled from the release folder, so their variables are exported under upstream's names: `ntruprime_int8_optblocker`, `ntruprime_int16_optblocker`, `ntruprime_int32_optblocker`, `ntruprime_int64_optblocker`, and `ntruprime_uint8_signed_optblocker` to `ntruprime_uint64_signed_optblocker`.
+
 The cryptoint headers contain inline assembly for x86-64, aarch64 and 32-bit Arm; the 32-bit Arm branch is used when `__ARM_ARCH` is 6 or more and the code is not Thumb code (`crypto_int16.h`, line 56). The armeabi-v7a core library of the Android app is compiled as Arm code.
 
-The `cc-options` of the library include `-fwrapv`, the option of the libntruprime code in its own build (`compilers/default` of the tarball). They are passed to all C code of the library, blst, libbbs and libsecp256k1 included: with `-fwrapv`, signed integer overflow wraps around in two's complement.
+The `cc-options` of the library include `-fwrapv`, the option of the libntruprime code in its own build (`compilers/default` of the release). They are passed to all C code of the library, blst, libbbs and libsecp256k1 included: with `-fwrapv`, signed integer overflow wraps around in two's complement.
 
 ## Checks and updates
 
-[scripts/libntruprime.sh](../scripts/libntruprime.sh) is run from the repository root:
+In job libntruprime of [build.yml](../.github/workflows/build.yml), required by all-ok:
 
-- Without arguments, the files are checked against SOURCE: the SHA-256 of each file, and that the directory holds only the listed files and SOURCE.
-- With a version and the SHA-256 of its tarball, the tarball is downloaded and its SHA-256 is checked, the files listed in SOURCE are replaced with the files of the tarball, SOURCE is rewritten, and sntrup761.c is touched.
+- the generator is run in every run, and the job fails when its output differs from the committed files;
+- scripts/libntruprime.sh is run when the release folder, SOURCE or the scripts changed.
 
-In job libntruprime of [build.yml](../.github/workflows/build.yml), required by all-ok, the check is run, and the update is run with the version and SHA-256 of SOURCE when SOURCE or the script changed; the job fails when a file differs (CI guide, section "libntruprime files").
+To move to another release, from the repository root:
 
-To move to another release, the script is run with its version and the SHA-256 of its tarball, and the version is updated in [protocol/crypto-registry.md](../protocol/crypto-registry.md):
+1. the new release is extracted into `cbits/libntruprime-<version>`, and the previous folder is removed;
+2. `cbits/libntruprime-SOURCE` is set to the URL and the SHA-256 of the new tarball, and `SRC` of the generator to the new folder;
+3. `scripts/libntruprime-generate.py` is run;
+4. the version is updated in simplexmq.cabal, the CI scripts and [protocol/crypto-registry.md](../protocol/crypto-registry.md).
+
+Cabal compares the modification times of a C source and its object, but not of the files the source includes, so after the files of libntruprime change in a local checkout, a pull included, the C files that include them are touched before the build:
 
 ```sh
-scripts/libntruprime.sh <version> <sha256>
-```
-
-Cabal compares the modification times of a C source and its object, but not of the files the source includes, so after the files of libntruprime change in a local checkout, a pull included, sntrup761.c is touched before the build:
-
-```sh
-touch cbits/sntrup761.c
+touch cbits/sntrup761.c cbits/simplex_libntruprime/*.c
 ```

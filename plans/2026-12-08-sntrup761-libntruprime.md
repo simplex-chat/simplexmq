@@ -6,37 +6,46 @@ On phones, a key pair, an encapsulation and a decapsulation of sntrup761 togethe
 
 ## Solution
 
-- `cbits/libntruprime/`: the files of libntruprime-20260717 that its portable sntrup761 code compiles, and its licence files, copied unmodified from the release tarball at their paths in it, with symbolic links replaced by their targets.
-- `cbits/libntruprime/SOURCE`: the version, the URL, the SHA-256 of the tarball and the SHA-256 of each file.
-- `scripts/libntruprime.sh <version> <sha256>`: the tarball is downloaded and its SHA-256 checked, the files listed in SOURCE are replaced with the tarball's files, SOURCE is rewritten, and `cbits/sntrup761.c` is touched. Without arguments, the files are checked against SOURCE.
-- CI job libntruprime of build.yml, which all-ok requires: the check without arguments; the script with the version and SHA-256 of SOURCE when SOURCE or the script changed, failing when a file differs.
-- `cbits/sntrup761.c` is the one translation unit of the libntruprime code. It includes each compiled libntruprime `.c` file, with the name of its function defined before it, and defines `sntrup761_keypair`, `sntrup761_enc` and `sntrup761_dec` of `cbits/sntrup761.h`, unchanged.
-- `cbits/simplex_libntruprime/`: the headers that the libntruprime files include by name, in place of those of libntruprime's build: the functions with internal linkage, the sizes that the code uses, randomness from the buffer of the call, and SHA-512 by OpenSSL. The cryptoint variables keep upstream's names (`ntruprime_*_optblocker`).
-- The `cc-options` of the library include `-fwrapv`, the option of the libntruprime code in its own build; they are passed to blst, libbbs and libsecp256k1 too.
-- `Bindings.hs`: key generation and encapsulation under one lock, as the position in the buffer is static in `cbits/sntrup761.c`.
-- CI job sntrup761-c: `-fwrapv` and the include directories of the libntruprime code.
-- Unchanged: the tests and the fixture files, `cbits/sntrup761.h`, the FFI imports and the Haskell functions.
+Committed by the maintainer, with the commands of the pull request:
+
+- `cbits/libntruprime-20260717/`: the release tarball, extracted unmodified, with its symbolic links.
+- `cbits/simplex_libntruprime/`: the output of the generator.
+
+Reviewable:
+
+- `cbits/libntruprime-SOURCE`: the URL and the SHA-256 of the tarball.
+- `scripts/libntruprime.sh`: the tarball is downloaded, its SHA-256 checked, and it is extracted to a temporary folder and compared with the release folder by `diff -r --no-dereference`.
+- `scripts/libntruprime-generate.py`: `cbits/simplex_libntruprime/` is written from the release folder:
+  - the `.c` and `.h` files of each used implementation, with symbolic links resolved, as the build of libntruprime links them into its build directories;
+  - per primitive, a `.c` file that sets the symbol prefix and includes the implementation's `.c` file;
+  - the headers of the `api` file, as the build of libntruprime writes them;
+  - `crypto_kem.h`, `crypto_hash_sha512.h` and `randombytes.h`: the KEM functions with internal linkage, SHA-512 by OpenSSL, randomness from the call's buffer.
+- `cbits/sntrup761.c`: `sntrup761_keypair`, `sntrup761_enc` and `sntrup761_dec` of `cbits/sntrup761.h`, unchanged, over the KEM of libntruprime; the position in the buffer and the remaining count are `_Thread_local`.
+- `simplexmq.cabal`: the generated `.c` files and the optblocker files of cryptoint as C sources, their include directories, and `-fwrapv`, the option of the libntruprime code in its own build.
+- CI job libntruprime, which all-ok requires: the generator in every run, failing on any difference; the check script when the release folder, SOURCE or the scripts changed.
+- CI job sntrup761-c: the generated `.c` files, the optblocker files, `-fwrapv` and the include directories.
+- Unchanged: the Haskell code, the tests and the fixture files.
 - Removed: the previous C code of `cbits/sntrup761.c`.
 - Docs: cbits/README.md, the crypto registry and the CI guide.
 
 ```mermaid
 flowchart LR
-  H["Bindings.hs<br/>sntrup761KeypairWith, EncWith, Dec"] -->|"buffer of 6,279 or 3,044 bytes, under one lock"| W["cbits/sntrup761.c<br/>one translation unit"]
-  W -->|"includes, with the name of each function"| L["libntruprime/ kem, cores, encoders, decoders, sort, verify, cryptoint"]
-  L -->|"includes by name"| G["simplex_libntruprime/*.h"]
-  S["libntruprime/SOURCE"] --> C1["job libntruprime: SHA-256 of each file"]
-  S --> C2["job libntruprime, when SOURCE or the script changed: download and compare"]
-  T["tests/fixtures/sntrup761<br/>known-answer tests"] --> H
-  T --> X["job sntrup761-c: x86-64, i686, armv7 Arm, armv7 Thumb"]
-  X --> W
+  T["libntruprime-20260717.tar.gz"] -->|"extracted, links kept"| R["cbits/libntruprime-20260717"]
+  S["cbits/libntruprime-SOURCE<br>URL, SHA-256"] --> C["scripts/libntruprime.sh<br>download, check, diff -r"]
+  R --> C
+  R --> G["scripts/libntruprime-generate.py"]
+  G --> O["cbits/simplex_libntruprime<br>implementation files, wrappers, headers"]
+  O --> B["C sources of simplexmq.cabal"]
+  W["cbits/sntrup761.c<br>_Thread_local buffer"] -->|includes| K["KEM of libntruprime"]
+  K --> B
+  H["Bindings.hs, unchanged"] -->|"buffer of 6,279 or 3,044 bytes"| W
+  CI["job libntruprime"] -->|"every run: regenerate and compare"| G
+  CI -->|"on change"| C
 ```
 
 ## Acceptance
 
-1. The files of `cbits/libntruprime/` equal the members of libntruprime-20260717.tar.gz (SHA-256 `768350cd57a9395d80545d2091ed27cd7ccf93c09b41671e4e50e053bcb0bff1`): job libntruprime passes.
+1. Job libntruprime passes: the generated files equal the committed ones, and the release folder equals the tarball.
 2. `/Core tests/Encryption tests/sntrup761/` passes with the test files and the fixture files of the base branch unchanged, in the reduced build and in the full build, aarch64 entries included.
-3. `/Core tests/Agent core tests/Double ratchet tests/` and `/XRCP/` pass in the reduced build.
-4. With this change in simplex-chat, the workflows android-emu (with the 32-bit Arm core library built), ios-sim and desktop-linux pass, and the CLI builds on macOS and Windows pass.
-5. The CLI of the current release and the CLI with this change exchange messages through a local SMP server, after which `/i` shows quantum resistant end-to-end encryption on both sides.
-6. Job sntrup761-c passes: the fixture files are regenerated byte for byte on x86-64, i686, armv7 Arm and armv7 Thumb.
-7. The armeabi-v7a app with this change, in an Android emulator with ARM translation, connects two of its users through a local SMP server and exchanges messages in both directions, after which both contacts send and receive with post-quantum encryption.
+3. Job sntrup761-c passes: the fixture files are regenerated byte for byte on x86-64, i686, armv7 Arm and armv7 Thumb.
+4. With this change in simplex-chat, the desktop library builds on Windows, and the armeabi-v7a app connects two of its users through a local SMP server in an Android emulator and exchanges messages in both directions, after which both contacts send and receive with post-quantum encryption.
