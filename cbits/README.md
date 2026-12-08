@@ -14,7 +14,11 @@ Implementations: `crypto_kem/sntrup761/factored`; `crypto_core` `inv3sntrup761/b
 - `crypto_hash_sha512.h`: SHA-512 by OpenSSL ([sha512.c](./sha512.c));
 - `crypto_kem.h`: internal linkage of the KEM functions, which `simplex_sntrup761.c` calls after including `kem.c`.
 
-The C code of the library is compiled with `-fwrapv`, as the build of libntruprime compiles it (`compilers/default` of the tarball).
+The `*_optblocker.c` files of cryptoint are compiled unmodified, so the library exports their variables under upstream's names: `ntruprime_int8_optblocker`, `ntruprime_int16_optblocker`, `ntruprime_int32_optblocker`, `ntruprime_int64_optblocker`, and `ntruprime_uint8_signed_optblocker` to `ntruprime_uint64_signed_optblocker`.
+
+The cryptoint headers contain inline assembly for x86-64, aarch64 and 32-bit Arm; the 32-bit Arm branch applies when `__ARM_ARCH` is 6 or more and the code is not Thumb code (`crypto_int16.h`, line 56). The armeabi-v7a core library of the Android app is compiled as Arm code.
+
+The `cc-options` of the library include `-fwrapv`, as the build of libntruprime compiles its code (`compilers/default` of the tarball). Cabal passes them to all C code of the library, blst, libbbs and libsecp256k1 included: with `-fwrapv`, signed integer overflow wraps around in two's complement.
 
 ## Calls from Haskell
 
