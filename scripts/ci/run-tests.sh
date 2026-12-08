@@ -24,7 +24,7 @@ fi
 i=1
 attempts=${ATTEMPTS:-1}
 while [ "$i" -le "$attempts" ]; do
-  if "$@" "${args[@]}"; then
+  if "$@" ${args[@]+"${args[@]}"}; then
     break
   elif [ "$i" -lt "$attempts" ]; then
     echo "Attempt $i failed, retrying..."
