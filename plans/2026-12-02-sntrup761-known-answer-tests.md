@@ -65,4 +65,4 @@ sequenceDiagram
 
 - `/Core tests/Encryption tests/sntrup761/` passes in the full build (GHC 8.10.7 and 9.6.3, x86-64 and aarch64).
 - Job sntrup761-c passes on x86-64, i686, armv7 Arm and armv7 Thumb.
-- The fixture files are unchanged since they were first committed.
+- The fixture files generated through the callback of master's code pass unchanged through the buffer interface.
