@@ -30,7 +30,7 @@ case $# in
       echo
       (cd "$dir" && sha256sum $paths)
     } > "$dir/SOURCE"
-    touch cbits/simplex_sntrup761.c cbits/simplex_libntruprime/*.c
+    touch cbits/sntrup761.c
     ;;
   *)
     echo "usage: $0 [<version> <SHA-256 of libntruprime-<version>.tar.gz>]" >&2

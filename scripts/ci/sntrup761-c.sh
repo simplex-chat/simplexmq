@@ -18,7 +18,7 @@ sources=(
   cbits/libbbs/src/sha256.c
   cbits/libbbs/src/compat-string.c
 )
-includes=(-Icbits -Icbits/libbbs/src)
+includes=(-Icbits -Icbits/simplex_libntruprime -Icbits/libntruprime/cryptoint -Icbits/libntruprime/include-build -Icbits/libbbs/src)
 mkdir -p "$out"
 
 check() {
@@ -26,7 +26,7 @@ check() {
   shift 3
   echo "== $name: $cc $*"
   "$cc" "$@" -dM -E - < /dev/null | grep -E '^#define (__x86_64__|__i386__|__arm__|__ARM_ARCH|__thumb__|__thumb2__) ' || true
-  "$cc" "$@" -O2 "${includes[@]}" -o "$out/$name" "${sources[@]}" -lcrypto
+  "$cc" "$@" -O2 -fwrapv "${includes[@]}" -o "$out/$name" "${sources[@]}" -lcrypto
   $runner "$out/$name" "$fixtures"
 }
 

@@ -17,6 +17,7 @@ module Simplex.Messaging.Crypto.SNTRUP761.Bindings
     sntrup761Dec,
   ) where
 
+import Control.Concurrent (MVar, newMVar, withMVar)
 import Control.Concurrent.STM
 import Control.Exception (throwIO)
 import Control.Monad (when)
@@ -33,6 +34,7 @@ import Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Util ((<$?>))
+import System.IO.Unsafe (unsafePerformIO)
 
 newtype KEMPublicKey = KEMPublicKey_ ByteString
   deriving (Eq, Show)
@@ -99,7 +101,11 @@ withRandom :: (Int -> IO ScrubbedBytes) -> Int -> (Ptr Word8 -> IO a) -> IO a
 withRandom random n action = do
   bytes <- random n
   when (BA.length bytes /= n) $ throwIO $ userError $ "SNTRUP761 randomness must be " <> show n <> " bytes, got " <> show (BA.length bytes)
-  BA.withByteArray bytes action
+  withMVar randomLock $ \_ -> BA.withByteArray bytes action
+
+randomLock :: MVar ()
+randomLock = unsafePerformIO $ newMVar ()
+{-# NOINLINE randomLock #-}
 
 parseKey :: BA.ByteArrayAccess bs => (bs -> key) -> String -> Int -> bs -> Either String key
 parseKey kCon name expected s

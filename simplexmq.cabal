@@ -24,6 +24,9 @@ extra-source-files:
     CHANGELOG.md
     cbits/sha512.h
     cbits/sntrup761.h
+    cbits/simplex_libntruprime/*.h
+    cbits/libntruprime/**/*.c
+    cbits/libntruprime/**/*.h
     cbits/blst/**/*.c
     cbits/blst/**/*.h
     cbits/blst/**/*.s
@@ -346,12 +349,15 @@ library
   ghc-options: -Weverything -Wno-missing-exported-signatures -Wno-missing-import-lists -Wno-missed-specialisations -Wno-all-missed-specialisations -Wno-unsafe -Wno-safe -Wno-missing-local-signatures -Wno-missing-kind-signatures -Wno-missing-deriving-strategies -Wno-monomorphism-restriction -Wno-prepositive-qualified-module -Wno-implicit-prelude -Wno-missing-safe-haskell-mode -Wno-missing-export-lists -Wno-partial-fields -Wcompat -Werror=incomplete-record-updates -Werror=incomplete-patterns -Werror=incomplete-uni-patterns -Werror=missing-home-modules -Werror=missing-methods -Werror=tabs -Wredundant-constraints -Wincomplete-record-updates -Wunused-type-patterns -O2
   include-dirs:
       cbits
+      cbits/simplex_libntruprime
+      cbits/libntruprime/cryptoint
+      cbits/libntruprime/include-build
       cbits/blst/bindings
       cbits/blst/src
       cbits/libbbs/include
       cbits/libbbs/src
   -- libsecp256k1's only -D flag enables its recovery module: every other setting has an #ifndef default that matches the checked-in tables
-  cc-options: -D__BLST_PORTABLE__ -DENABLE_MODULE_RECOVERY=1
+  cc-options: -D__BLST_PORTABLE__ -DENABLE_MODULE_RECOVERY=1 -fwrapv
   if flag(commoncrypto)
     cc-options: -DBBS_CRYPTO_CC
     frameworks: Security
