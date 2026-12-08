@@ -14,7 +14,7 @@ module Simplex.Messaging.Agent.Store.SQLite.Migrations
   )
 where
 
-import Control.Exception (finally)
+import Control.Exception (catch, finally)
 import Control.Monad (forM_, when)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map.Strict as M
@@ -68,8 +68,11 @@ run st migrationsTable vacuum = \case
       SQL.execute db ("DELETE FROM " <> table <> " WHERE name = ?") (Only downName)
     vacuumWithTempFile db = do
       tempStore :: [Only Int] <- SQL.query_ db "PRAGMA temp_store;"
-      execSQL db "PRAGMA temp_store = FILE;"
-      execSQL db "VACUUM;" `finally` forM_ tempStore (\(Only ts) -> execSQL db $ "PRAGMA temp_store = " <> tshow ts <> ";")
+      let restoreTempStore = forM_ tempStore $ \(Only ts) -> execSQL db $ "PRAGMA temp_store = " <> tshow ts <> ";"
+          vacuumDB = execSQL db "VACUUM;"
+      (execSQL db "PRAGMA temp_store = FILE;" >> vacuumDB)
+        `catch` (\(_ :: SQL.SQLError) -> restoreTempStore >> vacuumDB)
+        `finally` restoreTempStore
     execSQL db = SQLite3.exec $ SQL.connectionHandle db
 
 initialize :: DBStore -> Maybe Query -> IO ()

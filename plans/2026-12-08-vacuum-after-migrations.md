@@ -32,6 +32,7 @@ flowchart LR
 | D2 | VACUUM is kept for a database whose `auto_vacuum` is not FULL |
 | D3 | an aged database is measured with the fresh one |
 | D4 | VACUUM is kept and runs with temp_store FILE; the connection's setting is restored after it (2026-12-08) |
+| D5 | VACUUM with FILE that fails is repeated with the connection's previous temp_store; simplex-chat sets `SQLITE_TMPDIR` to the directory of the database files when neither `SQLITE_TMPDIR` nor `TMPDIR` is set (2026-12-08) |
 
 ## 3. Measurement
 
@@ -120,26 +121,24 @@ flowchart LR
   U["up migrations"] --> V{"vacuum set"}
   V -->|no| E["store opened"]
   V -->|yes| R["temp_store of the connection read"]
-  R --> F["PRAGMA temp_store = FILE"] --> X["VACUUM"] --> S["temp_store restored"] --> E
+  R --> F["PRAGMA temp_store = FILE<br>VACUUM"]
+  F -->|ok| S["temp_store restored"]
+  F -->|SQLError| M["temp_store restored<br>VACUUM"] --> S
+  S --> E
 ```
 
-- `run`, branch `MTRUp`: VACUUM with `PRAGMA temp_store = FILE`; the connection's previous value is restored after VACUUM, also when VACUUM fails.
+- `run`, branch `MTRUp`: VACUUM with `PRAGMA temp_store = FILE`. When it fails with an SQLError, the connection's previous temp_store is restored and VACUUM runs again with it (D5). The previous value is restored after VACUUM in every case.
 - The temporary database of VACUUM is attached without a key, so SQLCipher encrypts it with the key of the main database (ATTACH, direct-sqlcipher cbits/sqlite3.c:119656-119664).
-- Temporary file directory, in SQLite's order (cbits/sqlite3.c:41379-41417): `sqlite3_temp_directory`, `SQLITE_TMPDIR`, `TMPDIR`, /var/tmp, /usr/tmp, /tmp, the current directory.
+- Temporary file directory, in SQLite's order (cbits/sqlite3.c:41379-41417): `sqlite3_temp_directory`, `SQLITE_TMPDIR`, `TMPDIR`, /var/tmp, /usr/tmp, /tmp, the current directory. `SQLITE_TMPDIR` and `TMPDIR` are read once, at the first database open of the process (`unixTempFileInit` in `sqlite3_os_init`, cbits/sqlite3.c:41391-41394, 43644).
+- Android sets `TMPDIR` for app processes from Android 13 (ActivityThread, android13-release); android12L-release sets only `java.io.tmpdir`. Without `TMPDIR`, no directory of SQLite's list is writable for an app: VACUUM with FILE fails with `SQLITE_IOERR_GETTEMPPATH`, and the repeated VACUUM keeps the memory use of today.
+- simplex-chat, Mobile.hs (D5): `SQLITE_TMPDIR` set to the directory of the database files before the first open, when neither `SQLITE_TMPDIR` nor `TMPDIR` is set.
 - Test, tests/AgentTests/MigrationTests.hs, SQLite: a database created without `auto_vacuum = FULL`, with free pages, is in mode 1 without free pages after up migrations, and `temp_store` of the store's connection is 0, as before.
-- simplex-chat: `cabal.project` and `scripts/nix/sha256map.nix` after the merge, with the temporary file directory of Q1.
+- The repeated VACUUM is not tested: SQLite skips a temporary directory that is not writable and takes the next one of its list, /tmp in CI; the one setting a test could change, `sqlite3_temp_directory` (`PRAGMA temp_store_directory`), refuses a directory that is not writable (cbits/sqlite3.c:138015-138021) and is a process-wide value that SQLite allows to change only while no other thread uses SQLite, while the tests run in parallel.
+- simplex-chat: `cabal.project` and `scripts/nix/sha256map.nix` after the merge, with the Mobile.hs change of D5.
 
 ## 5. Order of work
 
 1. This plan.
 2. The `vacuum-probe` run; its results in section 3.
-3. The change of section 4.
-4. simplex-chat: the bump with Q1.
-
-## Questions
-
-Q1. Temporary file directory on Android 8.0-12L.
-- Android sets `TMPDIR` for app processes from Android 13 (ActivityThread, android13-release); android12L-release sets only `java.io.tmpdir`. Without `TMPDIR`, no directory of SQLite's list is writable for an app, and VACUUM with temp_store FILE fails with `SQLITE_IOERR_GETTEMPPATH`. The apps support Android 8.0 (minSdk 26).
-- a. Recommended: simplex-chat's core sets `SQLITE_TMPDIR` to the directory of the database files before it opens them, when neither `SQLITE_TMPDIR` nor `TMPDIR` is set; SQLite reads both once, at its initialization (`unixTempFileInit`, cbits/sqlite3.c:41391-41394), which the first database open of the process runs; one change for every app, inside the app's storage.
-- b. Each app sets `SQLITE_TMPDIR` at start: Android to its cache directory, iOS to its temporary directory.
-- c. `run` repeats VACUUM with the previous temp_store when VACUUM with FILE fails; Android 8.0-12L keep the memory use of today.
+3. The change of section 4 in simplexmq.
+4. simplex-chat: the bump with the Mobile.hs change of D5.
