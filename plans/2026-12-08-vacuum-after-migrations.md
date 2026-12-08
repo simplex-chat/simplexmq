@@ -1,6 +1,6 @@
 # VACUUM after up migrations on SQLite
 
-Status: measured; VACUUM gives a gain by D1 and is kept.
+Status: measured; VACUUM gives a gain by D1 and is kept, with temp_store FILE (D4).
 Code references: master 85d0202d; simplex-chat #8331 at 57e484890.
 
 ## 1. Current behaviour
@@ -14,7 +14,7 @@ Code references: master 85d0202d; simplex-chat #8331 at 57e484890.
   - up text: 14.5-15.3 s;
   - VACUUM: 46.6-54.4 s;
   - file size after the migration equals the size after VACUUM.
-- iOS builds: `SQLITE_TEMP_STORE=2` (direct-sqlcipher, `commoncrypto` flag): the temporary database of VACUUM is kept in memory.
+- Builds with an encryption flag of direct-sqlcipher (`commoncrypto`, `openssl` or `tomcrypt`): `SQLITE_TEMP_STORE=2` (direct-sqlcipher.cabal:88-89), and the temporary database of VACUUM is kept in memory.
 
 ```mermaid
 flowchart LR
@@ -31,6 +31,7 @@ flowchart LR
 | D1 | VACUUM gives nothing when, in both measured databases, no read is faster after it by more than 20% and 2 ms, warm or cold, and the file shrinks by at most 1% |
 | D2 | VACUUM is kept for a database whose `auto_vacuum` is not FULL |
 | D3 | an aged database is measured with the fresh one |
+| D4 | VACUUM is kept and runs with temp_store FILE; the connection's setting is restored after it (2026-12-08) |
 
 ## 3. Measurement
 
@@ -108,27 +109,37 @@ Reads, ms, migrated → vacuumed, fresh database; the aged database within 10% o
 
 - Warm reads: none faster by more than 20%.
 - Rows equal in both states for every read.
-- D1: 12 gains in each database, the file shrink and 11 cold reads. VACUUM is kept; the change of section 4 is not made.
+- D1: 12 gains in each database, the file shrink and 11 cold reads. VACUUM is kept.
 
-## 4. Change, when D1 holds
+## 4. Change (D4)
+
+At 1,000,000 items, VACUUM with temp_store MEMORY: 15.6 s, max RSS 1,576 MB; with temp_store FILE: 19.5 s, max RSS 28 MB (section 3).
 
 ```mermaid
 flowchart LR
   U["up migrations"] --> V{"vacuum set"}
   V -->|no| E["store opened"]
-  V -->|yes| P{"PRAGMA auto_vacuum"}
-  P -->|"1, FULL"| E
-  P -->|"0 or 2"| X["VACUUM<br>the mode becomes FULL"] --> E
+  V -->|yes| R["temp_store of the connection read"]
+  R --> F["PRAGMA temp_store = FILE"] --> X["VACUUM"] --> S["temp_store restored"] --> E
 ```
 
-- `run`, branch `MTRUp`: VACUUM only when `vacuum` is set and `PRAGMA auto_vacuum` is not 1 (D2).
-- Tests, tests/AgentTests/MigrationTests.hs, SQLite:
-  - a database created without `auto_vacuum = FULL` is in mode 1 after up migrations;
-  - a database in mode 1 is not vacuumed after up migrations.
-- simplex-chat: `cabal.project` and `scripts/nix/sha256map.nix` after the merge.
+- `run`, branch `MTRUp`: VACUUM with `PRAGMA temp_store = FILE`; the connection's previous value is restored after VACUUM, also when VACUUM fails.
+- The temporary database of VACUUM is attached without a key, so SQLCipher encrypts it with the key of the main database (ATTACH, direct-sqlcipher cbits/sqlite3.c:119656-119664).
+- Temporary file directory, in SQLite's order (cbits/sqlite3.c:41379-41417): `sqlite3_temp_directory`, `SQLITE_TMPDIR`, `TMPDIR`, /var/tmp, /usr/tmp, /tmp, the current directory.
+- Test, tests/AgentTests/MigrationTests.hs, SQLite: a database created without `auto_vacuum = FULL`, with free pages, is in mode 1 without free pages after up migrations, and `temp_store` of the store's connection is 0, as before.
+- simplex-chat: `cabal.project` and `scripts/nix/sha256map.nix` after the merge, with the temporary file directory of Q1.
 
 ## 5. Order of work
 
 1. This plan.
 2. The `vacuum-probe` run; its results in section 3.
-3. The change of section 4 when D1 holds; otherwise the results alone.
+3. The change of section 4.
+4. simplex-chat: the bump with Q1.
+
+## Questions
+
+Q1. Temporary file directory on Android 8.0-12L.
+- Android sets `TMPDIR` for app processes from Android 13 (ActivityThread, android13-release); android12L-release sets only `java.io.tmpdir`. Without `TMPDIR`, no directory of SQLite's list is writable for an app, and VACUUM with temp_store FILE fails with `SQLITE_IOERR_GETTEMPPATH`. The apps support Android 8.0 (minSdk 26).
+- a. Recommended: simplex-chat's core sets `SQLITE_TMPDIR` to the directory of the database files before it opens them, when neither `SQLITE_TMPDIR` nor `TMPDIR` is set; SQLite reads both once, at its initialization (`unixTempFileInit`, cbits/sqlite3.c:41391-41394), which the first database open of the process runs; one change for every app, inside the app's storage.
+- b. Each app sets `SQLITE_TMPDIR` at start: Android to its cache directory, iOS to its temporary directory.
+- c. `run` repeats VACUUM with the previous temp_store when VACUUM with FILE fails; Android 8.0-12L keep the memory use of today.
