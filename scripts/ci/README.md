@@ -11,7 +11,7 @@
 
 Both builds also run maybe-release and resolver (python). Tests run on every entry, x86-64 and aarch64, after xftp-web is built with Node.js 22 (`npm install`, `npm run build`) for the XFTP Web Client tests. In both builds, the ubuntu-24.04 x86-64 entry named "PostgreSQL agent store" builds and runs only the tests built with `-fclient_postgres -fslow_servers` (agent with the PostgreSQL store, and XFTP servers that delay responses for the slow-server test, which the other builds skip), in the build directory dist-client-postgres, in step "Test with PostgreSQL agent store", in parallel with the other entries; its build directory has its own cache key. After the tests, step "Check generated files" fails if a test changed a tracked file: the schema dump and query plan tests overwrite their files, so a stale file fails here even when the test passes on retry. The reduced build restores the -O0 build caches saved by master pushes; the Docker image cache is tagged by ISO week, so the first run of a week rebuilds the image.
 
-Job sntrup761-c is run in both builds (section "sntrup761 fixtures in C").
+Jobs sntrup761-c and libntruprime are run in both builds (sections "sntrup761 fixtures in C" and "libntruprime files").
 
 ## Required check
 
@@ -60,9 +60,9 @@ TESTS='/Core tests/Encoding tests/' scripts/ci/run-tests.sh "$(cabal list-bin si
 In job sntrup761-c of build.yml, scripts/ci/sntrup761-c.sh is run in a debian:bookworm container.
 The compilers, qemu-user and OpenSSL's libssl-dev for amd64, i386 and armhf are installed from Debian's archive.
 
-tests/cbits/sntrup761_fixtures.c is compiled with:
+tests/cbits/sntrup761_fixtures.c is compiled with `-O2 -fwrapv` and:
 
-- cbits/sntrup761.c;
+- cbits/sntrup761.c, which includes the libntruprime code;
 - cbits/sha512.c, linked with OpenSSL's libcrypto;
 - SHAKE256 and SHA-256 of libbbs.
 
@@ -73,6 +73,23 @@ The program is built and run for each target:
 - armv7 as Arm code: `arm-linux-gnueabihf-gcc -marm`, run with qemu-arm;
 - armv7 as Thumb code: `arm-linux-gnueabihf-gcc -mthumb`, run with qemu-arm.
 
+In the Arm build, the 32-bit Arm assembly of cryptoint is compiled; in the Thumb build, its C code.
+
 On each target, tests/fixtures/sntrup761/hashes.rsp and full.rsp are regenerated and compared byte for byte.
 The job fails on a difference.
 A run of the Haskell test suite on these targets would require a 32-bit GHC and all Haskell dependencies built for it.
+
+## libntruprime files
+
+Job libntruprime of build.yml has two steps:
+
+- "Check the files against SOURCE": scripts/libntruprime.sh without arguments, offline.
+  The SHA-256 of each file of cbits/libntruprime is checked against cbits/libntruprime/SOURCE.
+  The step fails unless the directory holds only the files that SOURCE lists, and SOURCE.
+- "Compare the files with the tarball when SOURCE or the script changed".
+  The base of the run is the pull request's base, the merge queue's base, or the commit before a push.
+  The step passes without a comparison when cbits/libntruprime/SOURCE and scripts/libntruprime.sh are unchanged since it.
+  Otherwise, and in a run without such a base, as a manual run and a tag push,
+  scripts/libntruprime.sh is run with the version and SHA-256 of SOURCE.
+  The release tarball is downloaded, its SHA-256 is checked, and the listed files are replaced with its files.
+  The step fails when a file differs from the committed one.
