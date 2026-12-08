@@ -2,7 +2,7 @@
 
 ## libntruprime
 
-[libntruprime](./libntruprime) holds the files of a libntruprime release that its portable sntrup761 code compiles, and its licence files (`doc/license.md`, `cryptoint/LICENSE`: public domain), unmodified, at their paths in the release tarball, with symbolic links replaced by their targets. [libntruprime/SOURCE](./libntruprime/SOURCE) holds the version, the URL and the SHA-256 of the tarball, and the SHA-256 of each file.
+[libntruprime](./libntruprime) holds the files of a libntruprime release that its portable sntrup761 code compiles, its portable SHA-512 code, which only the C check of the fixtures compiles (OpenSSL computes SHA-512 in the library), and its licence files (`doc/license.md`, `cryptoint/LICENSE`: public domain), unmodified, at their paths in the release tarball, with symbolic links replaced by their targets. [libntruprime/SOURCE](./libntruprime/SOURCE) holds the version, the URL and the SHA-256 of the tarball, and the SHA-256 of each file.
 
 Implementations: `crypto_kem/sntrup761/factored`; `crypto_core` `inv3sntrup761/bits64`, `invsntrup761/portable`, `mult3sntrup761/compact`, `multsntrup761/compact`, `scale3sntrup761/ref`, `weightsntrup761/ref`, `wforcesntrup761/simpler`; `crypto_decode` and `crypto_encode` `761x1531` and `761x4591` (`int16`, `portable`), the others `ref`; `crypto_verify/1039/ref`; `crypto_sort/int32/portable4`, `crypto_sort/uint32/useint32`; `cryptoint`.
 
@@ -28,7 +28,7 @@ The `cc-options` of the library include `-fwrapv`, as the build of libntruprime 
 - Key generation and encapsulation return 0 when exactly the whole buffer was drawn, and −1 otherwise: a key pair is accepted only with 0, after at most 10 attempts, and an encapsulation with −1 fails with an error.
 - During a call the buffer is referenced by a static variable, so Bindings.hs makes the calls of key generation and encapsulation under one lock.
 
-The fixtures of the previous implementation, [tests/fixtures/sntrup761](../tests/fixtures/sntrup761), and the 100 known-answer tests of the NTRU Prime submission are checked against this code ([CryptoTests.hs](../tests/CoreTests/CryptoTests.hs)).
+The fixtures of the previous implementation, [tests/fixtures/sntrup761](../tests/fixtures/sntrup761), and the 100 known-answer tests of the NTRU Prime submission are checked against this code through `sntrup761KeypairWith`, `sntrup761EncWith` and `sntrup761Dec` ([CryptoTests.hs](../tests/CoreTests/CryptoTests.hs)). The fixtures are also checked in C, through the functions of `simplex_sntrup761.c`, on x86-64, i686 and armv7 as Arm and as Thumb code ([scripts/ci/sntrup761-c.sh](../scripts/ci/sntrup761-c.sh), CI guide, section "libntruprime files").
 
 ## Checks and updates
 

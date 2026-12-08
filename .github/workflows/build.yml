@@ -594,8 +594,27 @@ jobs:
         working-directory: scripts/resolver/service
         run: uv run --frozen pytest -v
 
+  sntrup761-c:
+    name: "sntrup761 fixtures in C (x86-64, i686, armv7)"
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone project
+        uses: actions/checkout@v3
+        with:
+          submodules: recursive
+
+      - name: Install compilers and qemu-user
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-multilib gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
+
+      - name: Check the fixtures
+        shell: bash
+        run: scripts/ci/sntrup761-c.sh "$RUNNER_TEMP/sntrup761-c"
+
   all-ok:
-    needs: [maybe-release, build, build-reduced, resolver-test]
+    needs: [maybe-release, build, build-reduced, resolver-test, sntrup761-c]
     if: always()
     runs-on: ubuntu-latest
     steps:
