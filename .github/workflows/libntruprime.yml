@@ -1,0 +1,29 @@
+name: libntruprime
+
+on:
+  push:
+    branches:
+      - master
+      - stable
+    paths:
+      - cbits/libntruprime/SOURCE
+      - scripts/libntruprime.sh
+  pull_request:
+    paths:
+      - cbits/libntruprime/SOURCE
+      - scripts/libntruprime.sh
+
+jobs:
+  tarball:
+    name: "libntruprime tarball"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone project
+        uses: actions/checkout@v3
+
+      - name: Compare the files with the tarball
+        shell: bash
+        run: |
+          scripts/libntruprime.sh "$(sed -n 's/^version //p' cbits/libntruprime/SOURCE)" "$(sed -n 's/^sha256 //p' cbits/libntruprime/SOURCE)"
+          git status --porcelain --untracked-files=all
+          test -z "$(git status --porcelain --untracked-files=all)"
