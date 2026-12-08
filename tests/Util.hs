@@ -169,4 +169,4 @@ xit label action = Hspec.xit label (TestWrapper label action)
 itCI :: (HasCallStack, Example a) => String -> (HasTestEnv => a) -> SpecWith (Arg a)
 itCI label action = do
   ci <- runIO envCI
-  if ci then it label action else xit label action
+  if ci then it label action else before_ (pendingWith "runs only in CI") (it label action)
