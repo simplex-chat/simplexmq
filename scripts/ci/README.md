@@ -11,6 +11,8 @@
 
 Both builds also run maybe-release and resolver (python). Tests run on every entry, x86-64 and aarch64, after xftp-web is built with Node.js 22 (`npm install`, `npm run build`) for the XFTP Web Client tests. In both builds, the ubuntu-24.04 x86-64 entry named "PostgreSQL agent store" builds and runs only the tests built with `-fclient_postgres -fslow_servers` (agent with the PostgreSQL store, and XFTP servers that delay responses for the slow-server test, which the other builds skip), in the build directory dist-client-postgres, in step "Test with PostgreSQL agent store", in parallel with the other entries; its build directory has its own cache key. After the tests, step "Check generated files" fails if a test changed a tracked file: the schema dump and query plan tests overwrite their files, so a stale file fails here even when the test passes on retry. The reduced build restores the -O0 build caches saved by master pushes; the Docker image cache is tagged by ISO week, so the first run of a week rebuilds the image.
 
+Job sntrup761-c is run in both builds (section "sntrup761 fixtures in C").
+
 ## Required check
 
 all-ok runs last in every run and fails when a job it needs failed or was cancelled; a skipped job passes. It is the one check that branch protection requires, and a protected branch merges pull requests through its merge queue, which runs the full build on the pull request merged with the branch. all-ok needs every job of build.yml, and fails when one is missing from its needs.
@@ -52,3 +54,25 @@ scripts/ci/run-tests.sh runs the selection as in CI: it appends the patterns of 
 cabal build --enable-tests --ghc-options=-O0 simplexmq-test
 TESTS='/Core tests/Encoding tests/' scripts/ci/run-tests.sh "$(cabal list-bin simplexmq-test --ghc-options=-O0)"
 ```
+
+## sntrup761 fixtures in C
+
+In job sntrup761-c of build.yml, scripts/ci/sntrup761-c.sh is run in a debian:bookworm container.
+The compilers, qemu-user and OpenSSL's libssl-dev for amd64, i386 and armhf are installed from Debian's archive.
+
+tests/cbits/sntrup761_fixtures.c is compiled with:
+
+- cbits/sntrup761.c;
+- cbits/sha512.c, linked with OpenSSL's libcrypto;
+- SHAKE256 and SHA-256 of libbbs.
+
+The program is built and run for each target:
+
+- x86-64: `gcc`;
+- i686: `i686-linux-gnu-gcc`;
+- armv7 as Arm code: `arm-linux-gnueabihf-gcc -marm`, run with qemu-arm;
+- armv7 as Thumb code: `arm-linux-gnueabihf-gcc -mthumb`, run with qemu-arm.
+
+On each target, tests/fixtures/sntrup761/hashes.rsp and full.rsp are regenerated and compared byte for byte.
+The job fails on a difference.
+A run of the Haskell test suite on these targets would require a 32-bit GHC and all Haskell dependencies built for it.

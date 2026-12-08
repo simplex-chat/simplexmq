@@ -581,8 +581,29 @@ jobs:
         working-directory: scripts/resolver/service
         run: uv run --frozen pytest -v
 
+  sntrup761-c:
+    name: "sntrup761 fixtures in C"
+    runs-on: ubuntu-24.04
+    container: debian:bookworm
+    steps:
+      - name: Install compilers and OpenSSL
+        run: |
+          dpkg --add-architecture i386
+          dpkg --add-architecture armhf
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git gcc libc6-dev libssl-dev gcc-i686-linux-gnu libssl-dev:i386 gcc-arm-linux-gnueabihf libssl-dev:armhf qemu-user
+
+      - name: Clone project
+        uses: actions/checkout@v3
+        with:
+          submodules: recursive
+
+      - name: Check the fixtures
+        shell: bash
+        run: scripts/ci/sntrup761-c.sh "$RUNNER_TEMP/sntrup761-c" x86-64 i686 armv7-arm armv7-thumb
+
   all-ok:
-    needs: [maybe-release, build, build-reduced, resolver-test]
+    needs: [maybe-release, build, build-reduced, resolver-test, sntrup761-c]
     if: always()
     runs-on: ubuntu-latest
     steps:
