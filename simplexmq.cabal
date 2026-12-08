@@ -24,9 +24,8 @@ extra-source-files:
     CHANGELOG.md
     cbits/sha512.h
     cbits/sntrup761.h
-    cbits/simplex_libntruprime/*.h
-    cbits/simplex_libntruprime/*/*.c
-    cbits/simplex_libntruprime/*/*.h
+    cbits/simplex_libntruprime/**/*.c
+    cbits/simplex_libntruprime/**/*.h
     cbits/libntruprime-20260717/cryptoint/*.h
     cbits/libntruprime-20260717/include-build/*.h
     cbits/blst/**/*.c
