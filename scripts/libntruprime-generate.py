@@ -41,50 +41,65 @@ GLUE = {
     "randombytes.h": "#define randombytes draw_random\n",
 }
 
-sizes, prototypes = {}, {}
-for line in open(os.path.join(SRC, "api")):
-    line = line.strip()
-    if line.startswith("#define crypto_"):
-        o, p = line.split()[1].split("_")[1:3]
-        sizes.setdefault((o, p), []).append(line)
-    elif line.endswith(");"):
-        rettype, fun, args = re.match(r"(\w+) crypto_(\w+)\((.*)\);", line).groups()
-        prototypes.setdefault(fun.split("_")[0], []).append((rettype, fun, args))
+
+def read_api():
+    sizes, prototypes = {}, {}
+    for line in open(os.path.join(SRC, "api")):
+        line = line.strip()
+        if line.startswith("#define crypto_"):
+            _, o, p, size = line.split()[1].split("_", 3)
+            sizes.setdefault((o, p), []).append((size, line.split()[2]))
+        elif line.endswith(");"):
+            rettype, fun, args = re.match(r"(\w+) crypto_(\w+)\((.*)\);", line).groups()
+            prototypes.setdefault(fun.split("_")[0], []).append((rettype, fun, args))
+    return sizes, prototypes
 
 
-def write(path, text):
+def write(path, lines):
     with open(os.path.join(OUT, path), "w") as f:
-        f.write(text)
+        f.write("".join(line + "\n" for line in lines))
 
 
+def copy_implementation(o, p, i):
+    src = os.path.join(SRC, "crypto_" + o, p, i)
+    dst = os.path.join(OUT, "%s_%s_%s" % (o, p, i))
+    os.makedirs(dst)
+    for name in sorted(os.listdir(src)):
+        if name.endswith((".c", ".h")):
+            shutil.copyfile(os.path.join(src, name), os.path.join(dst, name))
+
+
+def operation_header(o, prototypes):
+    names = ["#define crypto_%s CRYPTO_NAMESPACE(%s)" % (f, f) for _, f, _ in prototypes]
+    externs = ["extern %s crypto_%s(%s);" % proto for proto in prototypes]
+    return ["#ifndef crypto_%s_h" % o, "#define crypto_%s_h" % o, ""] + names + [""] + externs + ["", "#endif"]
+
+
+def primitive_header(o, p, prototypes, sizes):
+    funs = [(rettype, f.replace(o, o + "_" + p, 1), args) for rettype, f, args in prototypes]
+    names = ["#define crypto_%s %s_%s" % (f, NAMESPACE, f) for _, f, _ in funs]
+    defines = ["#define crypto_%s_%s_%s %s" % (o, p, size, value) for size, value in sizes]
+    externs = ["extern %s crypto_%s(%s);" % fun for fun in funs]
+    guard = "crypto_%s_%s_h" % (o, p)
+    return ["#ifndef " + guard, "#define " + guard, ""] + names + [""] + defines + [""] + externs + ["", "#endif"]
+
+
+def implementation_wrapper(o, p, i, source, sizes):
+    used = re.findall(r"crypto_%s_([A-Z]+)\b" % o, open(os.path.join(SRC, "crypto_" + o, p, i, source)).read())
+    defines = ["#define crypto_%s_%s %s" % (o, size, value) for size, value in sorted(sizes) if size in used]
+    namespace = "#define CRYPTO_NAMESPACE(name) %s_##name##_%s" % (NAMESPACE, p)
+    return [namespace] + defines + ['#include "%s_%s_%s/%s"' % (o, p, i, source)]
+
+
+sizes, prototypes = read_api()
 shutil.rmtree(OUT, ignore_errors=True)
 os.makedirs(OUT)
 for name, text in GLUE.items():
-    write(name, text)
-for o, p, i, c in IMPLEMENTATIONS:
-    impl = "%s_%s_%s" % (o, p, i)
-    os.makedirs(os.path.join(OUT, impl))
-    implsrc = os.path.join(SRC, "crypto_%s" % o, p, i)
-    for fn in sorted(os.listdir(implsrc)):
-        if fn.endswith((".c", ".h")):
-            shutil.copyfile(os.path.join(implsrc, fn), os.path.join(OUT, impl, fn))
-    if o == "kem":
-        continue
-    generic = ["#ifndef crypto_%s_h\n#define crypto_%s_h\n\n" % (o, o)]
-    generic += ["#define crypto_%s CRYPTO_NAMESPACE(%s)\n" % (f, f) for _, f, _ in prototypes[o]]
-    generic += ["\n"] + ["extern %s crypto_%s(%s);\n" % proto for proto in prototypes[o]] + ["\n#endif\n"]
-    write("crypto_%s.h" % o, "".join(generic))
-    primitive = ["#ifndef crypto_%s_%s_h\n#define crypto_%s_%s_h\n\n" % (o, p, o, p)]
-    for _, f, _ in prototypes[o]:
-        name = f.replace(o, "%s_%s" % (o, p), 1)
-        primitive += ["#define crypto_%s %s_%s\n" % (name, NAMESPACE, name)]
-    primitive += ["\n"] + [s + "\n" for s in sizes.get((o, p), [])] + ["\n"]
-    for rettype, f, args in prototypes[o]:
-        primitive += ["extern %s crypto_%s(%s);\n" % (rettype, f.replace(o, "%s_%s" % (o, p), 1), args)]
-    write("crypto_%s_%s.h" % (o, p), "".join(primitive + ["\n#endif\n"]))
-    used = set(re.findall(r"crypto_%s_([A-Z]+)\b" % o, open(os.path.join(implsrc, c)).read()))
-    wrapper = ["#define CRYPTO_NAMESPACE(name) %s_##name##_%s\n" % (NAMESPACE, p)]
-    wrapper += ["#define crypto_%s_%s %s\n" % (o, s, v) for s, v in sorted(
-        (s.split()[1].split("_", 3)[3], s.split()[2]) for s in sizes.get((o, p), [])) if s in used]
-    wrapper += ['#include "%s/%s"\n' % (impl, c)]
-    write("%s_%s.c" % (o, p), "".join(wrapper))
+    write(name, text.splitlines())
+for o in sorted({o for o, _, _, _ in IMPLEMENTATIONS if o != "kem"}):
+    write("crypto_%s.h" % o, operation_header(o, prototypes[o]))
+for o, p, i, source in IMPLEMENTATIONS:
+    copy_implementation(o, p, i)
+    if o != "kem":
+        write("crypto_%s_%s.h" % (o, p), primitive_header(o, p, prototypes[o], sizes.get((o, p), [])))
+        write("%s_%s.c" % (o, p), implementation_wrapper(o, p, i, source, sizes.get((o, p), [])))
