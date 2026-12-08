@@ -38,7 +38,7 @@ sources=(
 for source in $(library_field c-sources); do
   in_submodule "$source" || sources+=("$source")
 done
-includes=($(library_field include-dirs | sed 's/^/-I/'))
+includes=(-Icbits/libbbs/src $(library_field include-dirs | sed 's/^/-I/'))
 options=($(library_field cc-options))
 mkdir -p "$out"
 gcc "$@" -dM -E - < /dev/null | grep -E '^#define (__x86_64__|__i386__|__arm__|__ARM_ARCH|__thumb__|__thumb2__) ' || true
