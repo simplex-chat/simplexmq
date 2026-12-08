@@ -595,23 +595,31 @@ jobs:
         run: uv run --frozen pytest -v
 
   sntrup761-c:
-    name: "sntrup761 fixtures in C (x86-64, i686, armv7)"
+    name: "sntrup761 fixtures in C: ${{ matrix.targets }}"
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - targets: x86-64 i686
+            packages: gcc-multilib
+          - targets: armv7-arm armv7-thumb
+            packages: gcc-arm-linux-gnueabihf qemu-user
     steps:
       - name: Clone project
         uses: actions/checkout@v3
         with:
           submodules: recursive
 
-      - name: Install compilers and qemu-user
+      - name: Install compilers
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-multilib gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
+          sudo apt-get install -y ${{ matrix.packages }}
 
       - name: Check the fixtures
         shell: bash
-        run: scripts/ci/sntrup761-c.sh "$RUNNER_TEMP/sntrup761-c"
+        run: scripts/ci/sntrup761-c.sh "$RUNNER_TEMP/sntrup761-c" ${{ matrix.targets }}
 
   all-ok:
     needs: [maybe-release, build, build-reduced, resolver-test, sntrup761-c]
