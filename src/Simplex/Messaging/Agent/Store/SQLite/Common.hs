@@ -48,7 +48,8 @@ data DBStore = DBStore
     dbSem :: TVar Int,
     dbConnection :: MVar DB.Connection,
     dbClosed :: TVar Bool,
-    dbNew :: Bool
+    dbNew :: Bool,
+    dbMigrationBackup :: TVar (Maybe FilePath)
   }
 
 data DBOpts = DBOpts

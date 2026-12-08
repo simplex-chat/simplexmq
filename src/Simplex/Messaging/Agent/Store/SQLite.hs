@@ -31,6 +31,7 @@ module Simplex.Messaging.Agent.Store.SQLite
     createDBStore,
     closeDBStore,
     reopenDBStore,
+    removeMigrationBackup,
     execSQL,
     -- used in Simplex.Chat.Archive
     sqlString,
@@ -45,6 +46,7 @@ where
 import Control.Concurrent.MVar
 import Control.Concurrent.STM
 import Control.Exception (bracketOnError, onException, throwIO)
+import Control.Logger.Simple (logInfo, logWarn)
 import Control.Monad
 import Data.Bits (xor)
 import Data.ByteArray (ScrubbedBytes)
@@ -69,8 +71,8 @@ import qualified Simplex.Messaging.Agent.Store.SQLite.DB as DB
 import Simplex.Messaging.Agent.Store.SQLite.Util
 import Simplex.Messaging.Agent.Store.Shared (Migration (..), MigrationConfig (..), MigrationError (..))
 import qualified Simplex.Messaging.Crypto as C
-import Simplex.Messaging.Util (ifM, packZipWith, safeDecodeUtf8)
-import System.Directory (copyFile, createDirectoryIfMissing, doesFileExist)
+import Simplex.Messaging.Util (catchOwn', ifM, packZipWith, safeDecodeUtf8, tshow)
+import System.Directory (copyFile, createDirectoryIfMissing, doesFileExist, removeFile)
 import System.FilePath (takeDirectory, takeFileName, (</>))
 
 -- * SQLite Store implementation
@@ -87,14 +89,14 @@ createDBStore opts@DBOpts {dbFilePath} migrations migrationConfig = do
   where
 
 migrateDBSchema :: DBStore -> DBOpts -> Maybe Query -> [Migration] -> MigrationConfig -> IO (Either MigrationError ())
-migrateDBSchema st DBOpts {dbFilePath, vacuum} migrationsTable migrations MigrationConfig {confirm, backupPath} =
+migrateDBSchema st@DBStore {dbMigrationBackup} DBOpts {dbFilePath, vacuum} migrationsTable migrations MigrationConfig {confirm, backupPath} =
   let initialize = Migrations.initialize st migrationsTable
       getCurrent = withTransaction st $ Migrations.getCurrentMigrations migrationsTable
       run = Migrations.run st migrationsTable vacuum
       backup = mkBackup <$> backupPath
       mkBackup bp =
-        let f = if null bp then dbFilePath else bp </> takeFileName dbFilePath
-          in copyFile dbFilePath $ f <> ".bak"
+        let f = (if null bp then dbFilePath else bp </> takeFileName dbFilePath) <> ".bak"
+          in copyFile dbFilePath f >> atomically (writeTVar dbMigrationBackup $ Just f)
       dbm = DBMigrate {initialize, getCurrent, run, backup}
    in sharedMigrateSchema dbm (dbNew st) migrations confirm
 
@@ -106,7 +108,8 @@ connectSQLiteStore DBOpts {dbFilePath, dbFunctions, dbKey = key, keepKey, track}
   dbKey <- newTVarIO $! storeKey key keepKey
   dbClosed <- newTVarIO False
   dbSem <- newTVarIO 0
-  pure DBStore {dbFilePath, dbFunctions, dbKey, dbSem, dbConnection, dbNew, dbClosed}
+  dbMigrationBackup <- newTVarIO Nothing
+  pure DBStore {dbFilePath, dbFunctions, dbKey, dbSem, dbConnection, dbNew, dbClosed, dbMigrationBackup}
 
 connectDB :: FilePath -> [SQLiteFuncDef] -> ScrubbedBytes -> DB.TrackQueries -> IO DB.Connection
 connectDB path functions key track = do
@@ -154,6 +157,14 @@ closeDBStore st@DBStore {dbClosed} =
     withConnection st $ \conn -> do
       DB.close conn
       atomically $ writeTVar dbClosed True
+
+removeMigrationBackup :: DBStore -> IO ()
+removeMigrationBackup DBStore {dbMigrationBackup} =
+  atomically (swapTVar dbMigrationBackup Nothing) >>= mapM_ remove
+  where
+    remove f =
+      (removeFile f >> logInfo ("removed migration backup " <> T.pack f))
+        `catchOwn'` \e -> logWarn $ "failed to remove migration backup " <> T.pack f <> ": " <> tshow e
 
 openSQLiteStore :: DBStore -> ScrubbedBytes -> Bool -> IO ()
 openSQLiteStore st@DBStore {dbClosed} key keepKey =
