@@ -1,7 +1,7 @@
 # Migration backup removed after the first successful start
 
 Status: D1-D7 decided; simplexmq part implemented.
-Decided by the owner: the database copy that migrations leave is deleted after the first successful start on the migrated database; the change is careful and surgical.
+The database copy that migrations leave is deleted after the first successful start on the migrated database.
 Code references: simplexmq master 475c496e; simplex-chat master 46bb3a71b.
 
 ## 1. Files named `<database>.bak` today
@@ -35,8 +35,11 @@ Removers:
 | iOS `deleteAppDatabaseAndFiles` (FileUtils.swift:118-119) | both `.bak` | database deleted |
 
 Readers:
-- core `sqlCipherExport`: restores `<db>.bak` over the database when `moveExported` fails, in the same call (Archive.hs:164-168);
-- after a failed re-key, both apps offer "Restore database backup" when both `.bak` files are newer than the re-key start (Kotlin DatabaseErrorView.kt:256-278; iOS DatabaseErrorView.swift:244-250, FileUtils.swift:181-197).
+- core `sqlCipherExport`: restores `<db>.bak` over the database when `moveExported` fails,
+  in the same call (Archive.hs:164-168);
+- after a failed re-key, both apps offer "Restore database backup",
+  when both `.bak` files are newer than the re-key start
+  (Kotlin DatabaseErrorView.kt:256-278; iOS DatabaseErrorView.swift:244-250, FileUtils.swift:181-197).
 
 The migration backup has no reader in the apps.
 
@@ -70,28 +73,46 @@ simplexmq:
 - SQLite `DBStore`: field `dbMigrationBackup :: TVar (Maybe FilePath)`, `Nothing` at `connectSQLiteStore`.
 - `migrateDBSchema`, `mkBackup`: after `copyFile` succeeds, the backup path is written to `dbMigrationBackup`.
 - `removeMigrationBackup :: DBStore -> IO ()`, exported by Store/Interface for both backends:
-  - SQLite: the path is taken from `dbMigrationBackup` and the field set to `Nothing` in one STM transaction, then the file at the taken path is removed; an exception of the removal is logged with `logWarn` and not rethrown, except an async cancellation (`catchOwn'`); a removal is logged with `logInfo`;
+  - SQLite: the path is taken from `dbMigrationBackup` and the field set to `Nothing` in one STM transaction,
+    then the file at the taken path is removed;
+    an exception of the removal is logged with `logWarn` and not rethrown, except an async cancellation (`catchOwn'`);
+    a removal is logged with `logInfo`;
   - PostgreSQL: `pure ()`.
-- `forgetMigrationBackup :: DBStore -> IO ()`, SQLite only, as Archive.hs is: `dbMigrationBackup` set to `Nothing`, the file kept.
+- `forgetMigrationBackup :: DBStore -> IO ()`, SQLite only, as Archive.hs is:
+  `dbMigrationBackup` set to `Nothing`, the file kept.
 
 simplex-chat, on master with simplex-chat#8484:
 - `ChatController`: field `removeMigrationBackups :: TVar Bool`, `False` in `newChatController`.
-- `chatMigrateInitKey` (Mobile.hs): sets it to `True` after ``ExceptT (initialize ...) `closeOnError` [chatStore, agentStore]`` returns the controller, outside it, so a failed start leaves it unset (D2).
-- `StartChat` (Library/Commands.hs:616-619): inside `checkStoreNotChanged`, after `startChatController` returns, the flag is taken and set to `False` in one STM transaction; when it was `True`, the users are read with `withFastStore' getUsers`:
+- `chatMigrateInitKey` (Mobile.hs): sets it to `True`
+  after ``ExceptT (initialize ...) `closeOnError` [chatStore, agentStore]`` returns the controller,
+  outside it, so a failed start leaves it unset (D2).
+- `StartChat` (Library/Commands.hs:616-619): inside `checkStoreNotChanged`, after `startChatController` returns,
+  the flag is taken and set to `False` in one STM transaction;
+  when it was `True`, the users are read with `withFastStore' getUsers`:
   - `Right` with a non-empty list: `removeMigrationBackup` for the chat store and the agent store (D3);
   - an error or an empty list: a warning is logged and both backups are kept (D6).
 - `startChatController` itself is unchanged; its other caller, the CLI (Core.hs:97), never removes.
 - `forgetMigrationBackup` on both stores (D4):
   - `sqlCipherExport`: inside `when (key /= key')` (Archive.hs:155), before `backup` (Archive.hs:158);
-  - `importArchive`: before `backup` (Archive.hs:78). Both run only while the chat is stopped (`checkChatStopped`, Commands.hs:3917-3918), that is, between `chatMigrateInitKey` and the first start. After a successful re-key or import, `setStoreChanged` makes `StartChat` refuse on that controller (Commands.hs:619, 3925-3926); after one that throws after its backup, such as a re-key with a wrong current key, a later start on the same controller succeeds and finds no path.
+  - `importArchive`: before `backup` (Archive.hs:78);
+  - both run only while the chat is stopped (`checkChatStopped`, Commands.hs:3917-3918),
+    that is, between `chatMigrateInitKey` and the first start;
+    after a successful re-key or import, `setStoreChanged` makes `StartChat` refuse on that controller
+    (Commands.hs:619, 3925-3926);
+    after one that throws after its backup, such as a re-key with a wrong current key,
+    a later start on the same controller succeeds and finds no path.
 - The CLI (Core.hs), the directory service and the store service never set the flag (D1).
 - Apps are unchanged.
 
-Removed: only the path that `mkBackup` wrote in the same process for the same store, at the first successful start of a controller made by `chatMigrateInitKey`, when no re-key or import ran on that controller. The re-key and import backups, other `.bak` files and any file left by earlier runs are never removed by this change.
+Removed: only the path that `mkBackup` wrote in the same process for the same store,
+at the first successful start of a controller made by `chatMigrateInitKey`,
+when no re-key or import ran on that controller.
+The re-key and import backups, other `.bak` files and any file left by earlier runs are never removed by this change.
 
 ## 3. Tests
 
-simplexmq, tests/AgentTests/MigrationTests.hs, SQLite; `createStoreWithBackup` takes the backup path, and `createStore` calls it with `Nothing`:
+simplexmq, tests/AgentTests/MigrationTests.hs, SQLite;
+`createStoreWithBackup` takes the backup path, and `createStore` calls it with `Nothing`:
 
 | test | expected |
 |---|---|
@@ -122,7 +143,8 @@ Controls, each run once:
 ## 4. Order of work
 
 1. simplexmq pull request: the field, `removeMigrationBackup`, `forgetMigrationBackup`, tests.
-2. simplex-chat pull request after its merge, after the VACUUM bump, on master with simplex-chat#8484: the bump, the flag, the `StartChat` removal, the `forgetMigrationBackup` calls, tests.
+2. simplex-chat pull request after its merge, after the VACUUM bump, on master with simplex-chat#8484:
+   the bump, the flag, the `StartChat` removal, the `forgetMigrationBackup` calls, tests.
 
 ## 5. Decisions
 
@@ -136,4 +158,6 @@ Controls, each run once:
 | D6 | the removal runs only when the users read after `startChatController` returns `Right` with a non-empty list; otherwise a warning is logged and the backups are kept (2026-12-08) |
 | D7 | the flag is a `TVar Bool` on `ChatController` and the path a field of `DBStore`, not a `MigrationConfig` or `DBOpts` value (2026-12-08) |
 
-The pull request description names the case of D2: a start that fails or is stopped after its migration, such as an app ended during VACUUM, which VACUUM with temp_store FILE makes rare.
+The pull request description names the case of D2:
+a start that fails or is stopped after its migration, such as an app ended during VACUUM,
+which VACUUM with temp_store FILE makes rare.
