@@ -15,6 +15,16 @@ Both builds also run maybe-release and resolver (python). Tests run on the x86-6
 
 all-ok runs last in every run and fails when a job it needs failed or was cancelled; a skipped job passes. It is the one check that branch protection requires, and a protected branch merges pull requests through its merge queue, which runs the full build on the pull request merged with the branch. all-ok needs every job of build.yml, and fails when one is missing from its needs.
 
+## Reproducibility check
+
+release-binaries builds the six release binaries for ubuntu-24.04 x86-64 twice, each on its own runner, with the steps of a tag: Dockerfile.build without the image cache, without cabal caches, at -O2, in the build directory dist-newstyle. The build `first` runs on the runner's disk; the build `again` puts Docker's storage, the cabal directory and the project on ext4 with another directory hash seed, which lists the entries of each directory in another order. reproducible fails when a binary of the two builds differs. Each build takes 23–28 minutes.
+
+| Trigger | Reproducibility check |
+|---|---|
+| a push to master or stable in simplex-chat/simplexmq<br>a push of a v* tag<br>a merge queue run | always |
+| a pull request ready for review, and later pushes to it | when it changes Dockerfile.build, cabal.project or build.yml |
+| a manual run | with the input `reproduce` |
+
 ## Test selection
 
 - Draft pull request: a fenced block with the info string `ci-tests` in the description, one hspec match pattern per line. The block is read at each push; an edit applies from the next push.
@@ -42,7 +52,7 @@ curl -fsS -X POST \
   -d '{"ref": "<branch>", "inputs": {"tests": "/Core tests/Encoding tests/\nSMP proxy"}}'
 ```
 
-A manual run starts on a branch; a release is retried by re-running the jobs of its tag push.
+With `"reproduce": "true"` in `inputs`, the run also builds the release binaries twice ([Reproducibility check](#reproducibility-check)). A manual run starts on a branch; a release is retried by re-running the jobs of its tag push.
 
 ## Local run
 

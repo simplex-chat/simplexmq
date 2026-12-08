@@ -17,6 +17,10 @@ on:
         description: "hspec match patterns, one per line; / runs all tests, empty runs none"
         type: string
         default: ""
+      reproduce:
+        description: "Also build the release binaries twice, in another order of directory entries, and fail when the two builds differ"
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -35,12 +39,24 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       reduced: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == true || (github.event_name == 'push' && github.ref_type == 'branch' && github.repository != 'simplex-chat/simplexmq') }}
+      reproducible: ${{ steps.changes.outputs.reproducible }}
     steps:
       - name: Reject a manual run on a tag
         if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag'
         run: |
           echo "::error::A manual run starts on a branch; to retry a release, re-run the jobs of its tag push."
           exit 1
+
+      - name: Clone pull request with its base
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v3
+        with:
+          fetch-depth: 2
+
+      - name: Check changes
+        id: changes
+        if: github.event_name == 'pull_request'
+        run: git diff --quiet HEAD^1 HEAD -- Dockerfile.build cabal.project .github/workflows/build.yml || echo "reproducible=true" >> "$GITHUB_OUTPUT"
 
       - name: Clone project
         if: startsWith(github.ref, 'refs/tags/v')
@@ -190,7 +206,7 @@ jobs:
 
       - name: Start container
         shell: bash
-        run: |
+        run: &start-container |
           mkdir -p ~/.cabal
           docker run -t -d \
             --device /dev/fuse \
@@ -248,7 +264,7 @@ jobs:
         id: build-postgres
         if: matrix.client_postgres != true
         shell: docker exec -t builder sh -eu {0}
-        run: |
+        run: &build-postgres |
           chmod -fR 777 ~/.cabal ./dist-newstyle ./dist-postgres ./dist-client-postgres || :; git config --global --add safe.directory '*'
           scripts/ci/prune-old-builds.sh dist-newstyle dist-postgres dist-client-postgres
           cabal update
@@ -314,7 +330,7 @@ jobs:
         id: build-standard
         if: matrix.client_postgres != true && needs.maybe-release.outputs.reduced != 'true'
         shell: docker exec -t builder sh -eu {0}
-        run: |
+        run: &build-standard |
           cabal build --jobs=$(nproc) ${{ env.ghc_options }}
           mkdir -p /out
           for i in smp-server xftp-server xftp; do
@@ -513,6 +529,117 @@ jobs:
             client_postgres: true
     steps: *build-steps
 
+  release-binaries:
+    name: "ubuntu-${{ matrix.os }}-${{ matrix.arch }}, GHC: ${{ matrix.ghc }}, release binaries, ${{ matrix.build }} build"
+    needs: maybe-release
+    if: inputs.reproduce || (needs.maybe-release.outputs.reduced != 'true' && (github.event_name != 'pull_request' || needs.maybe-release.outputs.reproducible == 'true'))
+    env:
+      postgres_dist: dist-newstyle
+      ghc_options: ""
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [first, again]
+        include:
+          - os: 24.04
+            arch: x86-64
+            runner: "ubuntu-24.04"
+            ghc: "9.14.1"
+    steps:
+      - name: Put Docker storage, the cabal directory and the project on ext4 with another directory hash seed
+        if: matrix.build == 'again'
+        shell: bash
+        run: |
+          sudo systemctl stop docker.socket docker containerd
+          sudo truncate -s 80G /again.img
+          sudo mkfs.ext4 -q -F -E hash_seed=5e1f0c2a-7d3b-4f6e-9a81-2c4b6d8e0f13 /again.img
+          sudo mkdir /again
+          sudo mount -o loop /again.img /again
+          sudo tune2fs -l "$(findmnt -n -o SOURCE /again)" | grep 'Directory Hash Seed'
+          for dir in /var/lib/docker /var/lib/containerd ~/.cabal "$GITHUB_WORKSPACE"; do
+            sudo mkdir -p "/again$dir" "$dir"
+            sudo mount --bind "/again$dir" "$dir"
+          done
+          sudo chown "$USER" ~/.cabal "$GITHUB_WORKSPACE"
+          sudo systemctl start containerd docker
+
+      - name: Clone project
+        uses: actions/checkout@v3
+        with:
+          submodules: recursive
+
+      - name: Set up Docker Buildx
+        uses: simplex-chat/docker-setup-buildx-action@v3
+
+      - name: Build Docker image
+        uses: simplex-chat/docker-build-push-action@v6
+        with:
+          context: .
+          load: true
+          file: Dockerfile.build
+          tags: build/${{ matrix.os }}:latest
+          build-args: |
+            TAG=${{ matrix.os }}
+            GHC=${{ matrix.ghc }}
+
+      - name: Start container
+        shell: bash
+        run: *start-container
+
+      - name: Build smp-server, xftp-server (postgresql) and tests
+        shell: docker exec -t builder sh -eu {0}
+        run: *build-postgres
+
+      - name: Copy smp-server, xftp-server (postgresql) from container
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          for i in smp-server xftp-server; do
+            docker cp builder:/out/$i "$RUNNER_TEMP/release/$i-postgres"
+          done
+
+      - name: Build everything else (standard)
+        shell: docker exec -t builder sh -eu {0}
+        run: *build-standard
+
+      - name: Copy binaries from container
+        shell: bash
+        run: |
+          for i in smp-server xftp-server ntf-server xftp; do
+            docker cp builder:/out/$i "$RUNNER_TEMP/release/"
+          done
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-binaries-${{ matrix.build }}
+          path: ${{ runner.temp }}/release
+          retention-days: 7
+          if-no-files-found: error
+
+  reproducible:
+    name: release binaries built twice are equal
+    needs: release-binaries
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download both builds
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-binaries-*
+          path: ${{ runner.temp }}/builds
+
+      - name: Compare
+        working-directory: ${{ runner.temp }}/builds
+        run: |
+          (cd release-binaries-first && sha256sum *) > first.sha256
+          (cd release-binaries-again && sha256sum *) > again.sha256
+          cat first.sha256
+          if ! diff first.sha256 again.sha256; then
+            echo "::error::The two builds of the release binaries differ"
+            exit 1
+          fi
+
 # =============================
 #      Resolver test job
 # =============================
@@ -540,7 +667,7 @@ jobs:
         run: uv run --frozen pytest -v
 
   all-ok:
-    needs: [maybe-release, build, build-reduced, resolver-test]
+    needs: [maybe-release, build, build-reduced, release-binaries, reproducible, resolver-test]
     if: always()
     runs-on: ubuntu-latest
     steps:
