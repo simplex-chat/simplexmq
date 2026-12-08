@@ -369,6 +369,7 @@ library
   extra-libraries:
       crypto
   if os(windows)
+    cc-options: -D__BLST_NO_CPUID__
     c-sources:
         cbits/getentropy_win.c
     extra-libraries:
