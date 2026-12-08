@@ -240,7 +240,7 @@ createStore :: Word32 -> [Migration] -> MigrationConfirmation -> IO (Either Migr
 createStore randSuffix migrations confirmMigrations = createStoreWithBackup randSuffix migrations confirmMigrations Nothing
 
 createStoreWithBackup :: Word32 -> [Migration] -> MigrationConfirmation -> Maybe FilePath -> IO (Either MigrationError DBStore)
-createStoreWithBackup randSuffix migrations confirmMigrations backupPath = do
+createStoreWithBackup randSuffix migrations confirmMigrations backupPath' = do
   let dbOpts =
         DBOpts {
           dbFilePath = testDB randSuffix,
@@ -250,7 +250,7 @@ createStoreWithBackup randSuffix migrations confirmMigrations backupPath = do
           vacuum = True,
           track = DB.TQOff
         }
-  createDBStore dbOpts migrations (MigrationConfig confirmMigrations backupPath)
+  createDBStore dbOpts migrations (MigrationConfig confirmMigrations backupPath')
 
 cleanup :: Word32 -> IO ()
 cleanup randSuffix = removeFile (testDB randSuffix)
