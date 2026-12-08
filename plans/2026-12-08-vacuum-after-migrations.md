@@ -32,7 +32,8 @@ flowchart LR
 | D2 | VACUUM is kept for a database whose `auto_vacuum` is not FULL |
 | D3 | an aged database is measured with the fresh one |
 | D4 | VACUUM is kept and runs with temp_store FILE; temp_store is set back to DEFAULT after it, the value of `connectDB` (2026-12-08) |
-| D5 | VACUUM with FILE that fails is repeated with temp_store DEFAULT; simplex-chat sets `SQLITE_TMPDIR` to the directory of the database files when neither `SQLITE_TMPDIR` nor `TMPDIR` is set (2026-12-08) |
+| D5 | VACUUM with FILE that fails is repeated with temp_store DEFAULT (2026-12-08) |
+| D6 | the temporary file of VACUUM is in the directory of the database: `PRAGMA temp_store_directory` is set with temp_store FILE and set back to '' after VACUUM, under a process-wide lock (2026-12-08) |
 
 ## 3. Measurement
 
@@ -120,10 +121,12 @@ At 1,000,000 items, VACUUM with temp_store MEMORY: 15.6 s, max RSS 1,576 MB; wit
 flowchart LR
   U["up migrations"] --> V{"vacuum set"}
   V -->|no| E["store opened"]
-  V -->|yes| F["PRAGMA temp_store = FILE<br>VACUUM"]
-  F -->|ok| S["PRAGMA temp_store = DEFAULT"]
-  F -->|SQLError| M["PRAGMA temp_store = DEFAULT<br>VACUUM"] --> S
-  S --> E
+  V -->|yes| L["process-wide lock taken"]
+  L --> F["PRAGMA temp_store = FILE<br>PRAGMA temp_store_directory = database directory<br>VACUUM"]
+  F -->|ok| S["PRAGMA temp_store = DEFAULT<br>PRAGMA temp_store_directory = ''"]
+  F -->|SQLError| M["PRAGMA temp_store = DEFAULT<br>PRAGMA temp_store_directory = ''<br>VACUUM"] --> S
+  S --> R["lock released"]
+  R --> E
 ```
 
 - `run`, branch `MTRUp`: VACUUM with `PRAGMA temp_store = FILE`. When it fails with an SQLError, the error is logged as a warning, temp_store is set to DEFAULT and VACUUM runs again (D5). temp_store is set to DEFAULT after VACUUM in every case: `connectDB` leaves it at DEFAULT, 0, and the compile-time `SQLITE_TEMP_STORE` applies.
@@ -131,14 +134,30 @@ flowchart LR
 - The temporary database of VACUUM is attached without a key, so SQLCipher encrypts it with the key of the main database (ATTACH, direct-sqlcipher cbits/sqlite3.c:119656-119664).
 - Temporary file directory, in SQLite's order (cbits/sqlite3.c:41379-41417): `sqlite3_temp_directory`, `SQLITE_TMPDIR`, `TMPDIR`, /var/tmp, /usr/tmp, /tmp, the current directory. `SQLITE_TMPDIR` and `TMPDIR` are read once, at the first database open of the process (`unixTempFileInit` in `sqlite3_os_init`, cbits/sqlite3.c:41391-41394, 43644).
 - Android sets `TMPDIR` for app processes from Android 13 (ActivityThread, android13-release); android12L-release sets only `java.io.tmpdir`. Without `TMPDIR`, no directory of SQLite's list is writable for an app: VACUUM with FILE fails with `SQLITE_IOERR_GETTEMPPATH` once the temporary database needs a file, beyond its page cache, and the repeated VACUUM keeps the memory use of today.
-- simplex-chat, Mobile.hs (D5): `SQLITE_TMPDIR` set to the directory of the database files before the first open, when neither `SQLITE_TMPDIR` nor `TMPDIR` is set.
+- D6: `PRAGMA temp_store_directory` sets `sqlite3_temp_directory`, which comes first in SQLite's order,
+  so the temporary file is beside the database on every platform.
+  - The pragma checks that the directory is writable and fails with "not a writable directory" otherwise
+    (cbits/sqlite3.c:138015-138021); that SQLError repeats VACUUM with temp_store DEFAULT (D5).
+  - '' sets `sqlite3_temp_directory` back to NULL (cbits/sqlite3.c:138029-138034).
+  - `sqlite3_temp_directory` is process-wide and has no mutex: the pragma frees the old string and assigns the new one
+    (cbits/sqlite3.c:138029-138034), and `unixTempFileDir` reads it (cbits/sqlite3.c:41400-41417).
+    Two threads that set it at once free one string twice.
+  - A process-wide lock, an `MVar ()`, is held from setting the directory to setting it back,
+    so VACUUMs after migrations in one process run one at a time.
+  - Other readers: with `SQLITE_TEMP_STORE=2` (direct-sqlcipher.cabal:88-89, builds with a crypto flag) and temp_store 0,
+    the sorter does not spill to a file (cbits/sqlite3.c:98866, 98911)
+    and subjournals and the temporary database stay in memory (cbits/sqlite3.c:69559, 70682).
+    Only a connection with temp_store FILE opens a temporary file on disk, and only this VACUUM sets it, inside the lock.
 - Test, tests/AgentTests/MigrationTests.hs, SQLite: a database created without `auto_vacuum = FULL`, with free pages, is in mode 1 without free pages after up migrations, and `temp_store` of the store's connection is 0, as before. Its VACUUM opens no temporary file, as the temporary database stays within its page cache, so the test guards only that VACUUM runs and that temp_store is DEFAULT after it; the effect of FILE is shown by the measurement of section 3.
 - The repeated VACUUM is not tested: SQLite skips a temporary directory that is not writable and takes the first writable directory of its list (/var/tmp in the CI container); the one setting a test could change, `sqlite3_temp_directory` (`PRAGMA temp_store_directory`), refuses a directory that is not writable (cbits/sqlite3.c:138015-138021) and is a process-wide value that SQLite allows to change only while no other thread uses SQLite, while the tests run in parallel.
-- simplex-chat: `cabal.project` and `scripts/nix/sha256map.nix` after the merge, with the Mobile.hs change of D5.
+- Test of D6: after VACUUM, `PRAGMA temp_store_directory` returns no row.
+  8 new stores are migrated concurrently, 10 times, and all migrations succeed.
+- simplex-chat: `cabal.project` and `scripts/nix/sha256map.nix` after the merge.
 
 ## 5. Order of work
 
 1. This plan.
 2. The `vacuum-probe` run; its results in section 3.
 3. The change of section 4 in simplexmq.
-4. simplex-chat: the bump with the Mobile.hs change of D5.
+4. simplex-chat: the bump.
+5. The change of D6 in simplexmq, then the simplex-chat bump.

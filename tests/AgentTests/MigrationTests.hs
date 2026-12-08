@@ -20,6 +20,7 @@ import Fixtures
 import Simplex.Messaging.Agent.Store.Postgres.Util (dropSchema)
 import qualified Simplex.Messaging.Agent.Store.Postgres.DB as DB
 #else
+import Control.Concurrent.Async (forConcurrently_)
 import Database.SQLite.Simple (fromOnly)
 import qualified Database.SQLite.Simple as SQL
 import qualified Simplex.Messaging.Agent.Store.SQLite.DB as DB
@@ -109,6 +110,7 @@ migrationTests = do
         ([m1, m2, m4], [MCYesUp, MCYesUpDown, MCError], Left . MigrationError $ MTREDifferent (name m4) (name m3))
 #if !defined(dbPostgres)
   it "should vacuum after up migrations and restore temp_store" testVacuumAfterUpMigrations
+  it "should vacuum after concurrent up migrations" testConcurrentVacuum
 #endif
 
 m1 :: Migration
@@ -258,8 +260,17 @@ testVacuumAfterUpMigrations = do
   pragma "auto_vacuum" `shouldReturn` [1 :: Int]
   pragma "freelist_count" `shouldReturn` [0 :: Int]
   pragma "temp_store" `shouldReturn` [0 :: Int]
+  pragma "temp_store_directory" `shouldReturn` ([] :: [String])
   closeDBStore st
   cleanup r
+
+testConcurrentVacuum :: IO ()
+testConcurrentVacuum = replicateM_ 10 $ do
+  rs <- replicateM 8 randomIO
+  forConcurrently_ rs $ \r -> do
+    Right st <- createStore r [m1] MCYesUp
+    closeDBStore st
+    cleanup r
 
 shouldHaveTables :: DBStore -> [String] -> IO ()
 st `shouldHaveTables` expected = do
