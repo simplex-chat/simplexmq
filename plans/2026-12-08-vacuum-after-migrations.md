@@ -13,7 +13,7 @@ Code references: master 85d0202d; simplex-chat #8331 at 57e484890.
 - simplex-chat #8331 at 1,000,000 items, desktop:
   - up text: 14.5-15.3 s;
   - VACUUM: 46.6-54.4 s;
-  - file size after the migration equals the size after VACUUM.
+  - file size after the migration equals the size after VACUUM in that measurement; in section 3, the databases built by inserts and not vacuumed before the migration are 6.7-7.2% smaller after VACUUM, as their indexes are repacked.
 - Builds with an encryption flag of direct-sqlcipher (`commoncrypto`, `openssl` or `tomcrypt`): `SQLITE_TEMP_STORE=2` (direct-sqlcipher.cabal:88-89), and the temporary database of VACUUM is kept in memory.
 
 ```mermaid
@@ -94,7 +94,7 @@ Results: run https://github.com/evgeny-simplex/simplex-chat/actions/runs/4801496
 | VACUUM, temp_store MEMORY | 15.6 s, max RSS 1,576 MB | 15.5 s, max RSS 1,571 MB |
 | VACUUM, temp_store FILE | 19.5 s, max RSS 28 MB | 19.4 s, max RSS 28 MB |
 
-Reads, ms, migrated → vacuumed, fresh database; the aged database within 10% of these:
+Reads, ms, migrated → vacuumed, fresh database; the aged database within 10% of these, except the cold pages of group 17, 0.47-0.58 → 0.57-0.61:
 
 | read | warm | cold |
 |---|---|---|
@@ -106,7 +106,7 @@ Reads, ms, migrated → vacuumed, fresh database; the aged database within 10% o
 | first unread lookup, `GROUP BY user_id` | 1.87 → 1.86 | 19.8 → 2.7 |
 | message search, last 100 | 1,319 → 1,209 | 10,087 → 1,605 |
 | message search, 100 after the middle item | 698 → 658 | 5,832 → 932 |
-| pages of group 17 | 0.03 → 0.03 | 0.6 → 0.6 |
+| pages of group 17, three reads | 0.03 → 0.03 | 0.58-0.63 → 0.50-0.60 |
 
 - Warm reads: none faster by more than 20%.
 - Rows equal in both states for every read.
@@ -127,13 +127,14 @@ flowchart LR
   S --> E
 ```
 
-- `run`, branch `MTRUp`: VACUUM with `PRAGMA temp_store = FILE`. When it fails with an SQLError, the connection's previous temp_store is restored and VACUUM runs again with it (D5). The previous value is restored after VACUUM in every case.
+- `run`, branch `MTRUp`: VACUUM with `PRAGMA temp_store = FILE`. When it fails with an SQLError, the error is logged as a warning, the connection's previous temp_store is restored and VACUUM runs again with it (D5). The previous value is restored after VACUUM in every case.
+- VACUUM with FILE needs free space of about the size of the database in the temporary directory; without it, VACUUM fails with `SQLITE_FULL` and runs again with the previous temp_store.
 - The temporary database of VACUUM is attached without a key, so SQLCipher encrypts it with the key of the main database (ATTACH, direct-sqlcipher cbits/sqlite3.c:119656-119664).
 - Temporary file directory, in SQLite's order (cbits/sqlite3.c:41379-41417): `sqlite3_temp_directory`, `SQLITE_TMPDIR`, `TMPDIR`, /var/tmp, /usr/tmp, /tmp, the current directory. `SQLITE_TMPDIR` and `TMPDIR` are read once, at the first database open of the process (`unixTempFileInit` in `sqlite3_os_init`, cbits/sqlite3.c:41391-41394, 43644).
-- Android sets `TMPDIR` for app processes from Android 13 (ActivityThread, android13-release); android12L-release sets only `java.io.tmpdir`. Without `TMPDIR`, no directory of SQLite's list is writable for an app: VACUUM with FILE fails with `SQLITE_IOERR_GETTEMPPATH`, and the repeated VACUUM keeps the memory use of today.
+- Android sets `TMPDIR` for app processes from Android 13 (ActivityThread, android13-release); android12L-release sets only `java.io.tmpdir`. Without `TMPDIR`, no directory of SQLite's list is writable for an app: VACUUM with FILE fails with `SQLITE_IOERR_GETTEMPPATH` once the temporary database needs a file, beyond its page cache, and the repeated VACUUM keeps the memory use of today.
 - simplex-chat, Mobile.hs (D5): `SQLITE_TMPDIR` set to the directory of the database files before the first open, when neither `SQLITE_TMPDIR` nor `TMPDIR` is set.
-- Test, tests/AgentTests/MigrationTests.hs, SQLite: a database created without `auto_vacuum = FULL`, with free pages, is in mode 1 without free pages after up migrations, and `temp_store` of the store's connection is 0, as before.
-- The repeated VACUUM is not tested: SQLite skips a temporary directory that is not writable and takes the next one of its list, /tmp in CI; the one setting a test could change, `sqlite3_temp_directory` (`PRAGMA temp_store_directory`), refuses a directory that is not writable (cbits/sqlite3.c:138015-138021) and is a process-wide value that SQLite allows to change only while no other thread uses SQLite, while the tests run in parallel.
+- Test, tests/AgentTests/MigrationTests.hs, SQLite: a database created without `auto_vacuum = FULL`, with free pages, is in mode 1 without free pages after up migrations, and `temp_store` of the store's connection is 0, as before. Its VACUUM opens no temporary file, as the temporary database stays within its page cache, so the test guards only that VACUUM runs and that temp_store is restored; the effect of FILE is shown by the measurement of section 3.
+- The repeated VACUUM is not tested: SQLite skips a temporary directory that is not writable and takes the first writable directory of its list (/var/tmp in the CI container); the one setting a test could change, `sqlite3_temp_directory` (`PRAGMA temp_store_directory`), refuses a directory that is not writable (cbits/sqlite3.c:138015-138021) and is a process-wide value that SQLite allows to change only while no other thread uses SQLite, while the tests run in parallel.
 - simplex-chat: `cabal.project` and `scripts/nix/sha256map.nix` after the merge, with the Mobile.hs change of D5.
 
 ## 5. Order of work

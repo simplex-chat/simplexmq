@@ -15,6 +15,7 @@ module Simplex.Messaging.Agent.Store.SQLite.Migrations
 where
 
 import Control.Exception (catch, finally)
+import Control.Logger.Simple (logWarn)
 import Control.Monad (forM_, when)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map.Strict as M
@@ -71,7 +72,11 @@ run st migrationsTable vacuum = \case
       let restoreTempStore = forM_ tempStore $ \(Only ts) -> execSQL db $ "PRAGMA temp_store = " <> tshow ts <> ";"
           vacuumDB = execSQL db "VACUUM;"
       (execSQL db "PRAGMA temp_store = FILE;" >> vacuumDB)
-        `catch` (\(_ :: SQL.SQLError) -> restoreTempStore >> vacuumDB)
+        `catch` ( \(e :: SQL.SQLError) -> do
+                    logWarn $ "VACUUM with temp_store FILE failed, repeated with the previous temp_store: " <> tshow e
+                    restoreTempStore
+                    vacuumDB
+                )
         `finally` restoreTempStore
     execSQL db = SQLite3.exec $ SQL.connectionHandle db
 
