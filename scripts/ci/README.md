@@ -69,9 +69,9 @@ In each container, gcc and OpenSSL's libssl-dev are installed from Debian's arch
 Then scripts/ci/sntrup761-c.sh is run.
 tests/cbits/sntrup761_fixtures.c is compiled by gcc with `-O2`, the option of the entry, and:
 
-- the `include-dirs` and `cc-options` of the library stanza of simplexmq.cabal;
-- the `c-sources` of that stanza outside the submodules of .gitmodules, such as cbits/sntrup761.c and cbits/sha512.c;
-- SHAKE256 and SHA-256 of libbbs;
+- the unconditional `include-dirs` and `cc-options` of the library stanza of simplexmq.cabal;
+- the unconditional `c-sources` of that stanza outside the submodules of .gitmodules, such as cbits/sntrup761.c;
+- SHAKE256 and SHA-256 of libbbs, with cbits/libbbs/src first in the include path;
 - OpenSSL's libcrypto.
 
 In the Arm entry, the 32-bit Arm assembly of cryptoint is compiled; in the Thumb entry, its C code.
