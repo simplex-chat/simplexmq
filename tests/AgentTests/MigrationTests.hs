@@ -20,10 +20,14 @@ import Fixtures
 import Simplex.Messaging.Agent.Store.Postgres.Util (dropSchema)
 import qualified Simplex.Messaging.Agent.Store.Postgres.DB as DB
 #else
-import Control.Concurrent.Async (forConcurrently_)
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (async, forConcurrently_, poll, wait)
+import Control.Concurrent.MVar (withMVar)
+import Data.Maybe (isNothing)
 import Database.SQLite.Simple (fromOnly)
 import qualified Database.SQLite.Simple as SQL
 import qualified Simplex.Messaging.Agent.Store.SQLite.DB as DB
+import Simplex.Messaging.Agent.Store.SQLite.Migrations (vacuumLock)
 import System.Directory (removeFile)
 #endif
 
@@ -111,6 +115,7 @@ migrationTests = do
 #if !defined(dbPostgres)
   it "should vacuum after up migrations and restore temp_store" testVacuumAfterUpMigrations
   it "should vacuum after concurrent up migrations" testConcurrentVacuum
+  it "should wait for the VACUUM lock" testVacuumWaitsForLock
 #endif
 
 m1 :: Migration
@@ -260,7 +265,7 @@ testVacuumAfterUpMigrations = do
   pragma "auto_vacuum" `shouldReturn` [1 :: Int]
   pragma "freelist_count" `shouldReturn` [0 :: Int]
   pragma "temp_store" `shouldReturn` [0 :: Int]
-  pragma "temp_store_directory" `shouldReturn` ([] :: [String])
+  withMVar vacuumLock (\_ -> pragma "temp_store_directory") `shouldReturn` ([] :: [String])
   closeDBStore st
   cleanup r
 
@@ -271,6 +276,18 @@ testConcurrentVacuum = replicateM_ 10 $ do
     Right st <- createStore r [m1] MCYesUp
     closeDBStore st
     cleanup r
+
+testVacuumWaitsForLock :: IO ()
+testVacuumWaitsForLock = do
+  r <- randomIO :: IO Word32
+  a <- withMVar vacuumLock $ \_ -> do
+    a <- async $ createStore r [m1] MCYesUp
+    threadDelay 300000
+    isNothing <$> poll a `shouldReturn` True
+    pure a
+  Right st <- wait a
+  closeDBStore st
+  cleanup r
 
 shouldHaveTables :: DBStore -> [String] -> IO ()
 st `shouldHaveTables` expected = do

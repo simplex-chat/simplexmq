@@ -150,8 +150,9 @@ flowchart LR
     Only a connection with temp_store FILE opens a temporary file on disk, and only this VACUUM sets it, inside the lock.
 - Test, tests/AgentTests/MigrationTests.hs, SQLite: a database created without `auto_vacuum = FULL`, with free pages, is in mode 1 without free pages after up migrations, and `temp_store` of the store's connection is 0, as before. Its VACUUM opens no temporary file, as the temporary database stays within its page cache, so the test guards only that VACUUM runs and that temp_store is DEFAULT after it; the effect of FILE is shown by the measurement of section 3.
 - The repeated VACUUM is not tested: SQLite skips a temporary directory that is not writable and takes the first writable directory of its list (/var/tmp in the CI container); the one setting a test could change, `sqlite3_temp_directory` (`PRAGMA temp_store_directory`), refuses a directory that is not writable (cbits/sqlite3.c:138015-138021) and is a process-wide value that SQLite allows to change only while no other thread uses SQLite, while the tests run in parallel.
-- Test of D6: after VACUUM, `PRAGMA temp_store_directory` returns no row.
+- Test of D6: after VACUUM, `PRAGMA temp_store_directory`, read under the lock, returns no row.
   8 new stores are migrated concurrently, 10 times, and all migrations succeed.
+  A migration with VACUUM does not finish within 300 ms while the test holds the lock, and finishes after it is released.
 - simplex-chat: `cabal.project` and `scripts/nix/sha256map.nix` after the merge.
 
 ## 5. Order of work

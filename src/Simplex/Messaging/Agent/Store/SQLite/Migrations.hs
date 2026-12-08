@@ -12,6 +12,8 @@ module Simplex.Messaging.Agent.Store.SQLite.Migrations
   ( initialize,
     run,
     getCurrentMigrations,
+    -- used in tests
+    vacuumLock,
   )
 where
 
