@@ -626,22 +626,23 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check the files against SOURCE
+      - name: Regenerate the files of cbits/simplex_libntruprime
         shell: bash
-        run: scripts/libntruprime.sh
+        run: |
+          scripts/libntruprime-generate.py
+          git status --porcelain --untracked-files=all
+          test -z "$(git status --porcelain --untracked-files=all)"
 
-      - name: Compare the files with the tarball when SOURCE or the script changed
+      - name: Compare the release folder with the tarball when it, SOURCE or the scripts changed
         shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
-          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2> /dev/null && git diff --quiet "$BASE" HEAD -- cbits/libntruprime/SOURCE scripts/libntruprime.sh; then
-            echo "cbits/libntruprime/SOURCE and scripts/libntruprime.sh are unchanged since $BASE"
+          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2> /dev/null && git diff --quiet "$BASE" HEAD -- 'cbits/libntruprime-*' scripts/libntruprime.sh scripts/libntruprime-generate.py; then
+            echo "cbits/libntruprime-* and the libntruprime scripts are unchanged since $BASE"
             exit 0
           fi
-          scripts/libntruprime.sh "$(sed -n 's/^version //p' cbits/libntruprime/SOURCE)" "$(sed -n 's/^sha256 //p' cbits/libntruprime/SOURCE)"
-          git status --porcelain --untracked-files=all
-          test -z "$(git status --porcelain --untracked-files=all)"
+          scripts/libntruprime.sh
 
   all-ok:
     needs: [maybe-release, build, build-reduced, resolver-test, sntrup761-c, libntruprime]

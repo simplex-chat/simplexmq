@@ -25,8 +25,10 @@ extra-source-files:
     cbits/sha512.h
     cbits/sntrup761.h
     cbits/simplex_libntruprime/*.h
-    cbits/libntruprime/**/*.c
-    cbits/libntruprime/**/*.h
+    cbits/simplex_libntruprime/*/*.c
+    cbits/simplex_libntruprime/*/*.h
+    cbits/libntruprime-20260717/cryptoint/*.h
+    cbits/libntruprime-20260717/include-build/*.h
     cbits/blst/**/*.c
     cbits/blst/**/*.h
     cbits/blst/**/*.s
@@ -350,8 +352,8 @@ library
   include-dirs:
       cbits
       cbits/simplex_libntruprime
-      cbits/libntruprime/cryptoint
-      cbits/libntruprime/include-build
+      cbits/libntruprime-20260717/cryptoint
+      cbits/libntruprime-20260717/include-build
       cbits/blst/bindings
       cbits/blst/src
       cbits/libbbs/include
@@ -364,6 +366,37 @@ library
   c-sources:
       cbits/sha512.c
       cbits/sntrup761.c
+      cbits/simplex_libntruprime/core_inv3sntrup761.c
+      cbits/simplex_libntruprime/core_invsntrup761.c
+      cbits/simplex_libntruprime/core_mult3sntrup761.c
+      cbits/simplex_libntruprime/core_multsntrup761.c
+      cbits/simplex_libntruprime/core_scale3sntrup761.c
+      cbits/simplex_libntruprime/core_weightsntrup761.c
+      cbits/simplex_libntruprime/core_wforcesntrup761.c
+      cbits/simplex_libntruprime/decode_761x1531.c
+      cbits/simplex_libntruprime/decode_761x3.c
+      cbits/simplex_libntruprime/decode_761x4591.c
+      cbits/simplex_libntruprime/decode_761xint16.c
+      cbits/simplex_libntruprime/decode_761xint32.c
+      cbits/simplex_libntruprime/decode_int16.c
+      cbits/simplex_libntruprime/encode_761x1531.c
+      cbits/simplex_libntruprime/encode_761x1531round.c
+      cbits/simplex_libntruprime/encode_761x3.c
+      cbits/simplex_libntruprime/encode_761x4591.c
+      cbits/simplex_libntruprime/encode_761xfreeze3.c
+      cbits/simplex_libntruprime/encode_761xint16.c
+      cbits/simplex_libntruprime/encode_int16.c
+      cbits/simplex_libntruprime/sort_int32.c
+      cbits/simplex_libntruprime/sort_uint32.c
+      cbits/simplex_libntruprime/verify_1039.c
+      cbits/libntruprime-20260717/cryptoint/int8_optblocker.c
+      cbits/libntruprime-20260717/cryptoint/int16_optblocker.c
+      cbits/libntruprime-20260717/cryptoint/int32_optblocker.c
+      cbits/libntruprime-20260717/cryptoint/int64_optblocker.c
+      cbits/libntruprime-20260717/cryptoint/uint8_optblocker.c
+      cbits/libntruprime-20260717/cryptoint/uint16_optblocker.c
+      cbits/libntruprime-20260717/cryptoint/uint32_optblocker.c
+      cbits/libntruprime-20260717/cryptoint/uint64_optblocker.c
       cbits/blst/src/server.c
       cbits/libbbs/src/bbs.c
       cbits/libbbs/src/bbs_ciphersuites.c
