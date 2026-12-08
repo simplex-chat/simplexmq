@@ -10,6 +10,8 @@
 
 #include "sha512.h"
 
+typedef void sntrup761_random_func (void *ctx, size_t length, uint8_t *dst);
+
 /* from supercop-20201130/crypto_sort/int32/portable4/int32_minmax.inc */
 #define int32_MINMAX(a,b) \
 do { \
@@ -972,9 +974,9 @@ HashSession (unsigned char *k, int b, const unsigned char *y,
 /* ----- Streamlined NTRU Prime */
 
 /* pk,sk = KEM_KeyGen() */
-int
-sntrup761_keypair (unsigned char *pk, unsigned char *sk, void *random_ctx,
-                   sntrup761_random_func * random)
+static int
+KEM_KeyGen (unsigned char *pk, unsigned char *sk, void *random_ctx,
+            sntrup761_random_func * random)
 {
   int i;
 
@@ -1001,9 +1003,9 @@ Hide (unsigned char *c, unsigned char *r_enc, const Inputs r,
 }
 
 /* c,k = Encap(pk) */
-void
-sntrup761_enc (unsigned char *c, unsigned char *k, const unsigned char *pk,
-               void *random_ctx, sntrup761_random_func * random)
+static void
+Encap (unsigned char *c, unsigned char *k, const unsigned char *pk,
+       void *random_ctx, sntrup761_random_func * random)
 {
   Inputs r;
   unsigned char r_enc[Inputs_bytes];
@@ -1046,4 +1048,44 @@ sntrup761_dec (unsigned char *k, const unsigned char *c, const unsigned char *sk
   for (i = 0; i < Inputs_bytes; ++i)
     r_enc[i] ^= mask & (r_enc[i] ^ rho[i]);
   HashSession (k, 1 + mask, r_enc, c);
+}
+
+typedef struct
+{
+  const unsigned char *next;
+  long long left;
+} random_buffer;
+
+static void
+draw_random (void *random_ctx, size_t length, uint8_t * dst)
+{
+  random_buffer *b = random_ctx;
+
+  if ((long long) length <= b->left)
+    {
+      memcpy (dst, b->next, length);
+      b->next += length;
+    }
+  else
+    memset (dst, 0, length);
+  b->left -= (long long) length;
+}
+
+int
+sntrup761_keypair (unsigned char *pk, unsigned char *sk,
+                   const unsigned char *random)
+{
+  random_buffer b = { random, SNTRUP761_KEYPAIR_RANDOM_SIZE };
+
+  return KEM_KeyGen (pk, sk, &b, draw_random) == 0 && b.left == 0 ? 0 : -1;
+}
+
+int
+sntrup761_enc (unsigned char *c, unsigned char *k, const unsigned char *pk,
+               const unsigned char *random)
+{
+  random_buffer b = { random, SNTRUP761_ENC_RANDOM_SIZE };
+
+  Encap (c, k, pk, &b, draw_random);
+  return b.left == 0 ? 0 : -1;
 }

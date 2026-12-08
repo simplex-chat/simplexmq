@@ -8,8 +8,9 @@
 module CoreTests.CryptoTests (cryptoTests) where
 
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent.Async (mapConcurrently)
 import Control.Concurrent.STM
-import Control.Exception (bracket, evaluate)
+import Control.Exception (evaluate, try)
 import Control.Monad (forM, forM_, zipWithM)
 import Control.Monad.Except
 import Crypto.Cipher.AES (AES256)
@@ -29,7 +30,7 @@ import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
 import Data.Char (toUpper)
 import Data.Either (isLeft, isRight)
-import Data.IORef (atomicModifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
 import Data.List (unfoldr)
 import Data.List.NonEmpty (NonEmpty (..))
@@ -47,8 +48,6 @@ import Data.Word (Word8)
 import qualified Data.X509 as X
 import qualified Data.X509.CertificateStore as XS
 import qualified Data.X509.Validation as XV
-import Foreign (FunPtr, allocaBytes, fillBytes, freeHaskellFunPtr, nullPtr)
-import Foreign.C.Types (CInt, CSize (..))
 import qualified SMPClient
 import qualified Simplex.Messaging.Crypto as C
 import qualified Simplex.Messaging.Crypto.Lazy as LC
@@ -56,12 +55,11 @@ import Simplex.Messaging.Crypto.BBS
 import Simplex.Messaging.Crypto.Entitlement
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.Defines
-import Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI (c_sntrup761_enc, c_sntrup761_keypair)
-import Simplex.Messaging.Crypto.SNTRUP761.Bindings.RNG (RNGFunc)
 import Simplex.Messaging.Encoding (Encoding, Large (..), smpDecode, smpEncode)
 import Simplex.Messaging.Encoding.String (strDecode, strEncode)
 import Simplex.Messaging.Transport.Client
 import Simplex.Messaging.Transport.Credentials (genCredentials)
+import System.IO.Error (isUserError)
 import System.Timeout (timeout)
 import Test.Hspec hiding (fit, it)
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
@@ -144,12 +142,14 @@ cryptoTests = do
     it "should enc/dec key" testSNTRUP761
     it "should reject malformed KEM encodings" testSNTRUP761RejectsMalformedEncodings
     it "should fail key generation with degenerate RNG" testSNTRUP761KeypairDegenerateRNG
+    it "should fail with randomness of a wrong size" testSNTRUP761RandomnessSize
     it "should match known answer tests" testSNTRUP761KnownAnswers
     it "should match the fixtures of key generation, encapsulation and decapsulation" testSNTRUP761Fixtures
     it "should decapsulate the ciphertexts of the fixtures with their secret keys" testSNTRUP761FixtureSecretKeys
     modifyMaxSuccess (const 20) $ it "should derive implicit rejection key from modified ciphertext" testSNTRUP761ModifiedCiphertext
     it "should derive implicit rejection key from invalid ciphertext and from other secret key" testSNTRUP761RejectedCiphertexts
     modifyMaxSuccess (const 20) $ it "should derive implicit rejection key for arbitrary secret keys and ciphertexts" testSNTRUP761ArbitrarySecretKeys
+    it "should generate equal keys and ciphertexts in concurrent threads" testSNTRUP761ConcurrentThreads
   describe "BBS+" $ do
     it "should sign and verify" testBBSSignVerify
     it "should derive public key from secret key" testBBSPublicKeyDerivation
@@ -377,25 +377,30 @@ testSNTRUP761 = do
   KEMSharedKey k' <- sntrup761Dec c sk
   k' `shouldBe` k
 
-foreign import ccall "wrapper"
-  mkRNGFunc :: RNGFunc -> IO (FunPtr RNGFunc)
-
 testSNTRUP761KeypairDegenerateRNG :: IO ()
 testSNTRUP761KeypairDegenerateRNG = do
   -- constant byte 0 draws invertible g = -(1 + x + ... + x^760), byte 0x20 draws g = 0
-  keypairWithConstantRNG 0 `shouldReturn` Just 0
-  keypairWithConstantRNG 0x20 `shouldReturn` Just (-1)
+  keypairWithConstantRNG 0 `shouldReturn` Just (1, Nothing)
+  keypairWithConstantRNG 0x20 `shouldReturn` Just (10, Just C.CryptoKEMKeyGenError)
   where
-    keypairWithConstantRNG :: Word8 -> IO (Maybe CInt)
+    keypairWithConstantRNG :: Word8 -> IO (Maybe (Int, Maybe C.CryptoError))
     keypairWithConstantRNG b = do
+      attempts <- newIORef 0
       result <- newEmptyMVar
       -- timeout cannot interrupt a foreign call, so the call runs in another thread
-      _ <- forkIO $
-        bracket (mkRNGFunc $ \_ sz buf -> fillBytes buf b (fromIntegral sz)) freeHaskellFunPtr $ \rng ->
-          allocaBytes c_SNTRUP761_PUBLICKEY_SIZE $ \pkPtr ->
-            allocaBytes c_SNTRUP761_SECRETKEY_SIZE $ \skPtr ->
-              c_sntrup761_keypair pkPtr skPtr nullPtr rng >>= putMVar result
+      _ <- forkIO $ do
+        r <- try $ sntrup761KeypairWith $ \n -> BA.replicate n b <$ modifyIORef' attempts (+ 1)
+        count <- readIORef attempts
+        putMVar result (count, either Just (const Nothing) r)
       timeout 10000000 $ takeMVar result
+
+testSNTRUP761RandomnessSize :: IO ()
+testSNTRUP761RandomnessSize = do
+  drg <- C.newRandom
+  (pk, _) <- sntrup761Keypair drg
+  let shortRandom n = pure $ BA.replicate (n - 1) 0
+  sntrup761KeypairWith shortRandom `shouldThrow` isUserError
+  sntrup761EncWith shortRandom pk `shouldThrow` isUserError
 
 testSNTRUP761RejectsMalformedEncodings :: IO ()
 testSNTRUP761RejectsMalformedEncodings = do
@@ -435,9 +440,8 @@ testSNTRUP761KnownAnswers = do
 katEntry :: Int -> B.ByteString -> IO B.ByteString
 katEntry count seed = do
   drbg <- newIORef $ katRandom seed
-  let random n = BA.convert <$> atomicModifyIORef' drbg (swap . katRandomBytes n)
-  (pk, sk) <- keypairBytes random
-  (ct, ss) <- encBytes random pk
+  (pk, sk) <- keypairBytes $ katRequests drbg $ replicate (2 * 761) 4 <> [191]
+  (ct, ss) <- encBytes (katRequests drbg $ replicate 761 4) pk
   decBytes ct sk `shouldReturn` ss
   pure $ rspEntry count [("seed", seed), ("pk", pk), ("sk", sk), ("ct", ct), ("ss", ss)]
 
@@ -460,6 +464,11 @@ katRandomState s = KATRandom (katCipher $ B.take 32 s) (BE.os2ip $ B.drop 32 s)
 
 katCipher :: B.ByteString -> AES256
 katCipher = throwCryptoError . AES.cipherInit
+
+katRequests :: IORef KATRandom -> [Int] -> Int -> IO BA.ScrubbedBytes
+katRequests drbg sizes n = do
+  sum sizes `shouldBe` n
+  BA.convert . B.concat <$> mapM (\size -> atomicModifyIORef' drbg $ swap . katRandomBytes size) sizes
 
 testSNTRUP761Fixtures :: IO ()
 testSNTRUP761Fixtures = do
@@ -509,7 +518,7 @@ fixtureRandom :: Int -> B.ByteString
 fixtureRandom n = BA.convert $ hashWith (SHAKE256 :: SHAKE256 140864) $ "sntrup761 " <> B.pack (show n)
 
 fixtureArbitrary :: Int -> (B.ByteString, B.ByteString)
-fixtureArbitrary = B.splitAt c_SNTRUP761_PUBLICKEY_SIZE . B.drop (6279 + 3 * 3044) . fixtureRandom
+fixtureArbitrary = B.splitAt c_SNTRUP761_PUBLICKEY_SIZE . B.drop (c_SNTRUP761_KEYPAIR_RANDOM_SIZE + 3 * c_SNTRUP761_ENC_RANDOM_SIZE) . fixtureRandom
 
 rspEntry :: Int -> [(B.ByteString, B.ByteString)] -> B.ByteString
 rspEntry count values = B.concat $ ["count = ", B.pack (show count), "\n"] <> concatMap (\(name, v) -> [name, " = ", hex v, "\n"]) values <> ["\n"]
@@ -524,23 +533,15 @@ rspEntries = map entry . NE.groupBy (\_ l -> not $ "count = " `B.isPrefixOf` l) 
     unhex = either error id . BAE.convertFromBase BAE.Base16
 
 keypairBytes :: (Int -> IO BA.ScrubbedBytes) -> IO (B.ByteString, B.ByteString)
-keypairBytes random =
-  withRNG random $ \rng -> do
-    ((r, pk), sk) <-
-      BA.allocRet c_SNTRUP761_SECRETKEY_SIZE $ \skPtr ->
-        BA.allocRet c_SNTRUP761_PUBLICKEY_SIZE $ \pkPtr -> c_sntrup761_keypair pkPtr skPtr nullPtr rng
-    r `shouldBe` 0
-    pure (pk, sk)
+keypairBytes random = do
+  (pk, sk) <- sntrup761KeypairWith random
+  (,) <$> kemBytes pk <*> kemBytes sk
 
 encBytes :: (Int -> IO BA.ScrubbedBytes) -> B.ByteString -> IO (B.ByteString, B.ByteString)
-encBytes random pk =
-  withRNG random $ \rng ->
-    BA.withByteArray pk $ \pkPtr ->
-      BA.allocRet c_SNTRUP761_SIZE $ \ssPtr ->
-        BA.alloc c_SNTRUP761_CIPHERTEXT_SIZE $ \ctPtr -> c_sntrup761_enc ctPtr ssPtr pkPtr nullPtr rng
-
-withRNG :: (Int -> IO BA.ScrubbedBytes) -> (FunPtr RNGFunc -> IO a) -> IO a
-withRNG random = bracket (mkRNGFunc $ \_ sz buf -> random (fromIntegral sz) >>= (`BA.copyByteArrayToPtr` buf)) freeHaskellFunPtr
+encBytes random pk = do
+  (ct, KEMSharedKey ss) <- sntrup761EncWith random =<< kemFromBytes pk
+  ctBytes <- kemBytes ct
+  pure (ctBytes, BA.convert ss)
 
 decBytes :: B.ByteString -> B.ByteString -> IO B.ByteString
 decBytes ct sk = do
@@ -605,6 +606,12 @@ testSNTRUP761ArbitrarySecretKeys =
       (BA.convert r ==) <$> implicitRejectionKey sk c
   where
     randomBytes n = B.pack <$> vectorOf n (choose ('\0', '\255'))
+
+testSNTRUP761ConcurrentThreads :: IO ()
+testSNTRUP761ConcurrentThreads = do
+  let cases = [0 .. 15]
+  inOneThread <- mapM fixtureValues cases
+  mapConcurrently fixtureValues cases `shouldReturn` inOneThread
 
 -- BBS+ tests
 
