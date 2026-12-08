@@ -37,8 +37,8 @@ for target in "$@"; do
   case $target in
     x86-64) check x86-64 "" gcc ;;
     i686) check i686 "" gcc -m32 ;;
-    armv7-arm) check armv7-arm qemu-arm arm-linux-gnueabihf-gcc -static -marm -march=armv7-a ;;
-    armv7-thumb) check armv7-thumb qemu-arm arm-linux-gnueabihf-gcc -static -mthumb -march=armv7-a ;;
+    armv7-arm) check armv7-arm qemu-arm arm-linux-gnueabihf-gcc -static -marm -march=armv7-a+fp ;;
+    armv7-thumb) check armv7-thumb qemu-arm arm-linux-gnueabihf-gcc -static -mthumb -march=armv7-a+fp ;;
     *)
       echo "unknown target: $target" >&2
       exit 1
