@@ -582,25 +582,40 @@ jobs:
         run: uv run --frozen pytest -v
 
   sntrup761-c:
-    name: "sntrup761 fixtures in C"
+    name: "sntrup761 fixtures in C: ${{ matrix.target }}"
     runs-on: ubuntu-24.04
-    container: debian:bookworm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86-64
+            platform: linux/amd64
+          - target: i686
+            platform: linux/386
+          - target: armv7 Arm
+            platform: linux/arm/v7
+            options: -marm
+          - target: armv7 Thumb
+            platform: linux/arm/v7
+            options: -mthumb
     steps:
-      - name: Install compilers and OpenSSL
-        run: |
-          dpkg --add-architecture i386
-          dpkg --add-architecture armhf
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates git gcc libc6-dev libssl-dev gcc-i686-linux-gnu libssl-dev:i386 gcc-arm-linux-gnueabihf libssl-dev:armhf qemu-user
-
       - name: Clone project
         uses: actions/checkout@v3
         with:
           submodules: recursive
 
+      - name: Install qemu for 32-bit Arm containers
+        if: matrix.platform == 'linux/arm/v7'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user-static
+
       - name: Check the fixtures
-        shell: bash
-        run: scripts/ci/sntrup761-c.sh "$RUNNER_TEMP/sntrup761-c" x86-64 i686 armv7-arm armv7-thumb
+        run: |
+          docker run --rm --platform ${{ matrix.platform }} -v "$PWD:/src" -w /src debian:bookworm bash -ec '
+            apt-get update
+            apt-get install -y --no-install-recommends gcc libc6-dev libssl-dev
+            scripts/ci/sntrup761-c.sh /tmp/sntrup761-c ${{ matrix.options }}'
 
   all-ok:
     needs: [maybe-release, build, build-reduced, resolver-test, sntrup761-c]
