@@ -471,40 +471,45 @@ fixtureValues :: Int -> IO [(B.ByteString, B.ByteString)]
 fixtureValues n = do
   stream <- newIORef $ fixtureRandom n
   let random k = BA.convert <$> atomicModifyIORef' stream (swap . B.splitAt k)
+      (arbitraryPk, arbitraryCt) = fixtureArbitrary n
   (pk, sk) <- keypairBytes random
   (ct, ss) <- encBytes random pk
-  readIORef stream `shouldReturn` arbitraryCiphertext n
+  (ctArbitraryPk, ssArbitraryPk) <- encBytes random arbitraryPk
+  (ctOnesPk, ssOnesPk) <- encBytes random $ B.replicate c_SNTRUP761_PUBLICKEY_SIZE '\255'
+  readIORef stream `shouldReturn` arbitraryPk <> arbitraryCt
   decBytes ct sk `shouldReturn` ss
-  ([("pk", pk), ("sk", sk), ("ct", ct), ("ss", ss)] <>) <$> rejectionKeys n sk ct
+  let values = [("pk", pk), ("sk", sk), ("ct", ct), ("ss", ss), ("ct_pk_arbitrary", ctArbitraryPk), ("ss_pk_arbitrary", ssArbitraryPk), ("ct_pk_ones", ctOnesPk), ("ss_pk_ones", ssOnesPk)]
+  (values <>) <$> rejectionKeys n sk ct ctArbitraryPk
 
 testSNTRUP761FixtureSecretKeys :: IO ()
 testSNTRUP761FixtureSecretKeys = do
-  full <- B.readFile "tests/fixtures/sntrup761/full.rsp"
-  entries <- forM (rspEntries full) $ \(n, values) -> do
+  entries <- rspEntries <$> B.readFile "tests/fixtures/sntrup761/full.rsp"
+  map fst entries `shouldBe` [0 .. 2]
+  forM_ entries $ \(n, values) -> do
     let value = (values M.!)
         sk = value "sk"
-        ct = value "ct"
-    ss <- decBytes ct sk
-    rspEntry n . ([("pk", value "pk"), ("sk", sk), ("ct", ct), ("ss", ss)] <>) <$> rejectionKeys n sk ct
-  B.concat entries `shouldBe` full
+    decBytes (value "ct") sk `shouldReturn` value "ss"
+    rejected <- rejectionKeys n sk (value "ct") (value "ct_pk_arbitrary")
+    forM_ rejected $ \(name, k) -> (name, k) `shouldBe` (name, value name)
 
-rejectionKeys :: Int -> B.ByteString -> B.ByteString -> IO [(B.ByteString, B.ByteString)]
-rejectionKeys n sk ct =
+rejectionKeys :: Int -> B.ByteString -> B.ByteString -> B.ByteString -> IO [(B.ByteString, B.ByteString)]
+rejectionKeys n sk ct otherCt =
   forM ciphertexts $ \(name, c) -> (,) name <$> decBytes c sk
   where
     ciphertexts =
-      [ ("ss_zero", B.replicate c_SNTRUP761_CIPHERTEXT_SIZE '\0'),
-        ("ss_ones", B.replicate c_SNTRUP761_CIPHERTEXT_SIZE '\255'),
-        ("ss_arbitrary", arbitraryCiphertext n),
-        ("ss_modified", B.take pos ct <> B.singleton (toEnum $ fromEnum (B.index ct pos) `xor` 1) <> B.drop (pos + 1) ct)
+      [ ("dec_zero", B.replicate c_SNTRUP761_CIPHERTEXT_SIZE '\0'),
+        ("dec_ones", B.replicate c_SNTRUP761_CIPHERTEXT_SIZE '\255'),
+        ("dec_arbitrary", snd $ fixtureArbitrary n),
+        ("dec_modified", B.take pos ct <> B.singleton (toEnum $ fromEnum (B.index ct pos) `xor` 1) <> B.drop (pos + 1) ct),
+        ("dec_other", otherCt)
       ]
     pos = n * c_SNTRUP761_CIPHERTEXT_SIZE `div` 100
 
 fixtureRandom :: Int -> B.ByteString
-fixtureRandom n = BA.convert $ hashWith (SHAKE256 :: SHAKE256 82896) $ "sntrup761 " <> B.pack (show n)
+fixtureRandom n = BA.convert $ hashWith (SHAKE256 :: SHAKE256 140864) $ "sntrup761 " <> B.pack (show n)
 
-arbitraryCiphertext :: Int -> B.ByteString
-arbitraryCiphertext = B.drop (6279 + 3044) . fixtureRandom
+fixtureArbitrary :: Int -> (B.ByteString, B.ByteString)
+fixtureArbitrary = B.splitAt c_SNTRUP761_PUBLICKEY_SIZE . B.drop (6279 + 3 * 3044) . fixtureRandom
 
 rspEntry :: Int -> [(B.ByteString, B.ByteString)] -> B.ByteString
 rspEntry count values = B.concat $ ["count = ", B.pack (show count), "\n"] <> concatMap (\(name, v) -> [name, " = ", hex v, "\n"]) values <> ["\n"]
