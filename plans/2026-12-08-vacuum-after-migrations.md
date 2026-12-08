@@ -1,6 +1,6 @@
 # VACUUM after up migrations on SQLite
 
-Status: measurement; the change of section 4 follows its result.
+Status: measured; VACUUM gives a gain by D1 and is kept.
 Code references: master 85d0202d; simplex-chat #8331 at 57e484890.
 
 ## 1. Current behaviour
@@ -75,6 +75,40 @@ Metrics, for each database, migrated and vacuumed:
 | read times | the SQLite read texts of `catalog.json`: warm medians of 15 (5 above 1 s), S1 and S2 alternated; cold medians of 3 after `vm.drop_caches=3`, for the reads of the #8331 table |
 | rows | digest of each read, equal in both states |
 | VACUUM time and peak memory | a process that runs only VACUUM, temp_store MEMORY and FILE: wall clock and max RSS |
+
+Results: run https://github.com/evgeny-simplex/simplex-chat/actions/runs/48014968641, probe 4267325b1, 1,000,000 items, SQLite 3.45.1.
+
+| metric | fresh, migrated | fresh, vacuumed | aged, migrated | aged, vacuumed |
+|---|---|---|---|---|
+| file bytes | 1,623,003,136 | 1,513,816,064 | 1,627,516,928 | 1,509,769,216 |
+| free pages | 0 | 0 | 0 | 0 |
+| unused share, all btrees | 0.092 | 0.026 | 0.097 | 0.026 |
+| unused share, `chat_items` | 0.073 | 0.073 | 0.073 | 0.073 |
+| `chat_items` leaves followed by the next page | 0.103 | 0.998 | 0.073 | 0.997 |
+
+| step | fresh | aged |
+|---|---|---|
+| up text | 4.9 s | 4.6 s |
+| VACUUM, temp_store MEMORY | 15.6 s, max RSS 1,576 MB | 15.5 s, max RSS 1,571 MB |
+| VACUUM, temp_store FILE | 19.5 s, max RSS 28 MB | 19.4 s, max RSS 28 MB |
+
+Reads, ms, migrated → vacuumed, fresh database; the aged database within 10% of these:
+
+| read | warm | cold |
+|---|---|---|
+| users list, contacts count | 1.07 → 1.07 | 35.0 → 2.9 |
+| users list, groups count | 2.15 → 2.14 | 20.6 → 3.6 |
+| users list, silent count | 0.77 → 0.77 | 7.8 → 2.4 |
+| direct chat list, all chats | 0.85 → 0.83 | 32.9 → 25.0 |
+| group chat list, all chats | 5.91 → 5.82 | 69.9 → 42.9 |
+| first unread lookup, `GROUP BY user_id` | 1.87 → 1.86 | 19.8 → 2.7 |
+| message search, last 100 | 1,319 → 1,209 | 10,087 → 1,605 |
+| message search, 100 after the middle item | 698 → 658 | 5,832 → 932 |
+| pages of group 17 | 0.03 → 0.03 | 0.6 → 0.6 |
+
+- Warm reads: none faster by more than 20%.
+- Rows equal in both states for every read.
+- D1: 12 gains in each database, the file shrink and 11 cold reads. VACUUM is kept; the change of section 4 is not made.
 
 ## 4. Change, when D1 holds
 
