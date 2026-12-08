@@ -115,6 +115,7 @@ migrationTests = do
     it "should ignore a missing backup and forget its path" testRemoveMissingMigrationBackup
     it "should remove the backup in the backup directory" testRemoveMigrationBackupInDirectory
     it "should keep a backup it did not create" testKeepOtherBackup
+    it "should keep the backup after its path is forgotten" testForgetMigrationBackup
 #endif
 
 m1 :: Migration
@@ -323,6 +324,20 @@ testKeepOtherBackup = do
   closeDBStore st
   Left _ <- createStoreWithBackup r [m1, m2] MCError (Just "")
   readFile bak `shouldReturn` "other"
+  mapM_ removeFile [db, bak]
+
+testForgetMigrationBackup :: IO ()
+testForgetMigrationBackup = do
+  r <- randomIO :: IO Word32
+  let db = testDB r
+      bak = db <> ".bak"
+  Right st0 <- createStoreWithBackup r [m1] MCYesUp (Just "")
+  closeDBStore st0
+  Right st <- createStoreWithBackup r [m1, m2] MCYesUp (Just "")
+  forgetMigrationBackup st
+  removeMigrationBackup st
+  doesFileExist bak `shouldReturn` True
+  closeDBStore st
   mapM_ removeFile [db, bak]
 
 testVacuumAfterUpMigrations :: IO ()

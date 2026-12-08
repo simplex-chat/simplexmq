@@ -1,6 +1,6 @@
 # Migration backup removed after the first successful start
 
-Status: D1-D3 decided, D4 proposed; simplexmq part implemented.
+Status: D1-D5 decided; simplexmq part implemented.
 Decided by the owner: the database copy that migrations leave is deleted after the first successful start on the migrated database; the change is careful and surgical.
 Code references: simplexmq master 475c496e; simplex-chat master 46bb3a71b.
 
@@ -51,9 +51,12 @@ sequenceDiagram
   Core->>MQ: createDBStore, chat and agent
   MQ->>MQ: <db>.bak copied, path kept on the store
   Core->>Core: controller created, flag set (Mobile.hs only)
-  Note over Core: re-key or import before the start: flag cleared
+  opt re-key or import while the chat is stopped
+    Core->>MQ: forgetMigrationBackup, each store
+    Core->>Core: own <db>.bak written
+  end
   App->>Core: /_start
-  Core->>Core: startChatController returns
+  Core->>Core: StartChat: checkStoreNotChanged, startChatController
   Core->>MQ: flag taken: removeMigrationBackup, each store
   MQ->>MQ: path taken and cleared, file removed; a failure logged
 ```
@@ -64,16 +67,17 @@ simplexmq:
 - `removeMigrationBackup :: DBStore -> IO ()`, exported by Store/Interface for both backends:
   - SQLite: the path is taken from `dbMigrationBackup` and the field set to `Nothing` in one STM transaction, then the file at the taken path is removed; an exception of the removal is logged with `logWarn` and not rethrown, except an async cancellation (`catchOwn'`); a removal is logged with `logInfo`;
   - PostgreSQL: `pure ()`.
+- `forgetMigrationBackup :: DBStore -> IO ()`, SQLite only, as Archive.hs is: `dbMigrationBackup` set to `Nothing`, the file kept.
 
 simplex-chat, on master with simplex-chat#8484:
 - `ChatController`: field `removeMigrationBackups :: TVar Bool`, `False` in `newChatController`.
 - `chatMigrateInitKey` (Mobile.hs): sets it to `True` after ``ExceptT (initialize ...) `closeOnError` [chatStore, agentStore]`` returns the controller, outside it, so a failed start leaves it unset (D2).
-- `startChatController` (Library/Commands.hs:250): after it starts the agent subscriber and workers, the flag is taken and set to `False` in one STM transaction; when it was `True`, `removeMigrationBackup` for the chat store and the agent store (D3).
-- `sqlCipherExport` and `importArchive` (Archive.hs) set the flag to `False` before they write `<db>.bak`, so a start after a re-key or an import in a controller not yet started removes nothing (D4).
+- `StartChat` (Library/Commands.hs:616-619): inside `checkStoreNotChanged`, after `startChatController` returns, the flag is taken and set to `False` in one STM transaction; when it was `True`, `removeMigrationBackup` for the chat store and the agent store (D3). `startChatController` itself is unchanged; its other caller, the CLI (Core.hs:97), never removes.
+- `sqlCipherExport` and `importArchive` (Archive.hs): `forgetMigrationBackup` on both stores before they write `<db>.bak` (D4). Both run only while the chat is stopped (`checkChatStopped`, Commands.hs:3917-3918), that is, between `chatMigrateInitKey` and the first start. After a successful re-key or import, `setStoreChanged` makes `StartChat` refuse on that controller (Commands.hs:619, 3925-3926); after one that throws after its backup, such as a re-key with a wrong current key, a later start on the same controller succeeds and finds no path.
 - The CLI (Core.hs), the directory service and the store service never set the flag (D1).
 - Apps are unchanged.
 
-Removed: only the path that `mkBackup` wrote in the same process for the same store, at the first successful start of a controller made by `chatMigrateInitKey`. The re-key and import backups, other `.bak` files and any file left by earlier runs are never removed by this change.
+Removed: only the path that `mkBackup` wrote in the same process for the same store, at the first successful start of a controller made by `chatMigrateInitKey`, when no re-key or import ran on that controller. The re-key and import backups, other `.bak` files and any file left by earlier runs are never removed by this change.
 
 ## 3. Tests
 
@@ -85,6 +89,7 @@ simplexmq, tests/AgentTests/MigrationTests.hs, SQLite; `createStoreWithBackup` t
 | up migration with `Just ""`; the test deletes `<db>.bak`, then calls `removeMigrationBackup` | no exception; a second call after the test writes a new `<db>.bak` leaves that file |
 | up migration with `Just dir` | `<dir>/<name>.bak` exists after `createDBStore` and is absent after `removeMigrationBackup`; a `<db>.bak` written by the test next to the database remains |
 | no pending migration, a `<db>.bak` written by the test | `removeMigrationBackup` leaves it |
+| up migration with `Just ""`, then `forgetMigrationBackup` | `removeMigrationBackup` leaves `<db>.bak` |
 | refused migration (MCError) | `Left`; a `<db>.bak` written by the test remains, no backup created |
 | new database | no `<db>.bak` |
 
@@ -95,16 +100,18 @@ simplex-chat, tests/MobileTests.hs:
 | chat and agent databases one migration behind, `chatMigrateInitKey` with "yesUp" | `Right`; both `.bak` exist until the first `/_start`, and neither after it |
 | chat database one migration behind, agent database current, an agent `.bak` written by the test | `Right`; after the first start, the chat `.bak` is absent and the agent `.bak` remains |
 | as the first, with the chat database's `users` table dropped, so `initialize` fails | `Left`; both `.bak` exist |
-| as the first, then a re-key before the first start | after the start, both `.bak` remain |
+| as the first, then `/_db encryption` with a wrong current key before the first start, failing after its backup | the re-key fails; `/_start` succeeds; both `.bak` written by the re-key remain |
 | current databases and `.bak` files written by the test, as after a re-key | `Right`; after the start, both `.bak` remain |
 | pending migration with "error" | refusal; no `.bak` |
 
-Controls: each removal test also run once on code without the removal call, failing at the absence check.
+Controls, each run once:
+- removal tests on code without the removal, failing at the absence checks;
+- keep tests after `forgetMigrationBackup` on code without it, failing at the presence checks.
 
 ## 4. Order of work
 
-1. simplexmq pull request: the field, `removeMigrationBackup`, tests.
-2. simplex-chat pull request after its merge, after the VACUUM bump, on master with simplex-chat#8484: the bump, the flag, tests.
+1. simplexmq pull request: the field, `removeMigrationBackup`, `forgetMigrationBackup`, tests.
+2. simplex-chat pull request after its merge, after the VACUUM bump, on master with simplex-chat#8484: the bump, the flag, the `StartChat` removal, the `forgetMigrationBackup` calls, tests.
 
 ## 5. Decisions
 
@@ -112,7 +119,8 @@ Controls: each removal test also run once on code without the removal call, fail
 |---|---|
 | D1 | the CLI, the directory service and the store service are unchanged: their users choose the backup directory and can disable backups; the Node.js and Python libraries are included, as they start through `chatMigrateInitKey` (2026-12-08) |
 | D2 | a file whose origin is not known is never removed: a migration backup left by a start that fails after its migration stays until the next migration replaces it, and is removed after that start (2026-12-08) |
-| D3 | the backup is removed after the first successful `startChatController` of a controller made by `chatMigrateInitKey`, not at controller creation (2026-12-08) |
-| D4, proposed | a re-key or an import before the first start clears the flag |
+| D3 | the backup is removed in the `StartChat` command, after the first successful `startChatController` of a controller made by `chatMigrateInitKey`, not at controller creation (2026-12-08) |
+| D4 | a re-key or an import calls `forgetMigrationBackup` on both stores before it writes its backup (2026-12-08) |
+| D5 | a removal failure is logged and not rethrown; an async cancellation is rethrown (`catchOwn'`) (2026-12-08) |
 
 The pull request description names the case of D2: a start that fails or is stopped after its migration, such as an app ended during VACUUM, which VACUUM with temp_store FILE makes rare.

@@ -34,6 +34,7 @@ module Simplex.Messaging.Agent.Store.SQLite
     removeMigrationBackup,
     execSQL,
     -- used in Simplex.Chat.Archive
+    forgetMigrationBackup,
     sqlString,
     keyString,
     storeKey,
@@ -165,6 +166,9 @@ removeMigrationBackup DBStore {dbMigrationBackup} =
     remove f =
       (removeFile f >> logInfo ("removed migration backup " <> T.pack f))
         `catchOwn'` \e -> logWarn $ "failed to remove migration backup " <> T.pack f <> ": " <> tshow e
+
+forgetMigrationBackup :: DBStore -> IO ()
+forgetMigrationBackup DBStore {dbMigrationBackup} = atomically $ writeTVar dbMigrationBackup Nothing
 
 openSQLiteStore :: DBStore -> ScrubbedBytes -> Bool -> IO ()
 openSQLiteStore st@DBStore {dbClosed} key keepKey =
