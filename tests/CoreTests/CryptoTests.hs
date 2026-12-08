@@ -1,3 +1,4 @@
+{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -9,16 +10,18 @@ module CoreTests.CryptoTests (cryptoTests) where
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.STM
 import Control.Exception (bracket, evaluate)
-import Control.Monad (forM_, zipWithM)
+import Control.Monad (forM, forM_, zipWithM)
 import Control.Monad.Except
 import Crypto.Cipher.AES (AES256)
 import qualified Crypto.Cipher.Types as AES
 import Crypto.Error (throwCryptoError)
+import Crypto.Hash (SHAKE256 (..), hashWith)
 import qualified Crypto.Number.Serialize as BE
 import Crypto.Number.Serialize.LE (i2ospOf_)
 import qualified Crypto.PubKey.Curve25519 as X25519
 import qualified Crypto.PubKey.RSA as RSA
 import qualified Data.Aeson as J
+import Data.Bifunctor (second)
 import Data.Bits (xor)
 import qualified Data.ByteArray as BA
 import qualified Data.ByteArray.Encoding as BAE
@@ -26,9 +29,11 @@ import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
 import Data.Char (toUpper)
 import Data.Either (isLeft, isRight)
-import Data.IORef (IORef, atomicModifyIORef', newIORef)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
 import Data.List (unfoldr)
+import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
@@ -51,9 +56,9 @@ import Simplex.Messaging.Crypto.BBS
 import Simplex.Messaging.Crypto.Entitlement
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.Defines
-import Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI (c_sntrup761_dec, c_sntrup761_enc, c_sntrup761_keypair)
+import Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI (c_sntrup761_enc, c_sntrup761_keypair)
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.RNG (RNGFunc)
-import Simplex.Messaging.Encoding (Large (..), smpDecode, smpEncode)
+import Simplex.Messaging.Encoding (Encoding, Large (..), smpDecode, smpEncode)
 import Simplex.Messaging.Encoding.String (strDecode, strEncode)
 import Simplex.Messaging.Transport.Client
 import Simplex.Messaging.Transport.Credentials (genCredentials)
@@ -140,6 +145,8 @@ cryptoTests = do
     it "should reject malformed KEM encodings" testSNTRUP761RejectsMalformedEncodings
     it "should fail key generation with degenerate RNG" testSNTRUP761KeypairDegenerateRNG
     it "should match known answer tests" testSNTRUP761KnownAnswers
+    it "should match the fixtures of key generation, encapsulation and decapsulation" testSNTRUP761Fixtures
+    it "should decapsulate the ciphertexts of the fixtures with their secret keys" testSNTRUP761FixtureSecretKeys
     modifyMaxSuccess (const 20) $ it "should derive implicit rejection key from modified ciphertext" testSNTRUP761ModifiedCiphertext
     it "should derive implicit rejection key from invalid ciphertext and from other secret key" testSNTRUP761RejectedCiphertexts
     modifyMaxSuccess (const 20) $ it "should derive implicit rejection key for arbitrary secret keys and ciphertexts" testSNTRUP761ArbitrarySecretKeys
@@ -428,24 +435,11 @@ testSNTRUP761KnownAnswers = do
 katEntry :: Int -> B.ByteString -> IO B.ByteString
 katEntry count seed = do
   drbg <- newIORef $ katRandom seed
-  bracket (mkRNGFunc $ katRNG drbg) freeHaskellFunPtr $ \rng -> do
-    ((r, pk), sk) <-
-      BA.allocRet c_SNTRUP761_SECRETKEY_SIZE $ \skPtr ->
-        BA.allocRet c_SNTRUP761_PUBLICKEY_SIZE $ \pkPtr -> c_sntrup761_keypair pkPtr skPtr nullPtr rng
-    r `shouldBe` 0
-    (ct, ss) <-
-      BA.withByteArray pk $ \pkPtr ->
-        BA.allocRet c_SNTRUP761_SIZE $ \ssPtr ->
-          BA.alloc c_SNTRUP761_CIPHERTEXT_SIZE $ \ctPtr -> c_sntrup761_enc ctPtr ssPtr pkPtr nullPtr rng
-    ss' <-
-      BA.withByteArray ct $ \ctPtr ->
-        BA.withByteArray sk $ \skPtr ->
-          BA.alloc c_SNTRUP761_SIZE $ \ssPtr -> c_sntrup761_dec ssPtr ctPtr skPtr
-    ss' `shouldBe` ss
-    pure $ B.concat ["count = ", B.pack (show count), "\nseed = ", hex seed, "\npk = ", hex pk, "\nsk = ", hex sk, "\nct = ", hex ct, "\nss = ", hex ss, "\n\n"]
-  where
-    hex :: B.ByteString -> B.ByteString
-    hex = B.map toUpper . BAE.convertToBase BAE.Base16
+  let random n = BA.convert <$> atomicModifyIORef' drbg (swap . katRandomBytes n)
+  (pk, sk) <- keypairBytes random
+  (ct, ss) <- encBytes random pk
+  decBytes ct sk `shouldReturn` ss
+  pure $ rspEntry count [("seed", seed), ("pk", pk), ("sk", sk), ("ct", ct), ("ss", ss)]
 
 data KATRandom = KATRandom AES256 Integer
 
@@ -467,8 +461,98 @@ katRandomState s = KATRandom (katCipher $ B.take 32 s) (BE.os2ip $ B.drop 32 s)
 katCipher :: B.ByteString -> AES256
 katCipher = throwCryptoError . AES.cipherInit
 
-katRNG :: IORef KATRandom -> RNGFunc
-katRNG drbg _ sz buf = atomicModifyIORef' drbg (swap . katRandomBytes (fromIntegral sz)) >>= (`BA.copyByteArrayToPtr` buf)
+testSNTRUP761Fixtures :: IO ()
+testSNTRUP761Fixtures = do
+  fixtures <- mapM fixtureValues [0 .. 99]
+  B.readFile "tests/fixtures/sntrup761/hashes.rsp" `shouldReturn` B.concat (zipWith rspEntry [0 ..] $ map (map $ second C.sha256Hash) fixtures)
+  B.readFile "tests/fixtures/sntrup761/full.rsp" `shouldReturn` B.concat (zipWith rspEntry [0 .. 2] fixtures)
+
+fixtureValues :: Int -> IO [(B.ByteString, B.ByteString)]
+fixtureValues n = do
+  stream <- newIORef $ fixtureRandom n
+  let random k = BA.convert <$> atomicModifyIORef' stream (swap . B.splitAt k)
+  (pk, sk) <- keypairBytes random
+  (ct, ss) <- encBytes random pk
+  readIORef stream `shouldReturn` arbitraryCiphertext n
+  decBytes ct sk `shouldReturn` ss
+  ([("pk", pk), ("sk", sk), ("ct", ct), ("ss", ss)] <>) <$> rejectionKeys n sk ct
+
+testSNTRUP761FixtureSecretKeys :: IO ()
+testSNTRUP761FixtureSecretKeys = do
+  full <- B.readFile "tests/fixtures/sntrup761/full.rsp"
+  entries <- forM (rspEntries full) $ \(n, values) -> do
+    let value = (values M.!)
+        sk = value "sk"
+        ct = value "ct"
+    ss <- decBytes ct sk
+    rspEntry n . ([("pk", value "pk"), ("sk", sk), ("ct", ct), ("ss", ss)] <>) <$> rejectionKeys n sk ct
+  B.concat entries `shouldBe` full
+
+rejectionKeys :: Int -> B.ByteString -> B.ByteString -> IO [(B.ByteString, B.ByteString)]
+rejectionKeys n sk ct =
+  forM ciphertexts $ \(name, c) -> (,) name <$> decBytes c sk
+  where
+    ciphertexts =
+      [ ("ss_zero", B.replicate c_SNTRUP761_CIPHERTEXT_SIZE '\0'),
+        ("ss_ones", B.replicate c_SNTRUP761_CIPHERTEXT_SIZE '\255'),
+        ("ss_arbitrary", arbitraryCiphertext n),
+        ("ss_modified", B.take pos ct <> B.singleton (toEnum $ fromEnum (B.index ct pos) `xor` 1) <> B.drop (pos + 1) ct)
+      ]
+    pos = n * c_SNTRUP761_CIPHERTEXT_SIZE `div` 100
+
+fixtureRandom :: Int -> B.ByteString
+fixtureRandom n = BA.convert $ hashWith (SHAKE256 :: SHAKE256 82896) $ "sntrup761 " <> B.pack (show n)
+
+arbitraryCiphertext :: Int -> B.ByteString
+arbitraryCiphertext = B.drop (6279 + 3044) . fixtureRandom
+
+rspEntry :: Int -> [(B.ByteString, B.ByteString)] -> B.ByteString
+rspEntry count values = B.concat $ ["count = ", B.pack (show count), "\n"] <> concatMap (\(name, v) -> [name, " = ", hex v, "\n"]) values <> ["\n"]
+  where
+    hex = B.map toUpper . BAE.convertToBase BAE.Base16
+
+rspEntries :: B.ByteString -> [(Int, M.Map B.ByteString B.ByteString)]
+rspEntries = map entry . NE.groupBy (\_ l -> not $ "count = " `B.isPrefixOf` l) . filter (not . B.null) . B.lines
+  where
+    entry (countLine :| valueLines) = (read $ B.unpack $ snd $ field countLine, M.fromList $ map (second unhex . field) valueLines)
+    field = second (B.drop 3) . B.breakSubstring " = "
+    unhex = either error id . BAE.convertFromBase BAE.Base16
+
+keypairBytes :: (Int -> IO BA.ScrubbedBytes) -> IO (B.ByteString, B.ByteString)
+keypairBytes random =
+  withRNG random $ \rng -> do
+    ((r, pk), sk) <-
+      BA.allocRet c_SNTRUP761_SECRETKEY_SIZE $ \skPtr ->
+        BA.allocRet c_SNTRUP761_PUBLICKEY_SIZE $ \pkPtr -> c_sntrup761_keypair pkPtr skPtr nullPtr rng
+    r `shouldBe` 0
+    pure (pk, sk)
+
+encBytes :: (Int -> IO BA.ScrubbedBytes) -> B.ByteString -> IO (B.ByteString, B.ByteString)
+encBytes random pk =
+  withRNG random $ \rng ->
+    BA.withByteArray pk $ \pkPtr ->
+      BA.allocRet c_SNTRUP761_SIZE $ \ssPtr ->
+        BA.alloc c_SNTRUP761_CIPHERTEXT_SIZE $ \ctPtr -> c_sntrup761_enc ctPtr ssPtr pkPtr nullPtr rng
+
+withRNG :: (Int -> IO BA.ScrubbedBytes) -> (FunPtr RNGFunc -> IO a) -> IO a
+withRNG random = bracket (mkRNGFunc $ \_ sz buf -> random (fromIntegral sz) >>= (`BA.copyByteArrayToPtr` buf)) freeHaskellFunPtr
+
+decBytes :: B.ByteString -> B.ByteString -> IO B.ByteString
+decBytes ct sk = do
+  c <- kemFromBytes ct
+  key <- kemFromBytes sk
+  KEMSharedKey ss <- sntrup761Dec c key
+  pure $ BA.convert ss
+
+kemBytes :: Encoding k => k -> IO B.ByteString
+kemBytes k = do
+  Right (Large bytes) <- pure $ smpDecode $ smpEncode k
+  pure bytes
+
+kemFromBytes :: Encoding k => B.ByteString -> IO k
+kemFromBytes bytes = do
+  Right k <- pure $ smpDecode $ smpEncode $ Large bytes
+  pure k
 
 testSNTRUP761ModifiedCiphertext :: Property
 testSNTRUP761ModifiedCiphertext = forAll (choose (0, c_SNTRUP761_CIPHERTEXT_SIZE - 1)) $ \pos (NonZero (b :: Word8)) -> ioProperty $ do
@@ -476,9 +560,9 @@ testSNTRUP761ModifiedCiphertext = forAll (choose (0, c_SNTRUP761_CIPHERTEXT_SIZE
   (pk, sk) <- sntrup761Keypair drg
   (c, KEMSharedKey k) <- sntrup761Enc drg pk
   KEMSharedKey k' <- sntrup761Dec c sk
-  Right (Large cBytes) <- pure $ smpDecode $ smpEncode c
+  cBytes <- kemBytes c
   let flipped = B.singleton $ toEnum $ fromEnum (B.index cBytes pos) `xor` fromIntegral b
-  Right c' <- pure $ smpDecode $ smpEncode $ Large $ B.take pos cBytes <> flipped <> B.drop (pos + 1) cBytes
+  c' <- kemFromBytes $ B.take pos cBytes <> flipped <> B.drop (pos + 1) cBytes
   KEMSharedKey r <- sntrup761Dec c' sk
   rejectionKey <- implicitRejectionKey sk c'
   pure $ k' == k && r /= k && BA.convert r == rejectionKey
@@ -489,8 +573,8 @@ testSNTRUP761RejectedCiphertexts = do
   (pk, sk) <- sntrup761Keypair drg
   (_, otherSk) <- sntrup761Keypair drg
   (c, _) <- sntrup761Enc drg pk
-  Right zeroes <- pure $ smpDecode $ smpEncode $ Large $ B.replicate c_SNTRUP761_CIPHERTEXT_SIZE '\0'
-  Right ones <- pure $ smpDecode $ smpEncode $ Large $ B.replicate c_SNTRUP761_CIPHERTEXT_SIZE '\255'
+  zeroes <- kemFromBytes $ B.replicate c_SNTRUP761_CIPHERTEXT_SIZE '\0'
+  ones <- kemFromBytes $ B.replicate c_SNTRUP761_CIPHERTEXT_SIZE '\255'
   forM_ [(c, otherSk), (zeroes, sk), (ones, sk)] $ \(ct, key) -> do
     KEMSharedKey r <- sntrup761Dec ct key
     rejectionKey <- implicitRejectionKey key ct
@@ -498,8 +582,8 @@ testSNTRUP761RejectedCiphertexts = do
 
 implicitRejectionKey :: KEMSecretKey -> KEMCiphertext -> IO B.ByteString
 implicitRejectionKey sk c = do
-  Right (Large skBytes) <- pure $ smpDecode $ smpEncode sk
-  Right (Large cBytes) <- pure $ smpDecode $ smpEncode c
+  skBytes <- kemBytes sk
+  cBytes <- kemBytes c
   let rho = B.take smallBytes $ B.drop (2 * smallBytes + c_SNTRUP761_PUBLICKEY_SIZE) skBytes
   pure $ hashPrefix '\0' $ hashPrefix '\3' rho <> cBytes
   where
@@ -510,8 +594,8 @@ testSNTRUP761ArbitrarySecretKeys :: Property
 testSNTRUP761ArbitrarySecretKeys =
   forAll (randomBytes c_SNTRUP761_CIPHERTEXT_SIZE) $ \cBytes ->
     forAll (randomBytes c_SNTRUP761_SECRETKEY_SIZE) $ \skBytes -> ioProperty $ do
-      Right c <- pure $ smpDecode $ smpEncode $ Large cBytes
-      Right sk <- pure $ smpDecode $ smpEncode $ Large skBytes
+      c <- kemFromBytes cBytes
+      sk <- kemFromBytes skBytes
       KEMSharedKey r <- sntrup761Dec c sk
       (BA.convert r ==) <$> implicitRejectionKey sk c
   where
