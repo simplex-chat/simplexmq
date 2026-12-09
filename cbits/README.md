@@ -12,7 +12,10 @@ The functions of [sntrup761.h](./sntrup761.h), called from [Bindings.hs](../src/
 - The draws are served from the buffer in order. A draw beyond the buffer is filled with zero bytes.
 - `sntrup761_keypair` and `sntrup761_enc` return 0 when exactly the whole buffer was drawn, and −1 otherwise.
   In Bindings.hs, a key pair is accepted only with 0, after at most 10 attempts, and an encapsulation with −1 fails with an error.
-- In Bindings.hs, key generation and encapsulation are called under one lock, so that the C code may keep the position in the buffer in static variables.
 
-The fixtures in [tests/fixtures/sntrup761](../tests/fixtures/sntrup761) and the 100 known-answer tests of the NTRU Prime submission are checked through `sntrup761KeypairWith`, `sntrup761EncWith` and `sntrup761Dec` ([CryptoTests.hs](../tests/CoreTests/CryptoTests.hs)).
-The fixtures are also checked in C, through the functions of sntrup761.h, on x86-64, i686 and armv7 as Arm and as Thumb code ([scripts/ci/sntrup761-c.sh](../scripts/ci/sntrup761-c.sh), CI guide, section "sntrup761 fixtures in C").
+The tests of [CryptoTests.hs](../tests/CoreTests/CryptoTests.hs) regenerate the files of [tests/fixtures/sntrup761](../tests/fixtures/sntrup761) and compare them with the committed files:
+
+- hashes.rsp and full.rsp: the outputs of `sntrup761Keypair`, `sntrup761Enc` and `sntrup761Dec` with a ChaChaDRG seeded with the number of the case;
+- kat_kem.rsp: the 100 known-answer tests of the NTRU Prime submission, regenerated through the functions of sntrup761.h; its URL and SHA-256 are in SOURCE.
+
+In C, the values of full.rsp are computed from its random inputs, and kat_kem.rsp is regenerated, on x86-64, i686 and armv7 as Arm and as Thumb code ([scripts/ci/sntrup761-c.sh](../scripts/ci/sntrup761-c.sh), CI guide, section "sntrup761 fixtures in C").
