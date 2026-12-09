@@ -20,11 +20,10 @@ Reviewable:
   - per primitive, a `.c` file that sets the symbol prefix and includes the implementation's `.c` file;
   - the headers of the `api` file, as the build of libntruprime writes them;
   - `crypto_kem.h`, `crypto_hash_sha512.h` and `randombytes.h`: the KEM functions with internal linkage, SHA-512 by OpenSSL, randomness from the call's buffer.
-- `cbits/sntrup761.c`: `sntrup761_keypair`, `sntrup761_enc` and `sntrup761_dec` of `cbits/sntrup761.h`, unchanged, over the KEM of libntruprime; the position in the buffer and the remaining count are `_Thread_local`.
+- `cbits/sntrup761.c`: `sntrup761_keypair`, `sntrup761_enc` and `sntrup761_dec` of `cbits/sntrup761.h`, unchanged, over the KEM of libntruprime; the position in the buffer and the remaining count are static variables, used under the lock of `Bindings.hs`.
 - `simplexmq.cabal`: the generated `.c` files and the optblocker files of cryptoint as C sources, their include directories, and `-fwrapv`, the option of the libntruprime code in its own build.
 - CI job libntruprime, which all-ok requires: the generator in every run, failing on any difference; the check script when the release folder, SOURCE or the scripts changed.
-- CI job sntrup761-c: the generated `.c` files, the optblocker files, `-fwrapv` and the include directories.
-- Unchanged: the Haskell code, the tests and the fixture files.
+- Unchanged: the Haskell code, the tests, the fixture files and scripts/ci/sntrup761-c.sh, which takes the C sources and options from simplexmq.cabal.
 - Removed: the previous C code of `cbits/sntrup761.c`.
 - Docs: cbits/README.md, the crypto registry and the CI guide.
 
@@ -36,9 +35,9 @@ flowchart LR
   R --> G["scripts/libntruprime-generate.py"]
   G --> O["cbits/simplex_libntruprime<br>implementation files, wrappers, headers"]
   O --> B["C sources of simplexmq.cabal"]
-  W["cbits/sntrup761.c<br>_Thread_local buffer"] -->|includes| K["KEM of libntruprime"]
+  W["cbits/sntrup761.c<br>static buffer position"] -->|includes| K["KEM of libntruprime"]
   K --> B
-  H["Bindings.hs, unchanged"] -->|"buffer of 6,279 or 3,044 bytes"| W
+  H["Bindings.hs, unchanged"] -->|"buffer of 6,279 or 3,044 bytes, under one lock"| W
   CI["job libntruprime"] -->|"every run: regenerate and compare"| G
   CI -->|"on change"| C
 ```

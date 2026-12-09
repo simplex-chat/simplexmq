@@ -1,7 +1,7 @@
 #include "sntrup761.h"
 
-static _Thread_local const unsigned char *random_next;
-static _Thread_local long long random_left;
+static const unsigned char *random_next;
+static long long random_left;
 
 static void
 draw_random (void *dst, long long length)
