@@ -15,6 +15,10 @@ packages: .
 
 index-state: 2026-11-28T00:00:00Z
 
+constraints:
+    QuickCheck ==2.14.*
+  , simple-logger ==0.1.1
+
 package directory
     hsc2hs-options: --cflag=-D_FILE_OFFSET_BITS=64
 
