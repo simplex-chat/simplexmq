@@ -12,15 +12,17 @@ A change of Dockerfile.build, cabal.project, build.yml, GHC or a dependency can 
 - The steps "Start container", the PostgreSQL build and the standard build run the commands of the job `build`, through YAML anchors.
 - Job `reproducible` compares the two builds and fails when a binary differs.
 - Both jobs run:
-  - on a push of master or stable in simplex-chat/simplexmq, and of a tag;
+  - on a push of master, master-914 or stable in simplex-chat/simplexmq, and of a tag;
   - in the merge queue;
   - on a pull request ready for review that changes Dockerfile.build, cabal.project or build.yml;
   - on a manual run with the input `reproduce`.
+- A push of master-914 in simplex-chat/simplexmq runs these jobs without the job `build`.
 - all-ok needs both jobs.
 
 ```mermaid
 flowchart LR
-  M["maybe-release<br>reproducible: changed files"] --> F["release-binaries, first<br>runner's disk"]
+  E["push of master, master-914 or stable<br>tag, merge queue<br>ready pull request changing the build files<br>manual run with reproduce"] --> M["maybe-release<br>reproducible: changed files"]
+  M --> F["release-binaries, first<br>runner's disk"]
   M --> A["release-binaries, again<br>ext4, hash seed 5e1f0c2a"]
   F --> R["reproducible<br>sha256 of the six binaries"]
   A --> R

@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - master
+      - master-914
       - stable
     tags:
       - "v*"
@@ -99,7 +100,7 @@ jobs:
   build:
     name: "ubuntu-${{ matrix.os }}-${{ matrix.arch }}, GHC: ${{ matrix.ghc }}${{ matrix.client_postgres && ', PostgreSQL agent store' || '' }}"
     needs: maybe-release
-    if: needs.maybe-release.outputs.reduced != 'true'
+    if: needs.maybe-release.outputs.reduced != 'true' && github.ref != 'refs/heads/master-914'
     permissions:
       contents: write
       packages: write
@@ -545,7 +546,7 @@ jobs:
           - os: 24.04
             arch: x86-64
             runner: "ubuntu-24.04"
-            ghc: "9.14.1"
+            ghc: "9.14.2"
     steps:
       - name: Put Docker storage, the cabal directory and the project on ext4 with another directory hash seed
         if: matrix.build == 'again'
