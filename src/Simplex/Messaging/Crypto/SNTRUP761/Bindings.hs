@@ -19,7 +19,7 @@ module Simplex.Messaging.Crypto.SNTRUP761.Bindings
 
 import Control.Concurrent (MVar, newMVar, withMVar)
 import Control.Concurrent.STM
-import Control.Exception (catchJust, throwIO)
+import Control.Exception (throwIO, tryJust)
 import Control.Monad (guard, when)
 import Crypto.Random (ChaChaDRG)
 import Data.Aeson (FromJSON (..), ToJSON (..))
@@ -74,7 +74,7 @@ sntrup761KeypairWith random = retryKeyGen (10 :: Int) $ do
   pure (KEMPublicKey_ pk, KEMSecretKey sk)
   where
     retryKeyGen attempts keypair
-      | attempts > 1 = catchJust (guard . (== C.CryptoKEMKeyGenError)) keypair $ \_ -> retryKeyGen (attempts - 1) keypair
+      | attempts > 1 = tryJust (guard . (== C.CryptoKEMKeyGenError)) keypair >>= either (\_ -> retryKeyGen (attempts - 1) keypair) pure
       | otherwise = keypair
 
 sntrup761Enc :: TVar ChaChaDRG -> KEMPublicKey -> IO (KEMCiphertext, KEMSharedKey)
