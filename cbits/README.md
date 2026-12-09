@@ -1,9 +1,6 @@
 # Streamlined NTRU Prime: sntrup761
 
-The implementation of sntrup761 is copied from this [Internet draft](https://www.ietf.org/archive/id/draft-josefsson-ntruprime-streamlined-00.html), with two changes:
-
-- in key generation, g is drawn at most 10 times (`KeyGen_attempts`);
-- the randomness of a call is a buffer (section "Calls from Haskell").
+The implementation of sntrup761 is the copy from this [Internet draft](https://www.ietf.org/archive/id/draft-josefsson-ntruprime-streamlined-00.html), with the randomness of a call passed as a buffer (section "Calls from Haskell").
 
 ## Calls from Haskell
 
