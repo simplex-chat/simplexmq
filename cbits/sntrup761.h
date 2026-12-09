@@ -19,8 +19,10 @@
 #define SNTRUP761_KEYPAIR_RANDOM_SIZE 6279
 #define SNTRUP761_ENC_RANDOM_SIZE 3044
 
+/* returns 0 on success, -1 if the random buffer was not drawn exactly */
 int
-sntrup761_keypair (uint8_t *pk, uint8_t *sk, const uint8_t *random);
+sntrup761_keypair (uint8_t *pk, uint8_t *sk,
+                   const uint8_t *random);
 
 int
 sntrup761_enc (uint8_t *c, uint8_t *k, const uint8_t *pk,

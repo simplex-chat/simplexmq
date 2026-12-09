@@ -1,6 +1,6 @@
 # Streamlined NTRU Prime: sntrup761
 
-The implementation of sntrup761 is the portable code of a [libntruprime](https://libntruprime.cr.yp.to) release, unmodified (section "libntruprime").
+The implementation of sntrup761 is the portable code of a [libntruprime](https://libntruprime.cr.yp.to) release, unmodified (section "libntruprime"), with the randomness of a call passed as a buffer (section "Calls from Haskell").
 
 ## Calls from Haskell
 
@@ -52,9 +52,9 @@ The `cc-options` of the library include `-fwrapv`, the option of the libntruprim
 
 ## Checks and updates
 
-In job libntruprime of [build.yml](../.github/workflows/build.yml), required by all-ok:
+In steps of the ubuntu-24.04 x86-64 entry of [build.yml](../.github/workflows/build.yml) (CI guide, section "libntruprime files"):
 
-- the generator is run in every run, and the job fails when its output differs from the committed files;
+- the generator is run in every run, and the step fails when its output differs from the committed files;
 - scripts/libntruprime.sh is run when the release folder, SOURCE or the scripts changed.
 
 To move to another release, from the repository root:
