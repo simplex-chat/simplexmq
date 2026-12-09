@@ -20,7 +20,7 @@ The sntrup761 tests check round trips, encodings and key generation with a degen
   - Each case has its public key `pk` and secret key `sk`; the ciphertexts and shared keys of the three encapsulations (`ct` and `ss`, `ct_pk_arbitrary` and `ss_pk_arbitrary`, `ct_pk_ones` and `ss_pk_ones`); and the keys that decapsulation with `sk` returns for 1,039 zero bytes (`dec_zero`), 1,039 0xFF bytes (`dec_ones`), the arbitrary ciphertext (`dec_arbitrary`), `ct` with byte ⌊1039·n/100⌋ xor 1 (`dec_modified`) and `ct_pk_arbitrary`, a ciphertext made for another key (`dec_other`).
   - `hashes.rsp` holds the SHA-256 of each value of cases 0 to 99, `full.rsp` the values of cases 0 to 2.
 - Regenerate both files and compare them with the committed files; the operations of each case read exactly its first 15,411 bytes. Generate the values of 16 cases in concurrent threads and compare them with the values generated in one thread.
-- Regenerate both files in C, through the functions of `cbits/sntrup761.h`, on x86-64, i686 and armv7 as Arm and as Thumb code (job sntrup761-c).
+- Regenerate both files in C, through the functions of `cbits/sntrup761.h`, on x86-64, i686 and armv7 as Arm and as Thumb code, in steps of the ubuntu-24.04 x86-64 build entry.
 - Decapsulate `ct` and the ciphertexts of `dec_*` with the secret keys of `full.rsp`, which the current code made, in the format that `ratchets.ratchet_state` and `ratchets.pq_priv_kem` store.
 - Check that decapsulation of a modified ciphertext, of all-zero and all-0xFF ciphertexts, and of a ciphertext for another key returns the implicit rejection key of the specification.
 - Check that decapsulation of arbitrary ciphertexts under arbitrary secret keys returns the implicit rejection key.
@@ -64,5 +64,5 @@ sequenceDiagram
 ## Acceptance
 
 - `/Core tests/Encryption tests/sntrup761/` passes in the full build (GHC 8.10.7 and 9.6.3, x86-64 and aarch64).
-- Job sntrup761-c passes on x86-64, i686, armv7 Arm and armv7 Thumb.
+- The C fixture steps pass on x86-64, i686, armv7 Arm and armv7 Thumb.
 - The fixture files generated through the callback of master's code pass unchanged through the buffer interface.
