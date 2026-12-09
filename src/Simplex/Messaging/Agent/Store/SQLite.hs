@@ -31,10 +31,8 @@ module Simplex.Messaging.Agent.Store.SQLite
     createDBStore,
     closeDBStore,
     reopenDBStore,
-    removeMigrationBackup,
     execSQL,
     -- used in Simplex.Chat.Archive
-    forgetMigrationBackup,
     sqlString,
     keyString,
     storeKey,
@@ -47,7 +45,6 @@ where
 import Control.Concurrent.MVar
 import Control.Concurrent.STM
 import Control.Exception (bracketOnError, onException, throwIO)
-import Control.Logger.Simple (logInfo, logWarn)
 import Control.Monad
 import Data.Bits (xor)
 import Data.ByteArray (ScrubbedBytes)
@@ -72,8 +69,8 @@ import qualified Simplex.Messaging.Agent.Store.SQLite.DB as DB
 import Simplex.Messaging.Agent.Store.SQLite.Util
 import Simplex.Messaging.Agent.Store.Shared (Migration (..), MigrationConfig (..), MigrationError (..))
 import qualified Simplex.Messaging.Crypto as C
-import Simplex.Messaging.Util (catchOwn', ifM, packZipWith, safeDecodeUtf8, tshow)
-import System.Directory (copyFile, createDirectoryIfMissing, doesFileExist, removeFile)
+import Simplex.Messaging.Util (ifM, packZipWith, safeDecodeUtf8)
+import System.Directory (copyFile, createDirectoryIfMissing, doesFileExist)
 import System.FilePath (takeDirectory, takeFileName, (</>))
 
 -- * SQLite Store implementation
@@ -158,17 +155,6 @@ closeDBStore st@DBStore {dbClosed} =
     withConnection st $ \conn -> do
       DB.close conn
       atomically $ writeTVar dbClosed True
-
-removeMigrationBackup :: DBStore -> IO ()
-removeMigrationBackup DBStore {dbMigrationBackup} =
-  atomically (swapTVar dbMigrationBackup Nothing) >>= mapM_ remove
-  where
-    remove f =
-      (removeFile f >> logInfo ("removed migration backup " <> T.pack f))
-        `catchOwn'` \e -> logWarn $ "failed to remove migration backup " <> T.pack f <> ": " <> tshow e
-
-forgetMigrationBackup :: DBStore -> IO ()
-forgetMigrationBackup DBStore {dbMigrationBackup} = atomically $ writeTVar dbMigrationBackup Nothing
 
 openSQLiteStore :: DBStore -> ScrubbedBytes -> Bool -> IO ()
 openSQLiteStore st@DBStore {dbClosed} key keepKey =

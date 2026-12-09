@@ -20,8 +20,10 @@ import Fixtures
 import Simplex.Messaging.Agent.Store.Postgres.Util (dropSchema)
 import qualified Simplex.Messaging.Agent.Store.Postgres.DB as DB
 #else
+import Control.Concurrent.STM (readTVarIO)
 import Database.SQLite.Simple (fromOnly)
 import qualified Database.SQLite.Simple as SQL
+import Simplex.Messaging.Agent.Store.SQLite.Common (DBStore (dbMigrationBackup))
 import qualified Simplex.Messaging.Agent.Store.SQLite.DB as DB
 import System.Directory (createDirectoryIfMissing, doesFileExist, removeDirectory, removeFile)
 import System.FilePath (takeFileName, (</>))
@@ -111,11 +113,9 @@ migrationTests = do
 #if !defined(dbPostgres)
   it "should vacuum after up migrations and restore temp_store" testVacuumAfterUpMigrations
   describe "migration backup" $ do
-    it "should remove the backup it created" testRemoveMigrationBackup
-    it "should ignore a missing backup and forget its path" testRemoveMissingMigrationBackup
-    it "should remove the backup in the backup directory" testRemoveMigrationBackupInDirectory
-    it "should keep a backup it did not create" testKeepOtherBackup
-    it "should keep the backup after its path is forgotten" testForgetMigrationBackup
+    it "should record the backup of an up migration" testMigrationBackupPath
+    it "should record the backup in the backup directory" testMigrationBackupPathInDirectory
+    it "should not record a backup when none is made" testNoMigrationBackupPath
 #endif
 
 m1 :: Migration
@@ -255,90 +255,56 @@ createStoreWithBackup randSuffix migrations confirmMigrations backupPath' = do
 cleanup :: Word32 -> IO ()
 cleanup randSuffix = removeFile (testDB randSuffix)
 
-testRemoveMigrationBackup :: IO ()
-testRemoveMigrationBackup = do
-  r <- randomIO :: IO Word32
-  let db = testDB r
-      bak = db <> ".bak"
-  Right st0 <- createStoreWithBackup r [m1] MCYesUp (Just "")
-  closeDBStore st0
-  doesFileExist bak `shouldReturn` False
-  writeFile (db <> ".bak2") ""
-  writeFile (db <> ".exported") ""
-  Right st <- createStoreWithBackup r [m1, m2] MCYesUp (Just "")
-  doesFileExist bak `shouldReturn` True
-  removeMigrationBackup st
-  doesFileExist bak `shouldReturn` False
-  doesFileExist (db <> ".bak2") `shouldReturn` True
-  doesFileExist (db <> ".exported") `shouldReturn` True
-  closeDBStore st
-  mapM_ removeFile [db, db <> ".bak2", db <> ".exported"]
+migrationBackup :: DBStore -> IO (Maybe FilePath)
+migrationBackup = readTVarIO . dbMigrationBackup
 
-testRemoveMissingMigrationBackup :: IO ()
-testRemoveMissingMigrationBackup = do
+testMigrationBackupPath :: IO ()
+testMigrationBackupPath = do
   r <- randomIO :: IO Word32
   let db = testDB r
       bak = db <> ".bak"
   Right st0 <- createStoreWithBackup r [m1] MCYesUp (Just "")
+  migrationBackup st0 `shouldReturn` Nothing
   closeDBStore st0
+  doesFileExist bak `shouldReturn` False
   Right st <- createStoreWithBackup r [m1, m2] MCYesUp (Just "")
-  removeFile bak
-  removeMigrationBackup st
-  writeFile bak ""
-  removeMigrationBackup st
+  migrationBackup st `shouldReturn` Just bak
   doesFileExist bak `shouldReturn` True
   closeDBStore st
   mapM_ removeFile [db, bak]
 
-testRemoveMigrationBackupInDirectory :: IO ()
-testRemoveMigrationBackupInDirectory = do
+testMigrationBackupPathInDirectory :: IO ()
+testMigrationBackupPathInDirectory = do
   r <- randomIO :: IO Word32
   let db = testDB r
-      bak = db <> ".bak"
       dir = "tests/tmp/backup" <> show r
       dirBak = dir </> takeFileName db <> ".bak"
   createDirectoryIfMissing False dir
   Right st0 <- createStoreWithBackup r [m1] MCYesUp (Just dir)
   closeDBStore st0
-  writeFile bak ""
   Right st <- createStoreWithBackup r [m1, m2] MCYesUp (Just dir)
+  migrationBackup st `shouldReturn` Just dirBak
   doesFileExist dirBak `shouldReturn` True
-  removeMigrationBackup st
-  doesFileExist dirBak `shouldReturn` False
-  doesFileExist bak `shouldReturn` True
+  doesFileExist (db <> ".bak") `shouldReturn` False
   closeDBStore st
-  mapM_ removeFile [db, bak]
+  mapM_ removeFile [db, dirBak]
   removeDirectory dir
 
-testKeepOtherBackup :: IO ()
-testKeepOtherBackup = do
+testNoMigrationBackupPath :: IO ()
+testNoMigrationBackupPath = do
   r <- randomIO :: IO Word32
   let db = testDB r
-      bak = db <> ".bak"
   Right st0 <- createStoreWithBackup r [m1] MCYesUp (Just "")
   closeDBStore st0
-  writeFile bak "other"
-  Right st <- createStoreWithBackup r [m1] MCYesUp (Just "")
-  removeMigrationBackup st
-  readFile bak `shouldReturn` "other"
-  closeDBStore st
-  Left _ <- createStoreWithBackup r [m1, m2] MCError (Just "")
-  readFile bak `shouldReturn` "other"
-  mapM_ removeFile [db, bak]
-
-testForgetMigrationBackup :: IO ()
-testForgetMigrationBackup = do
-  r <- randomIO :: IO Word32
-  let db = testDB r
-      bak = db <> ".bak"
-  Right st0 <- createStoreWithBackup r [m1] MCYesUp (Just "")
-  closeDBStore st0
-  Right st <- createStoreWithBackup r [m1, m2] MCYesUp (Just "")
-  forgetMigrationBackup st
-  removeMigrationBackup st
-  doesFileExist bak `shouldReturn` True
-  closeDBStore st
-  mapM_ removeFile [db, bak]
+  Right st1 <- createStoreWithBackup r [m1] MCYesUp (Just "")
+  migrationBackup st1 `shouldReturn` Nothing
+  closeDBStore st1
+  Right st2 <- createStoreWithBackup r [m1, m2] MCYesUp Nothing
+  migrationBackup st2 `shouldReturn` Nothing
+  closeDBStore st2
+  Left _ <- createStoreWithBackup r [m1, m2, m3] MCError (Just "")
+  doesFileExist (db <> ".bak") `shouldReturn` False
+  removeFile db
 
 testVacuumAfterUpMigrations :: IO ()
 testVacuumAfterUpMigrations = do

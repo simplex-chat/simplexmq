@@ -12,7 +12,6 @@ module Simplex.Messaging.Agent.Store.Postgres
     createDBStore,
     closeDBStore,
     reopenDBStore,
-    removeMigrationBackup,
     execSQL,
   )
 where
@@ -132,9 +131,6 @@ reopenDBStore st =
     (readTVarIO $ dbClosed st)
     (void $ connectStore st False)
     (putStrLn "reopenDBStore: already opened")
-
-removeMigrationBackup :: DBStore -> IO ()
-removeMigrationBackup _ = pure ()
 
 -- not used with postgres client (used for ExecAgentStoreSQL, ExecChatStoreSQL)
 execSQL :: PSQL.Connection -> Text -> IO [Text]
