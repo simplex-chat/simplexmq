@@ -1,4 +1,3 @@
-{-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedLists #-}
@@ -12,12 +11,9 @@ module Simplex.Messaging.Agent.Store.SQLite.Migrations
   ( initialize,
     run,
     getCurrentMigrations,
-    -- used in tests
-    vacuumLock,
   )
 where
 
-import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Exception (catch, finally)
 import Control.Logger.Simple (logWarn)
 import Control.Monad (forM_, when)
@@ -25,7 +21,6 @@ import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
-import qualified Data.Text as T
 import Data.Text.Encoding (decodeLatin1)
 import Data.Time.Clock (getCurrentTime)
 import Database.SQLite.Simple (Only (..), Query (..))
@@ -39,8 +34,6 @@ import Simplex.Messaging.Agent.Store.Shared
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Transport.Client (TransportHost)
 import Simplex.Messaging.Util (tshow)
-import System.FilePath (takeDirectory)
-import System.IO.Unsafe (unsafePerformIO)
 
 getCurrentMigrations :: Maybe Query -> DB.Connection -> IO [Migration]
 getCurrentMigrations migrationsTable DB.Connection {DB.conn} =
@@ -51,11 +44,11 @@ getCurrentMigrations migrationsTable DB.Connection {DB.conn} =
     toMigration (name, down) = Migration {name, up = "", down}
 
 run :: DBStore -> Maybe Query -> Bool -> MigrationsToRun -> IO ()
-run st@DBStore {dbFilePath} migrationsTable vacuum = \case
+run st migrationsTable vacuum = \case
   MTRUp [] -> pure ()
   MTRUp ms -> do
     mapM_ runUp ms
-    when vacuum $ withMVar vacuumLock $ \_ -> withConnection' st vacuumWithTempFile
+    when vacuum $ withConnection' st vacuumWithTempFile
   MTRDown ms -> mapM_ runDown $ reverse ms
   MTRNone -> pure ()
   where
@@ -75,7 +68,7 @@ run st@DBStore {dbFilePath} migrationsTable vacuum = \case
       execSQL db downQuery
       SQL.execute db ("DELETE FROM " <> table <> " WHERE name = ?") (Only downName)
     vacuumWithTempFile db =
-      (setTempStore >> vacuumDB)
+      (execSQL db "PRAGMA temp_store = FILE;" >> vacuumDB)
         `catch` ( \(e :: SQL.SQLError) -> do
                     logWarn $ "VACUUM with temp_store FILE failed, repeated with temp_store DEFAULT: " <> tshow e
                     resetTempStore
@@ -83,15 +76,9 @@ run st@DBStore {dbFilePath} migrationsTable vacuum = \case
                 )
         `finally` resetTempStore
       where
-        setTempStore = execSQL db $ "PRAGMA temp_store = FILE; PRAGMA temp_store_directory = '" <> tempDir <> "';"
-        tempDir = T.replace "'" "''" $ T.pack $ takeDirectory dbFilePath
-        resetTempStore = execSQL db "PRAGMA temp_store = DEFAULT; PRAGMA temp_store_directory = '';"
+        resetTempStore = execSQL db "PRAGMA temp_store = DEFAULT;"
         vacuumDB = execSQL db "VACUUM;"
     execSQL db = SQLite3.exec $ SQL.connectionHandle db
-
-vacuumLock :: MVar ()
-vacuumLock = unsafePerformIO $ newMVar ()
-{-# NOINLINE vacuumLock #-}
 
 initialize :: DBStore -> Maybe Query -> IO ()
 initialize st migrationsTable = withTransaction' st $ \db -> do
