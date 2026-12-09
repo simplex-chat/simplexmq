@@ -13,8 +13,8 @@ The functions of [sntrup761.h](./sntrup761.h), called from [Bindings.hs](../src/
   From zero bytes, every coefficient of g is −1, and g = −(1 + x + … + x^760) is invertible in R/3, so the draws of g end at the latest at the first draw beyond the buffer.
 - `sntrup761_keypair` and `sntrup761_enc` return 0 when exactly the whole buffer was drawn, and −1 otherwise.
   In Bindings.hs, a key pair is accepted only with 0, after at most 10 attempts, and an encapsulation with −1 fails with an error.
-- The position in the buffer and the remaining count are `_Thread_local` variables of sntrup761.c.
-  They are set and consumed within one C call, which runs on one OS thread.
+- In Bindings.hs, key generation and encapsulation are called under one lock, so that the C code may keep the position in the buffer in static variables.
+  The position and the remaining count are static variables of sntrup761.c, as libntruprime's `randombytes` takes no context.
 
 The fixtures in [tests/fixtures/sntrup761](../tests/fixtures/sntrup761) and the 100 known-answer tests of the NTRU Prime submission are checked through `sntrup761KeypairWith`, `sntrup761EncWith` and `sntrup761Dec` ([CryptoTests.hs](../tests/CoreTests/CryptoTests.hs)).
 The fixtures are also checked in C, through the functions of sntrup761.h, on x86-64, i686 and armv7 as Arm and as Thumb code ([scripts/ci/sntrup761-c.sh](../scripts/ci/sntrup761-c.sh), CI guide, section "sntrup761 fixtures in C").
