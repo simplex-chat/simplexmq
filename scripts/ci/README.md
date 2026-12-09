@@ -19,7 +19,7 @@ all-ok runs last in every run and fails when a job it needs failed or was cancel
 
 ## Reproducibility check
 
-release-binaries builds the six release binaries for ubuntu-24.04 x86-64 twice, each on its own runner, with the steps of a tag: Dockerfile.build without the image cache, without cabal caches, at -O2, in the build directory dist-newstyle. The build `first` runs on the runner's disk; for the build `again`, Docker's storage, the cabal directory and the project are on ext4 with another directory hash seed, so that `readdir` returns the entries of each directory in another order. reproducible fails when a binary of the two builds differs. Each build takes 23–35 minutes, in parallel with the other jobs.
+release-binaries builds the six release binaries for ubuntu-24.04 x86-64 twice, each on its own runner, with the steps of a tag: Dockerfile.build without the image cache, without cabal caches, at -O2, in the build directory dist-newstyle. The build `first` runs on the runner's disk; for the build `again`, Docker's storage, the cabal directory and the project are on ext4 with another directory hash seed, so that `readdir` returns the entries of each directory in another order. reproducible fails when a binary of the two builds differs. Each build takes 23–35 minutes, in parallel with the other jobs. The image of each build is made from the current ubuntu image and Ubuntu archive, so a failed build is retried with "Re-run all jobs": a build re-run alone can have newer packages than the other, and its binaries can differ.
 
 | Trigger | Reproducibility check |
 |---|---|
