@@ -1212,10 +1212,10 @@ class FakeChain:
     GRACE = 90 * 86400
     TEXTS = {"nickname": "Acme", "url": "https://acme.example", "simplex.channel": "https://a.example/c#1;https://b.example/c#2"}
 
-    def __init__(self):
+    def __init__(self, tld):
         self.now = int(time.time())
         acme, free = snrc.label_token("acme"), snrc.label_token("free")
-        node = snrc.node_of("acme.testing")
+        node = snrc.node_of("acme." + tld)
         abi_bytes = RegistrationV2Tests._abi_bytes
         prices = RegistrationV2Tests._prices_return(RegistrationV2Tests())
         self.answers = {
@@ -1248,9 +1248,9 @@ class FakeNode(ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self):
+    def __init__(self, tld="testing"):
         super().__init__(("127.0.0.1", 0), _FakeNodeHandler)
-        self.chain = FakeChain()
+        self.chain = FakeChain(tld)
         self.block = 100
         self.requests = 0
         self.connections = 0
@@ -1897,7 +1897,7 @@ class WorkerProcessesTests(unittest.TestCase):
     container restarts rather than serving on fewer workers."""
 
     def setUp(self):
-        self.node = FakeNode()
+        self.node = FakeNode("simplex")
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
