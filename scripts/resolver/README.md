@@ -459,14 +459,16 @@ show up in `docker compose logs resolver`.
 Each event is one line: UTC time, level, event name, then `key=value` fields.
 
 ```
-2026-09-26T08:06:19.992Z INFO  request  client=203.0.113.7 worker=12 method=GET path=/v2/resolve/[4fdd…].testing status=200 bytes=701 ms=35
-2026-09-26T08:06:20.051Z WARN  upstream_error  name=foobar.testing error=ConnectionRefusedError message="[Errno 111] Connection refused"
+2026-09-26T08:06:19.992Z INFO  request  worker=12 method=GET route=/v2/resolve status=200 bytes=701 ms=35
+2026-09-26T08:06:20.051Z WARN  upstream_error  error=ConnectionRefusedError message="[Errno 111] Connection refused"
 ```
+
+The log omits client addresses and queried names.
 
 | Event | Level | Meaning |
 |---|---|---|
-| `listening` | info | started: address, workers, RPC endpoint, registries, name policies, trusted proxies |
-| `request` | info | one answered request; `/health` only at debug |
+| `listening` | info | started: address, workers, RPC endpoint, registries, name policies |
+| `request` | info | one answered request: its route without the query, status, size and duration; `/health` only at debug |
 | `upstream_error` | warn | a read from the node failed; the caller got 502 |
 | `no_name_policy` | warn | at startup, a controller's `namePolicy()` named no policy (see Configuring addresses); its reservations are read from the controller |
 | `multicall_unavailable` | warn | Multicall3 did not answer; rounds are sent as plain batches |
@@ -482,37 +484,6 @@ Each event is one line: UTC time, level, event name, then `key=value` fields.
 | `SNRC_LOG_FORMAT` | `text` | `text` (`key=value`) or `json`, one object per line |
 | `SNRC_LOG_COLOR` | `auto` | `auto` colours only a terminal, `always`, `never`. Docker output is no terminal, so set `always` for coloured `docker compose logs` |
 | `SNRC_LOG_LEVEL` | `info` | `debug` also logs health checks and idle connections closing |
-| `SNRC_TRUSTED_PROXIES` | none | addresses or CIDRs of reverse proxies whose `X-Forwarded-For` names the client |
 
 With docker compose, set these, and those in "Load and scaling", in `.env`
 (`.env.example` lists them).
-
-Behind a reverse proxy such as Caddy on the host, the resolver sees the Docker
-network's gateway rather than the client. Trust that gateway, and the logged
-client is the last `X-Forwarded-For` address no trusted proxy added, so a caller
-through the proxy cannot claim another address. Everything else on the host that
-connects to `127.0.0.1:8000`, the smp-servers included, arrives through the same
-gateway and could set the logged address too; run the proxy in the compose network
-and trust only its address to avoid that.
-
-The gateway is
-`docker network inspect resolver_default --format '{{(index .IPAM.Config 0).Gateway}}'`,
-with the network named after the compose project. It changes when the network is
-recreated, as `docker compose down` does, so trust one of, in `.env`:
-
-- `SNRC_TRUSTED_PROXIES=172.16.0.0/12`: Docker's default pools for compose
-  networks, whatever subnet it picks. This also trusts every other container on the
-  host. Add the gateway too if Docker ever gives the network a `192.168.x.x` one.
-- a pinned subnet, so the gateway stays fixed, and only that gateway:
-
-  ```yaml
-  networks:
-    default:
-      ipam:
-        config:
-          - subnet: 172.30.0.0/24
-            gateway: 172.30.0.1
-  ```
-
-  in `docker-compose.yml`, with `SNRC_TRUSTED_PROXIES=172.30.0.1`, on a subnet no
-  other network on the host uses.
