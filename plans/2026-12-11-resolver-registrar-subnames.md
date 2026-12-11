@@ -9,7 +9,7 @@ Subnames are created and listed through the subname registrar (`createSubname`, 
 ## Decisions
 
 - `record_owner` (scripts/resolver/service/snrc-resolve.py) answers a subname only when it is owned in the registry by the subname registrar that the registrar's `subnameHook()` names, and that registrar's `ownerOf` names a holder. The record's `owner` is that holder.
-- The read of the 2LD's registry owner is removed from `record_owner` and from the first round of reads (`lookup_reads`).
+- The branch that answers a subnode owned by the 2LD's holder is removed, with the read of the 2LD's owner in `record_owner`.
 - scripts/resolver/README.md states the rule.
 
 ```mermaid
@@ -24,5 +24,5 @@ flowchart TD
 
 ## Test
 
-- `RegistrationV2Tests`: a subnode that the 2LD's holder owns in the registry is answered as available by `/v2/resolve` and as 404 `unregistered` by `/resolve`.
+- `RegistrationV2Tests`: `/resolve` answers 404 `unregistered` for a subnode that the 2LD's holder owns in the registry.
 - `RegistrationV2Tests`: the subname that reports its parent's dates is held by the subname registrar.

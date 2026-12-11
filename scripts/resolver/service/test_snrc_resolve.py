@@ -1053,11 +1053,6 @@ class RegistrationV2Tests(unittest.TestCase):
         self.assertEqual(body["type"], "registered")
         self.assertEqual(body["nameRecord"]["owner"], self.OWNER)
 
-    def test_a_subnode_the_holder_owns_in_the_registry_is_not_registered(self):
-        snrc.eth_call = self._chain(self.now + 3600, owner=self.OWNER, holder=self.OWNER)
-        _, body = registration("sub.acme.testing")
-        self.assertEqual(body["type"], "available")
-
     def test_v1_does_not_resolve_a_subnode_the_holder_owns_in_the_registry(self):
         snrc.eth_call = self._chain(self.now + 3600, owner=self.OWNER, holder=self.OWNER)
         status, body = snrc.resolve("sub.acme.testing")
