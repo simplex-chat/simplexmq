@@ -526,7 +526,7 @@ shouldMatchRsp :: B.ByteString -> FilePath -> Expectation
 shouldMatchRsp text path = rspDifference text <$> B.readFile path `shouldReturn` Nothing
 
 rspDifference :: B.ByteString -> B.ByteString -> Maybe (B.ByteString, B.ByteString)
-rspDifference generated committed = go "" (B.lines generated) (B.lines committed)
+rspDifference generated committed = go "" (B.split '\n' generated) (B.split '\n' committed)
   where
     go count (l : ls) (l' : ls') | l == l' = go (if "count = " `B.isPrefixOf` l then l else count) ls ls'
     go count (l : _) _ = Just (count, valueName l)
