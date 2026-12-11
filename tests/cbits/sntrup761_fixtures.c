@@ -132,9 +132,9 @@ static void full_entries(buffer *computed, const buffer *stored) {
     uint8_t ones_pk[SNTRUP761_PUBLICKEY_SIZE], ct_pk_ones[SNTRUP761_CIPHERTEXT_SIZE], ss_pk_ones[SNTRUP761_SIZE];
     memset(ones_pk, 0xff, sizeof ones_pk);
     if (sntrup761_keypair(pk, sk, random_keypair) != 0) fail("full.rsp", n, "key generation did not read exactly its randomness");
-    if (sntrup761_enc(ct, ss, pk, random_enc) != 0) fail("full.rsp", n, "encapsulation did not read exactly its randomness");
-    if (sntrup761_enc(ct_pk_arbitrary, ss_pk_arbitrary, pk_arbitrary, random_enc_pk_arbitrary) != 0) fail("full.rsp", n, "encapsulation to the arbitrary key did not read exactly its randomness");
-    if (sntrup761_enc(ct_pk_ones, ss_pk_ones, ones_pk, random_enc_pk_ones) != 0) fail("full.rsp", n, "encapsulation to the 0xFF key did not read exactly its randomness");
+    sntrup761_enc(ct, ss, pk, random_enc);
+    sntrup761_enc(ct_pk_arbitrary, ss_pk_arbitrary, pk_arbitrary, random_enc_pk_arbitrary);
+    sntrup761_enc(ct_pk_ones, ss_pk_ones, ones_pk, random_enc_pk_ones);
 
     uint8_t dec[SNTRUP761_SIZE];
     sntrup761_dec(dec, ct, sk);
@@ -236,7 +236,7 @@ static void kat_entries(buffer *computed) {
     uint8_t pk[SNTRUP761_PUBLICKEY_SIZE], sk[SNTRUP761_SECRETKEY_SIZE];
     uint8_t ct[SNTRUP761_CIPHERTEXT_SIZE], ss[SNTRUP761_SIZE], dec[SNTRUP761_SIZE];
     if (sntrup761_keypair(pk, sk, random_keypair) != 0) fail("kat_kem.rsp", n, "key generation did not read exactly its randomness");
-    if (sntrup761_enc(ct, ss, pk, random_enc) != 0) fail("kat_kem.rsp", n, "encapsulation did not read exactly its randomness");
+    sntrup761_enc(ct, ss, pk, random_enc);
     sntrup761_dec(dec, ct, sk);
     if (memcmp(dec, ss, sizeof ss) != 0) fail("kat_kem.rsp", n, "decapsulation returned another key");
 

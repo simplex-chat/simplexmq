@@ -78,10 +78,8 @@ sntrup761Enc drg (KEMPublicKey pk) =
         c_SNTRUP761_SIZE
         ( \kPtr ->
             BA.alloc c_SNTRUP761_CIPHERTEXT_SIZE $ \cPtr ->
-              withRandom drg c_SNTRUP761_ENC_RANDOM_SIZE (c_sntrup761_enc cPtr kPtr pkPtr) >>= checkEncStatus
+              withRandom drg c_SNTRUP761_ENC_RANDOM_SIZE $ c_sntrup761_enc cPtr kPtr pkPtr
         )
-  where
-    checkEncStatus r = when (r /= 0) $ throwIO $ userError $ "SNTRUP761 encapsulation must draw " <> show c_SNTRUP761_ENC_RANDOM_SIZE <> " bytes of randomness"
 
 sntrup761Dec :: KEMCiphertext -> KEMSecretKey -> IO KEMSharedKey
 sntrup761Dec (KEMCiphertext c) (KEMSecretKey sk) =

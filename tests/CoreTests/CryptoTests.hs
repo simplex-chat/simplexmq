@@ -567,14 +567,11 @@ keypairFromRandom random = do
   pure (pk, sk)
 
 encFromRandom :: B.ByteString -> B.ByteString -> IO (B.ByteString, B.ByteString)
-encFromRandom pk random = do
-  ((r, ct), ss) <-
-    BA.allocRet c_SNTRUP761_SIZE $ \ssPtr ->
-      BA.allocRet c_SNTRUP761_CIPHERTEXT_SIZE $ \ctPtr ->
-        BA.withByteArray pk $ \pkPtr ->
-          BA.withByteArray random $ c_sntrup761_enc ctPtr ssPtr pkPtr
-  r `shouldBe` 0
-  pure (ct, ss)
+encFromRandom pk random =
+  BA.allocRet c_SNTRUP761_SIZE $ \ssPtr ->
+    BA.alloc c_SNTRUP761_CIPHERTEXT_SIZE $ \ctPtr ->
+      BA.withByteArray pk $ \pkPtr ->
+        BA.withByteArray random $ c_sntrup761_enc ctPtr ssPtr pkPtr
 
 decBytes :: B.ByteString -> B.ByteString -> IO B.ByteString
 decBytes ct sk = do

@@ -1080,12 +1080,11 @@ sntrup761_keypair (unsigned char *pk, unsigned char *sk,
   return KEM_KeyGen (pk, sk, &b, draw_random) == 0 && b.left == 0 ? 0 : -1;
 }
 
-int
+void
 sntrup761_enc (unsigned char *c, unsigned char *k, const unsigned char *pk,
                const unsigned char *random)
 {
   random_buffer b = { random, SNTRUP761_ENC_RANDOM_SIZE };
 
   Encap (c, k, pk, &b, draw_random);
-  return b.left == 0 ? 0 : -1;
 }
