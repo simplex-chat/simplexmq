@@ -7,7 +7,7 @@
 # ///
 """SimpleX Namespace (SNRC) resolver — REST API.
 
-Resolves names like `alice.testing` / `bob.simplex` against the SNRC
+Resolves names like `bob.simplex` against the SNRC
 deployment on Ethereum mainnet (or any compatible ENS-shaped registry)
 and returns a flat JSON document with these fields:
 
@@ -28,15 +28,12 @@ without a key-rewriting layer.
 Usage:
   ./snrc-resolve.py                    # serve on :8000
 
-  curl -s http://127.0.0.1:8000/resolve/foobar.testing | jq .
-  curl -s 'http://127.0.0.1:8000/resolve/[<64-hex labelhash>].testing' | jq .
+  curl -s http://127.0.0.1:8000/resolve/bob.simplex | jq .
+  curl -s 'http://127.0.0.1:8000/resolve/[<64-hex labelhash>].simplex' | jq .
   curl -s http://127.0.0.1:8000/health
 
 Environment:
   SNRC_RPC               JSON-RPC endpoint (default: http://127.0.0.1:8545)
-  SNRC_REGISTRY_TESTING  ENSRegistry for the .testing deployment
-                         (default: mainnet,
-                          0x58fc46996d975c57883564648bda5206d1a0102b)
   SNRC_REGISTRY_SIMPLEX  ENSRegistry for the .simplex deployment
                          (default: mainnet,
                           0x3ce23ef6a00d89105299b52aadd72b92681414be)
@@ -114,28 +111,22 @@ LOG_LEVEL = os.environ.get("SNRC_LOG_LEVEL", "") or "info"
 # happens on the rightmost label of the queried name.
 # `... or "..."` makes the script's defaults the single source of truth:
 # unset AND empty-string both fall through to the literal. docker-compose
-# can therefore pass `SNRC_REGISTRY_TESTING=${SNRC_REGISTRY_TESTING:-}`
+# can therefore pass `SNRC_REGISTRY_SIMPLEX=${SNRC_REGISTRY_SIMPLEX:-}`
 # without duplicating the registry address.
 REGISTRIES = {
-    "testing": os.environ.get("SNRC_REGISTRY_TESTING", "")
-    or "0x58fc46996d975c57883564648bda5206d1a0102b",  # mainnet .testing
     "simplex": os.environ.get("SNRC_REGISTRY_SIMPLEX", "")
     or "0x3ce23ef6a00d89105299b52aadd72b92681414be",
 }
 
 REGISTRARS = {
-    "testing": os.environ.get("SNRC_REGISTRAR_TESTING", "")
-    or "0xef47eb4384b46c89e4482a677c2cbcbd2a6fd85a",  # mainnet .testing
     "simplex": os.environ.get("SNRC_REGISTRAR_SIMPLEX", "")
     or "0x4c0589dbc22862babb25eb72d11bba49d84aabe8",
 }
 
 CONTROLLERS = {
-    "testing": os.environ.get("SNRC_CONTROLLER_TESTING", "")
+    "simplex": os.environ.get("SNRC_CONTROLLER_SIMPLEX", "")
     # Proxy address, not SimplexControllerImpl: storage is held by the proxy.
     # Recorded in deployments.json as ETHRegistrarController.
-    or "0xeeb9b6bf5fb68fb726005f7ba549c2f4b32f2dad",  # mainnet .testing
-    "simplex": os.environ.get("SNRC_CONTROLLER_SIMPLEX", "")
     or "0x68fab655a0204865a2f3ab3a607037e09648c92b",
 }
 
@@ -1389,7 +1380,7 @@ class Handler(BaseHTTPRequestHandler):
                     {
                         "name": name,
                         "error": "notFullyQualified",
-                        "message": "expected a fully-qualified name, e.g. alice.testing",
+                        "message": "expected a fully-qualified name, e.g. alice.simplex",
                     },
                 )
                 return
