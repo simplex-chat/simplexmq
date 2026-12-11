@@ -1,7 +1,7 @@
 # Self-hosted SNRC stack
 
 One `docker compose up` runs the self-hosted SimpleX Namespace (SNRC) backend
-against **Ethereum mainnet** (where the `.testing` and `.simplex` contracts are deployed):
+against **Ethereum mainnet** (where the `.simplex` contracts are deployed):
 
 | # | Component | What it does |
 |---|---|---|
@@ -65,8 +65,7 @@ curl -s -X POST http://127.0.0.1:8545 \
 **2. resolver is healthy:**
 ```sh
 curl -s http://127.0.0.1:8000/health | jq
-# → {"ok": true, "rpc": "http://reth:8545", "registries": {"testing": "0x58fc46996d975c57883564648bda5206d1a0102b",
-#    "simplex": "0x3ce23ef6a00d89105299b52aadd72b92681414be"},
+# → {"ok": true, "rpc": "http://reth:8545", "registries": {"simplex": "0x3ce23ef6a00d89105299b52aadd72b92681414be"},
 #    "blockNumber": 26462784, "chainLagSeconds": 12}
 ```
 
@@ -74,15 +73,15 @@ curl -s http://127.0.0.1:8000/health | jq
 is reachable and answering can still be hours behind, and every name it reports
 is that stale. `null` means the node could not be reached.
 
-**3. resolver resolves a live name** (`foobar.testing` is a populated test name):
+**3. resolver resolves a live name** (`<name>` is a name registered under `.simplex`):
 ```sh
-curl -s http://127.0.0.1:8000/resolve/foobar.testing | jq
-# → {"name":"foobar.testing","nickname":"Foo","simplexContact":["https://smp16.simplex.im/a#…"], … }
+curl -s http://127.0.0.1:8000/resolve/<name>.simplex | jq
+# → {"name":"<name>.simplex","nickname":"Foo","simplexContact":["https://smp16.simplex.im/a#…"], … }
 ```
 
 **4. the route your router will call** (check 3 passes on an older resolver too):
 ```sh
-curl -s http://127.0.0.1:8000/v2/resolve/foobar.testing | jq
+curl -s http://127.0.0.1:8000/v2/resolve/<name>.simplex | jq
 # → {"lastBlockTs":…,"registration":{"type":"registered","expires":1780000000,"graceUntil":…,"reservedReason_":…,"nameRecord":{…}}}
 ```
 
@@ -139,7 +138,7 @@ The resolver (`snrc-resolve.py`, host `127.0.0.1:8000`) is also runnable
 standalone for local dev (no Docker), via [`uv`](https://docs.astral.sh/uv/):
 
 ```sh
-uv run scripts/resolver/service/snrc-resolve.py  # defaults to local reth + mainnet .testing and .simplex
+uv run scripts/resolver/service/snrc-resolve.py  # defaults to local reth + mainnet .simplex
 ```
 
 Tests and lint run from `scripts/resolver/service`:
@@ -209,7 +208,7 @@ alongside its fields.
 
 ```jsonc
 {
-  "name": "foobar.testing",
+  "name": "bob.simplex",
   "nickname": "Foo", "website": "https://foo.bar", "location": "",
   "simplexContact": ["https://smp16.simplex.im/a#…", "https://smp11…"],  // primary first, fallbacks after
   "simplexChannel": [],
@@ -227,7 +226,7 @@ alongside its fields.
 servers; clients try them in order). On-chain they're a single `;`-separated
 text record; the resolver splits/trims/drops-empties. Address encodings are
 canonical per chain (EIP-55 / bech32 / SS58 / Monero-base58). Subnames work
-identically (`bar.foobar.testing`).
+identically (`bar.bob.simplex`).
 
 #### v1 registration status and expiry
 
@@ -267,7 +266,7 @@ and `message` is a sentence for a human. Match on `error`, never on `message`,
 which is free to change.
 
 ```jsonc
-{"name": "nope.testing", "error": "unregistered",
+{"name": "nope.simplex", "error": "unregistered",
  "message": "this name has never been registered",
  "status": "unregistered", "expires": null, "graceEnds": null}
 ```
@@ -300,8 +299,8 @@ whoever runs the resolver could register it first. To avoid that, send the
 keccak hash of the label in ENS's `[<64 hex>]` form instead of the label:
 
 ```sh
-# instead of /resolve/acme.testing
-curl -s "http://127.0.0.1:8000/resolve/[$(printf acme | keccak-256sum | cut -d' ' -f1)].testing"
+# instead of /resolve/acme.simplex
+curl -s "http://127.0.0.1:8000/resolve/[$(printf acme | keccak-256sum | cut -d' ' -f1)].simplex"
 ```
 
 namehash is `keccak(parent || keccak(label))`, so this reaches the same node and
@@ -311,7 +310,7 @@ resolver learns the name only by guessing the label and hashing it.
 
 Only the second-level label is a registry key, and `status` decodes a bracket
 there at any depth. The record does not: a bracket is decoded only in a
-two-label name, so `sub.[<hash>].testing` is not a supported query. Subname
+two-label name, so `sub.[<hash>].simplex` is not a supported query. Subname
 labels stay text; a bracket label left of the 2LD is an ordinary label. Routers
 from v22 send every 2LD this way, so a registrable name normally never reaches
 this service.
@@ -392,14 +391,13 @@ the client will reject. Its `subnameHook()` names the subname registrar, whose
 `ownerOf` says who holds a subname it owns. The **controller** holds
 `reservedNames`, which is where `reasonCode` comes from.
 
-All three default to the mainnet deployments of `.testing` and `.simplex`.
+All three default to the mainnet deployment of `.simplex`.
 
 Newer contracts, which the `.simplex` deployment uses, keep `reservedNames` in a **name
 policy** (`SimplexNamePolicy`), with the same `Reason`, and their controller
 answers no `reservedNames` call. The resolver reads each controller's
 `namePolicy()` once at startup, before its workers start, and reads reservations
-from the policy it names. `.testing`'s controller is from before name policies,
-so the read reverts. A read that reverts, answers nothing, names no policy or
+from the policy it names. A read that reverts, answers nothing, names no policy or
 fails with an RPC error is logged as `no_name_policy`, and reservations are read
 from the controller. For a controller that has a name policy, every lookup under
 its TLD then answers 502 until a restart: after an RPC error, or when the node
@@ -410,8 +408,8 @@ then twice as long each time, up to 30 s. After the controller's owner calls
 
 Each default is the address that `deployments.mainnet.<tld>.json` of
 [brenzi/simplex-namespace-contract](https://github.com/brenzi/simplex-namespace-contract/tree/2ecae1a77bd605dcc236ba3c3cd93e690345af2c)
-records, the **proxy** where the contract is upgradeable: the controller of
-`.testing` and all three of `.simplex`. The implementations, the entries named
+records, the **proxy** where the contract is upgradeable: all three of
+`.simplex`. The implementations, the entries named
 `<contract>@<address>` or `SimplexControllerImpl` in its
 `verification.mainnet.<tld>.json`, hold no names: a registrar implementation
 returns 0 from `nameExpires` for every name, so every unreserved name is
@@ -459,8 +457,8 @@ show up in `docker compose logs resolver`.
 Each event is one line: UTC time, level, event name, then `key=value` fields.
 
 ```
-2026-09-26T08:06:19.992Z INFO  request  client=203.0.113.7 worker=12 method=GET path=/v2/resolve/[4fdd…].testing status=200 bytes=701 ms=35
-2026-09-26T08:06:20.051Z WARN  upstream_error  name=foobar.testing error=ConnectionRefusedError message="[Errno 111] Connection refused"
+2026-09-26T08:06:19.992Z INFO  request  client=203.0.113.7 worker=12 method=GET path=/v2/resolve/[4fdd…].simplex status=200 bytes=701 ms=35
+2026-09-26T08:06:20.051Z WARN  upstream_error  name=bob.simplex error=ConnectionRefusedError message="[Errno 111] Connection refused"
 ```
 
 | Event | Level | Meaning |

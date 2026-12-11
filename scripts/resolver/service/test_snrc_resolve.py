@@ -1213,10 +1213,10 @@ class FakeChain:
     GRACE = 90 * 86400
     TEXTS = {"nickname": "Acme", "url": "https://acme.example", "simplex.channel": "https://a.example/c#1;https://b.example/c#2"}
 
-    def __init__(self):
+    def __init__(self, tld):
         self.now = int(time.time())
         acme, free = snrc.label_token("acme"), snrc.label_token("free")
-        node = snrc.node_of("acme.testing")
+        node = snrc.node_of("acme." + tld)
         abi_bytes = RegistrationV2Tests._abi_bytes
         prices = RegistrationV2Tests._prices_return(RegistrationV2Tests())
         self.answers = {
@@ -1249,9 +1249,9 @@ class FakeNode(ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self):
+    def __init__(self, tld="testing"):
         super().__init__(("127.0.0.1", 0), _FakeNodeHandler)
-        self.chain = FakeChain()
+        self.chain = FakeChain(tld)
         self.block = 100
         self.requests = 0
         self.connections = 0
@@ -1908,14 +1908,14 @@ class WorkerProcessesTests(unittest.TestCase):
     container restarts rather than serving on fewer workers."""
 
     def setUp(self):
-        self.node = FakeNode()
+        self.node = FakeNode("simplex")
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
         self.node.chain.answers[snrc.name_policy_call(FakeChain.CONTROLLER)] = "0x" + snrc.encode_uint(int(FakeChain.NAME_POLICY, 16))
         self.node.chain.answers[snrc.reserved_call(FakeChain.NAME_POLICY, snrc.label_token("acme"))] = "0x" + snrc.encode_uint(2)
         env = dict(os.environ, SNRC_RPC=self.node.url, SNRC_BIND="127.0.0.1", SNRC_PORT=str(self.port), SNRC_WORKERS="2",
-                   SNRC_REGISTRY_TESTING=FakeChain.REGISTRY, SNRC_REGISTRAR_TESTING=FakeChain.REGISTRAR, SNRC_CONTROLLER_TESTING=FakeChain.CONTROLLER)
+                   SNRC_REGISTRY_SIMPLEX=FakeChain.REGISTRY, SNRC_REGISTRAR_SIMPLEX=FakeChain.REGISTRAR, SNRC_CONTROLLER_SIMPLEX=FakeChain.CONTROLLER)
         self.service = subprocess.Popen([sys.executable, os.path.join(_HERE, "snrc-resolve.py")], env=env, stderr=subprocess.PIPE, text=True)
         self.workers = self._wait_for_workers(2)
 
@@ -1963,11 +1963,11 @@ class WorkerProcessesTests(unittest.TestCase):
 
     def test_workers_answer_on_the_shared_port(self):
         for _ in range(20):
-            with urlopen(f"http://127.0.0.1:{self.port}/v2/resolve/acme.testing", timeout=5) as res:
+            with urlopen(f"http://127.0.0.1:{self.port}/v2/resolve/acme.simplex", timeout=5) as res:
                 self.assertEqual(json.loads(res.read())["registration"]["type"], "registered")
 
     def test_workers_read_reservations_from_the_policy_on_their_own_connections(self):
-        with urlopen(f"http://127.0.0.1:{self.port}/v2/resolve/acme.testing", timeout=5) as res:
+        with urlopen(f"http://127.0.0.1:{self.port}/v2/resolve/acme.simplex", timeout=5) as res:
             self.assertEqual(json.loads(res.read())["registration"]["reservedReason_"], "trademark")
         self.assertEqual(self.node.connections, 2)
 
@@ -2078,4 +2078,4 @@ class DefaultsTests(unittest.TestCase):
         fresh = importlib.util.module_from_spec(_SPEC)
         _SPEC.loader.exec_module(fresh)
         for table in (fresh.REGISTRIES, fresh.REGISTRARS, fresh.CONTROLLERS):
-            self.assertEqual(sorted(tld for tld, address in table.items() if address), ["simplex", "testing"])
+            self.assertEqual(sorted(tld for tld, address in table.items() if address), ["simplex"])
