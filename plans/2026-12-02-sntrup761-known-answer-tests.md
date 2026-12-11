@@ -6,7 +6,7 @@ The sntrup761 tests check round trips, encodings and key generation with a degen
 None compares the implementation with the published reference vectors.
 A replacement of the C code cannot be compared with the current code,
 which made the secret keys that existing connections store.
-The current code draws its randomness through a callback into Haskell, 4 bytes per call.
+The current code draws its randomness through a callback into Haskell, in calls of 4 bytes and one of 191 bytes.
 So a replacement with another randomness interface changes the bindings and the tests with it.
 
 ## Solution
@@ -16,9 +16,12 @@ So a replacement with another randomness interface changes the bindings and the 
   - `sntrup761_keypair` and `sntrup761_enc` of `cbits/sntrup761.h` take a buffer of 6,279 or 3,044 bytes.
     The draws of the current code are served from the buffer in order.
     A draw beyond the buffer is filled with zero bytes.
-    Both functions return 0 only when exactly the whole buffer was drawn.
+    `sntrup761_keypair` returns 0 only when exactly the whole buffer was drawn.
   - `sntrup761Keypair` and `sntrup761Enc` draw one buffer per operation from ChaChaDRG.
-    A key pair is accepted only with 0, after at most 10 attempts; an encapsulation with −1 fails with an error.
+    A key pair is accepted only with 0, after at most 10 attempts.
+  - `sntrup761_keypair` and `sntrup761_enc` are also called directly by tests,
+    concurrently with calls through the bindings.
+    So the buffer state of a replacement is serialized in C.
 - Commit the 100 known-answer tests of the NTRU Prime round 3 submission:
   - `tests/fixtures/sntrup761/kat_kem.rsp`: `KAT/kem/sntrup761/kat_kem.rsp` of the package ntruprime-20201007,
     byte for byte.

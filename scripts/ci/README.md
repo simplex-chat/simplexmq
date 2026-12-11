@@ -83,4 +83,3 @@ The program compares two texts with files of tests/fixtures/sntrup761, byte for 
 - kat_kem.rsp: the known-answer tests, regenerated with the NIST AES-256 CTR DRBG.
 
 The step fails on a difference.
-A run of the Haskell test suite on these targets would require a 32-bit GHC and all Haskell dependencies built for it.
