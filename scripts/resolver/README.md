@@ -445,8 +445,8 @@ The resolver answers HTTP/1.1, so each smp-server keeps its connections to it
 open instead of connecting for every lookup. An idle connection is closed after
 60 s; the smp-server drops its own idle ones after 30 s, so it closes them first.
 
-Each access log line ends with how long the request took, so slow requests
-show up in `docker compose logs resolver`.
+Each request line ends with how long the request took, so with
+`SNRC_LOG_LEVEL=debug` slow requests show up in `docker compose logs resolver`.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -459,16 +459,17 @@ show up in `docker compose logs resolver`.
 Each event is one line: UTC time, level, event name, then `key=value` fields.
 
 ```
-2026-09-26T08:06:19.992Z INFO  request  worker=12 method=GET route=/v2/resolve status=200 bytes=701 ms=35
 2026-09-26T08:06:20.051Z WARN  upstream_error  error=ConnectionRefusedError message="[Errno 111] Connection refused"
+2026-09-26T08:06:20.052Z WARN  request  worker=12 method=GET route=/v2/resolve status=502 bytes=116 ms=35
 ```
 
-The log omits client addresses and queried names.
+The log omits client addresses and queried names. A request is logged at
+debug, unless it is answered with a 5xx status.
 
 | Event | Level | Meaning |
 |---|---|---|
 | `listening` | info | started: address, workers, RPC endpoint, registries, name policies |
-| `request` | info | one answered request: its route without the query, status, size and duration; `/health` only at debug |
+| `request` | debug, warn for 5xx | one answered request: its route without the query, status, size and duration |
 | `upstream_error` | warn | a read from the node failed; the caller got 502 |
 | `no_name_policy` | warn | at startup, a controller's `namePolicy()` named no policy (see Configuring addresses); its reservations are read from the controller |
 | `multicall_unavailable` | warn | Multicall3 did not answer; rounds are sent as plain batches |
@@ -483,7 +484,7 @@ The log omits client addresses and queried names.
 |---|---|---|
 | `SNRC_LOG_FORMAT` | `text` | `text` (`key=value`) or `json`, one object per line |
 | `SNRC_LOG_COLOR` | `auto` | `auto` colours only a terminal, `always`, `never`. Docker output is no terminal, so set `always` for coloured `docker compose logs` |
-| `SNRC_LOG_LEVEL` | `info` | `debug` also logs health checks and idle connections closing |
+| `SNRC_LOG_LEVEL` | `info` | `debug` also logs each request and idle connections closing |
 
 With docker compose, set these, and those in "Load and scaling", in `.env`
 (`.env.example` lists them).

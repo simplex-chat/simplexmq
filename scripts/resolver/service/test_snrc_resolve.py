@@ -1608,9 +1608,9 @@ class RequestLogTests(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
 
-    def request(self, path, headers=None, level="INFO"):
+    def request(self, path, headers=None):
         url = f"http://127.0.0.1:{self.server.server_address[1]}{path}"
-        with self.assertLogs("snrc_resolve", level) as logs:
+        with self.assertLogs("snrc_resolve", "DEBUG") as logs:
             try:
                 urlopen(Request(url, headers=headers or {}), timeout=5).read()
             except HTTPError:
@@ -1624,7 +1624,7 @@ class RequestLogTests(unittest.TestCase):
     def test_a_request_is_logged_with_its_outcome(self):
         record = self.request("/v2/resolve/x.nosuchtld")
         fields = record.fields
-        self.assertEqual(record.levelname, "INFO")
+        self.assertEqual(record.levelname, "DEBUG")
         self.assertEqual(
             (set(fields), fields["method"], fields["route"], fields["status"], fields["worker"]),
             ({"worker", "method", "route", "status", "bytes", "ms"}, "GET", "/v2/resolve", 400, os.getpid()),
@@ -1670,7 +1670,7 @@ class RequestLogTests(unittest.TestCase):
 
     def test_a_bad_request_is_not_logged_with_the_previous_ones_fields(self):
         """On a kept-alive connection the handler still held the last request's path and size."""
-        with self.assertLogs("snrc_resolve", "INFO") as logs:
+        with self.assertLogs("snrc_resolve", "DEBUG") as logs:
             with socket.create_connection(self.server.server_address, timeout=5) as sock:
                 sock.sendall(b"GET /v2/resolve/x.nosuchtld HTTP/1.1\r\nHost: x\r\n\r\n")
                 sock.recv(65536)
@@ -1681,10 +1681,17 @@ class RequestLogTests(unittest.TestCase):
         self.assertEqual(first.fields["route"], "/v2/resolve")
         self.assertEqual((second.fields["status"], second.fields["route"], second.fields["bytes"], second.fields["ms"]), (400, None, None, None))
 
-    def test_health_checks_are_logged_only_at_debug(self):
-        """The container checks /health every 30 s."""
-        record = self.request("/health", level="DEBUG")
-        self.assertEqual(record.levelname, "DEBUG")
+    def test_only_a_request_the_server_failed_is_logged_above_debug(self):
+        with mock.patch.object(snrc, "registration", side_effect=RuntimeError("node down")):
+            for path, status, level in (
+                ("/health", 200, "DEBUG"),
+                ("/v2/resolve/x", 400, "DEBUG"),
+                ("/v3/resolve/x.testing", 404, "DEBUG"),
+                ("/v2/resolve/x.testing", 502, "WARNING"),
+            ):
+                with self.subTest(path=path):
+                    record = self.request(path)
+                    self.assertEqual((record.fields["status"], record.levelname), (status, level))
 
 
 class RequestBodyTests(unittest.TestCase):

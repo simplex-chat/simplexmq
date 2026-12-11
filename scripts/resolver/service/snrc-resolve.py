@@ -85,6 +85,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import lru_cache
+from http import HTTPStatus
 from http.client import BadStatusLine, HTTPConnection, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
@@ -1436,14 +1437,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_request(self, code="-", size="-"):
         started = self._started
+        status = getattr(code, "value", code)
         log_event(
-            # the container's health check runs every 30 s
-            logging.DEBUG if self._route == "/health" else logging.INFO,
+            logging.WARNING if status >= HTTPStatus.INTERNAL_SERVER_ERROR else logging.DEBUG,
             "request",
             worker=os.getpid(),
             method=getattr(self, "command", None),
             route=self._route,
-            status=getattr(code, "value", code),
+            status=status,
             bytes=self._sent,
             ms=round((time.monotonic() - started) * 1000) if started else None,
         )
