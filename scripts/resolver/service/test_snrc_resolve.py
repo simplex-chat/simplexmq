@@ -1031,7 +1031,7 @@ class RegistrationV2Tests(unittest.TestCase):
         self.assertEqual(body["nameRecord"]["name"], "acme.testing")
     def test_a_subname_that_exists_is_registered_with_its_parents_dates(self):
         expires = self.now + 3600
-        snrc.eth_call = self._chain(expires)
+        snrc.eth_call = self._chain(expires, owner=self.SUBNAMES, holder=self.OWNER, subname_holder=self.OWNER)
         status, body = registration("sub.acme.testing")
         self.assertEqual(status, 200)
         self.assertEqual(body["type"], "registered")
@@ -1053,11 +1053,16 @@ class RegistrationV2Tests(unittest.TestCase):
         self.assertEqual(body["type"], "registered")
         self.assertEqual(body["nameRecord"]["owner"], self.OWNER)
 
-    def test_v1_reports_the_holder_of_a_subname_the_holder_owns(self):
-        snrc.eth_call = self._chain(self.now + 3600)
+    def test_a_subnode_the_holder_owns_in_the_registry_is_not_registered(self):
+        snrc.eth_call = self._chain(self.now + 3600, owner=self.OWNER, holder=self.OWNER)
+        _, body = registration("sub.acme.testing")
+        self.assertEqual(body["type"], "available")
+
+    def test_v1_does_not_resolve_a_subnode_the_holder_owns_in_the_registry(self):
+        snrc.eth_call = self._chain(self.now + 3600, owner=self.OWNER, holder=self.OWNER)
         status, body = snrc.resolve("sub.acme.testing")
-        self.assertEqual(status, 200)
-        self.assertEqual(body["owner"], self.OWNER)
+        self.assertEqual(status, 404)
+        self.assertEqual(body["error"], "unregistered")
 
     def test_v1_reports_the_holder_of_a_subname_the_subname_registrar_holds(self):
         snrc.eth_call = self._chain(self.now + 3600, owner=self.SUBNAMES, holder=self.OWNER, subname_holder=self.OWNER)
