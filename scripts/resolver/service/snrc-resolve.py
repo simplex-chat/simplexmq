@@ -55,8 +55,6 @@ Environment:
   SNRC_LOG_FORMAT        text (key=value) or json (default: text)
   SNRC_LOG_COLOR         auto (on a terminal), always or never (default: auto)
   SNRC_LOG_LEVEL         debug, info, warning or error (default: info)
-  SNRC_TRUSTED_PROXIES   Comma-separated addresses or CIDRs of reverse proxies whose
-                         X-Forwarded-For names the client (default: none)
 
 Each TLD is a separate SNRC deployment with its own ENSRegistry; the
 resolver dispatches by the queried name's rightmost label.
@@ -75,7 +73,6 @@ Unrecognised payloads fall back to `0x`-prefixed raw hex.
 """
 
 import hashlib
-import ipaddress
 import json
 import logging
 import os
@@ -88,6 +85,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import lru_cache
+from http import HTTPStatus
 from http.client import BadStatusLine, HTTPConnection, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
@@ -112,11 +110,6 @@ MULTICALL = os.environ.get("SNRC_MULTICALL", "") or "0xcA11bde05977b363116702886
 LOG_FORMAT = os.environ.get("SNRC_LOG_FORMAT", "") or "text"
 LOG_COLOR = os.environ.get("SNRC_LOG_COLOR", "") or "auto"
 LOG_LEVEL = os.environ.get("SNRC_LOG_LEVEL", "") or "info"
-# Peers whose X-Forwarded-For is believed, such as the Docker gateway a reverse proxy on the host
-# connects through. Anyone else could put any address there.
-TRUSTED_PROXIES = tuple(
-    ipaddress.ip_network(p.strip(), strict=False) for p in os.environ.get("SNRC_TRUSTED_PROXIES", "").split(",") if p.strip()
-)
 
 # Each TLD is its own SNRC deployment with its own ENSRegistry. Dispatch
 # happens on the rightmost label of the queried name.
@@ -1106,7 +1099,7 @@ def split_links(value: str) -> list:
 def upstream_error(subject: dict, e: Exception) -> dict:
     """The exception can carry the failing URL and SNRC_RPC can carry a provider
     key, so the text goes to the log and only the type to the caller."""
-    log_event(logging.WARNING, "upstream_error", **subject, error=type(e).__name__, message=str(e))
+    log_event(logging.WARNING, "upstream_error", error=type(e).__name__, message=str(e))
     return {
         **subject,
         "error": "upstreamError",
@@ -1352,7 +1345,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_one_request(self):
         # on a kept-alive connection these still hold the previous request's values
-        self._started = self._sent = self.path = self.headers = None
+        self._started = self._sent = self._route = None
         super().handle_one_request()
 
     def do_GET(self):  # noqa: N802 - http.server contract
@@ -1366,10 +1359,12 @@ class Handler(BaseHTTPRequestHandler):
         parts = [unquote(p) for p in path.split("/") if p]
 
         if parts == ["health"]:
+            self._route = "/health"
             self._respond(200, {"ok": True, "rpc": public_endpoint(RPC), "registries": REGISTRIES, **head_block()})
             return
 
         if len(parts) == 3 and parts[0] == "v2" and parts[1] == "resolve":
+            self._route = "/v2/resolve"
             name = parts[2].strip().lower()
             if not name or "." not in name:
                 self._respond(400, {"name": name, "error": "notFullyQualified"})
@@ -1387,6 +1382,7 @@ class Handler(BaseHTTPRequestHandler):
             parts = ["resolve", parts[2]]
 
         if len(parts) == 2 and parts[0] == "resolve":
+            self._route = "/resolve"
             name = parts[1].strip().lower()
             if not name or "." not in name:
                 self._respond(
@@ -1436,22 +1432,19 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def address_string(self) -> str:
-        forwarded = self.headers.get_all("X-Forwarded-For") if self.headers else None
-        return client_address(self.client_address[0], ",".join(forwarded) if forwarded else None)
+    def send_error(self, code, message=None, explain=None):
+        super().send_error(code, None, explain)
 
     def log_request(self, code="-", size="-"):
         started = self._started
-        path = urlparse(self.path).path if self.path else None
+        status = getattr(code, "value", code)
         log_event(
-            # the container's health check runs every 30 s
-            logging.DEBUG if path == "/health" else logging.INFO,
+            logging.WARNING if status >= HTTPStatus.INTERNAL_SERVER_ERROR else logging.DEBUG,
             "request",
-            client=self.address_string(),
             worker=os.getpid(),
             method=getattr(self, "command", None),
-            path=unquote(self.path) if self.path else None,
-            status=getattr(code, "value", code),
+            route=self._route,
+            status=status,
             bytes=self._sent,
             ms=round((time.monotonic() - started) * 1000) if started else None,
         )
@@ -1460,10 +1453,10 @@ class Handler(BaseHTTPRequestHandler):
         message = fmt % args
         # a kept-alive connection left idle is closed on purpose
         level = logging.DEBUG if message.startswith("Request timed out") else logging.WARNING
-        log_event(level, "http_error", client=self.address_string(), worker=os.getpid(), message=message)
+        log_event(level, "http_error", worker=os.getpid(), message=message)
 
     def log_message(self, fmt, *args):
-        log_event(logging.INFO, "http", client=self.address_string(), message=fmt % args)
+        log_event(logging.INFO, "http", message=fmt % args)
 
 
 class ResolverServer(ThreadingHTTPServer):
@@ -1475,42 +1468,15 @@ class ResolverServer(ThreadingHTTPServer):
         error = sys.exc_info()[1]
         if isinstance(error, ConnectionError):
             # the smp-server hung up, usually after its own timeout
-            log_event(logging.WARNING, "client_gone", client=client_address[0], worker=os.getpid(), error=type(error).__name__)
+            log_event(logging.WARNING, "client_gone", worker=os.getpid(), error=type(error).__name__)
         else:
-            log_event(logging.ERROR, "request_failed", client=client_address[0], worker=os.getpid(), exc_info=True)
+            log_event(logging.ERROR, "request_failed", worker=os.getpid(), exc_info=True)
 
 
 def public_endpoint(url: str) -> str:
     """The RPC endpoint without credentials, path or query, where a provider key would be."""
     parsed = urlparse(url)
     return f"{parsed.scheme}://{parsed.netloc.rpartition('@')[2]}"
-
-
-def client_address(peer: str, forwarded_for: str | None) -> str:
-    """The peer, or behind trusted proxies the last X-Forwarded-For address none of them added."""
-    if not forwarded_for or not _trusted(peer):
-        return peer
-    hops = [hop.strip() for hop in forwarded_for.split(",")]
-    for hop in reversed(hops):
-        # an address it cannot read, and anything claimed before it, is not believed
-        if _address(hop) is None:
-            return peer
-        if not _trusted(hop):
-            return hop
-    return hops[0]
-
-
-def _address(text: str):
-    try:
-        ip = ipaddress.ip_address(text)
-    except ValueError:
-        return None
-    return ip.ipv4_mapped or ip if ip.version == 6 else ip
-
-
-def _trusted(text: str) -> bool:
-    ip = _address(text)
-    return ip is not None and any(ip in net for net in TRUSTED_PROXIES)
 
 
 def serve(reuse_port: bool):
@@ -1585,7 +1551,6 @@ def main():
         rpc=public_endpoint(RPC),
         registries=",".join(f"{tld}={addr or '-'}" for tld, addr in REGISTRIES.items()),
         name_policies=",".join(f"{tld}={NAME_POLICIES.get(tld, '-')}" for tld in CONTROLLERS),
-        trusted_proxies=",".join(map(str, TRUSTED_PROXIES)) or None,
     )
     if WORKERS > 1:
         supervise(WORKERS)
