@@ -35,7 +35,7 @@ Reviewable:
     the KEM functions with internal linkage, SHA-512 by OpenSSL, randomness from the call's buffer.
 - `cbits/sntrup761.c`: the functions of `cbits/sntrup761.h`, unchanged, over the KEM of libntruprime.
   The position in the buffer and the remaining count are static variables.
-- `Bindings.hs`: key generation and encapsulation are called under one lock, in `withRandom`.
+- `Bindings/FFI.hs`: `sntrup761_keypair` and `sntrup761_enc` are called under one lock, from Bindings.hs and the tests.
 - `simplexmq.cabal`:
   - the generated `.c` files and the optblocker files of cryptoint as C sources;
   - their include directories;
@@ -46,7 +46,7 @@ Reviewable:
 - Unchanged: the tests, the fixture files and scripts/ci/sntrup761-c.sh.
   The script takes the C sources and options from simplexmq.cabal.
 - Removed: the previous C code of `cbits/sntrup761.c`.
-- Docs: cbits/README.md, the crypto registry and the CI guide.
+- Docs: cbits/README.md, the crypto registry, the CI guide and the plan of the known-answer tests.
 
 ```mermaid
 flowchart LR
@@ -58,7 +58,8 @@ flowchart LR
   O --> B["C sources of simplexmq.cabal"]
   W["cbits/sntrup761.c<br>static buffer position"] -->|includes| K["KEM of libntruprime"]
   K --> B
-  H["Bindings.hs<br>lock in withRandom"] -->|"buffer of 6,279 or 3,044 bytes, under one lock"| W
+  H["Bindings.hs, tests"] -->|"buffer of 6,279 or 3,044 bytes"| F["Bindings/FFI.hs<br>one lock"]
+  F --> W
   CI["steps of the x86-64 build entry"] -->|"every run: regenerate and compare"| G
   CI -->|"on change"| C
 ```

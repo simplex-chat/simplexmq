@@ -15,7 +15,6 @@ module Simplex.Messaging.Crypto.SNTRUP761.Bindings
     sntrup761Dec,
   ) where
 
-import Control.Concurrent (MVar, newMVar, withMVar)
 import Control.Concurrent.STM
 import Control.Exception (throwIO, tryJust)
 import Control.Monad (guard, when)
@@ -33,7 +32,6 @@ import Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Util ((<$?>))
-import System.IO.Unsafe (unsafePerformIO)
 
 newtype KEMPublicKey = KEMPublicKey_ ByteString
   deriving (Eq, Show)
@@ -93,11 +91,7 @@ sntrup761Dec (KEMCiphertext c) (KEMSecretKey sk) =
 withRandom :: TVar ChaChaDRG -> Int -> (Ptr Word8 -> IO a) -> IO a
 withRandom drg n action = do
   bytes <- atomically $ C.randomBytes' @ScrubbedBytes n drg
-  withMVar randomLock $ \_ -> BA.withByteArray bytes action
-
-randomLock :: MVar ()
-randomLock = unsafePerformIO $ newMVar ()
-{-# NOINLINE randomLock #-}
+  BA.withByteArray bytes action
 
 parseKey :: BA.ByteArrayAccess bs => (bs -> key) -> String -> Int -> bs -> Either String key
 parseKey kCon name expected s

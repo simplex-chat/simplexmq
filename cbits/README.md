@@ -21,7 +21,8 @@ They are called from [Bindings.hs](../src/Simplex/Messaging/Crypto/SNTRUP761/Bin
   In Bindings.hs, a key pair is accepted only with 0, after at most 10 attempts.
 - The position in the buffer and the remaining count are static variables of sntrup761.c,
   as libntruprime's `randombytes` takes no context.
-  In Bindings.hs, key generation and encapsulation are called under one lock.
+  In [FFI.hs](../src/Simplex/Messaging/Crypto/SNTRUP761/Bindings/FFI.hs), key generation and encapsulation
+  are called under one lock, also from the tests.
 
 ## libntruprime
 

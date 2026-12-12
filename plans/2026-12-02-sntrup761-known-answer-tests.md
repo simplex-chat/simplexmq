@@ -21,7 +21,7 @@ So a replacement with another randomness interface changes the bindings and the 
     A key pair is accepted only with 0, after at most 10 attempts.
   - `sntrup761_keypair` and `sntrup761_enc` are also called directly by tests,
     concurrently with calls through the bindings.
-    So the buffer state of a replacement is serialized in C.
+    So the buffer state of a replacement is serialized in `Bindings/FFI.hs`, whose functions the tests call.
 - Commit the 100 known-answer tests of the NTRU Prime round 3 submission:
   - `tests/fixtures/sntrup761/kat_kem.rsp`: `KAT/kem/sntrup761/kat_kem.rsp` of the package ntruprime-20201007,
     byte for byte.
