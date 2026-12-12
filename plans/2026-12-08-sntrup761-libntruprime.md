@@ -27,9 +27,10 @@ Reviewable:
 - `scripts/libntruprime-generate.py`: `cbits/simplex_libntruprime/` is written from the release folder:
   - the `.c` and `.h` files of each used implementation, with symbolic links resolved,
     as the build of libntruprime links them into its build directories;
-  - the headers of the `api` file, as the build of libntruprime writes them,
-    with `crypto_<operation>.h` in the folder of each implementation;
-  - per primitive, a `.c` file of 2 lines: the symbol prefix and the `.c` file of the implementation;
+  - for each used primitive other than the KEM:
+    - the headers of the `api` file, as the build of libntruprime writes them,
+      with `crypto_<operation>.h` in the folder of its implementation;
+    - a `.c` file of 2 lines: the symbol prefix and the `.c` file of the implementation;
   - `crypto_kem.h`, `crypto_hash_sha512.h` and `randombytes.h`:
     the KEM functions with internal linkage, SHA-512 by OpenSSL, randomness from the call's buffer.
 - `cbits/sntrup761.c`: the functions of `cbits/sntrup761.h`, unchanged, over the KEM of libntruprime.
