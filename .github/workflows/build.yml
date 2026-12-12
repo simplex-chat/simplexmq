@@ -479,7 +479,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -qq -y libssl-dev qemu-user-static
+          sudo apt-get install -qq -y --no-upgrade libssl-dev qemu-user-static
 
       - name: Check sntrup761 fixtures in C on x86-64
         if: *sntrup761-c-entry
