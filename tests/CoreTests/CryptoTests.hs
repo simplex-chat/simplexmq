@@ -60,6 +60,7 @@ import Simplex.Messaging.Encoding (Encoding, Large (..), smpDecode, smpEncode)
 import Simplex.Messaging.Encoding.String (strDecode, strEncode)
 import Simplex.Messaging.Transport.Client
 import Simplex.Messaging.Transport.Credentials (genCredentials)
+import System.Environment (lookupEnv)
 import System.Timeout (timeout)
 import Test.Hspec hiding (fit, it)
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
@@ -465,8 +466,10 @@ katRequests sizes r = first B.concat $ swap $ mapAccumL (\r' size -> swap $ katR
 testSNTRUP761Fixtures :: IO ()
 testSNTRUP761Fixtures = do
   fixtures <- mapM fixtureValues [0 .. 99]
-  B.concat (zipWith rspEntry [0 ..] $ map (map $ second C.sha256Hash) fixtures) `shouldMatchRsp` "tests/fixtures/sntrup761/hashes.rsp"
-  B.concat (zipWith rspEntry [0 .. 9] fixtures) `shouldMatchRsp` "tests/fixtures/sntrup761/full.rsp"
+  write <- (Just "1" ==) <$> lookupEnv "SNTRUP761_WRITE_FIXTURES"
+  let matchOrWrite = if write then flip B.writeFile else shouldMatchRsp
+  B.concat (zipWith rspEntry [0 ..] $ map (map $ second C.sha256Hash) fixtures) `matchOrWrite` "tests/fixtures/sntrup761/hashes.rsp"
+  B.concat (zipWith rspEntry [0 .. 9] fixtures) `matchOrWrite` "tests/fixtures/sntrup761/full.rsp"
 
 fixtureValues :: Int -> IO [(B.ByteString, B.ByteString)]
 fixtureValues n = do
