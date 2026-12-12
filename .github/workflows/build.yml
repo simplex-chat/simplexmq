@@ -516,7 +516,11 @@ jobs:
           if [ -n "$BASE" ]; then
             git fetch -q --depth=1 origin "$BASE" || true
           fi
-          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2> /dev/null && git diff --quiet "$BASE" HEAD -- 'cbits/libntruprime-*' scripts/libntruprime.sh scripts/libntruprime-generate.py; then
+          if ! git cat-file -e "$BASE^{commit}" 2> /dev/null; then
+            git fetch -q --depth=1 origin master
+            BASE=$(git rev-parse FETCH_HEAD)
+          fi
+          if git diff --quiet "$BASE" HEAD -- 'cbits/libntruprime-*' scripts/libntruprime.sh scripts/libntruprime-generate.py; then
             echo "cbits/libntruprime-* and the libntruprime scripts are unchanged since $BASE"
             exit 0
           fi

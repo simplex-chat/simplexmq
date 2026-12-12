@@ -95,8 +95,9 @@ without the PostgreSQL agent store:
   scripts/libntruprime-generate.py is run, and the step fails when git shows a changed or new file in that folder.
 - "Compare the libntruprime release folder with the tarball when it, SOURCE or the scripts changed".
   The base of the run is the pull request's base, the merge queue's base, or the commit before a push.
+  In a run without such a base commit, as a manual run and a tag push, the base is master of the run's repository.
   Without a change of cbits/libntruprime-* or of the two scripts since the base, the step passes at once.
-  Otherwise, and in a run without such a base, as a manual run and a tag push, scripts/libntruprime.sh is run:
+  Otherwise, scripts/libntruprime.sh is run:
   - the tarball of the URL in cbits/libntruprime-SOURCE is downloaded, and its SHA-256 is checked;
   - the tarball is extracted to a temporary folder;
   - the folder is compared with the release folder of cbits by `diff -r --no-dereference`.
