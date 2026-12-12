@@ -11,6 +11,8 @@
 
 Both builds also run maybe-release and resolver (python). Tests run on every entry, x86-64 and aarch64, after xftp-web is built with Node.js 22 (`npm install`, `npm run build`) for the XFTP Web Client tests. In both builds, the ubuntu-24.04 x86-64 entry named "PostgreSQL agent store" builds and runs only the tests built with `-fclient_postgres -fslow_servers` (agent with the PostgreSQL store, and XFTP servers that delay responses for the slow-server test, which the other builds skip), in the build directory dist-client-postgres, in step "Test with PostgreSQL agent store", in parallel with the other entries; its build directory has its own cache key. After the tests, step "Check generated files" fails if a test changed a tracked file: the schema dump and query plan tests overwrite their files, so a stale file fails here even when the test passes on retry. The reduced build restores the -O0 build caches saved by master pushes; the Docker image cache is tagged by ISO week, so the first run of a week rebuilds the image.
 
+In the ubuntu-24.04 x86-64 entry without the PostgreSQL agent store, kat_kem.rsp is compared with its package
+when it, SOURCE or the script changed (section "sntrup761 fixture files").
 In both builds, the sntrup761 fixtures are also checked in C, in the ubuntu-24.04 x86-64 entry
 without the PostgreSQL agent store, after step "Check generated files" (section "sntrup761 fixtures in C").
 
