@@ -8,7 +8,6 @@ import contextlib
 import http.client
 import importlib.util
 import io
-import ipaddress
 import json
 import logging
 import os
@@ -820,7 +819,7 @@ class ErrorCodeTests(unittest.TestCase):
         # the operator still sees the detail in the log
         [record] = logs.records
         self.assertEqual(record.getMessage(), "upstream_error")
-        self.assertEqual(record.fields["name"], "alice.testing")
+        self.assertNotIn("name", record.fields)
         self.assertEqual(record.fields["error"], "RuntimeError")
         self.assertIn("secret", record.fields["message"])
         self.assertEqual(body["error"], "upstreamError")
@@ -1599,22 +1598,19 @@ class Aggregate3Tests(unittest.TestCase):
 
 
 class RequestLogTests(unittest.TestCase):
-    """Each request is one event with the client it came from, behind a reverse
-    proxy the client the proxy names rather than the proxy itself."""
+    """Each request is one event with its route, without the client or the query."""
 
     def setUp(self):
         self.server = snrc.ResolverServer(("127.0.0.1", 0), snrc.Handler)
         threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
-        self._saved = snrc.TRUSTED_PROXIES
 
     def tearDown(self):
-        snrc.TRUSTED_PROXIES = self._saved
         self.server.shutdown()
         self.server.server_close()
 
-    def request(self, path, headers=None, level="INFO"):
+    def request(self, path, headers=None):
         url = f"http://127.0.0.1:{self.server.server_address[1]}{path}"
-        with self.assertLogs("snrc_resolve", level) as logs:
+        with self.assertLogs("snrc_resolve", "DEBUG") as logs:
             try:
                 urlopen(Request(url, headers=headers or {}), timeout=5).read()
             except HTTPError:
@@ -1628,26 +1624,53 @@ class RequestLogTests(unittest.TestCase):
     def test_a_request_is_logged_with_its_outcome(self):
         record = self.request("/v2/resolve/x.nosuchtld")
         fields = record.fields
-        self.assertEqual(record.levelname, "INFO")
+        self.assertEqual(record.levelname, "DEBUG")
         self.assertEqual(
-            (fields["client"], fields["method"], fields["path"], fields["status"], fields["worker"]),
-            ("127.0.0.1", "GET", "/v2/resolve/x.nosuchtld", 400, os.getpid()),
+            (set(fields), fields["method"], fields["route"], fields["status"], fields["worker"]),
+            ({"worker", "method", "route", "status", "bytes", "ms"}, "GET", "/v2/resolve", 400, os.getpid()),
         )
         self.assertGreater(fields["bytes"], 0)
         self.assertGreaterEqual(fields["ms"], 0)
 
-    def test_a_trusted_proxy_names_the_client(self):
-        snrc.TRUSTED_PROXIES = (ipaddress.ip_network("127.0.0.1/32"),)
-        record = self.request("/v2/resolve/x.nosuchtld", {"X-Forwarded-For": "203.0.113.7"})
-        self.assertEqual(record.fields["client"], "203.0.113.7")
+    def test_each_route_is_logged_without_its_query(self):
+        for path, route in (
+            ("/v2/resolve/x.nosuchtld", "/v2/resolve"),
+            ("/v1/resolve/x.nosuchtld", "/resolve"),
+            ("/resolve/x.nosuchtld", "/resolve"),
+            ("/v3/resolve/x.nosuchtld", None),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(self.request(path).fields["route"], route)
 
-    def test_any_other_peer_cannot_name_itself(self):
-        record = self.request("/v2/resolve/x.nosuchtld", {"X-Forwarded-For": "203.0.113.7"})
-        self.assertEqual(record.fields["client"], "127.0.0.1")
+    def test_no_line_contains_the_client_or_the_name(self):
+        out = io.StringIO()
+        snrc.setup_logging(out)
+        self.addCleanup(snrc.LOGGER.handlers.clear)
+        self.addCleanup(snrc.LOGGER.setLevel, logging.NOTSET)
+        self.addCleanup(setattr, snrc.LOGGER, "propagate", True)
+        snrc.LOGGER.setLevel(logging.DEBUG)
+        url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        for path in ("/v2/resolve/secret.nosuchtld", "/resolve/secret.nosuchtld", "/secret.nosuchtld"):
+            try:
+                urlopen(Request(url + path, headers={"X-Forwarded-For": "203.0.113.7"}), timeout=5).read()
+            except HTTPError:
+                pass
+        with socket.create_connection(self.server.server_address, timeout=5) as sock:
+            sock.sendall(b"GET /v2/resolve/secret.nosuchtld extra HTTP/1.1\r\n\r\n")
+            while sock.recv(65536):
+                pass
+        deadline = time.monotonic() + 2
+        while out.getvalue().count(" request ") < 4 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        lines = out.getvalue()
+        self.assertEqual(lines.count(" request "), 4, lines)
+        self.assertIn("http_error", lines)
+        for secret in ("secret", "127.0.0.1", "203.0.113.7"):
+            self.assertNotIn(secret, lines)
 
     def test_a_bad_request_is_not_logged_with_the_previous_ones_fields(self):
         """On a kept-alive connection the handler still held the last request's path and size."""
-        with self.assertLogs("snrc_resolve", "INFO") as logs:
+        with self.assertLogs("snrc_resolve", "DEBUG") as logs:
             with socket.create_connection(self.server.server_address, timeout=5) as sock:
                 sock.sendall(b"GET /v2/resolve/x.nosuchtld HTTP/1.1\r\nHost: x\r\n\r\n")
                 sock.recv(65536)
@@ -1655,13 +1678,20 @@ class RequestLogTests(unittest.TestCase):
                 while sock.recv(65536):
                     pass
         first, second = [r for r in logs.records if r.getMessage() == "request"]
-        self.assertEqual(first.fields["path"], "/v2/resolve/x.nosuchtld")
-        self.assertEqual((second.fields["status"], second.fields["path"], second.fields["bytes"], second.fields["ms"]), (400, None, None, None))
+        self.assertEqual(first.fields["route"], "/v2/resolve")
+        self.assertEqual((second.fields["status"], second.fields["route"], second.fields["bytes"], second.fields["ms"]), (400, None, None, None))
 
-    def test_health_checks_are_logged_only_at_debug(self):
-        """The container checks /health every 30 s."""
-        record = self.request("/health", level="DEBUG")
-        self.assertEqual(record.levelname, "DEBUG")
+    def test_only_a_request_the_server_failed_is_logged_above_debug(self):
+        with mock.patch.object(snrc, "registration", side_effect=RuntimeError("node down")):
+            for path, status, level in (
+                ("/health", 200, "DEBUG"),
+                ("/v2/resolve/x", 400, "DEBUG"),
+                ("/v3/resolve/x.testing", 404, "DEBUG"),
+                ("/v2/resolve/x.testing", 502, "WARNING"),
+            ):
+                with self.subTest(path=path):
+                    record = self.request(path)
+                    self.assertEqual((record.fields["status"], record.levelname), (status, level))
 
 
 class RequestBodyTests(unittest.TestCase):
@@ -1737,42 +1767,6 @@ class PublicEndpointTests(unittest.TestCase):
         self.assertEqual(snrc.public_endpoint("http://reth:port"), "http://reth:port")
 
 
-class ClientAddressTests(unittest.TestCase):
-    PROXY = "172.18.0.1"
-
-    def setUp(self):
-        self._saved = snrc.TRUSTED_PROXIES
-        snrc.TRUSTED_PROXIES = (ipaddress.ip_network("172.16.0.0/12"),)
-
-    def tearDown(self):
-        snrc.TRUSTED_PROXIES = self._saved
-
-    def test_a_peer_that_is_no_proxy_is_the_client(self):
-        self.assertEqual(snrc.client_address("198.51.100.9", "203.0.113.7"), "198.51.100.9")
-
-    def test_without_the_header_the_proxy_is_the_client(self):
-        self.assertEqual(snrc.client_address(self.PROXY, None), self.PROXY)
-
-    def test_the_address_the_proxy_added_is_the_client(self):
-        self.assertEqual(snrc.client_address(self.PROXY, "203.0.113.7"), "203.0.113.7")
-
-    def test_addresses_a_client_sent_itself_are_not_believed(self):
-        """A proxy appends the address it saw, so only the last untrusted one is known."""
-        self.assertEqual(snrc.client_address(self.PROXY, "6.6.6.6, 203.0.113.7"), "203.0.113.7")
-
-    def test_trusted_proxies_in_a_chain_are_skipped(self):
-        self.assertEqual(snrc.client_address(self.PROXY, "203.0.113.7, 172.18.0.5"), "203.0.113.7")
-
-    def test_an_address_that_does_not_parse_is_not_believed(self):
-        self.assertEqual(snrc.client_address(self.PROXY, "203.0.113.7, not-an-ip"), self.PROXY)
-
-    def test_an_ipv4_mapped_peer_is_matched_as_ipv4(self):
-        self.assertEqual(snrc.client_address("::ffff:172.18.0.1", "203.0.113.7"), "203.0.113.7")
-
-    def test_an_ipv6_client_is_kept(self):
-        self.assertEqual(snrc.client_address(self.PROXY, "2001:db8::7"), "2001:db8::7")
-
-
 class RequestErrorTests(unittest.TestCase):
     def setUp(self):
         self.server = snrc.ResolverServer(("127.0.0.1", 0), snrc.Handler)
@@ -1789,6 +1783,7 @@ class RequestErrorTests(unittest.TestCase):
                 self.server.handle_error(None, ("198.51.100.9", 4000))
         [record] = logs.records
         self.assertEqual((record.levelname, record.getMessage(), record.fields["error"]), ("WARNING", "client_gone", "BrokenPipeError"))
+        self.assertNotIn("client", record.fields)
         self.assertIsNone(record.exc_info)
 
     def test_a_failure_is_an_error_with_its_traceback(self):
@@ -1798,7 +1793,8 @@ class RequestErrorTests(unittest.TestCase):
             except KeyError:
                 self.server.handle_error(None, ("198.51.100.9", 4000))
         [record] = logs.records
-        self.assertEqual((record.getMessage(), record.fields["client"]), ("request_failed", "198.51.100.9"))
+        self.assertEqual(record.getMessage(), "request_failed")
+        self.assertNotIn("client", record.fields)
         self.assertIsNotNone(record.exc_info)
 
 
@@ -2006,8 +2002,8 @@ class LogTestCase(unittest.TestCase):
 
 class TextFormatTests(LogTestCase):
     def test_a_line_is_utc_time_level_event_and_fields(self):
-        line = self.emit(client="203.0.113.7", path="/v2/resolve/[4fdd].testing", status=200, ms=7)
-        self.assertRegex(line, rf"^{TIME} INFO  request  client=203\.0\.113\.7 path=/v2/resolve/\[4fdd\]\.testing status=200 ms=7\n$")
+        line = self.emit(route="/v2/resolve", status=200, ms=7)
+        self.assertRegex(line, rf"^{TIME} INFO  request  route=/v2/resolve status=200 ms=7\n$")
 
     def test_values_that_would_be_misread_are_quoted(self):
         line = self.emit(message='says "hi" here', empty="", missing=None, eq="a=b")
@@ -2046,9 +2042,9 @@ class ColorTests(LogTestCase):
 class JsonFormatTests(LogTestCase):
     def test_a_line_is_one_json_object(self):
         snrc.LOG_FORMAT = "json"
-        record = json.loads(self.emit(client="203.0.113.7", status=200, missing=None))
+        record = json.loads(self.emit(route="/v2/resolve", status=200, missing=None))
         self.assertRegex(record.pop("time"), rf"^{TIME}$")
-        self.assertEqual(record, {"level": "info", "event": "request", "client": "203.0.113.7", "status": 200, "missing": None})
+        self.assertEqual(record, {"level": "info", "event": "request", "route": "/v2/resolve", "status": 200, "missing": None})
 
     def test_an_exception_is_a_field(self):
         snrc.LOG_FORMAT = "json"

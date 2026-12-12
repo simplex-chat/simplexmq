@@ -129,7 +129,7 @@ smpProxyTests = do
         it "100x10 N4 C2" $ twoServersFirstProxy $ withNumCapabilities 4 $ 100 `inParrallel` deliver 10
         it "100x10 N4 C16" $ twoServersMoreConc $ withNumCapabilities 4 $ 100 `inParrallel` deliver 10
         it "100x10 N" $ twoServersFirstProxy $ withNCPUCapabilities $ 100 `inParrallel` deliver 10
-        it "500x20" $ twoServersFirstProxy $ 500 `inParrallel` deliver 20
+        itCI "500x20" $ twoServersFirstProxy $ 500 `inParrallel` deliver 20
       describe "stress test - no host" $ do
         it "1x1000, no delay" $ oneServer $ proxyConnectDeadRelay 1000 0 srv1
         it "1x100, 100ms" $ oneServer $ proxyConnectDeadRelay 100 100000 srv1
