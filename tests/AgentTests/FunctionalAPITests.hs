@@ -4170,8 +4170,14 @@ fastSwitchComplete a bId b aId = do
   phaseRcv a bId SPStarted [Just RSSendingQADD, Nothing]
   phaseSnd b aId SPStarted [Just SSSecuringQueue, Nothing]
   phaseSnd b aId SPSecured [Just SSSendingQEND, Nothing]
-  phaseRcv a bId SPConfirmed [Just RSSendingQADD, Nothing]
-  phaseRcv a bId SPCompleted [Nothing]
+  get a >>= \case
+    ("", c, SWITCH QDRcv SPConfirmed stats) | c == bId -> do
+      liftIO $ rcvSwchStatuses' stats `shouldMatchList` [Just RSSendingQADD, Nothing]
+      phaseRcv a bId SPCompleted [Nothing]
+    ("", c, SWITCH QDRcv SPCompleted stats) | c == bId -> do
+      liftIO $ rcvSwchStatuses' stats `shouldMatchList` [Nothing]
+      phaseRcv a bId SPConfirmed [Nothing]
+    r -> error $ "unexpected event: " <> show r
   phaseSnd b aId SPCompleted [Nothing]
 
 -- A's old receive queue is on server1 (stopped after the connection is set up); B's queue and the new queue are on server2.

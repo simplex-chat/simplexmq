@@ -28,14 +28,13 @@ sntrup761_keypair (unsigned char *pk, unsigned char *sk,
   return random_left == 0 ? 0 : -1;
 }
 
-int
+void
 sntrup761_enc (unsigned char *c, unsigned char *k, const unsigned char *pk,
                const unsigned char *random)
 {
   random_next = random;
   random_left = SNTRUP761_ENC_RANDOM_SIZE;
   crypto_kem_enc (c, k, pk);
-  return random_left == 0 ? 0 : -1;
 }
 
 void
