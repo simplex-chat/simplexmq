@@ -2,7 +2,13 @@
 
 ## Problem
 
-On phones, a key pair, an encapsulation and a decapsulation of sntrup761 together take 29 to 96 ms with the current code and 2 to 15 ms with libntruprime (Pixel 9, Pixel 2 XL, Galaxy A13 and Galaxy S9+ on AWS Device Farm). The current code is a copy of an Internet draft, kept only in this repository.
+On phones, a key pair, an encapsulation and a decapsulation of sntrup761 together take:
+
+- 29 to 96 ms with the current code;
+- 2 to 15 ms with libntruprime.
+
+The phones were a Pixel 9, a Pixel 2 XL, a Galaxy A13 and a Galaxy S9+ on AWS Device Farm.
+The current code is a copy of an Internet draft, kept only in this repository.
 
 ## Solution
 
@@ -14,16 +20,30 @@ Committed by the maintainer, with the commands of the pull request:
 Reviewable:
 
 - `cbits/libntruprime-SOURCE`: the URL and the SHA-256 of the tarball.
-- `scripts/libntruprime.sh`: the tarball is downloaded, its SHA-256 checked, and it is extracted to a temporary folder and compared with the release folder by `diff -r --no-dereference`.
+- `scripts/libntruprime.sh`:
+  - the tarball is downloaded, and its SHA-256 is checked;
+  - the tarball is extracted to a temporary folder;
+  - the folder is compared with the release folder by `diff -r --no-dereference`.
 - `scripts/libntruprime-generate.py`: `cbits/simplex_libntruprime/` is written from the release folder:
-  - the `.c` and `.h` files of each used implementation, with symbolic links resolved, as the build of libntruprime links them into its build directories;
-  - per primitive, a `.c` file that sets the symbol prefix and includes the implementation's `.c` file;
-  - the headers of the `api` file, as the build of libntruprime writes them;
-  - `crypto_kem.h`, `crypto_hash_sha512.h` and `randombytes.h`: the KEM functions with internal linkage, SHA-512 by OpenSSL, randomness from the call's buffer.
-- `cbits/sntrup761.c`: `sntrup761_keypair`, `sntrup761_enc` and `sntrup761_dec` of `cbits/sntrup761.h`, unchanged, over the KEM of libntruprime; the position in the buffer and the remaining count are static variables, used under the lock of `Bindings.hs`.
-- `simplexmq.cabal`: the generated `.c` files and the optblocker files of cryptoint as C sources, their include directories, and `-fwrapv`, the option of the libntruprime code in its own build.
-- CI: two steps of the ubuntu-24.04 x86-64 build entry, after the C fixture steps: the generator in every run, failing on any difference; the check script when the release folder, SOURCE or the scripts changed.
-- Unchanged: the Haskell code, the tests, the fixture files and scripts/ci/sntrup761-c.sh, which takes the C sources and options from simplexmq.cabal.
+  - the `.c` and `.h` files of each used implementation, with symbolic links resolved,
+    as the build of libntruprime links them into its build directories;
+  - the headers of the `api` file, as the build of libntruprime writes them,
+    with `crypto_<operation>.h` in the folder of each implementation;
+  - per primitive, a `.c` file of 2 lines: the symbol prefix and the `.c` file of the implementation;
+  - `crypto_kem.h`, `crypto_hash_sha512.h` and `randombytes.h`:
+    the KEM functions with internal linkage, SHA-512 by OpenSSL, randomness from the call's buffer.
+- `cbits/sntrup761.c`: the functions of `cbits/sntrup761.h`, unchanged, over the KEM of libntruprime.
+  The position in the buffer and the remaining count are static variables.
+- `Bindings.hs`: key generation and encapsulation are called under one lock, in `withRandom`.
+- `simplexmq.cabal`:
+  - the generated `.c` files and the optblocker files of cryptoint as C sources;
+  - their include directories;
+  - `-fwrapv`, the option of the libntruprime code in its own build.
+- CI: two steps of the ubuntu-24.04 x86-64 build entry, after the C fixture steps:
+  - the generator in every run, failing on any difference;
+  - the check script when the release folder, SOURCE or the scripts changed.
+- Unchanged: the tests, the fixture files and scripts/ci/sntrup761-c.sh.
+  The script takes the C sources and options from simplexmq.cabal.
 - Removed: the previous C code of `cbits/sntrup761.c`.
 - Docs: cbits/README.md, the crypto registry and the CI guide.
 
@@ -37,14 +57,21 @@ flowchart LR
   O --> B["C sources of simplexmq.cabal"]
   W["cbits/sntrup761.c<br>static buffer position"] -->|includes| K["KEM of libntruprime"]
   K --> B
-  H["Bindings.hs, unchanged"] -->|"buffer of 6,279 or 3,044 bytes, under one lock"| W
+  H["Bindings.hs<br>lock in withRandom"] -->|"buffer of 6,279 or 3,044 bytes, under one lock"| W
   CI["steps of the x86-64 build entry"] -->|"every run: regenerate and compare"| G
   CI -->|"on change"| C
 ```
 
 ## Acceptance
 
-1. The libntruprime steps pass: the generated files equal the committed ones, and the release folder equals the tarball.
-2. `/Core tests/Encryption tests/sntrup761/` passes with the test files and the fixture files of the base branch unchanged, in the reduced build and in the full build, aarch64 entries included.
+1. The libntruprime steps pass:
+   - the generated files equal the committed ones;
+   - the release folder equals the tarball.
+2. `/Core tests/Encryption tests/sntrup761/` passes in the reduced build and in the full build, aarch64 included.
+   The test files and the fixture files of the base branch are unchanged.
 3. The C fixture steps pass: the fixture files are regenerated byte for byte on x86-64, i686, armv7 Arm and armv7 Thumb.
-4. With this change in simplex-chat, the desktop library builds on Windows, and the armeabi-v7a app connects two of its users through a local SMP server in an Android emulator and exchanges messages in both directions, after which both contacts send and receive with post-quantum encryption.
+4. With this change in simplex-chat:
+   - the desktop library builds on Windows;
+   - the armeabi-v7a app connects two of its users through a local SMP server in an Android emulator;
+   - the two users exchange messages in both directions;
+   - after that, both contacts send and receive with post-quantum encryption.
