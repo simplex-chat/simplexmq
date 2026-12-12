@@ -47,6 +47,7 @@ import XFTPWebTests (xftpWebTests)
 import Fixtures
 import Simplex.Messaging.Agent.Store.Postgres.Migrations.App
 #else
+import AgentTests.MigrationTests (sqliteTempDirTests)
 import AgentTests.SchemaDump (schemaDumpTest)
 #endif
 
@@ -149,6 +150,9 @@ main = do
           describe "Core tests" $ do
             describe "Retry interval tests" retryIntervalTests
             describe "Lock tests" lockTests
+#if !defined(dbPostgres)
+            describe "SQLite temporary directory" sqliteTempDirTests
+#endif
 #if defined(dbServerPostgres)
           describe "SMP server via TLS, postgres-only message store" $
             before (pure (transport @TLS, ASType SQSPostgres SMSPostgres)) $ describe "Timing of AUTH error" testTiming
