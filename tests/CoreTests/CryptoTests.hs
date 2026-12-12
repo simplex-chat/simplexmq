@@ -423,7 +423,7 @@ shortSecretKey = B.replicate (c_SNTRUP761_SECRETKEY_SIZE - 1) 's'
 
 testSNTRUP761KnownAnswers :: IO ()
 testSNTRUP761KnownAnswers = do
-  [_, _, sha256] <- B.lines <$> B.readFile "tests/fixtures/sntrup761/SOURCE"
+  [_, _, _, sha256] <- B.lines <$> B.readFile "tests/fixtures/sntrup761/SOURCE"
   BAE.convertToBase BAE.Base16 . C.sha256Hash <$> B.readFile katFile `shouldReturn` sha256
   let seeds = unfoldr (Just . katRandomBytes 48) $ katRandom $ B.pack ['\0' .. '\47']
   entries <- zipWithM katEntry [0 .. 99] seeds
