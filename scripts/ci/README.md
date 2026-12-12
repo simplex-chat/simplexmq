@@ -11,6 +11,10 @@
 
 Both builds also run maybe-release and resolver (python). Tests run on every entry, x86-64 and aarch64, after xftp-web is built with Node.js 22 (`npm install`, `npm run build`) for the XFTP Web Client tests. In both builds, the ubuntu-24.04 x86-64 entry named "PostgreSQL agent store" builds and runs only the tests built with `-fclient_postgres -fslow_servers` (agent with the PostgreSQL store, and XFTP servers that delay responses for the slow-server test, which the other builds skip), in the build directory dist-client-postgres, in step "Test with PostgreSQL agent store", in parallel with the other entries; its build directory has its own cache key. After the tests, step "Check generated files" fails if a test changed a tracked file: the schema dump and query plan tests overwrite their files, so a stale file fails here even when the test passes on retry. The reduced build restores the -O0 build caches saved by master pushes; the Docker image cache is tagged by ISO week, so the first run of a week rebuilds the image.
 
+In both builds, the sntrup761 fixtures are also checked in C, in the ubuntu-24.04 x86-64 entry
+without the PostgreSQL agent store, after step "Check generated files" (section "sntrup761 fixtures in C").
+The libntruprime files are checked in the same entry, after these steps (section "libntruprime files").
+
 ## Required check
 
 all-ok runs last in every run and fails when a job it needs failed or was cancelled; a skipped job passes. It is the one check that branch protection requires, and a protected branch merges pull requests through its merge queue, which runs the full build on the pull request merged with the branch. all-ok needs every job of build.yml, and fails when one is missing from its needs.
@@ -52,3 +56,51 @@ scripts/ci/run-tests.sh runs the selection as in CI: it appends the patterns of 
 cabal build --enable-tests --ghc-options=-O0 simplexmq-test
 TESTS='/Core tests/Encoding tests/' scripts/ci/run-tests.sh "$(cabal list-bin simplexmq-test --ghc-options=-O0)"
 ```
+
+## sntrup761 fixtures in C
+
+The checks are steps of the ubuntu-24.04 x86-64 entry of build.yml without the PostgreSQL agent store:
+
+- "Install OpenSSL headers and qemu-user-static for the sntrup761 checks in C": both from apt.
+- "Check sntrup761 fixtures in C on x86-64": scripts/ci/sntrup761-c.sh on the runner.
+- "Check sntrup761 fixtures in C on i686 and armv7 in Debian containers", a debian:bookworm container per platform:
+  - i686: linux/386;
+  - armv7 as Arm code: linux/arm/v7, with `-marm`;
+  - armv7 as Thumb code: linux/arm/v7, with `-mthumb`.
+
+  The linux/arm/v7 containers are run with qemu-user-static.
+  In each container, gcc and OpenSSL's libssl-dev are installed from Debian's archive.
+  Then scripts/ci/sntrup761-c.sh is run.
+
+tests/cbits/sntrup761_fixtures.c is compiled by gcc with `-O2`, the option of the platform, and:
+
+- the unconditional `include-dirs` and `cc-options` of the library stanza of simplexmq.cabal;
+- the unconditional `c-sources` of that stanza outside the submodules of .gitmodules, such as cbits/sntrup761.c;
+- OpenSSL's libcrypto, for AES-256 and SHA-512.
+
+The program compares two texts with files of tests/fixtures/sntrup761, byte for byte:
+
+- full.rsp: the values of its cases, computed from their random inputs;
+- kat_kem.rsp: the known-answer tests, regenerated with the NIST AES-256 CTR DRBG.
+
+The step fails on a difference.
+In the Arm container, the 32-bit Arm assembly of cryptoint is compiled; in the Thumb container, its C code.
+
+## libntruprime files
+
+The libntruprime files are checked in two steps of the ubuntu-24.04 x86-64 entry of build.yml
+without the PostgreSQL agent store:
+
+- "Regenerate the files of cbits/simplex_libntruprime", in every run.
+  scripts/libntruprime-generate.py is run, and the step fails when git shows a changed or new file in that folder.
+- "Compare the libntruprime release folder with the tarball when it, SOURCE or the scripts changed".
+  The base of the run is the pull request's base, the merge queue's base, or the commit before a push.
+  In a run without such a base commit, as a manual run and a tag push, the base is master of the run's repository.
+  Without a change of cbits/libntruprime-* or of the two scripts since the base, the step passes at once.
+  Otherwise, scripts/libntruprime.sh is run:
+  - the tarball of the URL in cbits/libntruprime-SOURCE is downloaded, and its SHA-256 is checked;
+  - the tarball is extracted to a temporary folder;
+  - the folder is compared with the release folder of cbits by `diff -r --no-dereference`.
+
+  The step fails on a difference of contents or of the file list, symbolic links included.
+  File modes are not compared.

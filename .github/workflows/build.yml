@@ -474,6 +474,58 @@ jobs:
         shell: bash
         run: git diff --exit-code
 
+      - name: Install OpenSSL headers and qemu-user-static for the sntrup761 checks in C
+        if: &sntrup761-c-entry ${{ !cancelled() && matrix.should_run == true && matrix.os == '24.04' && matrix.arch == 'x86-64' && matrix.client_postgres != true }}
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq -y --no-upgrade libssl-dev qemu-user-static
+
+      - name: Check sntrup761 fixtures in C on x86-64
+        if: *sntrup761-c-entry
+        shell: bash
+        run: scripts/ci/sntrup761-c.sh "$RUNNER_TEMP/sntrup761-c"
+
+      - name: Check sntrup761 fixtures in C on i686 and armv7 in Debian containers
+        if: *sntrup761-c-entry
+        shell: bash
+        run: |
+          for target in "linux/386" "linux/arm/v7 -marm" "linux/arm/v7 -mthumb"; do
+            set -- $target
+            echo "== $target"
+            docker run --rm --platform "$1" -v "$PWD:/src" -w /src debian:bookworm bash -ec "
+              apt-get update -qq
+              apt-get install -qq -y --no-install-recommends gcc libc6-dev libssl-dev > /dev/null
+              scripts/ci/sntrup761-c.sh /tmp/sntrup761-c ${2:-}"
+          done
+
+      - name: Regenerate the files of cbits/simplex_libntruprime
+        if: *sntrup761-c-entry
+        shell: bash
+        run: |
+          scripts/libntruprime-generate.py
+          git status --porcelain --untracked-files=all -- cbits/simplex_libntruprime
+          test -z "$(git status --porcelain --untracked-files=all -- cbits/simplex_libntruprime)"
+
+      - name: Compare the libntruprime release folder with the tarball when it, SOURCE or the scripts changed
+        if: *sntrup761-c-entry
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          if [ -n "$BASE" ]; then
+            git fetch -q --depth=1 origin "$BASE" || true
+          fi
+          if ! git cat-file -e "$BASE^{commit}" 2> /dev/null; then
+            git fetch -q --depth=1 origin master
+            BASE=$(git rev-parse FETCH_HEAD)
+          fi
+          if git diff --quiet "$BASE" HEAD -- 'cbits/libntruprime-*' scripts/libntruprime.sh scripts/libntruprime-generate.py; then
+            echo "cbits/libntruprime-* and the libntruprime scripts are unchanged since $BASE"
+            exit 0
+          fi
+          scripts/libntruprime.sh
+
       - name: Remove -O2 build directories
         id: remove-o2
         if: env.cache_o0 == 'true' && !cancelled() && (steps.build-postgres.outcome == 'success' || steps.build-client-postgres.outcome == 'success') && steps.build-standard.outcome != 'failure'

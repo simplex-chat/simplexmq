@@ -16,19 +16,19 @@ module Simplex.Messaging.Crypto.SNTRUP761.Bindings
   ) where
 
 import Control.Concurrent.STM
-import Control.Exception (throwIO)
-import Control.Monad (when)
+import Control.Exception (throwIO, tryJust)
+import Control.Monad (guard, when)
 import Crypto.Random (ChaChaDRG)
 import Data.Aeson (FromJSON (..), ToJSON (..))
 import Data.Bifunctor (bimap)
 import Data.ByteArray (ScrubbedBytes)
 import qualified Data.ByteArray as BA
 import Data.ByteString (ByteString)
+import Foreign (Ptr, Word8)
 import Simplex.Messaging.Agent.Store.DB (FromField (..), ToField (..))
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.Defines
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI
-import Simplex.Messaging.Crypto.SNTRUP761.Bindings.RNG (rngFuncPtr, withDRG)
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Util ((<$?>))
@@ -58,13 +58,17 @@ pattern KEMSharedKey s <- KEMSharedKey_ s
 type KEMKeyPair = (KEMPublicKey, KEMSecretKey)
 
 sntrup761Keypair :: TVar ChaChaDRG -> IO KEMKeyPair
-sntrup761Keypair drg = do
+sntrup761Keypair drg = retryKeyGen (10 :: Int) $ do
   ((r, pk), sk) <-
     BA.allocRet c_SNTRUP761_SECRETKEY_SIZE $ \skPtr ->
       BA.allocRet c_SNTRUP761_PUBLICKEY_SIZE $ \pkPtr ->
-        withDRG drg $ \cxtPtr -> c_sntrup761_keypair pkPtr skPtr cxtPtr rngFuncPtr
+        withRandom drg c_SNTRUP761_KEYPAIR_RANDOM_SIZE $ c_sntrup761_keypair pkPtr skPtr
   when (r /= 0) $ throwIO C.CryptoKEMKeyGenError
   pure (KEMPublicKey_ pk, KEMSecretKey sk)
+  where
+    retryKeyGen attempts keypair
+      | attempts > 1 = tryJust (guard . (== C.CryptoKEMKeyGenError)) keypair >>= either (\_ -> retryKeyGen (attempts - 1) keypair) pure
+      | otherwise = keypair
 
 sntrup761Enc :: TVar ChaChaDRG -> KEMPublicKey -> IO (KEMCiphertext, KEMSharedKey)
 sntrup761Enc drg (KEMPublicKey pk) =
@@ -74,7 +78,7 @@ sntrup761Enc drg (KEMPublicKey pk) =
         c_SNTRUP761_SIZE
         ( \kPtr ->
             BA.alloc c_SNTRUP761_CIPHERTEXT_SIZE $ \cPtr ->
-              withDRG drg $ \cxtPtr -> c_sntrup761_enc cPtr kPtr pkPtr cxtPtr rngFuncPtr
+              withRandom drg c_SNTRUP761_ENC_RANDOM_SIZE $ c_sntrup761_enc cPtr kPtr pkPtr
         )
 
 sntrup761Dec :: KEMCiphertext -> KEMSecretKey -> IO KEMSharedKey
@@ -83,6 +87,11 @@ sntrup761Dec (KEMCiphertext c) (KEMSecretKey sk) =
     BA.withByteArray c $ \cPtr ->
       KEMSharedKey_
         <$> BA.alloc c_SNTRUP761_SIZE (\kPtr -> c_sntrup761_dec kPtr cPtr skPtr)
+
+withRandom :: TVar ChaChaDRG -> Int -> (Ptr Word8 -> IO a) -> IO a
+withRandom drg n action = do
+  bytes <- atomically $ C.randomBytes' @ScrubbedBytes n drg
+  BA.withByteArray bytes action
 
 parseKey :: BA.ByteArrayAccess bs => (bs -> key) -> String -> Int -> bs -> Either String key
 parseKey kCon name expected s
