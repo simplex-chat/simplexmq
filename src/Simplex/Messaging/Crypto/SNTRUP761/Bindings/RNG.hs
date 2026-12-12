@@ -24,7 +24,6 @@ rngFunc cxt sz buf = do
 
 type RNGContext = ()
 
--- typedef void random_func (void *ctx, size_t length, uint8_t *dst);
 type RNGFunc = Ptr RNGContext -> CSize -> Ptr Word8 -> IO ()
 
 foreign export ccall "haskell_rng_func" rngFunc :: RNGFunc

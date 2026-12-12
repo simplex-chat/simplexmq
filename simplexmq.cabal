@@ -23,7 +23,13 @@ extra-source-files:
     README.md
     CHANGELOG.md
     cbits/sha512.h
-    cbits/sntrup761.h
+    cbits/simplex_sntrup761.h
+    cbits/openssh-portable/crypto_api.h
+    cbits/openssh-portable/includes.h
+    cbits/openssh-portable/sntrup761.c
+    cbits/simplex_libntruprime/*.h
+    cbits/libntruprime/**/*.c
+    cbits/libntruprime/**/*.h
     cbits/blst/**/*.c
     cbits/blst/**/*.h
     cbits/blst/**/*.s
@@ -34,6 +40,7 @@ extra-source-files:
     cbits/libsecp256k1/**/*.c
     cbits/libsecp256k1/**/*.h
     src/Simplex/Messaging/Crypto/BIP39/english.txt
+    tests/cbits/sntrup761.h
     tests/fixtures/bip39-vectors.json
     tests/fixtures/bip-0032.mediawiki
     apps/common/Web/static/index.html
@@ -154,8 +161,6 @@ library
       Simplex.Messaging.Crypto.SNTRUP761
       Simplex.Messaging.Crypto.SNTRUP761.Bindings
       Simplex.Messaging.Crypto.SNTRUP761.Bindings.Defines
-      Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI
-      Simplex.Messaging.Crypto.SNTRUP761.Bindings.RNG
       Simplex.Messaging.Crypto.ShortLink
       Simplex.Messaging.Encoding
       Simplex.Messaging.Encoding.String
@@ -340,6 +345,8 @@ library
               Simplex.Messaging.Server.QueueStore.Postgres.Migrations
   other-modules:
       Paths_simplexmq
+      Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI
+      Simplex.Messaging.Crypto.SNTRUP761.Bindings.RNG
   hs-source-dirs:
       src
   default-extensions:
@@ -351,14 +358,50 @@ library
       cbits/blst/src
       cbits/libbbs/include
       cbits/libbbs/src
+      cbits/simplex_libntruprime
+      cbits/libntruprime/cryptoint
+      cbits/libntruprime/include-build
   -- libsecp256k1's only -D flag enables its recovery module: every other setting has an #ifndef default that matches the checked-in tables
-  cc-options: -D__BLST_PORTABLE__ -DENABLE_MODULE_RECOVERY=1
+  cc-options: -D__BLST_PORTABLE__ -DENABLE_MODULE_RECOVERY=1 -fwrapv
   if flag(commoncrypto)
     cc-options: -DBBS_CRYPTO_CC
     frameworks: Security
   c-sources:
       cbits/sha512.c
-      cbits/sntrup761.c
+      cbits/simplex_sntrup761.c
+      tests/cbits/sntrup761.c
+      cbits/simplex_libntruprime.c
+      cbits/simplex_libntruprime/core_inv3sntrup761.c
+      cbits/simplex_libntruprime/core_invsntrup761.c
+      cbits/simplex_libntruprime/core_mult3sntrup761.c
+      cbits/simplex_libntruprime/core_multsntrup761.c
+      cbits/simplex_libntruprime/core_scale3sntrup761.c
+      cbits/simplex_libntruprime/core_weightsntrup761.c
+      cbits/simplex_libntruprime/core_wforcesntrup761.c
+      cbits/simplex_libntruprime/decode_761x1531.c
+      cbits/simplex_libntruprime/decode_761x4591.c
+      cbits/simplex_libntruprime/decode_761x3.c
+      cbits/simplex_libntruprime/decode_761xint16.c
+      cbits/simplex_libntruprime/decode_761xint32.c
+      cbits/simplex_libntruprime/decode_int16.c
+      cbits/simplex_libntruprime/encode_761x1531.c
+      cbits/simplex_libntruprime/encode_761x4591.c
+      cbits/simplex_libntruprime/encode_761x1531round.c
+      cbits/simplex_libntruprime/encode_761x3.c
+      cbits/simplex_libntruprime/encode_761xfreeze3.c
+      cbits/simplex_libntruprime/encode_761xint16.c
+      cbits/simplex_libntruprime/encode_int16.c
+      cbits/simplex_libntruprime/verify_1039.c
+      cbits/simplex_libntruprime/sort_int32.c
+      cbits/simplex_libntruprime/sort_uint32.c
+      cbits/libntruprime/cryptoint/int8_optblocker.c
+      cbits/libntruprime/cryptoint/int16_optblocker.c
+      cbits/libntruprime/cryptoint/int32_optblocker.c
+      cbits/libntruprime/cryptoint/int64_optblocker.c
+      cbits/libntruprime/cryptoint/uint8_optblocker.c
+      cbits/libntruprime/cryptoint/uint16_optblocker.c
+      cbits/libntruprime/cryptoint/uint32_optblocker.c
+      cbits/libntruprime/cryptoint/uint64_optblocker.c
       cbits/blst/src/server.c
       cbits/libbbs/src/bbs.c
       cbits/libbbs/src/bbs_ciphersuites.c
