@@ -38,10 +38,11 @@ The same parts are written as files by the generator:
 
 - `<operation>_<primitive>_<implementation>/`: the `.c` and `.h` files of the implementation,
   with symbolic links resolved, so that each `.c` file includes its own `params.h`;
-- `<operation>_<primitive>.c`: the symbol prefix of the primitive (`CRYPTO_NAMESPACE`),
-  the generic sizes that its code uses, and the `.c` file of its implementation;
-- `crypto_<operation>.h`, `crypto_<operation>_<primitive>.h`: the names, sizes and prototypes of the `api` file,
-  as the build of libntruprime writes them, with the prefix `simplex_libntruprime`;
+- `<operation>_<primitive>_<implementation>/crypto_<operation>.h`, `crypto_<operation>_<primitive>.h`:
+  the names, sizes and prototypes of the `api` file, as the build of libntruprime writes them,
+  with the prefix `simplex_libntruprime`;
+- `<operation>_<primitive>.c`: the symbol prefix of the primitive (`CRYPTO_NAMESPACE`)
+  and the `.c` file of its implementation;
 - `crypto_kem.h`: the KEM functions with internal linkage, called from the functions of sntrup761.h;
 - `crypto_hash_sha512.h`: SHA-512 by OpenSSL ([sha512.c](./sha512.c));
 - `randombytes.h`: randomness from the buffer of the call (`draw_random` of sntrup761.c).

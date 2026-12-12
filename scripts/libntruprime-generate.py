@@ -69,10 +69,13 @@ def copy_implementation(o, p, i):
             shutil.copyfile(os.path.join(src, name), os.path.join(dst, name))
 
 
-def operation_header(o, prototypes):
+def operation_header(o, p, prototypes, sizes):
     names = ["#define crypto_%s CRYPTO_NAMESPACE(%s)" % (f, f) for _, f, _ in prototypes]
+    defines = ["#define crypto_%s_%s_%s %s" % (o, p, size, value) for size, value in sizes]
+    generic = ["#define crypto_%s_%s %s" % (o, size, value) for size, value in sizes]
     externs = ["extern %s crypto_%s(%s);" % proto for proto in prototypes]
-    return ["#ifndef crypto_%s_h" % o, "#define crypto_%s_h" % o, ""] + names + [""] + externs + ["", "#endif"]
+    guard = "crypto_%s_h" % o
+    return ["#ifndef " + guard, "#define " + guard, ""] + names + [""] + defines + generic + [""] + externs + ["", "#endif"]
 
 
 def primitive_header(o, p, prototypes, sizes):
@@ -84,11 +87,9 @@ def primitive_header(o, p, prototypes, sizes):
     return ["#ifndef " + guard, "#define " + guard, ""] + names + [""] + defines + [""] + externs + ["", "#endif"]
 
 
-def implementation_wrapper(o, p, i, source, sizes):
-    used = re.findall(r"crypto_%s_([A-Z]+)\b" % o, open(os.path.join(SRC, "crypto_" + o, p, i, source)).read())
-    defines = ["#define crypto_%s_%s %s" % (o, size, value) for size, value in sorted(sizes) if size in used]
+def implementation_wrapper(o, p, i, source):
     namespace = "#define CRYPTO_NAMESPACE(name) %s_##name##_%s" % (NAMESPACE, p)
-    return [namespace] + defines + ['#include "%s_%s_%s/%s"' % (o, p, i, source)]
+    return [namespace, '#include "%s_%s_%s/%s"' % (o, p, i, source)]
 
 
 sizes, prototypes = read_api()
@@ -96,10 +97,9 @@ shutil.rmtree(OUT, ignore_errors=True)
 os.makedirs(OUT)
 for name, text in GLUE.items():
     write(name, text.splitlines())
-for o in sorted({o for o, _, _, _ in IMPLEMENTATIONS if o != "kem"}):
-    write("crypto_%s.h" % o, operation_header(o, prototypes[o]))
 for o, p, i, source in IMPLEMENTATIONS:
     copy_implementation(o, p, i)
     if o != "kem":
+        write("%s_%s_%s/crypto_%s.h" % (o, p, i, o), operation_header(o, p, prototypes[o], sizes.get((o, p), [])))
         write("crypto_%s_%s.h" % (o, p), primitive_header(o, p, prototypes[o], sizes.get((o, p), [])))
-        write("%s_%s.c" % (o, p), implementation_wrapper(o, p, i, source, sizes.get((o, p), [])))
+        write("%s_%s.c" % (o, p), implementation_wrapper(o, p, i, source))
