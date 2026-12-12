@@ -101,4 +101,5 @@ without the PostgreSQL agent store:
   - the tarball is extracted to a temporary folder;
   - the folder is compared with the release folder of cbits by `diff -r --no-dereference`.
 
-  The step fails on any difference, symbolic links included.
+  The step fails on a difference of contents or of the file list, symbolic links included.
+  File modes are not compared.
