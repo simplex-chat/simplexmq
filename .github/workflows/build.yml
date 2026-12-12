@@ -390,7 +390,6 @@ jobs:
           key: ${{ steps.keys.outputs.dist }}-${{ env.opt }}-${{ env.branch }}-${{ github.sha }}
 
       - name: Increase PostgreSQL connection limit
-        if: matrix.arch == 'x86-64'
         shell: bash
         run: |
           docker exec ${{ job.services.postgres.id }} psql -U postgres -c "ALTER SYSTEM SET max_connections = 500"
@@ -398,7 +397,6 @@ jobs:
           timeout 60 sh -c 'until docker exec ${{ job.services.postgres.id }} pg_isready -U postgres; do sleep 1; done'
 
       - name: Mount RAM disk for tests
-        if: matrix.arch == 'x86-64'
         shell: bash
         run: |
           mkdir -p tests/tmp
@@ -406,13 +404,11 @@ jobs:
           sudo chown $(id -u):$(id -g) tests/tmp
 
       - name: Setup Node.js
-        if: matrix.arch == 'x86-64'
         uses: actions/setup-node@v7
         with:
           node-version: 22
 
       - name: Build xftp-web for tests
-        if: matrix.arch == 'x86-64'
         working-directory: xftp-web
         run: |
           npm install
@@ -420,7 +416,7 @@ jobs:
           npm run build
 
       - name: Test
-        if: matrix.arch == 'x86-64' && matrix.client_postgres != true
+        if: matrix.client_postgres != true
         timeout-minutes: 120
         shell: bash
         env: &test-env
@@ -439,7 +435,7 @@ jobs:
         run: scripts/ci/run-tests.sh ./simplexmq-test-client-postgres
 
       - name: Check generated files
-        if: ${{ !cancelled() && matrix.arch == 'x86-64' }}
+        if: ${{ !cancelled() }}
         shell: bash
         run: git diff --exit-code
 
