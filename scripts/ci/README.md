@@ -56,6 +56,26 @@ cabal build --enable-tests --ghc-options=-O0 simplexmq-test
 TESTS='/Core tests/Encoding tests/' scripts/ci/run-tests.sh "$(cabal list-bin simplexmq-test --ghc-options=-O0)"
 ```
 
+## sntrup761 fixture files
+
+The ubuntu-24.04 x86-64 entry of build.yml without the PostgreSQL agent store has the step
+"Compare the sntrup761 known-answer file with its package when it, SOURCE or the script changed".
+The base of the run is the pull request's base, the merge queue's base, or the commit before a push.
+In a run without such a base commit, as a manual run and a tag push, the base is master of the run's repository.
+Without a change of tests/fixtures/sntrup761/SOURCE, kat_kem.rsp or scripts/sntrup761-kat.sh since the base,
+the step passes at once.
+Otherwise, scripts/sntrup761-kat.sh is run:
+
+- the package of the URL in SOURCE is downloaded, and its SHA-256 is checked;
+- the file of the path in SOURCE is extracted from the package and compared with kat_kem.rsp byte for byte.
+
+In the fixtures test with `SNTRUP761_WRITE_FIXTURES=1`, hashes.rsp and full.rsp are written instead of compared:
+
+```sh
+cabal build --enable-tests --ghc-options=-O0 simplexmq-test
+SNTRUP761_WRITE_FIXTURES=1 "$(cabal list-bin simplexmq-test --ghc-options=-O0)" -m 'sntrup761/should match the fixtures'
+```
+
 ## sntrup761 fixtures in C
 
 The checks are steps of the ubuntu-24.04 x86-64 entry of build.yml without the PostgreSQL agent store:
