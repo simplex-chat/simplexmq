@@ -21,7 +21,8 @@ The files of [tests/fixtures/sntrup761](../tests/fixtures/sntrup761) (CI guide, 
 
 ```sh
 cabal build --enable-tests --ghc-options=-O0 simplexmq-test
-SNTRUP761_WRITE_FIXTURES=1 "$(cabal list-bin simplexmq-test --ghc-options=-O0)" -m 'sntrup761/should match the fixtures'
+SNTRUP761_WRITE_FIXTURES=1 "$(cabal list-bin simplexmq-test --ghc-options=-O0)" \
+  -m 'sntrup761/should match the fixtures' --fail-on=empty
 ```
 
 ## Calls from Haskell

@@ -75,7 +75,8 @@ In the fixtures test with `SNTRUP761_WRITE_FIXTURES=1`, hashes.rsp and full.rsp 
 
 ```sh
 cabal build --enable-tests --ghc-options=-O0 simplexmq-test
-SNTRUP761_WRITE_FIXTURES=1 "$(cabal list-bin simplexmq-test --ghc-options=-O0)" -m 'sntrup761/should match the fixtures'
+SNTRUP761_WRITE_FIXTURES=1 "$(cabal list-bin simplexmq-test --ghc-options=-O0)" \
+  -m 'sntrup761/should match the fixtures' --fail-on=empty
 ```
 
 ## sntrup761 fixtures in C
