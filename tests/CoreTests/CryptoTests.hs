@@ -60,6 +60,7 @@ import Simplex.Messaging.Encoding (Encoding, Large (..), smpDecode, smpEncode)
 import Simplex.Messaging.Encoding.String (strDecode, strEncode)
 import Simplex.Messaging.Transport.Client
 import Simplex.Messaging.Transport.Credentials (genCredentials)
+import System.Environment (lookupEnv)
 import System.Timeout (timeout)
 import Test.Hspec hiding (fit, it)
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
@@ -423,7 +424,7 @@ shortSecretKey = B.replicate (c_SNTRUP761_SECRETKEY_SIZE - 1) 's'
 
 testSNTRUP761KnownAnswers :: IO ()
 testSNTRUP761KnownAnswers = do
-  [_, _, sha256] <- B.lines <$> B.readFile "tests/fixtures/sntrup761/SOURCE"
+  [_, _, _, sha256] <- B.lines <$> B.readFile "tests/fixtures/sntrup761/SOURCE"
   BAE.convertToBase BAE.Base16 . C.sha256Hash <$> B.readFile katFile `shouldReturn` sha256
   let seeds = unfoldr (Just . katRandomBytes 48) $ katRandom $ B.pack ['\0' .. '\47']
   entries <- zipWithM katEntry [0 .. 99] seeds
@@ -465,8 +466,10 @@ katRequests sizes r = first B.concat $ swap $ mapAccumL (\r' size -> swap $ katR
 testSNTRUP761Fixtures :: IO ()
 testSNTRUP761Fixtures = do
   fixtures <- mapM fixtureValues [0 .. 99]
-  B.concat (zipWith rspEntry [0 ..] $ map (map $ second C.sha256Hash) fixtures) `shouldMatchRsp` "tests/fixtures/sntrup761/hashes.rsp"
-  B.concat (zipWith rspEntry [0 .. 9] fixtures) `shouldMatchRsp` "tests/fixtures/sntrup761/full.rsp"
+  write <- (Just "1" ==) <$> lookupEnv "SNTRUP761_WRITE_FIXTURES"
+  let matchOrWrite = if write then flip B.writeFile else shouldMatchRsp
+  B.concat (zipWith rspEntry [0 ..] $ map (map $ second C.sha256Hash) fixtures) `matchOrWrite` "tests/fixtures/sntrup761/hashes.rsp"
+  B.concat (zipWith rspEntry [0 .. 9] fixtures) `matchOrWrite` "tests/fixtures/sntrup761/full.rsp"
 
 fixtureValues :: Int -> IO [(B.ByteString, B.ByteString)]
 fixtureValues n = do

@@ -25,7 +25,11 @@ So a replacement with another randomness interface changes the bindings and the 
 - Commit the 100 known-answer tests of the NTRU Prime round 3 submission:
   - `tests/fixtures/sntrup761/kat_kem.rsp`: `KAT/kem/sntrup761/kat_kem.rsp` of the package ntruprime-20201007,
     byte for byte.
-  - `tests/fixtures/sntrup761/SOURCE`: the URL of the package, the path of the file in it, and the SHA-256 of the file.
+  - `tests/fixtures/sntrup761/SOURCE`: the URL of the package and its SHA-256,
+    the path of the file in it and the SHA-256 of the file.
+- In `scripts/sntrup761-kat.sh`, download the package, check its SHA-256,
+  and compare its file with `kat_kem.rsp` byte for byte.
+  Run the script in a step of the ubuntu-24.04 x86-64 build entry when `SOURCE`, `kat_kem.rsp` or the script changed.
 - Check the SHA-256 of `kat_kem.rsp` against `SOURCE`.
   Regenerate the file through `sntrup761_keypair` and `sntrup761_enc`, and compare it with `kat_kem.rsp` byte for byte.
   The draws of the reference implementation are served from the NIST AES-256 CTR DRBG:
@@ -57,6 +61,7 @@ So a replacement with another randomness interface changes the bindings and the 
   Generate the values of 16 cases in concurrent threads and compare them with the values generated in one thread.
 - A difference between a regenerated file and the committed file fails the test.
   The failure names the first differing entry and value.
+- With `SNTRUP761_WRITE_FIXTURES=1`, write both files instead of comparing them.
 - In C, through the functions of `cbits/sntrup761.h`, on x86-64, i686 and armv7 as Arm and as Thumb code,
   in steps of the ubuntu-24.04 x86-64 build entry:
   - compute the values of the cases of `full.rsp` from its random inputs, and compare the text with `full.rsp`;
@@ -94,6 +99,7 @@ flowchart LR
   E -->|"values, cases 0 to 9"| F["full.rsp"]
   F -->|"sk and ciphertexts"| S["decapsulation with the stored secret keys"]
   F -->|"random inputs"| CC["C program: values recomputed and compared"]
+  P["package, SHA-256 in SOURCE"] -->|"scripts/sntrup761-kat.sh:<br/>file compared byte for byte"| K
   K["kat_kem.rsp, SHA-256 in SOURCE"] --> CK["regenerated with the NIST DRBG<br/>in Haskell and in C"]
 ```
 
@@ -118,3 +124,4 @@ sequenceDiagram
 - The C fixture steps pass on x86-64, i686, armv7 Arm and armv7 Thumb.
 - The SHA-256 of `kat_kem.rsp` is that of the file in the package:
   e720b256c12c50fa4281708342aae2c6a47b01ae83b152f3fd03d7680e376172.
+- `scripts/sntrup761-kat.sh` passes.

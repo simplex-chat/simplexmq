@@ -11,6 +11,8 @@
 
 Both builds also run maybe-release and resolver (python). Tests run on every entry, x86-64 and aarch64, after xftp-web is built with Node.js 22 (`npm install`, `npm run build`) for the XFTP Web Client tests. In both builds, the ubuntu-24.04 x86-64 entry named "PostgreSQL agent store" builds and runs only the tests built with `-fclient_postgres -fslow_servers` (agent with the PostgreSQL store, and XFTP servers that delay responses for the slow-server test, which the other builds skip), in the build directory dist-client-postgres, in step "Test with PostgreSQL agent store", in parallel with the other entries; its build directory has its own cache key. After the tests, step "Check generated files" fails if a test changed a tracked file: the schema dump and query plan tests overwrite their files, so a stale file fails here even when the test passes on retry. The reduced build restores the -O0 build caches saved by master pushes; the Docker image cache is tagged by ISO week, so the first run of a week rebuilds the image.
 
+In the ubuntu-24.04 x86-64 entry without the PostgreSQL agent store, kat_kem.rsp is compared with its package
+when it, SOURCE or the script changed (section "sntrup761 fixture files").
 In both builds, the sntrup761 fixtures are also checked in C, in the ubuntu-24.04 x86-64 entry
 without the PostgreSQL agent store, after step "Check generated files" (section "sntrup761 fixtures in C").
 The libntruprime files are checked in the same entry, after these steps (section "libntruprime files").
@@ -55,6 +57,27 @@ scripts/ci/run-tests.sh runs the selection as in CI: it appends the patterns of 
 ```sh
 cabal build --enable-tests --ghc-options=-O0 simplexmq-test
 TESTS='/Core tests/Encoding tests/' scripts/ci/run-tests.sh "$(cabal list-bin simplexmq-test --ghc-options=-O0)"
+```
+
+## sntrup761 fixture files
+
+The ubuntu-24.04 x86-64 entry of build.yml without the PostgreSQL agent store has the step
+"Compare the sntrup761 known-answer file with its package when it, SOURCE or the script changed".
+The base of the run is the pull request's base, the merge queue's base, or the commit before a push.
+In a run without such a base commit, as a manual run and a tag push, the base is master of the run's repository.
+Without a change of tests/fixtures/sntrup761/SOURCE, kat_kem.rsp or scripts/sntrup761-kat.sh since the base,
+the step passes at once.
+Otherwise, scripts/sntrup761-kat.sh is run:
+
+- the package of the URL in SOURCE is downloaded, and its SHA-256 is checked;
+- the file of the path in SOURCE is extracted from the package and compared with kat_kem.rsp byte for byte.
+
+In the fixtures test with `SNTRUP761_WRITE_FIXTURES=1`, hashes.rsp and full.rsp are written instead of compared:
+
+```sh
+cabal build --enable-tests --ghc-options=-O0 simplexmq-test
+SNTRUP761_WRITE_FIXTURES=1 "$(cabal list-bin simplexmq-test --ghc-options=-O0)" \
+  -m 'sntrup761/should match the fixtures' --fail-on=empty
 ```
 
 ## sntrup761 fixtures in C
