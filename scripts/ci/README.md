@@ -135,9 +135,9 @@ gcc and clang are the two compilers of `compilers/default` of the release.
 The script compiles the library as scripts/ci/sntrup761-c.sh does, without the fixtures program,
 and links it with these tests of the release folder:
 
-- `command/ntruprime-test.c`: `main`, the checksums, the known random bytes and the test of `crypto_verify`;
+- `command/ntruprime-test.c`: `main`, the checksum functions, the known random bytes and the test of `crypto_verify`;
 - `command/ntruprime-test_<operation>_<primitive>.c` of each primitive of cbits/simplex_libntruprime
-  and of `crypto_kem/sntrup761`.
+  other than `crypto_verify`, and of `crypto_kem/sntrup761`, with the expected checksums of the release.
 
 The tests include `ntruprime.h`, written by the script:
 
