@@ -558,7 +558,7 @@ jobs:
           for target in "linux/386" "linux/arm/v7 -marm" "linux/arm/v7 -mthumb" "linux/arm64"; do
             set -- $target
             echo "== $target"
-            docker run --rm --platform "$1" -v "$PWD:/src" -w /src debian:bookworm bash -ec "
+            docker run --rm --pull always --platform "$1" -v "$PWD:/src" -w /src debian:bookworm bash -ec "
               apt-get update -qq
               apt-get install -qq -y --no-install-recommends gcc libc6-dev libssl-dev > /dev/null
               scripts/ci/libntruprime-test.sh /tmp/libntruprime-test ${2:-}"

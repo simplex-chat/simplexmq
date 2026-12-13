@@ -125,6 +125,7 @@ two steps run scripts/ci/libntruprime-test.sh on the same platforms and on aarch
 - "Check the libntruprime code with its own tests on x86-64", on the runner;
 - "Check the libntruprime code with its own tests on i686, armv7 and aarch64 in Debian containers",
   in a container per platform, as in that section; aarch64: linux/arm64, run with qemu-user-static.
+  The image of each container is pulled for its platform.
 
 The script compiles the library as scripts/ci/sntrup761-c.sh does, without the fixtures program,
 and links it with these tests of the release folder:
