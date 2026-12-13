@@ -117,7 +117,8 @@ of the same entry compares the base of the run with the run's commit.
 The base of the run is the pull request's base, the merge queue's base, or the commit before a push.
 In a run without such a base commit, as a manual run and a tag push, the base is master of the run's repository.
 With a change of `cbits/sntrup761.*`, `cbits/sha512.*`, `cbits/simplex_libntruprime`, `cbits/libntruprime-*`,
-`simplexmq.cabal` or `scripts/ci/libntruprime-test.sh` since the base,
+`scripts/ci/libntruprime-test.sh` or a line of simplexmq.cabal that starts with `c-sources:`, `include-dirs:`,
+`cc-options:` or `cbits/` after its indentation, since the base,
 two steps run scripts/ci/libntruprime-test.sh on the same platforms; otherwise they are skipped:
 
 - "Check the libntruprime code with its own tests on x86-64", on the runner;

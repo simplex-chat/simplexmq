@@ -532,7 +532,8 @@ jobs:
             git fetch -q --depth=1 origin master
             BASE=$(git rev-parse FETCH_HEAD)
           fi
-          if git diff --quiet "$BASE" HEAD -- 'cbits/sntrup761.*' 'cbits/sha512.*' cbits/simplex_libntruprime 'cbits/libntruprime-*' simplexmq.cabal scripts/ci/libntruprime-test.sh; then
+          if git diff --quiet "$BASE" HEAD -- 'cbits/sntrup761.*' 'cbits/sha512.*' cbits/simplex_libntruprime 'cbits/libntruprime-*' scripts/ci/libntruprime-test.sh &&
+            git diff --quiet -G '^[[:space:]]*(c-sources:|include-dirs:|cc-options:|cbits/)' "$BASE" HEAD -- simplexmq.cabal; then
             echo "the libntruprime code and its tests are unchanged since $BASE"
             echo "code=false" >> "$GITHUB_OUTPUT"
           else

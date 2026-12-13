@@ -44,7 +44,7 @@ Reviewable:
   with the checksums of the release, linked with the C sources of simplexmq.cabal through a written `ntruprime.h`.
 - CI: steps of the ubuntu-24.04 x86-64 build entry, after the C fixture steps:
   - the test script on x86-64, i686, armv7 Arm and armv7 Thumb,
-    when the C code, simplexmq.cabal or the test script changed;
+    when the C code, the test script, or `c-sources`, `include-dirs` or `cc-options` of simplexmq.cabal changed;
   - the generator in every run, failing on any difference;
   - the check script when the release folder, SOURCE or the scripts changed.
 - Unchanged: the tests, the fixture files and scripts/ci/sntrup761-c.sh.
