@@ -124,12 +124,12 @@ two steps run scripts/ci/libntruprime-test.sh on the same platforms and on aarch
 
 - "Check the libntruprime code with its own tests on x86-64", on the runner;
 - "Check the libntruprime code with its own tests on i686, armv7 and aarch64 in Debian containers",
-  in a container per platform, as in that section; aarch64: linux/arm64, run with qemu-user-static.
+  in a container per platform and compiler, as in that section; aarch64: linux/arm64, run with qemu-user-static.
   The image of each container is pulled for its platform.
 
 The library and the tests are compiled by the compiler in `CC`, gcc by default.
 With `CC=clang`, the script is also run on the platforms where the inline assembly of cryptoint is compiled:
-x86-64, armv7 as Arm code and aarch64. In those containers, clang is installed in place of gcc.
+x86-64, armv7 as Arm code and aarch64. In the containers of the clang runs, clang is installed in place of gcc.
 gcc and clang are the two compilers of `compilers/default` of the release.
 
 The script compiles the library as scripts/ci/sntrup761-c.sh does, without the fixtures program,
