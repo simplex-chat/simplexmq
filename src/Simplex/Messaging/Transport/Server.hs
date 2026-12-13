@@ -212,6 +212,7 @@ runTransportServerSocketState_ ss started getSocket threadLabel tlsSetupTimeout 
   labelMyThread $ "transport server for " <> threadLabel
   runTCPServerSocket ss started getSocket $ \conn -> do
     labelMyThread $ threadLabel <> "/setup"
+    setSocketOption conn NoDelay 1
     E.bracket
       (timeout tlsSetupTimeout (setupTLS conn) >>= maybe (fail "tls setup timeout") pure)
       (closeConnection . snd)
