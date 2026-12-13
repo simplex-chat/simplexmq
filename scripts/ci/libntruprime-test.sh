@@ -38,6 +38,10 @@ cc=(gcc "$@" -O2 $(library_field cc-options))
 read -r url < cbits/libntruprime-SOURCE
 release=cbits/$(basename "$url" .tar.gz)
 generated=($(printf '%s\n' "${sources[@]}" | sed -n 's|^cbits/simplex_libntruprime/\(.*\)\.c$|\1|p'))
+if [ "${#generated[@]}" -eq 0 ]; then
+  echo "simplexmq.cabal lists no c-sources in cbits/simplex_libntruprime" >&2
+  exit 1
+fi
 primitives=("${generated[@]}" kem_sntrup761)
 
 mkdir -p "$out/include"
