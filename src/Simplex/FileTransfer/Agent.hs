@@ -46,7 +46,7 @@ import Data.Coerce (coerce)
 import Data.Composition ((.:))
 import Data.Either (partitionEithers, rights)
 import Data.Int (Int64)
-import Data.List (foldl', partition, sortOn)
+import Data.List (partition, sortOn)
 import qualified Data.List.NonEmpty as L
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M

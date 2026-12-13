@@ -48,8 +48,6 @@ deriving instance Eq (DBEntityId' s)
 
 type DBEntityId = DBEntityId' 'DBStored
 
-type DBNewEntity = DBEntityId' 'DBNew
-
 instance ToJSON (DBEntityId' s) where
   toEncoding = \case
     DBEntityId i -> toEncoding i

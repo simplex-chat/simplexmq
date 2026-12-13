@@ -73,7 +73,7 @@ module Simplex.Messaging.Transport
     SessionId,
     ServiceId,
     EntityId (..),
-    pattern NoEntity,
+    data NoEntity,
     ALPN,
     connectTLS,
     closeTLS,

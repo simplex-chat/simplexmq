@@ -1,5 +1,6 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE NamedFieldPuns #-}
@@ -26,7 +27,7 @@ module Simplex.FileTransfer.Transport
     VersionXFTP,
     VersionRangeXFTP,
     XFTPVersion,
-    pattern VersionXFTP,
+    data VersionXFTP,
     XFTPErrorType (..),
     XFTPRcvChunkSpec (..),
     ReceiveFileError (..),

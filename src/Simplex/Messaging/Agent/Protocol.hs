@@ -40,7 +40,7 @@ module Simplex.Messaging.Agent.Protocol
   ( -- * Protocol parameters
     VersionSMPA,
     VersionRangeSMPA,
-    pattern VersionSMPA,
+    data VersionSMPA,
     ratchetOnConfSMPAgentVersion,
     rpcAddressSMPAgentVersion,
     currentSMPAgentVersion,
@@ -91,8 +91,8 @@ module Simplex.Messaging.Agent.Protocol
     MsgReceiptStatus (..),
     SndQAddr,
     SMPServer,
-    pattern SMPServer,
-    pattern ProtoServerWithAuth,
+    data SMPServer,
+    data ProtoServerWithAuth,
     SMPServerWithAuth,
     SrvLoc (..),
     SMPQueue (..),
@@ -247,8 +247,8 @@ import Simplex.Messaging.Crypto.Ratchet
     RcvE2ERatchetParams,
     RcvE2ERatchetParamsUri,
     SndE2ERatchetParams,
-    pattern PQSupportOff,
-    pattern PQSupportOn,
+    data PQSupportOff,
+    data PQSupportOn,
   )
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
@@ -283,8 +283,8 @@ import Simplex.Messaging.Protocol
     shortLinksSMPClientVersion,
     sndAuthKeySMPClientVersion,
     srvHostnamesSMPClientVersion,
-    pattern ProtoServerWithAuth,
-    pattern SMPServer,
+    data ProtoServerWithAuth,
+    data SMPServer,
   )
 import qualified Simplex.Messaging.Protocol as SMP
 import Simplex.Messaging.ServiceScheme
