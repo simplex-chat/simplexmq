@@ -81,7 +81,7 @@ flowchart LR
    on x86-64, i686, armv7 Arm and armv7 Thumb.
 4. libntruprime's tests pass with the checksums of the release on the same platforms and on aarch64,
    with gcc, and with clang on x86-64, armv7 Arm and aarch64;
-   a changed byte of a generated file fails them.
+   a changed output byte of a function in a generated file fails them.
 5. With this change in simplex-chat:
    - the desktop library builds on Windows;
    - the armeabi-v7a app connects two of its users through a local SMP server in an Android emulator;
