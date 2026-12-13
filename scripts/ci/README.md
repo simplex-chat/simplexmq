@@ -159,7 +159,7 @@ The libntruprime files are checked in two steps of the ubuntu-24.04 x86-64 entry
 without the PostgreSQL agent store:
 
 - "Regenerate the files of cbits/simplex_libntruprime", in every run.
-  scripts/libntruprime-generate.py is run, and the step fails when git shows a changed or new file in that folder.
+  scripts/libntruprime-generate.py is run, and the step fails when git shows a changed, new or deleted file there.
 - "Compare the libntruprime release folder with the tarball when it, SOURCE or the scripts changed".
   The changes since the base are found in step "Find changes of the libntruprime files since the base"
   (section "libntruprime's tests").
