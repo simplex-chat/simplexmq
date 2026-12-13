@@ -48,7 +48,7 @@ They are called from [Bindings.hs](../src/Simplex/Messaging/Crypto/SNTRUP761/Bin
 - [libntruprime-20260717](./libntruprime-20260717): the release tarball, extracted unmodified, with its symbolic links.
 - [libntruprime-SOURCE](./libntruprime-SOURCE): the URL and the SHA-256 of the tarball.
 - [scripts/libntruprime.sh](../scripts/libntruprime.sh): the tarball is downloaded, and its SHA-256 is checked.
-  Then it is extracted to a temporary folder and compared with the release folder by `diff -r`.
+  Then it is extracted to a temporary folder and compared with the release folder by `diff -r --no-dereference`.
 - [simplex_libntruprime](./simplex_libntruprime): the output of the generator, never edited by hand.
 - [scripts/libntruprime-generate.py](../scripts/libntruprime-generate.py): the generator, from the release folder.
 
