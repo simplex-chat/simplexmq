@@ -449,6 +449,7 @@ functionalAPITests ps = do
       it "request without double ratchet" $ testAcceptContactTimeout ps False
       it "request with double ratchet" $ testAcceptContactTimeout ps True
     it "should delete contact request without sending rejection" $ withSmpServer ps testDeleteRequestInvitation
+    it "should join contact address with SMP client versions below 3" $ withSmpServer ps testJoinAddressOldClientVersion
   describe "Establish duplex connection via contact address, different PQ settings" $ do
     testPQMatrix2NoInv ps $ runAgentClientContactTestPQ True True
   describe "Establish duplex connection via contact address v2, different Ratchet versions" $
@@ -1162,6 +1163,24 @@ testInvitationWithoutSenderSecure =
     (aliceId, _) <- runRight $ A.prepareConnectionToJoin bob 1 True cReq PQSupportOn
     runLeft (A.joinConnection bob NRMInteractive 1 aliceId True cReq' "bob's connInfo" PQSupportOn SMSubscribe) `shouldReturn` AGENT A_VERSION
     runLeft (A.joinConnectionAsync bob "1" False aliceId True cReq' "bob's connInfo" PQSupportOn SMSubscribe) `shouldReturn` AGENT A_VERSION
+
+testJoinAddressOldClientVersion :: (HasCallStack, HasTestEnv) => IO ()
+testJoinAddressOldClientVersion =
+  withAgentClients2 $ \alice bob -> runRight_ $ do
+    (_, CRContactUri crData@ConnReqUriData {crSmpQueues = SMPQueueUri _ addr :| _} addrKeys) <- createConnection alice 1 True SCMContact Nothing SMSubscribe
+    let cReq = CRContactUri crData {crSmpQueues = [SMPQueueUri (mkVersionRange 1 2) addr]} addrKeys
+    (aliceId, _) <- A.prepareConnectionToJoin bob 1 True cReq PQSupportOn
+    sqSecured <- A.joinConnection bob NRMInteractive 1 aliceId True cReq "bob's connInfo" PQSupportOn SMSubscribe
+    liftIO $ sqSecured `shouldBe` False
+    ("", _, A.REQ invId _ _ "bob's connInfo" _ _) <- get alice
+    (bobId, _) <- A.prepareConnectionToAccept alice 1 True invId PQSupportOn
+    _ <- acceptContact alice bobId True invId "alice's connInfo" PQSupportOn SMSubscribe
+    ("", _, A.CONF confId _ _ "alice's connInfo") <- get bob
+    allowConnection bob aliceId confId "bob's connInfo"
+    let pqEnc = PQEncryption $ pqConnectionMode IKPQOn PQSupportOn
+    get alice ##> ("", bobId, A.INFO PQSupportOn "bob's connInfo")
+    get alice ##> ("", bobId, A.CON pqEnc)
+    get bob ##> ("", aliceId, A.CON pqEnc)
 
 testReplyQueueWithoutSenderSecure :: (HasCallStack, HasTestEnv) => IO ()
 testReplyQueueWithoutSenderSecure =

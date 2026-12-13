@@ -1526,10 +1526,13 @@ compatibleContactUri (CRContactUri ConnReqUriData {crAgentVRange, crSmpQueues = 
   AgentConfig {smpClientVRange, smpAgentVRange, e2eEncryptVRange} <- asks config
   pure $
     (,,)
-      <$> (qUri `compatibleVersion` smpClientVRange)
+      <$> (raiseVRange (minVersion smpClientVRange) qUri `compatibleVersion` smpClientVRange)
       <*> compatibleRatchetKeys e2eEncryptVRange
       <*> (crAgentVRange `compatibleVersion` smpAgentVRange)
   where
+    raiseVRange minV (SMPQueueUri vr addr) =
+      let v = max minV $ minVersion vr
+       in SMPQueueUri (fromMaybe vr $ safeVersionRange v (max v $ maxVersion vr)) addr
     compatibleRatchetKeys e2eVR = case addrKeys_ of
       Nothing -> Just Nothing
       Just (ratchetKeyId, e2eRcvParams) ->

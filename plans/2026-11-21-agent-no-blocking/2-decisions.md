@@ -208,3 +208,8 @@ D20. A connection in the middle of the KEY handshake at the upgrade ends with a 
 - Place: decision page, option "Fail them with a version error"
 - Words: "a"
 
+D42. A contact link whose queue has SMP client versions below 3, or no version, is joined at version 3: the version check of a contact link raises the minimum of its queue's range to 3, as the agent range of a contact link is raised when the link is read. The link itself is not changed, so the chat's hashes of links stay the same. Invitation links stay refused (D20). Rule R11.
+- Date: 2026-12-13
+- Place: decision page, E50, option 1; conversation
+- Words: "so effectively we just up the version in parser to 3, as before, right? when was v3 released?" … "ok, so it's 3 since forever, we of course can assume everybody runs it now"
+
