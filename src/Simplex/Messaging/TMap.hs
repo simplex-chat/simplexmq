@@ -21,12 +21,14 @@ module Simplex.Messaging.TMap
     alter,
     alterF,
     union,
+    withoutKeys,
   )
 where
 
 import Control.Concurrent.STM
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
+import Data.Set (Set)
 import Simplex.Messaging.Util (stateTVar')
 
 type TMap k a = TVar (Map k a)
@@ -111,3 +113,7 @@ alterF f k m = do
 union :: Ord k => Map k a -> TMap k a -> STM ()
 union m' m = modifyTVar' m $ M.union m'
 {-# INLINE union #-}
+
+withoutKeys :: Ord k => Set k -> TMap k a -> STM ()
+withoutKeys ks m = modifyTVar' m (`M.withoutKeys` ks)
+{-# INLINE withoutKeys #-}

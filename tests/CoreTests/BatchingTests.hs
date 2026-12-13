@@ -52,6 +52,8 @@ batchingTests = do
     it "should not queue command after timeout or cancellation" testCommandNotQueuedAfterEnd
     it "should not keep timed out command" testTimedOutCommandNotKept
     it "should not keep command of cancelled thread" testCancelledCommandNotKept
+    it "should not keep command not sent before timeout, with message queue" testUnsentCommandNotKeptMsgQ
+    it "should not keep command not sent by cancelled thread, with message queue" testCancelledUnsentCommandNotKeptMsgQ
   describe "sendProtocolCommands" $ do
     it "should not keep command that is too large" testLargeBatchCommandNotKept
     it "should not keep commands of cancelled batch" testCancelledBatchNotKept
@@ -213,6 +215,24 @@ testCommandNotQueuedAfterEnd = do
   threadDelay 100000
   atomically (lengthTBQueue sndQ) `shouldReturn` 98
 
+testUnsentCommandNotKeptMsgQ :: IO ()
+testUnsentCommandNotKeptMsgQ = do
+  c <- testClientStub_ . Just =<< newTBQueueIO 4
+  replicateM_ 100 $ atomically $ writeTBQueue (pClientSndQ c) (Nothing, "")
+  runExceptT (sendProtocolCommand_ c NRMBackground Nothing (Just 100000) Nothing NoEntity (Cmd SIdleClient PING))
+    `shouldReturn` Left PCEResponseTimeout
+  pClientSentCommandsCount c `shouldReturn` 0
+
+testCancelledUnsentCommandNotKeptMsgQ :: IO ()
+testCancelledUnsentCommandNotKeptMsgQ = do
+  c <- testClientStub_ . Just =<< newTBQueueIO 4
+  replicateM_ 100 $ atomically $ writeTBQueue (pClientSndQ c) (Nothing, "")
+  a <- async $ runExceptT $ sendProtocolCommand c NRMBackground Nothing NoEntity (Cmd SIdleClient PING)
+  threadDelay 100000
+  pClientSentCommandsCount c `shouldReturn` 1
+  cancel a
+  pClientSentCommandsCount c `shouldReturn` 0
+
 testTimedOutCommandNotKept :: IO ()
 testTimedOutCommandNotKept = do
   c <- testClientStub
@@ -285,12 +305,15 @@ sharesBuffer block s =
     pure $ ptr >= blockPtr && ptr < blockPtr `plusPtr` B.length block
 
 testClientStub :: IO (ProtocolClient SMPVersion ErrorType BrokerMsg)
-testClientStub = do
+testClientStub = testClientStub_ Nothing
+
+testClientStub_ :: Maybe (TBQueue (ServerTransmissionBatch SMPVersion ErrorType BrokerMsg)) -> IO (ProtocolClient SMPVersion ErrorType BrokerMsg)
+testClientStub_ msgQ = do
   g <- C.newRandom
   sessId <- atomically $ C.randomBytes 32 g
   (rKey, _) <- atomically $ C.generateAuthKeyPair C.SX25519 g
   thAuth_ <- testTHandleAuth g rKey
-  smpClientStub g sessId currentClientSMPRelayVersion thAuth_
+  smpClientStub g sessId currentClientSMPRelayVersion thAuth_ msgQ
 
 randomSUB :: ByteString -> IO (Either TransportError (Maybe TAuthorizations, ByteString))
 randomSUB sessId = do
