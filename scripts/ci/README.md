@@ -112,8 +112,8 @@ In the Arm container, the 32-bit Arm assembly of cryptoint is compiled; in the T
 
 ## libntruprime's tests
 
-After the steps of section "sntrup761 fixtures in C", step "Find changes of the libntruprime code and its tests
-since the base" of the same entry compares the base of the run with the run's commit.
+After the steps of section "sntrup761 fixtures in C", step "Find changes of the libntruprime files since the base"
+of the same entry compares the base of the run with the run's commit.
 The base of the run is the pull request's base, the merge queue's base, or the commit before a push.
 In a run without such a base commit, as a manual run and a tag push, the base is master of the run's repository.
 With a change of `cbits/sntrup761.*`, `cbits/sha512.*`, `cbits/simplex_libntruprime`, `cbits/libntruprime-*`,
@@ -149,9 +149,9 @@ without the PostgreSQL agent store:
 - "Regenerate the files of cbits/simplex_libntruprime", in every run.
   scripts/libntruprime-generate.py is run, and the step fails when git shows a changed or new file in that folder.
 - "Compare the libntruprime release folder with the tarball when it, SOURCE or the scripts changed".
-  The base of the run is the pull request's base, the merge queue's base, or the commit before a push.
-  In a run without such a base commit, as a manual run and a tag push, the base is master of the run's repository.
-  Without a change of cbits/libntruprime-* or of the two scripts since the base, the step passes at once.
+  The changes since the base are found in step "Find changes of the libntruprime files since the base"
+  (section "libntruprime's tests").
+  Without a change of cbits/libntruprime-* or of the two scripts, the step is skipped.
   Otherwise, scripts/libntruprime.sh is run:
   - the tarball of the URL in cbits/libntruprime-SOURCE is downloaded, and its SHA-256 is checked;
   - the tarball is extracted to a temporary folder;

@@ -518,7 +518,7 @@ jobs:
               scripts/ci/sntrup761-c.sh /tmp/sntrup761-c ${2:-}"
           done
 
-      - name: Find changes of the libntruprime code and its tests since the base
+      - name: Find changes of the libntruprime files since the base
         id: libntruprime-changes
         if: *sntrup761-c-entry
         shell: bash
@@ -534,13 +534,19 @@ jobs:
           fi
           if git diff --quiet "$BASE" HEAD -- 'cbits/sntrup761.*' 'cbits/sha512.*' cbits/simplex_libntruprime 'cbits/libntruprime-*' simplexmq.cabal scripts/ci/libntruprime-test.sh; then
             echo "the libntruprime code and its tests are unchanged since $BASE"
-            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "code=false" >> "$GITHUB_OUTPUT"
           else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          fi
+          if git diff --quiet "$BASE" HEAD -- 'cbits/libntruprime-*' scripts/libntruprime.sh scripts/libntruprime-generate.py; then
+            echo "cbits/libntruprime-* and the libntruprime scripts are unchanged since $BASE"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Check the libntruprime code with its own tests on x86-64
-        if: &libntruprime-changed ${{ !cancelled() && steps.libntruprime-changes.outputs.changed == 'true' }}
+        if: &libntruprime-changed ${{ !cancelled() && steps.libntruprime-changes.outputs.code == 'true' }}
         shell: bash
         run: scripts/ci/libntruprime-test.sh "$RUNNER_TEMP/libntruprime-test"
 
@@ -566,23 +572,9 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all -- cbits/simplex_libntruprime)"
 
       - name: Compare the libntruprime release folder with the tarball when it, SOURCE or the scripts changed
-        if: *sntrup761-c-entry
+        if: ${{ !cancelled() && steps.libntruprime-changes.outputs.release == 'true' }}
         shell: bash
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-        run: |
-          if [ -n "$BASE" ]; then
-            git fetch -q --depth=1 origin "$BASE" || true
-          fi
-          if ! git cat-file -e "$BASE^{commit}" 2> /dev/null; then
-            git fetch -q --depth=1 origin master
-            BASE=$(git rev-parse FETCH_HEAD)
-          fi
-          if git diff --quiet "$BASE" HEAD -- 'cbits/libntruprime-*' scripts/libntruprime.sh scripts/libntruprime-generate.py; then
-            echo "cbits/libntruprime-* and the libntruprime scripts are unchanged since $BASE"
-            exit 0
-          fi
-          scripts/libntruprime.sh
+        run: scripts/libntruprime.sh
 
       - name: Remove -O2 build directories
         id: remove-o2
