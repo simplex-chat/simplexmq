@@ -15,6 +15,7 @@ In the ubuntu-24.04 x86-64 entry without the PostgreSQL agent store, kat_kem.rsp
 when it, SOURCE or the script changed (section "sntrup761 fixture files").
 In both builds, the sntrup761 fixtures are also checked in C, in the ubuntu-24.04 x86-64 entry
 without the PostgreSQL agent store, after step "Check generated files" (section "sntrup761 fixtures in C").
+Then libntruprime's own tests are run on the compiled libntruprime code if it changed (section "libntruprime's tests").
 The libntruprime files are checked in the same entry, after these steps (section "libntruprime files").
 
 ## Required check
@@ -108,6 +109,37 @@ The program compares two texts with files of tests/fixtures/sntrup761, byte for 
 
 The step fails on a difference.
 In the Arm container, the 32-bit Arm assembly of cryptoint is compiled; in the Thumb container, its C code.
+
+## libntruprime's tests
+
+After the steps of section "sntrup761 fixtures in C", step "Find changes of the libntruprime code and its tests
+since the base" of the same entry compares the base of the run with the run's commit.
+The base of the run is the pull request's base, the merge queue's base, or the commit before a push.
+In a run without such a base commit, as a manual run and a tag push, the base is master of the run's repository.
+With a change of `cbits/sntrup761.*`, `cbits/sha512.*`, `cbits/simplex_libntruprime`, `cbits/libntruprime-*`,
+`simplexmq.cabal` or `scripts/ci/libntruprime-test.sh` since the base,
+two steps run scripts/ci/libntruprime-test.sh on the same platforms; otherwise they are skipped:
+
+- "Check the libntruprime code with its own tests on x86-64", on the runner;
+- "Check the libntruprime code with its own tests on i686 and armv7 in Debian containers",
+  in a container per platform, as in that section.
+
+The script compiles the library as scripts/ci/sntrup761-c.sh does, without the fixtures program,
+and links it with these tests of the release folder:
+
+- `command/ntruprime-test.c`: `main`, the checksums, the known random bytes and the test of `crypto_verify`;
+- `command/ntruprime-test_<operation>_<primitive>.c` of each primitive of cbits/simplex_libntruprime
+  and of `crypto_kem/sntrup761`.
+
+The tests include `ntruprime.h`, written by the script:
+
+- a primitive of cbits/simplex_libntruprime: its header there, with the prefix `crypto_` replaced by `ntruprime_`;
+- `crypto_kem/sntrup761`: the functions of sntrup761.h, with the randomness of a call drawn by the test's `randombytes`;
+- each other primitive of the `api` file: no implementation, and its test is skipped.
+
+The test of each primitive is run in its own process, as many at once as there are processors.
+The compiled library is tested as the selected implementation, at the buffer offsets of the release.
+The step fails when a test of the release fails, as when a checksum or a precomputed test vector differs.
 
 ## libntruprime files
 

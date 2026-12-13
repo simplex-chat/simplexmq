@@ -518,6 +518,45 @@ jobs:
               scripts/ci/sntrup761-c.sh /tmp/sntrup761-c ${2:-}"
           done
 
+      - name: Find changes of the libntruprime code and its tests since the base
+        id: libntruprime-changes
+        if: *sntrup761-c-entry
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          if [ -n "$BASE" ]; then
+            git fetch -q --depth=1 origin "$BASE" || true
+          fi
+          if ! git cat-file -e "$BASE^{commit}" 2> /dev/null; then
+            git fetch -q --depth=1 origin master
+            BASE=$(git rev-parse FETCH_HEAD)
+          fi
+          if git diff --quiet "$BASE" HEAD -- 'cbits/sntrup761.*' 'cbits/sha512.*' cbits/simplex_libntruprime 'cbits/libntruprime-*' simplexmq.cabal scripts/ci/libntruprime-test.sh; then
+            echo "the libntruprime code and its tests are unchanged since $BASE"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check the libntruprime code with its own tests on x86-64
+        if: &libntruprime-changed ${{ !cancelled() && steps.libntruprime-changes.outputs.changed == 'true' }}
+        shell: bash
+        run: scripts/ci/libntruprime-test.sh "$RUNNER_TEMP/libntruprime-test"
+
+      - name: Check the libntruprime code with its own tests on i686 and armv7 in Debian containers
+        if: *libntruprime-changed
+        shell: bash
+        run: |
+          for target in "linux/386" "linux/arm/v7 -marm" "linux/arm/v7 -mthumb"; do
+            set -- $target
+            echo "== $target"
+            docker run --rm --platform "$1" -v "$PWD:/src" -w /src debian:bookworm bash -ec "
+              apt-get update -qq
+              apt-get install -qq -y --no-install-recommends gcc libc6-dev libssl-dev > /dev/null
+              scripts/ci/libntruprime-test.sh /tmp/libntruprime-test ${2:-}"
+          done
+
       - name: Regenerate the files of cbits/simplex_libntruprime
         if: *sntrup761-c-entry
         shell: bash
