@@ -107,6 +107,7 @@ In steps of the ubuntu-24.04 x86-64 entry of [build.yml](../.github/workflows/bu
 - the generator is run in every run, and the step fails when its output differs from the committed files;
 - scripts/libntruprime.sh is run when the release folder, SOURCE or the scripts changed;
 - libntruprime's own tests are run on x86-64, i686, armv7 and aarch64, with the library compiled as in simplexmq.cabal,
+  by gcc and, on x86-64, armv7 as Arm code and aarch64, also by clang,
   when the library, its build or the test script changed (CI guide, section "libntruprime's tests").
 
 To move to another release, from the repository root:

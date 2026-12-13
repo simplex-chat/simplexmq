@@ -549,19 +549,22 @@ jobs:
       - name: Check the libntruprime code with its own tests on x86-64
         if: &libntruprime-changed ${{ !cancelled() && steps.libntruprime-changes.outputs.code == 'true' }}
         shell: bash
-        run: scripts/ci/libntruprime-test.sh "$RUNNER_TEMP/libntruprime-test"
+        run: |
+          scripts/ci/libntruprime-test.sh "$RUNNER_TEMP/libntruprime-test"
+          CC=clang scripts/ci/libntruprime-test.sh "$RUNNER_TEMP/libntruprime-test"
 
       - name: Check the libntruprime code with its own tests on i686, armv7 and aarch64 in Debian containers
         if: *libntruprime-changed
         shell: bash
         run: |
-          for target in "linux/386" "linux/arm/v7 -marm" "linux/arm/v7 -mthumb" "linux/arm64"; do
+          for target in "linux/386 gcc" "linux/arm/v7 gcc -marm" "linux/arm/v7 gcc -mthumb" "linux/arm64 gcc" \
+            "linux/arm/v7 clang -marm" "linux/arm64 clang"; do
             set -- $target
             echo "== $target"
             docker run --rm --pull always --platform "$1" -v "$PWD:/src" -w /src debian:bookworm bash -ec "
               apt-get update -qq
-              apt-get install -qq -y --no-install-recommends gcc libc6-dev libssl-dev > /dev/null
-              scripts/ci/libntruprime-test.sh /tmp/libntruprime-test ${2:-}"
+              apt-get install -qq -y --no-install-recommends $2 libc6-dev libssl-dev > /dev/null
+              CC=$2 scripts/ci/libntruprime-test.sh /tmp/libntruprime-test ${3:-}"
           done
 
       - name: Regenerate the files of cbits/simplex_libntruprime

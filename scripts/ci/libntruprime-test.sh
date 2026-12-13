@@ -34,7 +34,7 @@ for source in $(library_field c-sources); do
   in_submodule "$source" || sources+=("$source")
 done
 includes=($(library_field include-dirs | sed 's/^/-I/'))
-cc=(gcc "$@" -O2 $(library_field cc-options))
+cc=("${CC:-gcc}" "$@" -O2 $(library_field cc-options))
 read -r url < cbits/libntruprime-SOURCE
 release=cbits/$(basename "$url" .tar.gz)
 generated=($(printf '%s\n' "${sources[@]}" | sed -n 's|^cbits/simplex_libntruprime/\(.*\)\.c$|\1|p'))
@@ -53,7 +53,7 @@ echo 'extern void randombytes(void *,long long);' > "$out/include/randombytes.h"
 #include "sntrup761.h"
 
 #define ntruprime_version "$(cat "$release/version")"
-#define ntruprime_arch "$(gcc "$@" -dumpmachine)"
+#define ntruprime_arch "$("${cc[@]}" -dumpmachine)"
 #define ntruprime_cpuid(cpuid, n) memset(cpuid, 0, (n) * sizeof *(cpuid))
 
 static void ntruprime_test_skip(void) {}
