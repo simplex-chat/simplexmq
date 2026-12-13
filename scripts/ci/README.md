@@ -141,7 +141,8 @@ The tests include `ntruprime.h`, written by the script:
 
 The test of each primitive is run in its own process, as many at once as there are processors.
 The compiled library is tested as the selected implementation, at the buffer offsets of the release.
-The step fails when a test of the release fails, as when a checksum or a precomputed test vector differs.
+The step fails when a test of the release fails, as when a checksum or a precomputed test vector differs,
+and when the output of a process lacks the line `<operation>_<primitive> selected implementation` of its test.
 
 ## libntruprime files
 

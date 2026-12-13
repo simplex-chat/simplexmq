@@ -98,4 +98,4 @@ for name in ntruprime-test "${primitives[@]/#/ntruprime-test_}"; do
   "${cc[@]}" -I"$out/include" "${includes[@]}" -c -o "$out/$name.o" "$release/command/$name.c"
 done
 "${cc[@]}" "${includes[@]}" -o "$out/ntruprime-test" "${sources[@]}" "${objects[@]}" -lcrypto
-printf '%s\n' "${primitives[@]/_/ }" | xargs -P "$(nproc)" -L 1 sh -c 'output=$("$0" "$@"); status=$?; echo "$output"; exit $status' "$out/ntruprime-test"
+printf '%s\n' "${primitives[@]/_/ }" | xargs -P "$(nproc)" -L 1 sh -c 'output=$("$0" "$@"); status=$?; echo "$output"; case $output in *"${1}_${2} selected implementation"*) exit $status ;; esac; exit 1' "$out/ntruprime-test"
