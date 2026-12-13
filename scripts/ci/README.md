@@ -120,11 +120,11 @@ In a run without such a base commit, as a manual run and a tag push, the base is
 With a change of `cbits/sntrup761.*`, `cbits/sha512.*`, `cbits/simplex_libntruprime`, `cbits/libntruprime-*`,
 `scripts/ci/libntruprime-test.sh` or a line of simplexmq.cabal that starts with `c-sources:`, `include-dirs:`,
 `cc-options:` or `cbits/` after its indentation, since the base,
-two steps run scripts/ci/libntruprime-test.sh on the same platforms; otherwise they are skipped:
+two steps run scripts/ci/libntruprime-test.sh on the same platforms and on aarch64; otherwise they are skipped:
 
 - "Check the libntruprime code with its own tests on x86-64", on the runner;
-- "Check the libntruprime code with its own tests on i686 and armv7 in Debian containers",
-  in a container per platform, as in that section.
+- "Check the libntruprime code with its own tests on i686, armv7 and aarch64 in Debian containers",
+  in a container per platform, as in that section; aarch64: linux/arm64, run with qemu-user-static.
 
 The script compiles the library as scripts/ci/sntrup761-c.sh does, without the fixtures program,
 and links it with these tests of the release folder:

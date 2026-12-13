@@ -551,11 +551,11 @@ jobs:
         shell: bash
         run: scripts/ci/libntruprime-test.sh "$RUNNER_TEMP/libntruprime-test"
 
-      - name: Check the libntruprime code with its own tests on i686 and armv7 in Debian containers
+      - name: Check the libntruprime code with its own tests on i686, armv7 and aarch64 in Debian containers
         if: *libntruprime-changed
         shell: bash
         run: |
-          for target in "linux/386" "linux/arm/v7 -marm" "linux/arm/v7 -mthumb"; do
+          for target in "linux/386" "linux/arm/v7 -marm" "linux/arm/v7 -mthumb" "linux/arm64"; do
             set -- $target
             echo "== $target"
             docker run --rm --platform "$1" -v "$PWD:/src" -w /src debian:bookworm bash -ec "
