@@ -44,6 +44,7 @@ if [ "${#generated[@]}" -eq 0 ]; then
 fi
 primitives=("${generated[@]}" kem_sntrup761)
 
+"${cc[@]}" -dM -E - < /dev/null | grep -E '^#define (__GNUC__|__x86_64__|__i386__|__aarch64__|__arm__|__ARM_ARCH|__thumb__|__thumb2__) ' || true
 mkdir -p "$out/include"
 echo 'extern void randombytes(void *,long long);' > "$out/include/randombytes.h"
 {
