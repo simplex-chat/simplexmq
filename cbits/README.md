@@ -14,8 +14,9 @@ The files of [tests/fixtures/sntrup761](../tests/fixtures/sntrup761) (CI guide, 
   byte for byte.
   In [scripts/sntrup761-kat.sh](../scripts/sntrup761-kat.sh), run from the repository root,
   the package is downloaded, its SHA-256 is checked, and its file is compared with kat_kem.rsp.
-- hashes.rsp and full.rsp: the outputs of key generation, encapsulation and decapsulation,
+- hashes.rsp and full.rsp: the random inputs and the outputs of key generation, encapsulation and decapsulation,
   with a ChaChaDRG seeded with the number of the case.
+  hashes.rsp contains the SHA-256 of each value of cases 0 to 99, full.rsp the values of cases 0 to 9.
   In the fixtures test with `SNTRUP761_WRITE_FIXTURES=1`, both files are written instead of compared:
 
 ```sh
