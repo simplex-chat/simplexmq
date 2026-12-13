@@ -475,7 +475,7 @@ jobs:
         run: git diff --exit-code
 
       - name: Install OpenSSL headers and qemu-user-static for the sntrup761 checks in C
-        if: &sntrup761-c-entry ${{ !cancelled() && matrix.should_run == true && matrix.os == '24.04' && matrix.arch == 'x86-64' && matrix.client_postgres != true }}
+        if: &sntrup761-c-entry ${{ !cancelled() && matrix.os == '24.04' && matrix.arch == 'x86-64' && matrix.client_postgres != true }}
         shell: bash
         run: |
           sudo apt-get update -qq
