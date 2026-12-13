@@ -15,7 +15,8 @@ In the ubuntu-24.04 x86-64 entry without the PostgreSQL agent store, kat_kem.rsp
 when it, SOURCE or the script changed (section "sntrup761 fixture files").
 In both builds, the sntrup761 fixtures are also checked in C, in the ubuntu-24.04 x86-64 entry
 without the PostgreSQL agent store, after step "Check generated files" (section "sntrup761 fixtures in C").
-Then libntruprime's own tests are run on the compiled libntruprime code if it changed (section "libntruprime's tests").
+Then libntruprime's own tests are run on the libntruprime code, compiled as in simplexmq.cabal,
+if it changed (section "libntruprime's tests").
 The libntruprime files are checked in the same entry, after these steps (section "libntruprime files").
 
 ## Required check
