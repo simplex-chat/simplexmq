@@ -44,24 +44,30 @@ where
 
 import Control.Concurrent.MVar
 import Control.Concurrent.STM
-import Control.Exception (bracketOnError, onException, throwIO)
+import Control.Exception (bracket, bracketOnError, onException, throwIO)
 import Control.Monad
 import Data.Bits (xor)
 import Data.ByteArray (ScrubbedBytes)
 import qualified Data.ByteArray as BA
 import Data.ByteString (ByteString, packZipWith)
+import qualified Data.ByteString as B
 import Data.Functor (($>))
 import Data.IORef
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
+import Data.Text.Encoding (encodeUtf8)
 import Database.SQLite.Simple (Query (..))
 import qualified Database.SQLite.Simple as SQL
 import Database.SQLite.Simple.QQ (sql)
 import qualified Database.SQLite3 as SQLite3
 import Database.SQLite3.Bindings
+import Database.SQLite3.Direct (Database (..))
 import Foreign.C.Types
+import Foreign.Marshal.Array (peekArray)
+import Foreign.Marshal.Utils (maybePeek)
 import Foreign.Ptr
+import Foreign.StablePtr
 import Simplex.Messaging.Agent.Store.Migrations (DBMigrate (..), sharedMigrateSchema)
 import qualified Simplex.Messaging.Agent.Store.SQLite.Migrations as Migrations
 import Simplex.Messaging.Agent.Store.SQLite.Common
@@ -69,7 +75,7 @@ import qualified Simplex.Messaging.Agent.Store.SQLite.DB as DB
 import Simplex.Messaging.Agent.Store.SQLite.Util
 import Simplex.Messaging.Agent.Store.Shared (Migration (..), MigrationConfig (..), MigrationError (..))
 import qualified Simplex.Messaging.Crypto as C
-import Simplex.Messaging.Util (ifM, safeDecodeUtf8)
+import Simplex.Messaging.Util (ifM, safeDecodeUtf8, tshow)
 import System.Directory (copyFile, createDirectoryIfMissing, doesFileExist)
 import System.FilePath (takeDirectory, takeFileName, (</>))
 
@@ -203,12 +209,29 @@ sqlString s = quote <> T.replace quote "''" s <> quote
 execSQL :: DB.Connection -> Text -> IO [Text]
 execSQL db query = do
   rs <- newIORef []
-  SQLite3.execWithCallback (SQL.connectionHandle $ DB.conn db) query (addSQLResultRow rs)
+  rc <- bracket (newStablePtr rs) freeStablePtr $ \rsPtr ->
+    B.useAsCString (encodeUtf8 query) $ \cQuery ->
+      c_sqlite3_exec db' cQuery addSQLResultRowPtr (castStablePtrToPtr rsPtr) nullPtr
+  unless (rc == CError 0) $ do
+    details <- safeDecodeUtf8 <$> (B.packCString =<< c_sqlite3_errmsg db')
+    throwIO SQLite3.SQLError {sqlError = decodeError rc, sqlErrorDetails = details, sqlErrorContext = "execSQL " <> tshow query}
   reverse <$> readIORef rs
-
-addSQLResultRow :: IORef [Text] -> SQLite3.ColumnIndex -> [Text] -> [Maybe Text] -> IO ()
-addSQLResultRow rs _count names values = modifyIORef' rs $ \case
-  [] -> [showValues values, T.intercalate "|" names]
-  rs' -> showValues values : rs'
   where
+    Database db' = SQL.connectionHandle $ DB.conn db
+
+foreign export ccall "simplex_add_sql_result_row" addSQLResultRow :: CExecCallback ()
+
+foreign import ccall "&simplex_add_sql_result_row" addSQLResultRowPtr :: FunPtr (CExecCallback ())
+
+addSQLResultRow :: CExecCallback ()
+addSQLResultRow rsPtr n cValues cNames = do
+  rs <- deRefStablePtr $ castPtrToStablePtr rsPtr
+  values <- peekTexts cValues
+  names <- peekTexts cNames
+  modifyIORef' rs $ \case
+    [] -> [showValues values, showValues names]
+    rs' -> showValues values : rs'
+  pure 0
+  where
+    peekTexts = mapM (maybePeek $ fmap safeDecodeUtf8 . B.packCString) <=< peekArray (fromIntegral n)
     showValues = T.intercalate "|" . map (fromMaybe "")
