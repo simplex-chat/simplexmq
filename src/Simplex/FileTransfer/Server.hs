@@ -29,6 +29,7 @@ import Data.ByteString.Builder (Builder, byteString)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
+import Data.Either (fromRight)
 import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as L
@@ -84,6 +85,7 @@ import System.Environment (lookupEnv)
 import System.Exit (exitFailure)
 import System.FilePath ((</>))
 import System.IO (hPrint, hPutStrLn, universalNewlineMode)
+import System.IO.Error (isDoesNotExistError)
 #ifdef slow_servers
 import System.Random (getStdRandom, randomR)
 #endif
@@ -573,13 +575,28 @@ processXFTPRequest ent HTTP2Body {bodyPart} = \case
         pure $ FRRcvIds rIds
       pure $ either FRErr id r
     receiveServerFile :: FileRec -> M s FileResponse
-    receiveServerFile FileRec {senderId, fileInfo = FileInfo {size, digest}, filePath} = case bodyPart of
+    receiveServerFile FileRec {senderId, fileInfo = FileInfo {size, digest}} = case bodyPart of
       Nothing -> pure $ FRErr SIZE
       -- TODO validate body size from request before downloading, once it's populated
-      Just getBody -> skipCommitted $ mask $ \restore -> ifM reserve (receive restore) (pure $ FRErr QUOTA)
+      Just getBody -> replaceUpload receiveUncommitted
         where
+          replaceUpload upload = do
+            uploads <- asks uploadingFiles
+            prevUpload <- newEmptyTMVarIO
+            let startUpload = do
+                  a <- asyncWithUnmask $ \unmask -> uninterruptibleMask_ (atomically $ readTMVar prevUpload) >>= mapM_ uninterruptibleCancel >> unmask upload
+                  a <$ atomically (TM.lookupInsert senderId a uploads >>= putTMVar prevUpload)
+                removeUpload a = uninterruptibleCancel a >> atomically (TM.alter (mfilter (/= a)) senderId uploads)
+            fromRight (FRErr TIMEOUT) <$> bracket startUpload removeUpload waitCatch
           -- having a filePath means the file is already uploaded and committed, must not change anything
-          skipCommitted = ifM (isJust <$> readTVarIO filePath) (liftIO $ drain $ fromIntegral size)
+          receiveUncommitted = do
+            st <- asks fileStore
+            liftIO (getFile st SFSender senderId) >>= \case
+              Right (FileRec {filePath}, _) ->
+                ifM (isJust <$> readTVarIO filePath) skipCommitted $
+                  mask (\restore -> ifM reserve (receive restore) (pure $ FRErr QUOTA))
+              Left e -> pure $ FRErr e
+          skipCommitted = liftIO $ drain $ fromIntegral size
             where
               -- can't send FROk without reading the request body or a client will block on sending it
               -- can't send any old error as the client would fail or restart indefinitely
@@ -662,18 +679,20 @@ blockServerFile fr@FileRec {senderId} info = do
   withFileLog $ \sl -> logBlockFile sl senderId info
   deleteOrBlockServerFile_ fr filesBlocked $ \st -> blockFile st senderId info True
 
-deleteOrBlockServerFile_ :: FileStoreClass s => FileRec -> (FileServerStats -> IORef Int) -> (s -> IO (Either XFTPErrorType ())) -> M s (Either XFTPErrorType ())
+deleteOrBlockServerFile_ :: FileStoreClass s => FileRec -> (FileServerStats -> IORef Int) -> (s -> IO (Either XFTPErrorType (Maybe FilePath))) -> M s (Either XFTPErrorType ())
 deleteOrBlockServerFile_ FileRec {filePath, fileInfo} stat storeAction = mask_ $ runExceptT $ do
   path <- readTVarIO filePath
   stats <- asks serverStats
   ExceptT $ first (\(_ :: SomeException) -> FILE_IO) <$> try (forM_ path $ \p -> whenM (doesFileExist p) (removeFile p >> deletedStats stats))
   st <- asks fileStore
-  ExceptT $ liftIO $ storeAction st
-  forM_ path $ \_ -> do
+  path' <- ExceptT $ liftIO $ storeAction st
+  forM_ path' $ \p -> do
     us <- asks usedStorage
     atomically $ modifyTVar' us $ subtract (fromIntegral $ size fileInfo)
+    lift $ removeServerFile stats p
   lift $ incFileStat stat
   where
+    removeServerFile stats p = (removeFile p >> deletedStats stats) `catch` \e -> unless (isDoesNotExistError e) $ logError $ "failed to remove file " <> tshow p <> ": " <> tshow e
     deletedStats stats = do
       liftIO $ atomicModifyIORef'_ (filesCount stats) (subtract 1)
       liftIO $ atomicModifyIORef'_ (filesSize stats) (subtract $ fromIntegral $ size fileInfo)
@@ -699,18 +718,21 @@ expireServerFiles itemDelay expCfg = do
       expired <- liftIO $ expiredFiles st now old 10000
       forM_ expired $ \(_, filePath_, _) -> do
         mapM_ threadDelay itemDelay
-        forM_ filePath_ $ \fp ->
-          whenM (doesFileExist fp) $
-            removeFile fp `catch` \(e :: SomeException) -> logError $ "failed to remove expired file " <> tshow fp <> ": " <> tshow e
+        mapM_ removeExpiredFile filePath_
       let sIds = map (\(sId, _, _) -> sId) expired
       unless (null sIds) $ do
         withFileLog $ \sl -> mapM_ (logDeleteFile sl) sIds
-        liftIO $ deleteFiles st sIds
-        forM_ expired $ \(_, filePath_, fileSize) -> do
-          forM_ filePath_ $ \_ ->
-            atomically $ modifyTVar' us $ subtract (fromIntegral fileSize)
-          incFileStat filesExpired
+        mask_ $ do
+          deleted <- M.fromList <$> liftIO (deleteFiles st sIds)
+          forM_ expired $ \(sId, _, fileSize) ->
+            forM_ (M.lookup sId deleted) $ \path -> do
+              forM_ path $ \fp -> do
+                removeExpiredFile fp
+                atomically $ modifyTVar' us $ subtract (fromIntegral fileSize)
+              incFileStat filesExpired
         expireLoop st us now old
+    removeExpiredFile fp =
+      removeFile fp `catch` \e -> unless (isDoesNotExistError e) $ logError $ "failed to remove expired file " <> tshow fp <> ": " <> tshow e
 
 randomId :: Int -> M s ByteString
 randomId n = atomically . C.randomBytes n =<< asks random
