@@ -109,7 +109,9 @@ storeTests = do
     describe "db setup" $ do
       testCompiledThreadsafe
       testForeignKeysEnabled
-    describe "execSQL" testExecSQL
+    describe "execSQL" $ do
+      testExecSQL
+      testExecSQLInvalidUtf8
     describe "db methods" $ do
       describe "Queue and Connection management" $ do
         describe "create Rcv connection" $ do
@@ -246,6 +248,11 @@ testExecSQL =
     execSQL db "SELECT 1 WHERE 0" `shouldReturn` []
     execSQL db "SELEC 1"
       `shouldThrow` (\e -> SQL.sqlError e == SQL.ErrorError && "syntax error" `T.isInfixOf` SQL.sqlErrorDetails e)
+
+testExecSQLInvalidUtf8 :: SpecWith DBStore
+testExecSQLInvalidUtf8 =
+  it "should replace bytes that are not UTF-8 with ?" . withStoreTransaction $ \db ->
+    execSQL db "SELECT x'ff' AS b" `shouldReturn` ["b", "?"]
 
 cData1 :: ConnData
 cData1 =
