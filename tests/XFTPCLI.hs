@@ -1,9 +1,10 @@
+{-# LANGUAGE OverloadedLists #-}
+
 module XFTPCLI (xftpCLIFileTests, xftpCLI) where
 
 import Control.Exception (try)
 import qualified Data.ByteString as LB
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf)
-import qualified Data.List.NonEmpty as L
 import Simplex.FileTransfer.Client.Main
   ( prepareChunkSizes,
     xftpClientCLI,
@@ -117,7 +118,7 @@ testXFTPCLISendReceive2servers_ = do
       sizeStr `shouldBe` "File download size: 18mb"
       srvStr `shouldBe` "File server(s):"
       case srvs of
-        [srv1] -> any (`isInfixOf` srv1) [testXFTPServerStr, testXFTPServerStr2] `shouldBe` True
+        [srv1] -> any (`isInfixOf` srv1) ([testXFTPServerStr, testXFTPServerStr2] :: [String]) `shouldBe` True
         [srv1, srv2] -> do
           srv1 `shouldContain` testXFTPServerStr
           srv2 `shouldContain` testXFTPServerStr2
@@ -168,20 +169,20 @@ testReceivedFileNameCombine =
 
 testPrepareChunkSizes :: IO ()
 testPrepareChunkSizes = do
-  L.toList (prepareChunkSizes (mb 9 + kb 256)) `shouldBe` [mb 4, mb 4, mb 1, mb 1]
-  L.toList (prepareChunkSizes (mb 9)) `shouldBe` [mb 4, mb 4, mb 1]
-  L.toList (prepareChunkSizes (mb 7 + 1)) `shouldBe` [mb 4, mb 4]
-  L.toList (prepareChunkSizes (mb 7)) `shouldBe` [mb 4] <> r3 (mb 1)
-  L.toList (prepareChunkSizes (mb 3 + 1)) `shouldBe` [mb 4]
-  L.toList (prepareChunkSizes (mb 3)) `shouldBe` r3 (mb 1)
-  L.toList (prepareChunkSizes (mb 2 + 3 * kb 256 + 1)) `shouldBe` r3 (mb 1)
-  L.toList (prepareChunkSizes (mb 2 + 3 * kb 256)) `shouldBe` [mb 1, mb 1] <> r3 (kb 256)
-  L.toList (prepareChunkSizes (mb 2 + 1)) `shouldBe` [mb 1, mb 1, kb 256]
-  L.toList (prepareChunkSizes (3 * kb 256 + 1)) `shouldBe` [mb 1]
-  L.toList (prepareChunkSizes (3 * kb 256)) `shouldBe` r3 (kb 256)
-  L.toList (prepareChunkSizes 1) `shouldBe` [kb 64]
+  prepareChunkSizes (mb 9 + kb 256) `shouldBe` [mb 4, mb 4, mb 1, mb 1]
+  prepareChunkSizes (mb 9) `shouldBe` [mb 4, mb 4, mb 1]
+  prepareChunkSizes (mb 7 + 1) `shouldBe` [mb 4, mb 4]
+  prepareChunkSizes (mb 7) `shouldBe` [mb 4] <> r3 (mb 1)
+  prepareChunkSizes (mb 3 + 1) `shouldBe` [mb 4]
+  prepareChunkSizes (mb 3) `shouldBe` r3 (mb 1)
+  prepareChunkSizes (mb 2 + 3 * kb 256 + 1) `shouldBe` r3 (mb 1)
+  prepareChunkSizes (mb 2 + 3 * kb 256) `shouldBe` [mb 1, mb 1] <> r3 (kb 256)
+  prepareChunkSizes (mb 2 + 1) `shouldBe` [mb 1, mb 1, kb 256]
+  prepareChunkSizes (3 * kb 256 + 1) `shouldBe` [mb 1]
+  prepareChunkSizes (3 * kb 256) `shouldBe` r3 (kb 256)
+  prepareChunkSizes 1 `shouldBe` [kb 64]
   where
-    r3 = replicate 3
+    r3 x = [x, x, x]
 
 uploadProgress :: String -> Bool
 uploadProgress s =

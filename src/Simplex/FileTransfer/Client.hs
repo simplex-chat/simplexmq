@@ -4,6 +4,7 @@
 {-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
+{-# LANGUAGE OverloadedLists #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TupleSections #-}
@@ -351,12 +352,12 @@ prepareChunkSizes size' = prepareSizes size'
     size34 sz = (fromIntegral sz * 3) `div` 4
     prepareSizes size
       | size > fromIntegral bigSize = bigSize <| prepareSizes (size - fromIntegral bigSize)
-      | size > size34 bigSize = bigSize :| []
+      | size > size34 bigSize = [bigSize]
       | otherwise = smallSize :| replicate (fromIntegral n2' - 1) smallSize
       where
         n2' = let (n2, remSz2) = (size `divMod` fromIntegral smallSize) in if remSz2 == 0 then n2 else n2 + 1
 
-prepareChunkSpecs :: FilePath -> [Word32] -> [XFTPChunkSpec]
+prepareChunkSpecs :: FilePath -> NonEmpty Word32 -> [XFTPChunkSpec]
 prepareChunkSpecs filePath chunkSizes = reverse . snd $ foldl' addSpec (0, []) chunkSizes
   where
     addSpec :: (Int64, [XFTPChunkSpec]) -> Word32 -> (Int64, [XFTPChunkSpec])
