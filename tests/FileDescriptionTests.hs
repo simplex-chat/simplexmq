@@ -3,7 +3,6 @@
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
-{-# OPTIONS_GHC -fno-warn-ambiguous-fields #-}
 
 module FileDescriptionTests where
 
@@ -218,7 +217,8 @@ testFileDescriptionLimits = do
   where
     FileDescription {chunks = fixtureChunks} = fileDesc
     fixtureReplicas = concatMap (\FileChunk {replicas} -> replicas) fixtureChunks
-    descriptionOf sizes n =
+    descriptionOf = descriptionWith Nothing
+    descriptionWith redirect sizes n =
       FileDescription
         { party = SFRecipient,
           size = FileSize $ sum $ map fromIntegral sizes,
@@ -227,11 +227,11 @@ testFileDescriptionLimits = do
           nonce = testCbNonce,
           chunkSize = FileSize chunkSize3,
           chunks = zipWith chunk [1 ..] sizes,
-          redirect = Nothing
+          redirect
         }
       where
         chunk chunkNo sz = FileChunk {chunkNo, chunkSize = FileSize sz, digest = FileDigest "ghi", replicas = take n $ cycle fixtureReplicas}
-    redirectDesc sizes = (descriptionOf sizes 1 :: FileDescription 'FRecipient) {redirect = Just RedirectFileInfo {size = FileSize 1024, digest = FileDigest "abc"}}
+    redirectDesc sizes = descriptionWith (Just RedirectFileInfo {size = FileSize 1024, digest = FileDigest "abc"}) sizes 1
 
 testSerializeFileDescription :: HasTestEnv => IO ()
 testSerializeFileDescription = withRemoveTmpFile $ do

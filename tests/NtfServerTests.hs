@@ -10,7 +10,6 @@
 {-# LANGUAGE StandaloneDeriving #-}
 {-# LANGUAGE TupleSections #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
-{-# OPTIONS_GHC -fno-warn-ambiguous-fields #-}
 {-# OPTIONS_GHC -fno-warn-incomplete-uni-patterns #-}
 
 module NtfServerTests where
@@ -51,7 +50,7 @@ import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Notifications.Protocol
 import Simplex.Messaging.Notifications.Server.Env (NtfPushServer (pushClients), NtfServerConfig (..), getPushClient, newNtfPushServer)
-import Simplex.Messaging.Notifications.Server.Push.APNS
+import Simplex.Messaging.Notifications.Server.Push.APNS as APNS
 import Simplex.Messaging.Notifications.Server.Store.Postgres (addNtfToken, closeNtfDbStore, mkNtfTknRec, newNtfDbStore, setTokenActive, updateTknCronInterval, updateTokenCronSentAt, withDB')
 import Simplex.Messaging.Notifications.Transport (THandleNTF)
 import Simplex.Messaging.Parsers (parse, parseAll)
@@ -149,7 +148,7 @@ testPushWorkerResumesAfterOutage (ATransport (t :: TProxy c 'TServer)) = do
     ntfCfg =
       ntfServerCfg
         { transports = [(ntfTestPort, ATransport t, False)],
-          apnsConfig = apnsConfig {reconnectInterval = RetryInterval {initialInterval = 100000, increaseAfter = 0, maxInterval = 200000}}
+          apnsConfig = apnsConfig {APNS.reconnectInterval = RetryInterval {initialInterval = 100000, increaseAfter = 0, maxInterval = 200000}}
         }
 
 testNoConnectWithoutKeyFile :: HasTestEnv => Expectation
