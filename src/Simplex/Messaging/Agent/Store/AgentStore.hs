@@ -1708,19 +1708,6 @@ updateRatchet db connId rc skipped = do
         forM_ (M.assocs mks) $ \(msgN, mk) ->
           DB.execute db "INSERT INTO skipped_messages (conn_id, header_key, msg_n, msg_key) VALUES (?, ?, ?, ?)" (connId, hk, msgN, mk)
 
-createCommand :: DB.Connection -> ACorrId -> ConnId -> Maybe SMPServer -> AgentCommand -> IO (Either StoreError ())
-createCommand db corrId connId srv_ cmd = E.handle handleErr $ void <$> createCommand_ db corrId connId srv_ cmd
-  where
-#if defined(dbPostgres)
-    handleErr e = case constraintViolation e of
-      Just _ -> Right () <$ logError ("tried to create command " <> tshow (agentCommandTag cmd) <> " for deleted connection")
-      Nothing -> E.throwIO e
-#else
-    handleErr e
-      | SQL.sqlError e == SQL.ErrorConstraint = Right () <$ logError ("tried to create command " <> tshow (agentCommandTag cmd) <> " for deleted connection")
-      | otherwise = E.throwIO e
-#endif
-
 createCommand_ :: DB.Connection -> ACorrId -> ConnId -> Maybe SMPServer -> AgentCommand -> IO (Either StoreError AsyncCmdId)
 createCommand_ db corrId connId srv_ cmd = runExceptT $ do
   (host_, port_, serverKeyHash_) <- serverFields
@@ -1737,6 +1724,19 @@ createCommand_ db corrId connId srv_ cmd = runExceptT $ do
       Just srv@(SMPServer host port _) ->
         (Just host,Just port,) <$> ExceptT (getServerKeyHash_ db srv)
       Nothing -> pure (Nothing, Nothing, Nothing)
+
+createCommand :: DB.Connection -> ACorrId -> ConnId -> Maybe SMPServer -> AgentCommand -> IO (Either StoreError ())
+createCommand db corrId connId srv_ cmd = E.handle handleErr $ void <$> createCommand_ db corrId connId srv_ cmd
+  where
+#if defined(dbPostgres)
+    handleErr e = case constraintViolation e of
+      Just _ -> Right () <$ logError ("tried to create command " <> tshow (agentCommandTag cmd) <> " for deleted connection")
+      Nothing -> E.throwIO e
+#else
+    handleErr e
+      | SQL.sqlError e == SQL.ErrorConstraint = Right () <$ logError ("tried to create command " <> tshow (agentCommandTag cmd) <> " for deleted connection")
+      | otherwise = E.throwIO e
+#endif
 
 insertedRowId :: DB.Connection -> IO Int64
 insertedRowId db = fromOnly . head <$> DB.query_ db q
