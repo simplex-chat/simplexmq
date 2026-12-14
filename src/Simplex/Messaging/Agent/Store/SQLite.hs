@@ -52,7 +52,7 @@ import qualified Data.ByteArray as BA
 import Data.ByteString (ByteString)
 import Data.Functor (($>))
 import Data.IORef
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Database.SQLite.Simple (Query (..))
@@ -69,8 +69,9 @@ import qualified Simplex.Messaging.Agent.Store.SQLite.DB as DB
 import Simplex.Messaging.Agent.Store.SQLite.Util
 import Simplex.Messaging.Agent.Store.Shared (Migration (..), MigrationConfig (..), MigrationError (..))
 import qualified Simplex.Messaging.Crypto as C
-import Simplex.Messaging.Util (ifM, packZipWith, safeDecodeUtf8)
+import Simplex.Messaging.Util (ifM, packZipWith, safeDecodeUtf8, whenM)
 import System.Directory (copyFile, createDirectoryIfMissing, doesFileExist)
+import System.Environment (lookupEnv, setEnv)
 import System.FilePath (takeDirectory, takeFileName, (</>))
 
 -- * SQLite Store implementation
@@ -79,6 +80,7 @@ createDBStore :: DBOpts -> [Migration] -> MigrationConfig -> IO (Either Migratio
 createDBStore opts@DBOpts {dbFilePath} migrations migrationConfig = do
   let dbDir = takeDirectory dbFilePath
   createDirectoryIfMissing True dbDir
+  whenM (all isNothing <$> mapM lookupEnv ["SQLITE_TMPDIR", "TMPDIR"]) $ setEnv "SQLITE_TMPDIR" dbDir
   st <- connectSQLiteStore opts
   r <- migrateDBSchema st opts Nothing migrations migrationConfig `onException` closeDBStore st
   case r of

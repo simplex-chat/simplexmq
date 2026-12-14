@@ -169,7 +169,6 @@ services:
       SNRC_LOG_FORMAT: ${SNRC_LOG_FORMAT:-}
       SNRC_LOG_COLOR: ${SNRC_LOG_COLOR:-}
       SNRC_LOG_LEVEL: ${SNRC_LOG_LEVEL:-}
-      SNRC_TRUSTED_PROXIES: ${SNRC_TRUSTED_PROXIES:-}
     ports:
       - "127.0.0.1:8000:8000"
     # a line per lookup; the local driver keeps 5 rotated files of 20 MB
