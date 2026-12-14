@@ -1,0 +1,31 @@
+# `/sql` without a libffi closure
+
+## Problem
+
+With the GHC 9.14 cores that Nix builds for iOS and macOS, `/sql chat` and `/sql agent` stop the app:
+
+```
+Assertion failed: (trampoline_handle), function ffi_trampoline_table_alloc_block_invoke, file closures.c, line 258.
+```
+
+- `execSQL` (src/Simplex/Messaging/Agent/Store/SQLite.hs) calls `execWithCallback` of direct-sqlcipher. It makes a C function of the Haskell callback with `foreign import ccall "wrapper"` (`mkCExecCallback`), which the RTS on aarch64 allocates with libffi: `createAdjustor`, then `ffi_closure_alloc`.
+- The libffi of these cores, Apple's libffi-40 from Nix, opens its trampolines at the path of the build machine, `/nix/store/…-libffi-40/lib/libffi-trampolines.dylib`, and asserts when the file is absent.
+- In the iOS and Android cores of simplex-chat master-914, `execSQL` is the only caller of a `wrapper` function outside direct-sqlcipher.
+
+## Decisions
+
+- `execSQL` passes to `sqlite3_exec` a static C function, `simplex_add_sql_result_row` (`foreign export`), and a stable pointer to the list of rows, as `connectDB` registers `simplex_xor_md5_combine`.
+- The rows are as before: the column names of the first row, then the values of each row, joined with `|`, NULL as an empty string. Text is decoded with `safeDecodeUtf8`.
+- An error is an `SQLError` with the code and the message of SQLite; its context is `execSQL "<query>"`.
+
+```mermaid
+flowchart LR
+  E["execSQL"] -->|before| W["execWithCallback<br>mkCExecCallback"] --> A["createAdjustor<br>ffi_closure_alloc"] --> X["assertion on the Nix iOS and macOS cores"]
+  E -->|after| S["sqlite3_exec<br>simplex_add_sql_result_row<br>stable pointer to the rows"] --> R["rows"]
+```
+
+## Tests
+
+- `/SQLite store/execSQL/`: column names and rows with NULL and non-ASCII text, several statements, a statement without rows, a syntax error.
+- simplex-chat, with this commit pinned: `/SimpleX Directory service bot/should suspend and resume group, send message to owner/`, which sends `/sql chat UPDATE …`.
+- The iOS app in the simulator, with the Nix core of simplex-chat master-914 and with the Nix core that pins this commit: `/sql chat` in the chat console.
