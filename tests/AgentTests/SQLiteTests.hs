@@ -109,6 +109,9 @@ storeTests = do
     describe "db setup" $ do
       testCompiledThreadsafe
       testForeignKeysEnabled
+    describe "execSQL" $ do
+      testExecSQL
+      testExecSQLInvalidUtf8
     describe "db methods" $ do
       describe "Queue and Connection management" $ do
         describe "create Rcv connection" $ do
@@ -236,6 +239,20 @@ testForeignKeysEnabled =
           |]
     DB.execute_ db inconsistentQuery
       `shouldThrow` (\e -> SQL.sqlError e == SQL.ErrorConstraint)
+
+testExecSQL :: SpecWith DBStore
+testExecSQL =
+  it "should return column names and rows" . withStoreTransaction $ \db -> do
+    execSQL db "SELECT user_id, NULL AS n, 'текст' AS t FROM users" `shouldReturn` ["user_id|n|t", "1||текст"]
+    execSQL db "SELECT 1 AS a UNION ALL SELECT 2; SELECT 3 AS b WHERE 0; SELECT 4 AS c" `shouldReturn` ["a", "1", "2", "4"]
+    execSQL db "SELECT 1 WHERE 0" `shouldReturn` []
+    execSQL db "SELEC 1"
+      `shouldThrow` (\e -> SQL.sqlError e == SQL.ErrorError && "syntax error" `T.isInfixOf` SQL.sqlErrorDetails e)
+
+testExecSQLInvalidUtf8 :: SpecWith DBStore
+testExecSQLInvalidUtf8 =
+  it "should replace bytes that are not UTF-8 with ?" . withStoreTransaction $ \db ->
+    execSQL db "SELECT x'ff' AS b" `shouldReturn` ["b", "?"]
 
 cData1 :: ConnData
 cData1 =
