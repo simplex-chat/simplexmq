@@ -3,6 +3,7 @@ module XFTPCLI (xftpCLIFileTests, xftpCLI) where
 import Control.Exception (try)
 import qualified Data.ByteString as LB
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf)
+import qualified Data.List.NonEmpty as L
 import Simplex.FileTransfer.Client.Main
   ( prepareChunkSizes,
     xftpClientCLI,
@@ -167,18 +168,18 @@ testReceivedFileNameCombine =
 
 testPrepareChunkSizes :: IO ()
 testPrepareChunkSizes = do
-  prepareChunkSizes (mb 9 + kb 256) `shouldBe` [mb 4, mb 4, mb 1, mb 1]
-  prepareChunkSizes (mb 9) `shouldBe` [mb 4, mb 4, mb 1]
-  prepareChunkSizes (mb 7 + 1) `shouldBe` [mb 4, mb 4]
-  prepareChunkSizes (mb 7) `shouldBe` [mb 4] <> r3 (mb 1)
-  prepareChunkSizes (mb 3 + 1) `shouldBe` [mb 4]
-  prepareChunkSizes (mb 3) `shouldBe` r3 (mb 1)
-  prepareChunkSizes (mb 2 + 3 * kb 256 + 1) `shouldBe` r3 (mb 1)
-  prepareChunkSizes (mb 2 + 3 * kb 256) `shouldBe` [mb 1, mb 1] <> r3 (kb 256)
-  prepareChunkSizes (mb 2 + 1) `shouldBe` [mb 1, mb 1, kb 256]
-  prepareChunkSizes (3 * kb 256 + 1) `shouldBe` [mb 1]
-  prepareChunkSizes (3 * kb 256) `shouldBe` r3 (kb 256)
-  prepareChunkSizes 1 `shouldBe` [kb 64]
+  L.toList (prepareChunkSizes (mb 9 + kb 256)) `shouldBe` [mb 4, mb 4, mb 1, mb 1]
+  L.toList (prepareChunkSizes (mb 9)) `shouldBe` [mb 4, mb 4, mb 1]
+  L.toList (prepareChunkSizes (mb 7 + 1)) `shouldBe` [mb 4, mb 4]
+  L.toList (prepareChunkSizes (mb 7)) `shouldBe` [mb 4] <> r3 (mb 1)
+  L.toList (prepareChunkSizes (mb 3 + 1)) `shouldBe` [mb 4]
+  L.toList (prepareChunkSizes (mb 3)) `shouldBe` r3 (mb 1)
+  L.toList (prepareChunkSizes (mb 2 + 3 * kb 256 + 1)) `shouldBe` r3 (mb 1)
+  L.toList (prepareChunkSizes (mb 2 + 3 * kb 256)) `shouldBe` [mb 1, mb 1] <> r3 (kb 256)
+  L.toList (prepareChunkSizes (mb 2 + 1)) `shouldBe` [mb 1, mb 1, kb 256]
+  L.toList (prepareChunkSizes (3 * kb 256 + 1)) `shouldBe` [mb 1]
+  L.toList (prepareChunkSizes (3 * kb 256)) `shouldBe` r3 (kb 256)
+  L.toList (prepareChunkSizes 1) `shouldBe` [kb 64]
   where
     r3 = replicate 3
 

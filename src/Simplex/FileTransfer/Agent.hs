@@ -469,7 +469,7 @@ runXFTPSndPrepareWorker c Worker {doWork} = do
               fileSize' = fromIntegral (B.length fileHdr) + fileSize
               payloadSize = fileSize' + fileSizeLen + authTagSize
           chunkSizes <- case redirect of
-            Nothing -> pure $ prepareChunkSizes payloadSize
+            Nothing -> pure $ L.toList $ prepareChunkSizes payloadSize
             Just _ -> case singleChunkSize payloadSize of
               Nothing -> throwE $ FILE FT.SIZE
               Just chunkSize -> pure [chunkSize]

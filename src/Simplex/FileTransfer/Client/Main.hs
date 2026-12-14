@@ -46,7 +46,7 @@ import Data.List.NonEmpty (NonEmpty (..), nonEmpty)
 import qualified Data.List.NonEmpty as L
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Word (Word32)
@@ -293,13 +293,13 @@ cliSendFileOpts SendOptions {filePath, outputDir, numRecipients, xftpServers, re
       let fileHdr = smpEncode FileHeader {fileName, fileExtra = Nothing}
           fileSize' = fromIntegral (B.length fileHdr) + fileSize
           chunkSizes = prepareChunkSizes $ fileSize' + fileSizeLen + authTagSize
-          chunkSizes' = map fromIntegral chunkSizes
+          defChunkSize = L.head chunkSizes
+          chunkSizes' = L.map fromIntegral chunkSizes
           encSize = sum chunkSizes'
           srcFile = CF.plain filePath
-      defChunkSize <- maybe (throwE $ CLIError "internal: no chunks") pure $ listToMaybe chunkSizes
       withExceptT (CLIError . show) $ encryptFile srcFile fileHdr key nonce fileSize' encSize encPath
       digest <- liftIO $ LC.sha512Hash <$> LB.readFile encPath
-      let chunkSpecs = prepareChunkSpecs encPath chunkSizes
+      let chunkSpecs = prepareChunkSpecs encPath $ L.toList chunkSizes
           fdRcv = FileDescription {party = SFRecipient, size = FileSize encSize, digest = FileDigest digest, key, nonce, chunkSize = FileSize defChunkSize, chunks = [], redirect = Nothing}
           fdSnd = FileDescription {party = SFSender, size = FileSize encSize, digest = FileDigest digest, key, nonce, chunkSize = FileSize defChunkSize, chunks = [], redirect = Nothing}
       logDebug $ "encrypted file to " <> tshow encPath

@@ -12,6 +12,7 @@ import Control.Monad.Trans.Except (runExceptT)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
 import Data.Either (isRight)
+import qualified Data.List.NonEmpty as L
 import qualified Data.Yaml as Y
 import Simplex.FileTransfer.Chunks (chunkSize0, chunkSize3, serverChunkSizes)
 import Simplex.FileTransfer.Client (prepareChunkSizes)
@@ -200,8 +201,8 @@ testAcceptMaxNumber = do
 
 testFileDescriptionLimits :: IO ()
 testFileDescriptionLimits = do
-  let largestSplit = prepareChunkSizes (maxFileSizeHard - mb 1)
-      split64GB = prepareChunkSizes (gb 64 - mb 1)
+  let largestSplit = L.toList $ prepareChunkSizes (maxFileSizeHard - mb 1)
+      split64GB = L.toList $ prepareChunkSizes (gb 64 - mb 1)
   length largestSplit `shouldBe` 1282
   length split64GB `shouldBe` 16386
   validateFileDescription (descriptionOf largestSplit 16) `shouldSatisfy` isRight
@@ -275,7 +276,7 @@ testDecryptChunks =
     let fileHdr = smpEncode FileHeader {fileName = "testfile", fileExtra = Nothing}
         fileSize' = payloadSize - fileSizeLen - authTagSize
         content = B.replicate (fromIntegral fileSize' - B.length fileHdr) 'a'
-        chunkSizes = prepareChunkSizes payloadSize
+        chunkSizes = L.toList $ prepareChunkSizes payloadSize
         encSize = sum $ map fromIntegral chunkSizes
         chunkPaths = map (testPath . ("chunk" <>) . show) [1 .. length chunkSizes]
     B.writeFile srcPath content

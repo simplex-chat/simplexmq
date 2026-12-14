@@ -2299,7 +2299,7 @@ tsChunkTests = describe "protocol/chunks" $ do
   describe "prepareChunkSizes" $ do
     it "matches Haskell for various sizes" $ do
       let sizes = [100, 65536, 130000, 200000, 500000, 800000, 5000000, 27262976 :: Int64]
-          hsResults = map prepareChunkSizes sizes
+          hsResults = map (NE.toList . prepareChunkSizes) sizes
           expected = B.intercalate "|" $ map (\cs -> B.intercalate "," $ map (strEncode . FileSize) cs) hsResults
       tsResult <-
         callNode $
