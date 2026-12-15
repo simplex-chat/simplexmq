@@ -247,6 +247,10 @@ testHostCertNotSignedByCA = do
       inv' <- maybe (fail "bad invite") pure $ verifySignedInvitation signedInv
       (_, r') <- runRight $ RC.connectRCCtrl drg inv' (Just (cp' :: RCCtrlPairing) {caKey}) (J.String "app")
       _ <- atomically $ takeTMVar r'
+      (_, r'') <- runRight $ RC.connectRCCtrl drg inv' Nothing (J.String "app")
+      atomically (takeTMVar r'') >>= \case
+        Left e -> e `shouldBe` RCEIdentity
+        Right _ -> fail "host of another pairing connected"
       atomically (isEmptyTMVar r) `shouldReturn` True
       RC.cancelHostClient hc
 

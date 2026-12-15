@@ -13,9 +13,6 @@
 {-# LANGUAGE TypeFamilies #-}
 {-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE TypeOperators #-}
-#if __GLASGOW_HASKELL__ == 810
-{-# LANGUAGE UndecidableInstances #-}
-#endif
 {-# OPTIONS_GHC -fno-warn-ambiguous-fields #-}
 
 module Simplex.Messaging.Server.Env.STM

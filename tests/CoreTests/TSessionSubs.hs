@@ -10,7 +10,6 @@ module CoreTests.TSessionSubs where
 import AgentTests.EqInstances ()
 import Control.Monad
 import qualified Data.ByteString.Char8 as B
-import Data.List (foldl')
 import qualified Data.Map as M
 import Data.String (IsString (..))
 import Simplex.Messaging.Agent.Protocol (ConnId, QueueStatus (..), UserId)

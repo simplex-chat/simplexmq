@@ -1,3 +1,5 @@
+{-# LANGUAGE OverloadedLists #-}
+
 module XFTPCLI (xftpCLIFileTests, xftpCLI) where
 
 import Control.Exception (try)
@@ -116,7 +118,7 @@ testXFTPCLISendReceive2servers_ = do
       sizeStr `shouldBe` "File download size: 18mb"
       srvStr `shouldBe` "File server(s):"
       case srvs of
-        [srv1] -> any (`isInfixOf` srv1) [testXFTPServerStr, testXFTPServerStr2] `shouldBe` True
+        [srv1] -> any (`isInfixOf` srv1) ([testXFTPServerStr, testXFTPServerStr2] :: [String]) `shouldBe` True
         [srv1, srv2] -> do
           srv1 `shouldContain` testXFTPServerStr
           srv2 `shouldContain` testXFTPServerStr2
@@ -180,7 +182,7 @@ testPrepareChunkSizes = do
   prepareChunkSizes (3 * kb 256) `shouldBe` r3 (kb 256)
   prepareChunkSizes 1 `shouldBe` [kb 64]
   where
-    r3 = replicate 3
+    r3 x = [x, x, x]
 
 uploadProgress :: String -> Bool
 uploadProgress s =

@@ -8,7 +8,6 @@
 {-# LANGUAGE KindSignatures #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE QuasiQuotes #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TupleSections #-}
@@ -61,6 +60,7 @@ import Control.Monad.Except
 import Control.Monad.IO.Class
 import Control.Monad.Trans.Except
 import Data.Bitraversable (bimapM)
+import qualified Data.ByteArray.Encoding as BAE
 import Data.ByteString.Char8 (ByteString)
 import Data.Either (fromRight)
 import Data.Functor (($>))
@@ -93,20 +93,18 @@ import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Notifications.Protocol
 import Simplex.Messaging.Notifications.Server.Store.Migrations
 import Simplex.Messaging.Notifications.Server.Store.Types
-import Simplex.Messaging.Protocol (EntityId (..), EncNMsgMeta, ErrorType (..), IdsHash (..), NotifierId, NtfPrivateAuthKey, NtfPublicAuthKey, ProtocolServer (..), SMPServer, ServiceId, ServiceSub (..), pattern SMPServer)
+import Simplex.Messaging.Protocol (EntityId (..), EncNMsgMeta, ErrorType (..), IdsHash (..), NotifierId, NtfPrivateAuthKey, NtfPublicAuthKey, ProtocolServer (..), SMPServer, ServiceId, ServiceSub (..), data SMPServer)
 import Simplex.Messaging.Server.QueueStore.Postgres (handleDuplicate)
 import Simplex.Messaging.Server.QueueStore.Postgres.Config (PostgresStoreCfg (..))
 import Simplex.Messaging.SystemTime
 import Simplex.Messaging.Transport.Client (TransportHost)
-import Simplex.Messaging.Util (firstRow, maybeFirstRow, tshow)
+import Simplex.Messaging.Util (eitherToMaybe, firstRow, maybeFirstRow, tshow)
 import System.Exit (exitFailure)
-import Text.Hex (decodeHex)
 
 #if !defined(dbPostgres)
 import qualified Data.X509 as X
 import Simplex.Messaging.Agent.Store.Postgres.DB (blobFieldDecoder)
 import Simplex.Messaging.Parsers (parseAll)
-import Simplex.Messaging.Util (eitherToMaybe)
 #endif
 
 data NtfPostgresStore = NtfPostgresStore
@@ -241,7 +239,7 @@ deleteNtfToken st tknId =
     toServerSubs :: SMPServerRow :. Only Text -> (SMPServer, [NotifierId])
     toServerSubs (srv :. Only nIdsStr) = (rowToSrv srv, parseByteaString nIdsStr)
     parseByteaString :: Text -> [NotifierId]
-    parseByteaString s = mapMaybe (fmap EntityId . decodeHex . T.drop 2) $ T.splitOn "," s  -- drop 2 to remove "\\x"
+    parseByteaString s = mapMaybe (fmap EntityId . eitherToMaybe . BAE.convertFromBase BAE.Base16 . encodeUtf8 . T.drop 2) $ T.splitOn "," s  -- drop 2 to remove "\\x"
 
 type SMPServerRow = (NonEmpty TransportHost, ServiceName, C.KeyHash)
 

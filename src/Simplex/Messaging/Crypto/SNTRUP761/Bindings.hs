@@ -1,4 +1,5 @@
 {-# LANGUAGE CPP #-}
+{-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE PatternSynonyms #-}
 
@@ -7,8 +8,8 @@ module Simplex.Messaging.Crypto.SNTRUP761.Bindings
     KEMSecretKey,
     KEMCiphertext,
     KEMSharedKey,
-    pattern KEMPublicKey,
-    pattern KEMSharedKey,
+    data KEMPublicKey,
+    data KEMSharedKey,
     KEMKeyPair,
     sntrup761Keypair,
     sntrup761Enc,

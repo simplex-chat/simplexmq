@@ -1,5 +1,6 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE LambdaCase #-}
@@ -8,7 +9,7 @@
 {-# LANGUAGE PatternSynonyms #-}
 
 module Simplex.RemoteControl.Discovery
-  ( pattern ANY_ADDR_V4,
+  ( data ANY_ADDR_V4,
     getLocalAddress,
     mkLastLocalHost,
     preferAddress,
