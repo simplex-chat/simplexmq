@@ -120,6 +120,7 @@ eventuallyRemove path retries = case retries of
   where
     action = removeDirectoryRecursive path
 
+type role TestWrapper nominal
 data TestWrapper a = TestWrapper String (HasTestEnv => a)
 
 -- TODO [ntfdb] running wiht LogWarn level shows potential issue "Queue count differs"

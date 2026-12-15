@@ -68,6 +68,7 @@ import Simplex.Messaging.Util (eitherToMaybe, (<$?>))
 data NtfEntity = Token | Subscription
   deriving (Show)
 
+type role SNtfEntity nominal
 data SNtfEntity :: NtfEntity -> Type where
   SToken :: SNtfEntity 'Token
   SSubscription :: SNtfEntity 'Subscription
@@ -85,6 +86,7 @@ instance NtfEntityI 'Token where sNtfEntity = SToken
 
 instance NtfEntityI 'Subscription where sNtfEntity = SSubscription
 
+type role NtfCommandTag nominal
 data NtfCommandTag (e :: NtfEntity) where
   TNEW_ :: NtfCommandTag 'Token
   TVFY_ :: NtfCommandTag 'Token
@@ -155,6 +157,7 @@ instance ToJSON NtfRegCode where
   toJSON = strToJSON
   toEncoding = strToJEncoding
 
+type role NewNtfEntity nominal
 data NewNtfEntity (e :: NtfEntity) where
   NewNtfTkn :: DeviceToken -> NtfPublicAuthKey -> C.PublicKeyX25519 -> NewNtfEntity 'Token
   NewNtfSub :: NtfTokenId -> SMPQueueNtf -> NtfPrivateAuthKey -> NewNtfEntity 'Subscription
@@ -193,6 +196,7 @@ instance Protocol NTFVersion ErrorType NtfResponse where
     _ -> Nothing
   {-# INLINE protocolError #-}
 
+type role NtfCommand nominal
 data NtfCommand (e :: NtfEntity) where
   -- | register new device token for notifications
   TNEW :: NewNtfEntity 'Token -> NtfCommand 'Token

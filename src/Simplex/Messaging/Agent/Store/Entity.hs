@@ -26,6 +26,7 @@ import Simplex.Messaging.Agent.Store.DB (FromField (..), ToField (..))
 
 data DBStored = DBStored | DBNew
 
+type role SDBStored nominal
 data SDBStored (s :: DBStored) where
   SDBStored :: SDBStored 'DBStored
   SDBNew :: SDBStored 'DBNew
@@ -38,6 +39,7 @@ instance DBStoredI 'DBStored where sdbStored = SDBStored
 
 instance DBStoredI 'DBNew where sdbStored = SDBNew
 
+type role DBEntityId' nominal
 data DBEntityId' (s :: DBStored) where
   DBEntityId :: Int64 -> DBEntityId' 'DBStored
   DBNewEntity :: DBEntityId' 'DBNew

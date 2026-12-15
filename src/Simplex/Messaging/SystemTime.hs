@@ -25,6 +25,7 @@ import GHC.TypeLits (KnownNat, Nat, natVal)
 import Simplex.Messaging.Agent.Store.DB (FromField (..), ToField (..))
 import Simplex.Messaging.Encoding.String
 
+type role RoundedSystemTime nominal
 newtype RoundedSystemTime (t :: Nat) = RoundedSystemTime {roundedSeconds :: Int64}
   deriving (Eq, Ord, Show)
   deriving newtype (FromJSON, ToJSON, FromField, ToField)

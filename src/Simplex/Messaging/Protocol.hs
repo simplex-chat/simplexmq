@@ -361,6 +361,8 @@ data Party
   | Resolver
   deriving (Show)
 
+type role SParty nominal
+
 -- | Singleton types for SMP protocol clients
 data SParty :: Party -> Type where
   SCreator :: SParty Creator
@@ -585,6 +587,8 @@ type LinkId = QueueId
 
 -- | SMP queue ID on the server.
 type QueueId = EntityId
+
+type role Command nominal
 
 -- | Parameterized type for SMP protocol commands from all clients.
 data Command (p :: Party) where
@@ -962,6 +966,7 @@ noMsgFlags = MsgFlags {notification = False}
 
 -- * SMP command tags
 
+type role CommandTag nominal
 data CommandTag (p :: Party) where
   NEW_ :: CommandTag Creator
   SUB_ :: CommandTag Recipient
@@ -1232,6 +1237,7 @@ instance StrEncoding ProtocolType where
       "xftp" -> pure PXFTP
       _ -> fail "bad ProtocolType"
 
+type role SProtocolType nominal
 data SProtocolType (p :: ProtocolType) where
   SPSMP :: SProtocolType 'PSMP
   SPNTF :: SProtocolType 'PNTF
@@ -1316,6 +1322,8 @@ userProtocol = \case
   SPXFTP -> Just Dict
   _ -> Nothing
 
+type role ProtocolServer nominal
+
 -- | server location and transport key digest (hash).
 data ProtocolServer p = ProtocolServer
   { scheme :: SProtocolType p,
@@ -1375,6 +1383,7 @@ basicAuth s
   where
     valid c = isPrint c && not (isSpace c) && c /= '@' && c /= ':' && c /= '/'
 
+type role ProtoServerWithAuth nominal
 data ProtoServerWithAuth p = ProtoServerWithAuth {protoServer :: ProtocolServer p, serverBasicAuth :: Maybe BasicAuth}
   deriving (Eq, Ord, Show)
 
@@ -2366,6 +2375,7 @@ tPutLog th s = do
   pure r
 
 -- ByteString in TBTransmissions includes byte with transmissions count
+type role TransportBatch nominal
 data TransportBatch r = TBTransmissions ByteString Int [r] | TBTransmission ByteString r | TBError TransportError r
 
 batchTransmissions :: THandleParams v p -> NonEmpty (Either TransportError SentRawTransmission) -> [TransportBatch ()]

@@ -367,6 +367,7 @@ type ACorrId = ByteString
 data AEntity = AEConn | AERcvFile | AESndFile | AENone
   deriving (Eq, Show)
 
+type role SAEntity nominal
 data SAEntity :: AEntity -> Type where
   SAEConn :: SAEntity AEConn
   SAERcvFile :: SAEntity AERcvFile
@@ -406,6 +407,8 @@ type ConnInfo = ByteString
 type SndQueueSecured = Bool
 
 type UseRatchetKeys = Bool
+
+type role AEvent nominal
 
 -- | Parameterized type for SMP agent events
 data AEvent (e :: AEntity) where
@@ -493,6 +496,7 @@ data ACommandTag
   | DEL_
   deriving (Show)
 
+type role AEventTag nominal
 data AEventTag (e :: AEntity) where
   INV_ :: AEventTag AEConn
   LINK_ :: AEventTag AEConn
@@ -795,6 +799,7 @@ data ConnMsgReq = ConnMsgReq
 data ConnectionMode = CMInvitation | CMContact
   deriving (Eq, Show)
 
+type role SConnectionMode nominal
 data SConnectionMode (m :: ConnectionMode) where
   SCMInvitation :: SConnectionMode CMInvitation
   SCMContact :: SConnectionMode CMContact
@@ -1568,6 +1573,7 @@ instance Encoding SMPQueueUri where
 queueModeP :: Parser (Maybe QueueMode)
 queueModeP = Just <$> smpP <|> optional ((\case True -> QMMessaging; _ -> QMContact) <$> smpP)
 
+type role BinaryConnectionRequestUri nominal
 data BinaryConnectionRequestUri (m :: ConnectionMode) where
   BCRInvitationUri :: ConnReqUriData -> RcvE2ERatchetParamsUri 'C.X448 -> BinaryConnectionRequestUri CMInvitation
   BCRContactUri :: ConnReqUriData -> BinaryConnectionRequestUri CMContact
@@ -1578,6 +1584,7 @@ deriving instance Show (BinaryConnectionRequestUri m)
 
 data ABinaryConnectionRequestUri = forall m. ConnectionModeI m => ABCR (SConnectionMode m) (BinaryConnectionRequestUri m)
 
+type role ConnectionRequestUri nominal
 data ConnectionRequestUri (m :: ConnectionMode) where
   CRInvitationUri :: ConnReqUriData -> RcvE2ERatchetParamsUri 'C.X448 -> ConnectionRequestUri CMInvitation
   -- optional contact address DR keys for double ratchet e2e from message 1
@@ -1617,6 +1624,7 @@ data ShortLinkCreds = ShortLinkCreds
 
 data ShortLinkScheme = SLSSimplex | SLSServer deriving (Eq, Show)
 
+type role ConnShortLink nominal
 data ConnShortLink (m :: ConnectionMode) where
   CSLInvitation :: ShortLinkScheme -> SMPServer -> SMP.LinkId -> LinkKey -> ConnShortLink 'CMInvitation
   CSLContact :: ShortLinkScheme -> ContactConnType -> SMPServer -> LinkKey -> ConnShortLink 'CMContact
@@ -1635,6 +1643,8 @@ newtype LinkKey = LinkKey ByteString -- sha3-256(fixed_data)
   deriving newtype (FromField, StrEncoding)
 
 instance ToField LinkKey where toField (LinkKey s) = toField $ Binary s
+
+type role PreparedLinkParams nominal
 
 -- | Parameters for creating a connection with a prepared link.
 data PreparedLinkParams k = PreparedLinkParams
@@ -1679,9 +1689,11 @@ instance ToField AConnShortLink where toField = toField . Binary . strEncode
 
 instance FromField AConnShortLink where fromField = blobFieldDecoder strDecode
 
+type role ConnectionLink nominal
 data ConnectionLink m = CLFull (ConnectionRequestUri m) | CLShort (ConnShortLink m)
   deriving (Eq, Show)
 
+type role CreatedConnLink nominal
 data CreatedConnLink m = CCLink {connFullLink :: ConnectionRequestUri m, connShortLink :: Maybe (ConnShortLink m)}
   deriving (Eq, Show)
 
@@ -1900,6 +1912,7 @@ data ConnReqUriData = ConnReqUriData
 
 type CRClientData = Text
 
+type role FixedLinkData nominal
 data FixedLinkData c = FixedLinkData
   { agentVRange :: VersionRangeSMPA,
     rootKey :: C.PublicKeyEd25519,
@@ -1908,6 +1921,7 @@ data FixedLinkData c = FixedLinkData
   }
   deriving (Eq, Show)
 
+type role ConnLinkData nominal
 data ConnLinkData c where
   InvitationLinkData :: VersionRangeSMPA -> UserLinkData -> ConnLinkData 'CMInvitation
   ContactLinkData :: VersionRangeSMPA -> UserContactData -> ConnLinkData 'CMContact
@@ -1958,6 +1972,7 @@ newtype UserLinkData = UserLinkData ByteString
 
 data AConnLinkData = forall m. ConnectionModeI m => ACLD (SConnectionMode m) (ConnLinkData m)
 
+type role UserConnLinkData nominal
 data UserConnLinkData c where
   UserInvLinkData :: UserLinkData -> UserConnLinkData 'CMInvitation
   UserContactLinkData :: UserContactData -> UserConnLinkData 'CMContact

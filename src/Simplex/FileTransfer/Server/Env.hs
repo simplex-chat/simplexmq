@@ -75,6 +75,7 @@ import Simplex.Messaging.Util (tshow)
 import System.IO (IOMode (..))
 import UnliftIO.STM
 
+type role XFTPServerConfig nominal
 data XFTPServerConfig s = XFTPServerConfig
   { xftpPort :: ServiceName,
     controlPort :: Maybe ServiceName,
@@ -127,6 +128,7 @@ defaultInactiveClientExpiration =
       checkInterval = 3600 -- seconds, 1 hours
     }
 
+type role XFTPEnv nominal
 data XFTPEnv s = XFTPEnv
   { config :: XFTPServerConfig s,
     store :: FileStore s,
@@ -143,6 +145,7 @@ fileStore :: XFTPEnv s -> s
 fileStore = fromFileStore . store
 {-# INLINE fileStore #-}
 
+type role XFTPStoreConfig nominal
 data XFTPStoreConfig s where
   XSCMemory :: Maybe FilePath -> XFTPStoreConfig STMFileStore
 #if defined(dbServerPostgres)
@@ -155,6 +158,7 @@ type family XFTPStoreType (fs :: FSType) where
   XFTPStoreType 'FSPostgres = PostgresFileStore
 #endif
 
+type role FileStore nominal
 data FileStore s where
   StoreMemory :: STMFileStore -> FileStore STMFileStore
 #if defined(dbServerPostgres)

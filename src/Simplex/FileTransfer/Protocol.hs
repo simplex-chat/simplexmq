@@ -89,6 +89,7 @@ xftpBlockSize = 16384
 data FileParty = FRecipient | FSender
   deriving (Eq, Show)
 
+type role SFileParty nominal
 data SFileParty :: FileParty -> Type where
   SFRecipient :: SFileParty FRecipient
   SFSender :: SFileParty FSender
@@ -120,6 +121,7 @@ instance FilePartyI FRecipient where sFileParty = SFRecipient
 
 instance FilePartyI FSender where sFileParty = SFSender
 
+type role FileCommandTag nominal
 data FileCommandTag (p :: FileParty) where
   FNEW_ :: FileCommandTag FSender
   FADD_ :: FileCommandTag FSender
@@ -176,6 +178,7 @@ instance Protocol XFTPVersion XFTPErrorType FileResponse where
     _ -> Nothing
   {-# INLINE protocolError #-}
 
+type role FileCommand nominal
 data FileCommand (p :: FileParty) where
   FNEW :: FileInfo -> NonEmpty RcvPublicAuthKey -> Maybe BasicAuth -> Maybe Word32 -> FileCommand FSender
   FADD :: NonEmpty RcvPublicAuthKey -> FileCommand FSender

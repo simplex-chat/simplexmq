@@ -5962,6 +5962,7 @@ exchangeGreetingsMsgIds alice bobId aliceMsgId bob aliceId bobMsgId = do
   get alice =##> \case ("", c, Msg "hello too") -> c == bobId; _ -> False
   ackMessage alice bobId aliceMsgId' Nothing
 
+type role InternalException nominal
 newtype InternalException e = InternalException {unInternalException :: e}
   deriving (Eq, Show)
 

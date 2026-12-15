@@ -158,6 +158,7 @@ data RatchetKEMState
   = RKSProposed -- only KEM encapsulation key
   | RKSAccepted -- KEM ciphertext and the next encapsulation key
 
+type role SRatchetKEMState nominal
 data SRatchetKEMState (s :: RatchetKEMState) where
   SRKSProposed :: SRatchetKEMState 'RKSProposed
   SRKSAccepted :: SRatchetKEMState 'RKSAccepted
@@ -185,6 +186,7 @@ checkRatchetKEMState' x = case testEquality (sRatchetKEMState @s) (sRatchetKEMSt
   Just Refl -> Right x
   Nothing -> Left "bad ratchet KEM state"
 
+type role RKEMParams nominal
 data RKEMParams (s :: RatchetKEMState) where
   RKParamsProposed :: KEMPublicKey -> RKEMParams 'RKSProposed
   RKParamsAccepted :: KEMCiphertext -> KEMPublicKey -> RKEMParams 'RKSAccepted
@@ -217,10 +219,12 @@ instance ToField ARKEMParams where toField = toField . Binary . smpEncode
 
 instance FromField ARKEMParams where fromField = blobFieldDecoder smpDecode
 
+type role E2ERatchetParams nominal nominal
 data E2ERatchetParams (s :: RatchetKEMState) (a :: Algorithm)
   = E2ERatchetParams VersionE2E (PublicKey a) (PublicKey a) (Maybe (RKEMParams s))
   deriving (Show)
 
+type role AE2ERatchetParams nominal
 data AE2ERatchetParams (a :: Algorithm)
   = forall s.
     RatchetKEMStateI s =>
@@ -274,10 +278,12 @@ instance VersionRangeI E2EVersion (E2ERatchetParamsUri s a) where
 
 type RcvE2ERatchetParamsUri a = E2ERatchetParamsUri 'RKSProposed a
 
+type role E2ERatchetParamsUri nominal nominal
 data E2ERatchetParamsUri (s :: RatchetKEMState) (a :: Algorithm)
   = E2ERatchetParamsUri VersionRangeE2E (PublicKey a) (PublicKey a) (Maybe (RKEMParams s))
   deriving (Eq, Show)
 
+type role AE2ERatchetParamsUri nominal
 data AE2ERatchetParamsUri (a :: Algorithm)
   = forall s.
     RatchetKEMStateI s =>
@@ -374,6 +380,7 @@ type RcvE2ERatchetParams a = E2ERatchetParams 'RKSProposed a
 
 type SndE2ERatchetParams a = AE2ERatchetParams a
 
+type role PrivRKEMParams nominal
 data PrivRKEMParams (s :: RatchetKEMState) where
   PrivateRKParamsProposed :: KEMKeyPair -> PrivRKEMParams 'RKSProposed
   PrivateRKParamsAccepted :: KEMCiphertext -> KEMSharedKey -> KEMKeyPair -> PrivRKEMParams 'RKSAccepted
@@ -406,6 +413,7 @@ type RcvE2EPrivRatchetParams a = E2EPrivRatchetParams 'RKSProposed a
 
 type AE2EPrivRatchetParams a = (PrivateKey a, PrivateKey a, Maybe APrivRKEMParams)
 
+type role UseKEM nominal
 data UseKEM (s :: RatchetKEMState) where
   ProposeKEM :: UseKEM 'RKSProposed
   AcceptKEM :: KEMPublicKey -> UseKEM 'RKSAccepted
@@ -511,6 +519,7 @@ pqX3dh (sk1, rk1) dh1 dh2 dh3 kemAccepted =
 
 type RatchetX448 = Ratchet 'X448
 
+type role Ratchet nominal
 data Ratchet a = Ratchet
   { -- ratchet version range sent in messages (current .. max supported ratchet version)
     rcVersion :: RatchetVersions,
@@ -555,6 +564,7 @@ instance FromJSON RatchetVersions where
       recordP = J.withObject "RatchetVersions" $ \o -> (,) <$> o J..: "current" <*> o J..: "maxSupported"
       toRV (current, maxSupported) = RatchetVersions {current, maxSupported}
 
+type role SndRatchet nominal
 data SndRatchet a = SndRatchet
   { rcDHRr :: PublicKey a,
     rcCKs :: RatchetKey,
@@ -706,6 +716,7 @@ initRcvRatchet rcVersion rcDHRs (RatchetInitParams {assocData, rcVerifyCodePQ, r
 
 -- encaps = state.PQRs.encaps, // added for KEM #2
 -- ct = state.PQRct // added for KEM #1
+type role MsgHeader nominal
 data MsgHeader a = MsgHeader
   { -- | max supported ratchet version
     msgMaxVersion :: VersionE2E,
@@ -950,7 +961,8 @@ rcEncryptHeader rc@Ratchet {rcSnd = Just sr@SndRatchet {rcCKs, rcHKs}, rcDHRs, r
 
 type MsgEncryptKeyX448 = MsgEncryptKey 'X448
 
-data MsgEncryptKey a = MsgEncryptKey
+type role MsgEncryptKey nominal
+data MsgEncryptKey (a :: Algorithm) = MsgEncryptKey
   { msgRcVersion :: VersionE2E,
     msgKey :: MessageKey,
     msgRcAD :: ByteString,
@@ -964,6 +976,7 @@ rcEncryptMsg MsgEncryptKey {msgKey = MessageKey mk iv, msgRcAD, msgEncHeader} pa
   (emAuthTag, emBody) <- encryptAEAD mk iv paddedMsgLen (msgRcAD <> msgEncHeader) msg
   pure $ smpEncode EncRatchetMessage {emHeader = msgEncHeader, emBody, emAuthTag}
 
+type role SkippedMessage nominal
 data SkippedMessage a
   = SMMessage (DecryptResult a)
   | SMHeader (Maybe RatchetStep) (MsgHeader a)

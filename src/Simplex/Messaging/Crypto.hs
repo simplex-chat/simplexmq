@@ -269,6 +269,8 @@ import Simplex.Messaging.Util (stateTVar', (<$?>))
 -- | Cryptographic algorithms.
 data Algorithm = Ed25519 | Ed448 | X25519 | X448
 
+type role SAlgorithm nominal
+
 -- | Singleton types for 'Algorithm'.
 data SAlgorithm :: Algorithm -> Type where
   SEd25519 :: SAlgorithm Ed25519
@@ -312,6 +314,8 @@ instance TestEquality SAlgorithm where
   testEquality SX448 SX448 = Just Refl
   testEquality _ _ = Nothing
 
+type role PublicKey nominal
+
 -- | GADT for public keys.
 data PublicKey (a :: Algorithm) where
   PublicKeyEd25519 :: Ed25519.PublicKey -> PublicKey Ed25519
@@ -342,6 +346,8 @@ type PublicKeyX25519 = PublicKey X25519
 
 type PublicKeyX448 = PublicKey X448
 
+type role PrivateKey nominal
+
 -- | GADT for private keys.
 data PrivateKey (a :: Algorithm) where
   PrivateKeyEd25519 :: Ed25519.SecretKey -> PrivateKey Ed25519
@@ -356,6 +362,7 @@ deriving instance Show (PrivateKey a)
 -- Do not enable, to avoid leaking key data, use StoredPrivateKey instead
 -- instance StrEncoding (PrivateKey a) where
 
+type role StoredPrivateKey nominal
 newtype StoredPrivateKey a = StoredPrivateKey {unStored :: PrivateKey a}
   deriving (Show)
 
@@ -437,6 +444,7 @@ data APublicDhKey
 
 deriving instance Show APublicDhKey
 
+type role DhSecret nominal
 data DhSecret (a :: Algorithm) where
   DhSecretX25519 :: X25519.DhSecret -> DhSecret X25519
   DhSecretX448 :: X448.DhSecret -> DhSecret X448
@@ -812,6 +820,7 @@ instance (Typeable a, AlgorithmI a) => FromField (DhSecret a) where fromField = 
 instance IsString ASignature where
   fromString = parseString $ decode >=> decodeSignature
 
+type role Signature nominal
 data Signature (a :: Algorithm) where
   SignatureEd25519 :: Ed25519.Signature -> Signature Ed25519
   SignatureEd448 :: Ed448.Signature -> Signature Ed448
@@ -1123,6 +1132,7 @@ unPad padded
     (lenWrd, rest) = B.splitAt 2 padded
     len = fromIntegral $ decodeWord16 lenWrd
 
+type role MaxLenBS nominal
 newtype MaxLenBS (i :: Nat) = MLBS {unMaxLenBS :: ByteString}
 
 pattern MaxLenBS :: ByteString -> MaxLenBS i
@@ -1269,6 +1279,8 @@ instance SignatureAlgorithmX509 APublicVerifyKey where
 instance SignatureAlgorithmX509 pk => SignatureAlgorithmX509 (a, pk) where
   signatureAlgorithmX509 = signatureAlgorithmX509 . snd
   {-# INLINE signatureAlgorithmX509 #-}
+
+type role SignedObject nominal
 
 -- | A wrapper to marshall signed ASN1 objects, like certificates.
 newtype SignedObject a = SignedObject {getSignedExact :: X.SignedExact a}

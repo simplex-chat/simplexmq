@@ -119,6 +119,7 @@ mkNtfTknRec ntfTknId (NewNtfTkn token tknVerifyKey _) tknDhPrivKey tknDhSecret t
 ntfSubServer' :: NtfSubRec -> SMPServer
 ntfSubServer' NtfSubRec {smpQueue = SMPQueueNtf {smpServer}} = smpServer
 
+type role NtfEntityRec nominal
 data NtfEntityRec (e :: NtfEntity) where
   NtfTkn :: NtfTknRec -> NtfEntityRec 'Token
   NtfSub :: NtfSubRec -> NtfEntityRec 'Subscription

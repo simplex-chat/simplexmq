@@ -45,6 +45,7 @@ import Simplex.Messaging.Util (ifM)
 
 data FSType = FSMemory | FSPostgres
 
+type role SFSType nominal
 data SFSType :: FSType -> Type where
   SFSMemory :: SFSType 'FSMemory
   SFSPostgres :: SFSType 'FSPostgres

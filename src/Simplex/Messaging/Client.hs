@@ -187,6 +187,8 @@ import Simplex.Messaging.Version
 import System.Mem.Weak (Weak, deRefWeak)
 import System.Timeout (timeout)
 
+type role ProtocolClient nominal nominal nominal
+
 -- | 'SMPClient' is a handle used to send commands to a specific SMP server.
 --
 -- Use 'getSMPClient' to connect to an SMP server and create a client handle.
@@ -197,6 +199,7 @@ data ProtocolClient v err msg = ProtocolClient
     client_ :: PClient v err msg
   }
 
+type role PClient nominal nominal nominal
 data PClient v err msg = PClient
   { connected :: TVar Bool,
     transportSession :: TransportSession msg,
@@ -273,6 +276,7 @@ type ClientCommand msg = (EntityId, Maybe C.APrivateAuthKey, ProtoCommand msg)
 -- Batch response is presented as a single `ServerTransmissionBatch` tuple.
 type ServerTransmissionBatch v err msg = (TransportSession msg, THandleParams v 'TClient, NonEmpty (EntityId, ServerTransmission err msg))
 
+type role ServerTransmission nominal nominal
 data ServerTransmission err msg
   = STEvent (Either (ProtocolClientError err) msg)
   | STResponse (ProtoCommand msg) (Either (ProtocolClientError err) msg)
@@ -478,6 +482,8 @@ clientSocksCredentials NetworkConfig {socksProxy, sessionMode} proxySessTs (user
           TSMServer -> ":" <> bshow proxySessTs <> "@" <> strEncode srv
           TSMEntity -> ":" <> bshow proxySessTs <> "@" <> strEncode srv <> maybe "" ("/" <>) entityId_
 
+type role ProtocolClientConfig nominal
+
 -- | protocol client configuration.
 data ProtocolClientConfig v = ProtocolClientConfig
   { -- | size of TBQueue to use for server commands and responses
@@ -525,6 +531,7 @@ defaultSMPClientConfig =
     }
 {-# INLINE defaultSMPClientConfig #-}
 
+type role Request nominal nominal
 data Request err msg = Request
   { corrId :: CorrId,
     entityId :: EntityId,
@@ -533,6 +540,7 @@ data Request err msg = Request
     responseVar :: TMVar (Either (ProtocolClientError err) msg)
   }
 
+type role Response nominal nominal
 data Response err msg = Response
   { entityId :: EntityId,
     response :: Either (ProtocolClientError err) msg
@@ -772,6 +780,8 @@ closeProtocolClient = mapM_ (deRefWeak >=> mapM_ killThread) . action
 
 pClientSentCommandsCount :: ProtocolClient v err msg -> IO Int
 pClientSentCommandsCount ProtocolClient {client_ = PClient {sentCommands}} = M.size <$> readTVarIO sentCommands
+
+type role ProtocolClientError nominal
 
 -- | SMP client error type.
 data ProtocolClientError err

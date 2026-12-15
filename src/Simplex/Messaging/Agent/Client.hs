@@ -1479,6 +1479,7 @@ data ClntQueueReqData
   = CQRMessaging (Maybe (CQRData (SMP.SenderId, QueueLinkData)))
   | CQRContact (Maybe (CQRData (SMP.LinkId, (SMP.SenderId, QueueLinkData))))
 
+type role CQRData nominal
 data CQRData r = CQRData
   { linkKey :: LinkKey,
     privSigKey :: C.PrivateKeyEd25519,

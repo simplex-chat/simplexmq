@@ -132,6 +132,7 @@ defaultSMPClientAgentConfig =
   where
     second = 1000000
 
+type role SMPClientAgent nominal
 data SMPClientAgent p = SMPClientAgent
   { agentCfg :: SMPClientAgentConfig,
     agentParty :: SParty p,

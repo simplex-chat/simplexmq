@@ -571,6 +571,7 @@ sendServiceRequestAsync :: AgentClient -> UserId -> ConnectionRequestUri 'CMCont
 sendServiceRequestAsync c = withAgentEnv c .::. sendServiceRequestAsync' c
 {-# INLINE sendServiceRequestAsync #-}
 
+type role DatabaseDiff nominal
 data DatabaseDiff a = DatabaseDiff
   { missingIds :: [a],
     extraIds :: [a]
@@ -630,6 +631,7 @@ sendMessage :: AgentClient -> ConnId -> PQEncryption -> MsgFlags -> MsgBody -> A
 sendMessage c = withAgentEnv c .:: sendMessage' c
 {-# INLINE sendMessage #-}
 
+type role ValueOrRef nominal
 data ValueOrRef a = VRValue (Maybe Int) a | VRRef Int
 
 instance Functor ValueOrRef where
@@ -3683,7 +3685,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
     notify' connId msg = atomically $ writeTBQueue subQ ("", connId, AEvt (sAEntity @e) msg)
     notifyErr :: ConnId -> SMPClientError -> AM' ()
     notifyErr connId = notify' connId . ERR . protocolClientError SMP (B.unpack $ strEncode srv)
-    runProcessSMP :: RcvQueue -> Connection c -> ConnData -> BrokerMsg -> AM ()
+    runProcessSMP :: RcvQueue -> Connection d -> ConnData -> BrokerMsg -> AM ()
     runProcessSMP rq conn cData msg = do
       pending <- newTVarIO []
       processSMP rq conn cData msg pending

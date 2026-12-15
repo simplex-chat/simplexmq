@@ -1253,6 +1253,7 @@ disconnectTransport THandle {params = THandleParams {sessionId}} rcvActiveAt snd
       ts <- max <$> readTVarIO rcvActiveAt <*> readTVarIO sndActiveAt
       unless (systemSeconds ts < old) loop
 
+type role VerificationResult nominal
 data VerificationResult s = VRVerified (Maybe (StoreQueue s, QueueRec)) | VRFailed ErrorType
 
 -- This function verifies queue command authorization, with the objective to have constant time between the three AUTH error scenarios:

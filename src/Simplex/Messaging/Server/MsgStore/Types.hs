@@ -67,10 +67,12 @@ data MSType = MSMemory | MSPostgres
 
 data QSType = QSMemory | QSPostgres
 
+type role SMSType nominal
 data SMSType :: MSType -> Type where
   SMSMemory :: SMSType 'MSMemory
   SMSPostgres :: SMSType 'MSPostgres
 
+type role SQSType nominal
 data SQSType :: QSType -> Type where
   SQSMemory :: SQSType 'QSMemory
   SQSPostgres :: SQSType 'QSPostgres

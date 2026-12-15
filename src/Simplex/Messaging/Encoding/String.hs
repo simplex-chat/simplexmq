@@ -254,6 +254,8 @@ textToEncoding = JE.text . textEncode
 textParseJSON :: TextEncoding a => String -> J.Value -> JT.Parser a
 textParseJSON name = J.withText name $ maybe (fail name) pure . textDecode
 
+type role StrJSON nominal nominal
+
 -- | Derives ToJSON/FromJSON from the wrapped type's own StrEncoding (a base64url
 -- string), so any validation that StrEncoding performs (e.g. length) also applies
 -- to JSON parsing. The @name@ symbol is the parse error label. The type parameter

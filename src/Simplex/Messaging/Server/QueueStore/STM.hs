@@ -52,6 +52,7 @@ import Simplex.Messaging.Util (anyM, ifM, stateTVar', tshow, ($>>), ($>>=), (<$$
 import System.IO
 import UnliftIO.STM
 
+type role STMQueueStore nominal
 data STMQueueStore q = STMQueueStore
   { queues :: TMap RecipientId q,
     senders :: TMap SenderId RecipientId,

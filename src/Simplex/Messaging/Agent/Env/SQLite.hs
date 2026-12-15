@@ -98,6 +98,7 @@ data InitialAgentServers = InitialAgentServers
     presetServers :: [SMPServer]
   }
 
+type role ServerCfg nominal
 data ServerCfg p = ServerCfg
   { server :: ProtoServerWithAuth p,
     operator :: Maybe OperatorId,
@@ -120,6 +121,7 @@ presetServerCfg :: Bool -> ServerRoles -> Maybe OperatorId -> ProtoServerWithAut
 presetServerCfg enabled roles operator server =
   ServerCfg {server, operator, enabled, roles}
 
+type role UserServers nominal
 data UserServers p = UserServers
   { storageSrvs :: NonEmpty (Maybe OperatorId, ProtoServerWithAuth p),
     proxySrvs :: NonEmpty (Maybe OperatorId, ProtoServerWithAuth p),

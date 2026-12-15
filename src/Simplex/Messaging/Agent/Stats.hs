@@ -669,6 +669,7 @@ instance FromJSON OptionalInt where
   parseJSON v = OInt <$> parseJSON v
   omittedField = Just (OInt 0)
 
+type role OptionalMap nominal nominal
 newtype OptionalMap k v = OptionalMap (Map k v)
   deriving (Show, ToJSON)
 

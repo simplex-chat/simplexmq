@@ -138,6 +138,7 @@ import UnliftIO.STM
 import Simplex.Messaging.Server.MsgStore.Postgres
 #endif
 
+type role ServerConfig nominal
 data ServerConfig s = ServerConfig
   { transports :: [(ServiceName, ASrvTransport, AddHTTP)],
     smpHandshakeTimeout :: Int,
@@ -261,6 +262,7 @@ defaultAuthErrorDelayMs = 50
 defaultMsgQueueQuota :: Int
 defaultMsgQueueQuota = 128
 
+type role Env nominal
 data Env s = Env
   { config :: ServerConfig s,
     serverActive :: TVar Bool,
@@ -310,6 +312,7 @@ data AStoreType =
   forall qs ms. (SupportedStore qs ms, MsgStoreClass (MsgStoreType qs ms)) =>
   ASType (SQSType qs) (SMSType ms)
 
+type role ServerStoreCfg nominal
 data ServerStoreCfg s where
   SSCMemory :: Maybe StorePaths -> ServerStoreCfg STMMsgStore
 #if defined(dbServerPostgres)
@@ -338,12 +341,14 @@ type family MsgStoreType (qs :: QSType) (ms :: MSType) where
   MsgStoreType 'QSPostgres 'MSPostgres = PostgresMsgStore
 #endif
 
+type role MsgStore nominal
 data MsgStore s where
   StoreMemory :: STMMsgStore -> MsgStore STMMsgStore
 #if defined(dbServerPostgres)
   StoreDatabase :: PostgresMsgStore -> MsgStore PostgresMsgStore
 #endif
 
+type role Server nominal
 data Server s = Server
   { clients :: ServerClients s,
     subscribers :: ServerSubscribers s,
@@ -352,8 +357,10 @@ data Server s = Server
   }
 
 -- not exported, to prevent concurrent IntMap lookups inside STM transactions.
+type role ServerClients nominal
 newtype ServerClients s = ServerClients {serverClients :: TVar (IntMap (Client s))}
 
+type role ServerSubscribers nominal
 data ServerSubscribers s = ServerSubscribers
   { queueSubscribers :: SubscribedClients s,
     serviceSubscribers :: SubscribedClients s, -- service clients with long-term certificates that have subscriptions
@@ -369,6 +376,7 @@ data ServerSubscribers s = ServerSubscribers
 -- any STM transaction that reads subscribed client will re-evaluate in this case.
 -- The subscriptions that were made at any point are not removed -
 -- this is a better trade-off with intermittently connected mobile clients.
+type role SubscribedClients nominal
 data SubscribedClients s = SubscribedClients (TMap EntityId (TVar (Maybe (Client s))))
 
 getSubscribedClients :: SubscribedClients s -> IO (Map EntityId (TVar (Maybe (Client s))))
@@ -428,6 +436,7 @@ newtype ProxyAgent = ProxyAgent
 
 type ClientId = Int
 
+type role Client nominal
 data Client s = Client
   { clientId :: ClientId,
     subscriptions :: TMap RecipientId Sub,

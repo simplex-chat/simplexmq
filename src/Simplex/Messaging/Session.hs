@@ -22,6 +22,7 @@ import qualified Simplex.Messaging.TMap as TM
 import Simplex.Messaging.Util (stateTVar', whenM, ($>>=))
 import UnliftIO.Exception (bracketOnError)
 
+type role SessionVar nominal
 data SessionVar a = SessionVar
   { sessionVar :: TMVar a,
     sessionVarId :: Int,

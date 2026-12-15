@@ -82,6 +82,7 @@ import Simplex.Messaging.Protocol (XFTPServer)
 import Simplex.Messaging.ServiceScheme (ServiceScheme (..))
 import Simplex.Messaging.Util (bshow, safeDecodeUtf8, (<$?>))
 
+type role FileDescription nominal
 data FileDescription (p :: FileParty) = FileDescription
   { party :: SFileParty p,
     size :: FileSize Int64,
@@ -102,6 +103,7 @@ data RedirectFileInfo = RedirectFileInfo
 
 data AFileDescription = forall p. FilePartyI p => AFD (FileDescription p)
 
+type role ValidFileDescription nominal
 newtype ValidFileDescription p = ValidFD (FileDescription p)
   deriving (Eq, Show)
 
@@ -187,6 +189,7 @@ data FileServerReplica = FileServerReplica
   }
   deriving (Show)
 
+type role FileSize nominal
 newtype FileSize a = FileSize {unFileSize :: a}
   deriving (Eq, Show)
 

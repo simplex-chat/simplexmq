@@ -312,6 +312,7 @@ class Typeable c => Transport (c :: TransportPeer -> Type) where
 data TransportPeer = TClient | TServer
   deriving (Eq, Show)
 
+type role STransportPeer nominal
 data STransportPeer (p :: TransportPeer) where
   STClient :: STransportPeer 'TClient
   STServer :: STransportPeer 'TServer
@@ -322,8 +323,10 @@ instance TransportPeerI 'TClient where sTransportPeer = STClient
 
 instance TransportPeerI 'TServer where sTransportPeer = STServer
 
+type role TProxy nominal nominal
 data TProxy (c :: TransportPeer -> Type) (p :: TransportPeer) = TProxy
 
+type role ATransport nominal
 data ATransport p = forall c. Transport c => ATransport (TProxy c p)
 
 type ASrvTransport = ATransport 'TServer
@@ -339,6 +342,7 @@ getCertVerifyKey cert = C.x509ToPublic' $ X.certPubKey $ X.signedObject $ X.getS
 
 -- * TLS Transport
 
+type role TLS nominal
 data TLS (p :: TransportPeer) = TLS
   { tlsContext :: T.Context,
     tlsUniq :: ByteString,
@@ -463,6 +467,8 @@ instance Transport TLS where
 
 -- * SMP transport
 
+type role THandle nominal nominal nominal
+
 -- | The handle for SMP encrypted transport connection over Transport.
 data THandle v c p = THandle
   { connection :: c p,
@@ -471,6 +477,7 @@ data THandle v c p = THandle
 
 type THandleSMP c p = THandle SMPVersion c p
 
+type role THandleParams nominal nominal
 data THandleParams v p = THandleParams
   { sessionId :: SessionId,
     blockSize :: Int,
@@ -492,6 +499,7 @@ data THandleParams v p = THandleParams
     serverInfo :: Maybe (Either String ServerPublicInfo)
   }
 
+type role THandleAuth nominal
 data THandleAuth (p :: TransportPeer) where
   THAuthClient ::
     { peerServerPubKey :: C.PublicKeyX25519, -- used by the client to combine with client's private per-queue key
@@ -516,6 +524,7 @@ type THClientService = THClientService' C.PrivateKeyEd25519
 
 type THPeerClientService = THClientService' C.PublicKeyEd25519
 
+type role THClientService' nominal
 data THClientService' k = THClientService
   { serviceId :: ServiceId,
     serviceRole :: SMPServiceRole,

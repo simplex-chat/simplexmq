@@ -43,6 +43,7 @@ pattern VersionRange v1 v2 <- VRange v1 v2
 
 {-# COMPLETE VersionRange #-}
 
+type role VersionRange nominal
 data VersionRange v = VRange
   { minVersion :: Version v,
     maxVersion :: Version v
@@ -114,6 +115,7 @@ instance VersionScope v => VersionRangeI v (VersionRange v) where
   toVersionRange _ vr = vr
   toVersionT _ v = v
 
+type role Compatible nominal
 newtype Compatible a = Compatible_ a
 
 pattern Compatible :: a -> Compatible a

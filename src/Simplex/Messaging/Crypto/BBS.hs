@@ -73,6 +73,8 @@ newtype BBSPresHeader = BBSPresHeader ByteString
   deriving newtype (Eq, Show, StrEncoding)
   deriving (ToJSON, FromJSON) via (StrJSON "BBSPresHeader" BBSPresHeader)
 
+type role FixedBS nominal nominal
+
 -- | A ByteString validated to be exactly @n@ bytes when parsed via StrEncoding
 -- (and the JSON derived from it), for keys and signatures of a fixed size;
 -- @name@ appears in the decode error only.

@@ -33,6 +33,7 @@ import Simplex.Messaging.Transport
 import Simplex.Messaging.Transport.Buffer (trimCR)
 import System.IO.Error (isEOFError)
 
+type role WS nominal
 data WS (p :: TransportPeer) = WS
   { tlsUniq :: ByteString,
     wsALPN :: Maybe ALPN,

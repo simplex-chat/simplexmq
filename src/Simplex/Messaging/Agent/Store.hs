@@ -138,6 +138,8 @@ type RcvQueue = StoredRcvQueue 'DBStored
 
 type NewRcvQueue = StoredRcvQueue 'DBNew
 
+type role StoredRcvQueue nominal
+
 -- | A receive queue. SMP queue through which the agent receives messages from a sender.
 data StoredRcvQueue (q :: DBStored) = RcvQueue
   { userId :: UserId,
@@ -247,6 +249,8 @@ data InvShortLink = InvShortLink
 type SndQueue = StoredSndQueue 'DBStored
 
 type NewSndQueue = StoredSndQueue 'DBNew
+
+type role StoredSndQueue nominal
 
 -- | A send queue. SMP queue through which the agent sends messages to a recipient.
 data StoredSndQueue (q :: DBStored) = SndQueue
@@ -389,6 +393,8 @@ instance SomeRcvQueue RcvQueueSub where
 -- | Type of a connection.
 data ConnType = CNew | CRcv | CSnd | CDuplex | CContact deriving (Eq, Show)
 
+type role Connection' nominal nominal nominal
+
 -- | Connection of a specific type.
 --
 -- - RcvConnection is a connection that only has a receive queue set up,
@@ -426,6 +432,7 @@ updateConnection cData = \case
   DuplexConnection _ rqs sqs -> DuplexConnection cData rqs sqs
   ContactConnection _ rq -> ContactConnection cData rq
 
+type role SConnType nominal
 data SConnType :: ConnType -> Type where
   SCNew :: SConnType CNew
   SCRcv :: SConnType CRcv
@@ -448,6 +455,8 @@ instance TestEquality SConnType where
   testEquality SCDuplex SCDuplex = Just Refl
   testEquality SCContact SCContact = Just Refl
   testEquality _ _ = Nothing
+
+type role SomeConn' nominal nominal
 
 -- | Connection of an unknown type.
 -- Used to refer to an arbitrary connection when retrieving from store.

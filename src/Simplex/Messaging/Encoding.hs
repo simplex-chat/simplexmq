@@ -178,6 +178,7 @@ instance Encoding a => Encoding (L.NonEmpty a) where
       0 -> fail "empty list"
       n -> L.fromList <$> A.count n smpP
 
+type role EncList nominal
 newtype EncList a = EncList [a]
 
 instance Encoding a => Encoding (EncList a) where

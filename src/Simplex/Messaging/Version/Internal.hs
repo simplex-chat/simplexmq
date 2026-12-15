@@ -8,6 +8,7 @@ import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
 
 -- Do not use constructor of this type directry
+type role Version nominal
 newtype Version v = Version Word16
   deriving (Eq, Ord, Show)
 
