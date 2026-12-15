@@ -38,7 +38,6 @@ where
 import Control.Concurrent.STM
 import Control.Monad
 import Data.Int (Int64)
-import Data.List (foldl')
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust)

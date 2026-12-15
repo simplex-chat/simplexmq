@@ -18,7 +18,7 @@ import qualified Data.ByteString.Char8 as BC
 import Data.Char (toLower, toUpper)
 import Data.Either (isLeft, isRight)
 import Data.FileEmbed (embedFile)
-import Data.List (elemIndex, foldl', nub)
+import Data.List (elemIndex, nub)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromJust, isNothing, listToMaybe)
 import Data.Text (Text)

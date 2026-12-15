@@ -28,7 +28,6 @@ import qualified Data.ByteString.Char8 as BC
 import Data.Char (isSpace)
 import Data.IntMap.Strict (IntMap)
 import qualified Data.IntMap.Strict as IM
-import Data.List (foldl')
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
 import Data.Text (Text)

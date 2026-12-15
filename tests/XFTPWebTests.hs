@@ -1,8 +1,8 @@
 {-# LANGUAGE DataKinds #-}
+{-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
 -- | Per-function tests for the xftp-web TypeScript XFTP client library.
@@ -30,7 +30,7 @@ import System.Random (randomIO)
 import Data.X509.Validation (Fingerprint (..))
 import Simplex.FileTransfer.Client (prepareChunkSizes)
 import Simplex.FileTransfer.Client.Main (decodeWebURI, encodeWebURI)
-import Simplex.FileTransfer.Description (FileDescription (..), FileSize (..), ValidFileDescription, pattern ValidFileDescription)
+import Simplex.FileTransfer.Description (FileDescription (..), FileSize (..), ValidFileDescription, data ValidFileDescription)
 import Simplex.FileTransfer.Protocol (FileParty (..), xftpBlockSize)
 import Simplex.FileTransfer.Transport (XFTPClientHello (..))
 import Simplex.FileTransfer.Types (FileHeader (..))
@@ -39,7 +39,7 @@ import qualified Simplex.Messaging.Crypto.Lazy as LC
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String (strDecode, strEncode)
 import Simplex.Messaging.Transport.Server (loadFileFingerprint)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, removeDirectoryRecursive)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, waitForProcess)
@@ -1743,7 +1743,6 @@ tsHandshakeTests = describe "protocol/handshake" $ do
       let signSeed = B.pack [1 .. 32]
           signSk = throwCryptoError $ Ed25519.secretKey signSeed
           signPk = Ed25519.toPublic signSk
-          signPkRaw = BA.convert signPk :: B.ByteString
           -- Generate DH key (X25519)
           dhSeed = B.pack [41 .. 72]
           dhSk = throwCryptoError $ X25519.secretKey dhSeed
@@ -2300,7 +2299,7 @@ tsChunkTests = describe "protocol/chunks" $ do
   describe "prepareChunkSizes" $ do
     it "matches Haskell for various sizes" $ do
       let sizes = [100, 65536, 130000, 200000, 500000, 800000, 5000000, 27262976 :: Int64]
-          hsResults = map prepareChunkSizes sizes
+          hsResults = map (NE.toList . prepareChunkSizes) sizes
           expected = B.intercalate "|" $ map (\cs -> B.intercalate "," $ map (strEncode . FileSize) cs) hsResults
       tsResult <-
         callNode $
@@ -2591,7 +2590,6 @@ tsDownloadTests = describe "download" $ do
   let privARaw = B.pack [1 .. 32]
       privA = throwCryptoError $ X25519.secretKey privARaw
       pubA = X25519.toPublic privA
-      pubARaw = BA.convert pubA :: B.ByteString
       privBRaw = B.pack [33 .. 64]
       privB = throwCryptoError $ X25519.secretKey privBRaw
       pubB = X25519.toPublic privB

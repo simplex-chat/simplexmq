@@ -32,6 +32,7 @@ import Data.Type.Equality
 import Data.Word (Word8)
 import qualified Data.X509 as X
 import qualified Data.X509.CertificateStore as XS
+import qualified Data.X509.File as XF
 import qualified Data.X509.Validation as XV
 import Foreign (FunPtr, allocaBytes, fillBytes, freeHaskellFunPtr, nullPtr)
 import Foreign.C.Types (CInt, CSize (..))
@@ -126,6 +127,7 @@ cryptoTests = do
     describe "X448" $ testEncoding C.SX448
   describe "X509 chains" $ do
     it "should validate certificates" testValidateX509
+    it "should validate a session certificate signed by the online certificate" testValidateSessionCertificate
   describe "sntrup761" $ do
     it "should enc/dec key" testSNTRUP761
     it "should reject malformed KEM encodings" testSNTRUP761RejectsMalformedEncodings
@@ -294,23 +296,15 @@ testValidateX509 = do
   let checkChain = validateCertificateChain SMPClient.testKeyHash "localhost" "5223" . X.CertificateChain
   checkChain [] `shouldReturn` [XV.EmptyChain]
 
-  caCreds <- XS.readCertificates "tests/fixtures/ca.crt"
-  caCreds `shouldNotBe` []
-  let ca = head caCreds
+  ca : _ <- XS.readCertificates "tests/fixtures/ca.crt"
 
-  serverCreds <- XS.readCertificates "tests/fixtures/server.crt"
-  serverCreds `shouldNotBe` []
-  let server = head serverCreds
+  server : _ <- XS.readCertificates "tests/fixtures/server.crt"
   checkChain [server, ca] `shouldReturn` []
 
-  ca2Creds <- XS.readCertificates "tests/fixtures/ca2.crt"
-  ca2Creds `shouldNotBe` []
-  let ca2 = head ca2Creds
+  ca2 : _ <- XS.readCertificates "tests/fixtures/ca2.crt"
 
   -- signed by another CA
-  server2Creds <- XS.readCertificates "tests/fixtures/server2.crt"
-  server2Creds `shouldNotBe` []
-  let server2 = head server2Creds
+  server2 : _ <- XS.readCertificates "tests/fixtures/server2.crt"
   checkChain [server2, ca2] `shouldReturn` [XV.UnknownCA]
 
   -- messed up key rotation or other configuration problems
@@ -322,9 +316,7 @@ testValidateX509 = do
   checkChain [server2, ca, ca2] `shouldReturn` [XV.InvalidSignature XV.SignatureInvalid, XV.InvalidSignature XV.SignatureInvalid]
 
   -- self-signed, unrelated to CA
-  ssCreds <- XS.readCertificates "tests/fixtures/ss.crt"
-  ssCreds `shouldNotBe` []
-  let ss = head ssCreds
+  ss : _ <- XS.readCertificates "tests/fixtures/ss.crt"
   checkChain [ss, ca] `shouldReturn` [XV.SelfSigned]
 
   let rsaKey = X.PubKeyRSA $ RSA.PublicKey 1024 (2 ^ (8192 :: Int) - 1) 65537
@@ -348,6 +340,17 @@ testValidateX509 = do
   otherCA <- genCredentials g Nothing (1, 24) "other"
   otherLeaf <- genCredentials g (Just otherCA) (1, 24) "leaf"
   checkPinned [otherLeaf, ident, otherCA] `shouldReturn` [XV.UnknownCA, XV.UnknownCA]
+
+testValidateSessionCertificate :: IO ()
+testValidateSessionCertificate = do
+  [offline] <- XS.readCertificates "tests/fixtures/ca.crt"
+  [online] <- XS.readCertificates "tests/fixtures/server.crt"
+  [onlineKey] <- XF.readKeyFile "tests/fixtures/server.key"
+  Right onlineSignKey <- pure $ C.x509ToPrivate' onlineKey
+  g <- C.newRandom
+  (_, session) <- genCredentials g (Just (C.signatureKeyPair onlineSignKey, online)) (1, 24) "session"
+  let XV.Fingerprint fp = XV.getFingerprint online X.HashSHA256
+  validateCertificateChain (C.KeyHash fp) "localhost" "5223" (X.CertificateChain [session, online, offline]) `shouldReturn` []
 
 testSNTRUP761 :: IO ()
 testSNTRUP761 = do

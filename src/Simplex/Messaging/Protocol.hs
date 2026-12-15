@@ -53,7 +53,7 @@ module Simplex.Messaging.Protocol
     SMPClientVersion,
     VersionSMPC,
     VersionRangeSMPC,
-    pattern VersionSMPC,
+    data VersionSMPC,
     ProtocolEncoding (..),
     Command (..),
     SubscriptionMode (..),
@@ -112,22 +112,22 @@ module Simplex.Messaging.Protocol
     ProtocolServer (..),
     ProtoServer,
     SMPServer,
-    pattern SMPServer,
+    data SMPServer,
     SMPServerWithAuth,
     NtfServer,
-    pattern NtfServer,
+    data NtfServer,
     NtfServerWithAuth,
     XFTPServer,
-    pattern XFTPServer,
+    data XFTPServer,
     XFTPServerWithAuth,
     ProtoServerWithAuth (..),
     AProtoServerWithAuth (..),
     BasicAuth (..),
     SrvLoc (..),
     CorrId (..),
-    pattern NoCorrId,
+    data NoCorrId,
     EntityId (..),
-    pattern NoEntity,
+    data NoEntity,
     QueueId,
     RecipientId,
     SenderId,
@@ -262,7 +262,6 @@ import Data.Constraint (Dict (..))
 import Data.Functor (($>))
 import Data.Int (Int64)
 import Data.Kind
-import Data.List (foldl')
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
 import Data.Maybe (isJust, isNothing)
