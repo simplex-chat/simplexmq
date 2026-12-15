@@ -51,7 +51,7 @@ import Data.Either (fromRight)
 import Data.Foldable (toList)
 import Data.Functor (($>))
 import Data.Int (Int64)
-import Data.List (foldl', intersperse, partition)
+import Data.List (intersperse, partition)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, fromMaybe)
@@ -78,7 +78,6 @@ import Simplex.Messaging.Agent.Store.Postgres.DB (blobFieldDecoder, fromTextFiel
 import Simplex.Messaging.Agent.Store.Shared (MigrationConfig (..))
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Parsers (parseAll)
 import Simplex.Messaging.Protocol
 import Simplex.Messaging.Server.QueueStore
 import Simplex.Messaging.Server.QueueStore.Postgres.Config
@@ -97,6 +96,7 @@ import UnliftIO.STM
 
 #if !defined(dbPostgres)
 import Simplex.Messaging.Encoding.String
+import Simplex.Messaging.Parsers (parseAll)
 #endif
 
 data PostgresQueueStore q = PostgresQueueStore

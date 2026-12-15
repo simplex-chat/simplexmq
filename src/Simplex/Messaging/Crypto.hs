@@ -142,7 +142,7 @@ module Simplex.Messaging.Crypto
     -- * NaCl crypto_box
     CbNonceI (..),
     CbNonce,
-    pattern CbNonce,
+    data CbNonce,
     CorrCbNonce,
     cbEncrypt,
     cbEncryptNoPad,
@@ -163,7 +163,7 @@ module Simplex.Messaging.Crypto
 
     -- * NaCl crypto_secretbox
     SbKey (unSbKey),
-    pattern SbKey,
+    data SbKey,
     sbEncrypt,
     sbDecrypt,
     sbKey,
@@ -210,7 +210,7 @@ module Simplex.Messaging.Crypto
 
     -- * Limited size ByteStrings
     MaxLenBS,
-    pattern MaxLenBS,
+    data MaxLenBS,
     maxLenBS,
     unsafeMaxLenBS,
     appendMaxLenBS,
