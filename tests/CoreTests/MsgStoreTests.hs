@@ -24,6 +24,7 @@ import Control.Monad.IO.Class
 import Control.Monad.Trans.Except
 import Crypto.Random (ChaChaDRG)
 import Data.ByteString.Char8 (ByteString)
+import qualified Data.ByteString.Short as SBS
 import Data.Int (Int64)
 import qualified Data.Map.Strict as M
 import Data.Time.Clock.System (SystemTime (..), getSystemTime)
@@ -149,7 +150,7 @@ testNewQueueRecData g qm queueData = do
           }
   pure (rId, qr)
   where
-    rndId = atomically $ EntityId <$> C.randomBytes 24 g
+    rndId = atomically $ EntityId . SBS.toShort <$> C.randomBytes 24 g
 
 testNtfCreds :: TVar ChaChaDRG -> IO NtfCreds
 testNtfCreds g = do
@@ -267,7 +268,7 @@ testLinkDataSecuredQueue ms = do
   (sKey, _) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   let st = queueStore ms
       ld = (EncDataBytes "fixed data", EncDataBytes "user data")
-      rndId = atomically $ EntityId <$> C.randomBytes 24 g
+      rndId = atomically $ EntityId . SBS.toShort <$> C.randomBytes 24 g
   (rId, qr) <- testNewQueueRec g QMMessaging
   (cId, cqr) <- testNewQueueRec g QMContact
   lnkId <- rndId
@@ -321,7 +322,7 @@ testDeleteQueueMaps :: STMMsgStore -> IO ()
 testDeleteQueueMaps ms = do
   g <- C.newRandom
   ntfCreds <- testNtfCreds g
-  let newLinkId = atomically $ EntityId <$> C.randomBytes 24 g
+  let newLinkId = atomically $ EntityId . SBS.toShort <$> C.randomBytes 24 g
   lnkId1 <- newLinkId
   lnkId2 <- newLinkId
   lnkId3 <- newLinkId
@@ -527,7 +528,7 @@ testEstimatedNotifierCount ms = do
     (rId, qr) <- testNewQueueRec g QMMessaging
     runRight $ ExceptT $ addQueue ms rId qr
   runRight_ $ forM_ (take notifierCount' qs) $ \q -> do
-    nId <- liftIO $ atomically $ EntityId <$> C.randomBytes 24 g
+    nId <- liftIO $ atomically $ EntityId . SBS.toShort <$> C.randomBytes 24 g
     creds <- liftIO $ testNtfCreds g
     void $ ExceptT $ addQueueNotifier st q creds {notifierId = nId}
   runRight_ $ do

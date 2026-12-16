@@ -51,7 +51,6 @@ import Simplex.Messaging.Agent.Store.Postgres.Options (DBOpts (..))
 import Simplex.Messaging.Agent.Store.Shared (MigrationConfig (..), MigrationConfirmation (..))
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Protocol (RcvPublicAuthKey, RecipientId, SenderId)
-import Simplex.Messaging.Transport (EntityId (..))
 import Simplex.Messaging.Server.QueueStore (ServerEntityStatus (..))
 import Simplex.Messaging.Server.QueueStore.Postgres ()
 import Simplex.Messaging.Server.StoreLog (openWriteStoreLog)
@@ -333,7 +332,7 @@ fileRecToCSV sId FileRec {fileInfo = FileInfo {sndKey, size, digest}, filePath, 
   pure $ LB.toStrict $ BB.toLazyByteString $ mconcat (BB.char7 ',' `intersperse` fields path status) <> BB.char7 '\n'
   where
     fields path status =
-      [ renderField (toField (Binary (unEntityId sId))),
+      [ renderField (toField sId),
         renderField (toField (fromIntegral size :: Int32)),
         renderField (toField (Binary digest)),
         renderField (toField (Binary (C.encodePubKey sndKey))),
@@ -348,8 +347,8 @@ recipientToCSV rId sId rKey =
   LB.toStrict $ BB.toLazyByteString $ mconcat (BB.char7 ',' `intersperse` fields) <> BB.char7 '\n'
   where
     fields =
-      [ renderField (toField (Binary (unEntityId rId))),
-        renderField (toField (Binary (unEntityId sId))),
+      [ renderField (toField rId),
+        renderField (toField sId),
         renderField (toField (Binary (C.encodePubKey rKey)))
       ]
 

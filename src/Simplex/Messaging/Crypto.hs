@@ -21,6 +21,7 @@
 {-# LANGUAGE TypeFamilies #-}
 {-# LANGUAGE TypeOperators #-}
 {-# LANGUAGE UndecidableInstances #-}
+{-# LANGUAGE ViewPatterns #-}
 {-# OPTIONS_GHC -fno-warn-redundant-constraints #-}
 {-# OPTIONS_GHC -fno-warn-unticked-promoted-constructors #-}
 
@@ -70,7 +71,7 @@ module Simplex.Messaging.Crypto
     DhSecret (..),
     DhSecretX25519,
     ADhSecret (..),
-    KeyHash (..),
+    KeyHash (KeyHash, unKeyHash),
     newRandom,
     newRandomDRG,
     generateAKeyPair,
@@ -249,6 +250,8 @@ import qualified Data.ByteString.Base64.URL as U
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Lazy (fromStrict, toStrict)
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SBS
 import Data.Constraint (Dict (..))
 import Data.Kind (Constraint, Type)
 import qualified Data.List.NonEmpty as L
@@ -1008,7 +1011,17 @@ instance Encoding AuthTag where
 -- | Certificate fingerpint newtype.
 --
 -- Previously was used for server's public key hash in ad-hoc transport scheme, kept as is for compatibility.
-newtype KeyHash = KeyHash {unKeyHash :: ByteString} deriving (Eq, Ord, Show)
+newtype KeyHash = KeyHashBytes ShortByteString deriving (Eq, Ord)
+
+pattern KeyHash :: ByteString -> KeyHash
+pattern KeyHash {unKeyHash} <- KeyHashBytes (SBS.fromShort -> unKeyHash)
+  where
+    KeyHash = KeyHashBytes . SBS.toShort
+
+{-# COMPLETE KeyHash #-}
+
+instance Show KeyHash where
+  showsPrec d (KeyHash kh) = showParen (d >= 11) $ showString "KeyHash {unKeyHash = " . shows kh . showChar '}'
 
 instance Encoding KeyHash where
   smpEncode = smpEncode . unKeyHash

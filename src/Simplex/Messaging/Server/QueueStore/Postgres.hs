@@ -95,6 +95,7 @@ import System.IO (IOMode (..), hFlush, stdout)
 import UnliftIO.STM
 
 #if !defined(dbPostgres)
+import qualified Data.ByteString.Short as SBS
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (parseAll)
 #endif
@@ -681,9 +682,9 @@ instance ToField SMPServiceRole where toField = toField . decodeLatin1 . smpEnco
 instance FromField SMPServiceRole where fromField = fromTextField_ $ eitherToMaybe . smpDecode . encodeUtf8
 
 #if !defined(dbPostgres)
-instance ToField EntityId where toField (EntityId s) = toField $ Binary s
+instance ToField EntityId where toField (EntityId s) = toField $ Binary $ SBS.fromShort s
 
-deriving newtype instance FromField EntityId
+instance FromField EntityId where fromField = blobFieldDecoder $ Right . EntityId . SBS.toShort
 
 instance FromField QueueMode where fromField = fromTextField_ $ eitherToMaybe . smpDecode . encodeUtf8
 
