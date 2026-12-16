@@ -2,6 +2,7 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE LambdaCase #-}
@@ -92,7 +93,7 @@ module Simplex.Messaging.Client
     NetworkConfig (..),
     NetworkTimeout (..),
     NetworkRequestMode (..),
-    pattern NRMInteractive,
+    data NRMInteractive,
     TransportSessionMode (..),
     HostMode (..),
     SocksMode (..),

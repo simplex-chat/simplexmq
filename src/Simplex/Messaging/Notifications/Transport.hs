@@ -1,5 +1,6 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -10,7 +11,7 @@
 module Simplex.Messaging.Notifications.Transport
   ( NTFVersion,
     VersionRangeNTF,
-    pattern VersionNTF,
+    data VersionNTF,
     THandleNTF,
     supportedClientNTFVRange,
     supportedServerNTFVRange,
