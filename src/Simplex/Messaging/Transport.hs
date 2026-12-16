@@ -541,7 +541,7 @@ newtype EntityId = EntityId {unEntityId :: ShortByteString}
 
 instance Encoding EntityId where
   smpEncode (EntityId s) = smpEncode $ SBS.fromShort s
-  smpP = EntityId . SBS.toShort <$> smpP
+  smpP = smpP >>= \s -> pure $! EntityId (SBS.toShort s)
 
 instance StrEncoding EntityId where
   strEncode (EntityId s) = strEncode $ SBS.fromShort s
