@@ -1,0 +1,4 @@
+#!/bin/sh
+
+env CLANGFIRST=1 autogen/compiler compilers/default -O2
+env CLANGFIRST=1 autogen/compiler compilers/amd64+sse3+ssse3+sse41+sse42+popcnt+avx+bmi1+bmi2+avx2+fma -O2 -mtune=skylake

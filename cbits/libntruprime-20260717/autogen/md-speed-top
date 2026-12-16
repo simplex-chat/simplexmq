@@ -1,0 +1,3 @@
+In the following speed table, smaller keypair/enc/dec numbers are better.
+The numbers are interquartile means of single-core cycle counts on various microarchitectures.
+Overclocking is disabled.
