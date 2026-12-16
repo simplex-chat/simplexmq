@@ -59,7 +59,8 @@ flowchart LR
   subgraph differs["Different in each link"]
     FD["fixed data: the link's queue on its router,<br>sender ID, queue key; R and E"]
     K["link key = SHA3-256(fixed data),<br>so link ID and encryption key"]
-    C["record ciphertext under the link's key and a new nonce;<br>owners' recipient keys; address ratchet keys"]
+    C["record ciphertext under the link's key and a new nonce;<br>with a contact address's ratchet keys for this link"]
+    QK["the queue's recipient keys, one per owner,<br>held by the link's router"]
   end
   R -- "authorizes the first owners" --> OL
   OL -- "any owner signs a new link's fixed data:<br>only updated apps read that link" --> FD
@@ -68,6 +69,7 @@ flowchart LR
   FD -- "hash" --> K
   K -- "is the key of" --> C
   V -- "the same plaintext" --> C
+  OL -- "each owner's key for writes to this queue" --> QK
 ```
 
 ## Facts from the code
@@ -152,8 +154,9 @@ pqRootCommit = %s"0" / (%s"1" length 32*32 OCTET) ; SHA3-256 of the root's PQ pu
     the first link. No cost beyond the order.
 - A link's fixed data is read with its own record, which lists its signer from the link's creation, so the owner
   list being briefly out of sync between links does not affect it.
-- When an owner is removed, the links whose fixed data it signed are no longer verified: the remover's app adds a
-  link in place of each and removes it, one link per write.
+- When an owner is removed, the links whose fixed data it signed are no longer verified once their records omit it.
+  So the remover's app first adds a link in place of each, then writes the removal of the owner, then removes those
+  links, one link per write.
 - A link added to an address created before entity IDs is given the SHA-256 of the root key as its entity ID.
   The entity ID is always written in new links, so the reserved field never follows an absent entity ID.
 - `pqRootCommit` is `0` in this version (section PQ extension).
@@ -195,6 +198,10 @@ A link is certified for an address by an owner:
 Holders of a link follow a rotation through the records: a listed link is accepted when, read, its fixed data has the
 root key and entity ID they hold, and its signature is verified as above.
 
+A holder changes the links it follows only from records read through the links it already follows; with several
+owners, from the consensus value read through them. A link recognized as a known address by its entity ID, received
+anywhere, does not change the links the holder follows.
+
 A text link is as good as its source, as a link is today: whoever writes a text link can put any link in it,
 and a joiner checks each link it reads, alone. The joiner keeps, as the address, the links listed in the record it
 read, so a link that the address's records do not list is not kept.
@@ -207,7 +214,7 @@ read, so a link that the address's records do not list is not kept.
   of authorizations still starts at the root key. A contact address has one owner, who holds the root key, and is
   lost with that owner's device, as today.
 - A removed owner: removed from the owners in the value, and, with Q2, its recipient keys from the queues in the same
-  write. The links whose fixed data it signed are replaced, as stated under Fixed data.
+  write. The links whose fixed data it signed are replaced first, as stated under Fixed data.
 
 ### Text link
 
@@ -323,7 +330,8 @@ A joiner holds a text link of links 1..n.
    record's signature, as today. A link absent from its own record's list was removed: the next link is read.
 3. The request is sent to the queue of the link read, as today.
 4. The app keeps, as the address, the links listed in the record read, not the text link, and recognizes the address
-   by its entity ID.
+   by its entity ID. When the address is already known, the links it follows for that address are unchanged
+   (Certification).
 
 Cost: one read, and one more for each link that does not answer before it.
 
@@ -339,8 +347,9 @@ flowchart TD
 ### Follow (holders of older links)
 
 Channel subscribers when they open the channel, relays every 15 minutes, and apps that refresh a stored link read
-any link they hold, by the rules of Read, and keep the links listed in the newest record they read.
-A holder follows a rotation while one of its links exists.
+the links they already follow, by the rules of Read, and keep the links listed in the record read through them;
+with several owners, in the consensus value read through them. A holder follows a rotation while one of its links
+exists.
 
 ### Write
 
@@ -480,7 +489,9 @@ can:
 
 cannot:
 - with Q2, write a record after the write that removed it, on a router that stored that write;
-- have its new links listed in the address's records.
+- have its new links listed in the address's records;
+- change the links that holders of the address follow: a link recognized by entity ID does not change them
+  (Certification).
 
 **Quantum computers**
 
@@ -496,7 +507,8 @@ cannot:
 - Joiners: one read for a contact address, as today, and one more for each link that does not answer before it.
   A joiner of a channel with several owners reads 2 records, and a third when they differ, as the consensus readers
   do.
-- Owner removal: each link whose fixed data the removed owner signed is replaced, an addition and a removal.
+- Owner removal: each link whose fixed data the removed owner signed is replaced, an addition before the removal of
+  the owner and a removal after it.
 - Owners: one queue per link, and each record write sent once per link.
   The subscriber count of a channel is written at every join, removal and leave
   (simplex-chat Library/Internal.hs:1630-1639), so with 3 links the owner's writes and the routers' storage for them
@@ -506,8 +518,11 @@ cannot:
 
 ## Open questions
 
-Q1 and Q2 are questions of the owners' consensus. Q3 and Q4 of earlier drafts are removed: links no longer need the
-root key, and a text link is as good as its source, so no cross-check of its links is made.
+Q1 and Q2 are questions of the owners' consensus.
+Q3, who holds the root key, is decided in the owners' consensus: any owner adds links, and the root key's rotation is
+a separate design. The root key still authorizes the first owners, and every chain of owners starts at it
+(Agent/Protocol.hs:2012-2026).
+Q4 of an earlier draft is removed: a text link is as good as its source, so no cross-check of its links is made.
 
 - Q1. May the design assume that routers keep every write they acknowledged, the store log on and no restore to an
   older state? The consensus needs it; a router that forgets is an acceptor that forgets.
