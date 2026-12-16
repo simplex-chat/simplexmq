@@ -145,9 +145,7 @@ pqRootCommit = %s"0" / (%s"1" length 32*32 OCTET) ; SHA3-256 of the root's PQ pu
     that holds it.
 - Released apps read only links whose fixed data the root key signed; a link signed by another owner is read only
   by updated apps.
-  - An owner without the root key adds a link that released apps read only with a root key's signature: its app
-    sends the prepared fixed data to a holder of the root key, which signs it. Cost: a new message between owners,
-    and a holder online; with several holders, the root key shared, which a removed owner keeps.
+  - A link that an owner without the root key adds is read by updated apps only (Q8).
   - A link with the owner's own key as its root key is no way: released apps check the record's owners from the
     fixed data's root key (Agent/Protocol.hs:2012-2026), so the shared record is refused there.
   - The owner's app places a root-signed link first in the text link while one exists, as released apps read only
@@ -518,7 +516,7 @@ cannot:
 
 ## Open questions
 
-Q1 and Q2 are questions of the owners' consensus.
+Q1, Q2 and Q8 are questions of the owners' consensus.
 Q3, who holds the root key, is decided in the owners' consensus: any owner adds links, and the root key's rotation is
 a separate design. The root key still authorizes the first owners, and every chain of owners starts at it
 (Agent/Protocol.hs:2012-2026).
@@ -531,5 +529,10 @@ Q4 of an earlier draft is removed: a text link is as good as its source, so no c
   Recommended: a joiner that receives `BLOCKED` stops and shows it.
 - Q6. When a link is removed, is its queue deleted at once (recommended), or kept for 30 days?
 - Q7. Which ML-DSA parameter set does the PQ extension use?
+- Q8, for the owners' consensus. Should released apps also read links added by an owner without the root key?
+  - No (this design): such links are read by updated apps only; a root-signed link is placed first while one exists.
+  - Yes: the owner's app sends the prepared fixed data to a holder of the root key, which signs it.
+    Cost: a new message type between owners, and a holder online; with several holders, the root key is shared,
+    which a removed owner keeps.
 - Relay addresses stay single links: relay links are listed in a channel record in binary form, and released apps
   read that list element by element (Agent/Protocol.hs:1791-1809, 2081-2088).
