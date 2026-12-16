@@ -48,8 +48,9 @@ _TCP_KEEPINTVL = 17
 _TCP_KEEPCNT :: CInt
 _TCP_KEEPCNT = 16
 
-#else
+#elif !defined(openbsd_HOST_OS)
 -- Mac/Linux
+-- OpenBSD has no per-socket TCP_KEEP* options, only the net.inet.tcp.keep* sysctls
 
 #if defined(darwin_HOST_OS)
 foreign import capi "netinet/tcp.h value TCP_KEEPALIVE" _TCP_KEEPIDLE :: CInt
@@ -66,8 +67,10 @@ foreign import capi "netinet/tcp.h value TCP_KEEPCNT" _TCP_KEEPCNT :: CInt
 setSocketKeepAlive :: Socket -> KeepAliveOpts -> IO ()
 setSocketKeepAlive sock KeepAliveOpts {keepCnt, keepIdle, keepIntvl} = do
   setSocketOption sock KeepAlive 1
+#if !defined(openbsd_HOST_OS)
   setSocketOption sock (SockOpt _SOL_TCP _TCP_KEEPIDLE) keepIdle
   setSocketOption sock (SockOpt _SOL_TCP _TCP_KEEPINTVL) keepIntvl
   setSocketOption sock (SockOpt _SOL_TCP _TCP_KEEPCNT) keepCnt
+#endif
 
 $(J.deriveJSON defaultJSON ''KeepAliveOpts)
