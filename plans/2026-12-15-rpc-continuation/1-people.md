@@ -18,7 +18,7 @@ Line numbers are of simplexmq master at ab2e289d.
 ## 1. Problem
 
 A service answers a request with one message, at most 11,106 bytes before encryption.
-A page of 10 directory results with their pictures is about 82 KB after compression,
+The first page of 10 directory results with their pictures is 110,315 bytes of JSON,
 so in the draft [#7939][pr7939] a page is cut to what fits, often one entry.
 A service also cannot send progress before its answer.
 
