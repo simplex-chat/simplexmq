@@ -3496,14 +3496,14 @@ testWorkerSignalWhileEnding :: HasTestEnv => IO ()
 testWorkerSignalWhileEnding =
   withAgent 1 agentCfg initAgentServers testDB $ \c -> do
     ws <- TM.emptyIO
-    forConcurrently_ [1 .. 10 :: Int] $ \key -> do
+    forConcurrently_ ([1 .. 10] :: [Int]) $ \key -> do
       pending <- newTVarIO (0 :: Int)
       processed <- newTVarIO (0 :: Int)
       let takeItem = readTVar pending >>= \n -> if n > 0 then Just () <$ writeTVar pending (n - 1) else pure Nothing
           work :: Worker -> AE ()
           work w = runUntilIdle ws id key w $ withWork_ c (AC.doWork w) (Right @StoreError <$> atomically takeItem) $ \_ ->
             atomically $ modifyTVar' processed (+ 1)
-      forM_ [1 .. 1000] $ \i -> do
+      forM_ ([1 .. 1000] :: [Int]) $ \i -> do
         atomically $ modifyTVar' pending (+ 1)
         void $ getAgentWorker "test" True c key ws work
         timeout 5000000 (atomically $ readTVar processed >>= checkSTM . (>= i)) `shouldReturn` Just ()
