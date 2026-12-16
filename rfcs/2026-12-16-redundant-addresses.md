@@ -143,14 +143,13 @@ pqExtension = %s"0" / (%s"1" pqExtensionRef) ; reserved, see PQ extension
 ```
 
 - Every link of the address is listed in the record of every link, its own included.
-- With Q4's second option, a link is listed as its binary short link (server and key) instead of its fixed data.
 - The fields of the owners' consensus are appended after these fields.
 - The value is the same in every record, except the address ratchet keys of a contact address:
   each link's connection has its own keys, as each is its own agent connection.
 - The record is signed by the root key or by an owner, as today.
-- Size: each listed link is 280-340 bytes as fixed data, about 55 bytes as a short link.
+- Size: each listed link is 280-340 bytes.
   For a channel with 3 links, 6 owners and 3 relays, the fields beside the profile are about 3.1 KB:
-  - links: about 1 KB (about 0.17 KB with Q4's second option);
+  - links: about 1 KB;
   - owners: 6 × 124 bytes;
   - relays: about 0.45 KB;
   - consensus fields: about 0.85 KB.
@@ -502,16 +501,15 @@ cannot:
 **Quantum computers**
 
 - Bound by hash: each fixed data to its link key; through listed fixed data, every link of a text link to the first
-  link's root key and entity ID (with Q4's second option, every root key to the entity ID in the text link).
+  link's root key and entity ID.
 - Bound by an Ed25519 signature: who made a fixed data, who wrote a record, and so the list of current links,
   the owners, the profile and the relays, as today. From a later version, they are also bound by ML-DSA through
   the PQ extension.
 
 ## Costs
 
-- Text link: about 50 characters per extra link of the first host's operator, about 70 with another operator's host;
-  with Q4's second option, about 25 more for the entity ID.
-- Record: 280-340 bytes per listed link (about 55 with Q4's second option).
+- Text link: about 50 characters per extra link of the first host's operator, about 70 with another operator's host.
+- Record: 280-340 bytes per listed link.
 - Joiners: one read for a current text link of a contact address, as today, and one for each link of the text link
   that the record read does not list. A joiner of a channel with several owners reads 2 records, and a third when
   they differ, as the consensus readers do.
@@ -537,14 +535,13 @@ Q1 and Q2 are questions of the owners' consensus; Q3 is shared with it.
     Missed: a text link whose first link can neither be read nor be found listed is rejected. This happens after the
     owner removed its first link, so updated apps then lose that text link, as released apps do, and when the record
     read is older than the first link.
-  - The entity ID in the text link: every link used must have a root key whose SHA-256 is that entity ID.
-    About 25 more characters with 16 bytes (145 for two links, 195 for three), or 46 with 32 bytes.
-    Each link is checked alone, so old text links work while any of their links answers, and the list in the record
-    is each link's server and key, about 55 bytes per link.
   - As the first, and a removed link stays listed as retired until the owner drops it.
     No longer link; old text links work while any of their links answers.
     Each retired link takes 280-340 bytes in every record: for a channel with 3 links, 6 owners and 3 relays, about
     400 bytes remain beside a profile of 10,240 bytes, so one retired link at most.
+  - Not an option: the entity ID in the text link. Whoever writes the text link writes that ID too, and while the
+    first link does not answer, nothing contradicts it. The first link's fixed data, bound to its key by hash,
+    cannot be forged.
 - Q5. Does an operator's block of one link stop joins through the other links?
   Recommended: a joiner that receives `BLOCKED` stops and shows it.
 - Q6. When a link is removed, is its queue deleted at once (recommended), or kept for 30 days?
