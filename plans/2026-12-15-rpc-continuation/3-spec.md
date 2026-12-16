@@ -95,12 +95,15 @@ Receiving + A_SRV_REPLY, integrity error    -> Failed:    laterReply (Left ASEBa
 Receiving + any other error on the queue    -> Failed:    laterReply (Left error); delete
 Receiving + the timer at the deadline       -> Failed:    laterReply (Left ASETimeout); delete
 Receiving + cancelServiceRequest            -> Failed:    delete; the handler is not called
-Receiving + disposal of the agent           -> Failed:    laterReply (Left ASETimeout); the timer is killed
+Receiving + closeAgentClient                -> Failed:    laterReply (Left INACTIVE); the entry removed
 any       + a message other than A_SRV_REPLY -> unchanged: prohibited; ack
 ```
 
 The deadline is the request's time plus `max timeout serviceResponseTimeout`; it is stored
 as `service_request_expires_at` of the reply connection.
+The timer's thread waits for the deadline or the removal of the entry, whichever is first.
+After `closeAgentClient`, the reply connection is deleted by the cleanup after its deadline,
+as today ([Agent.hs:3576-3582][a3576]).
 
 The handler's contract:
 
@@ -122,9 +125,17 @@ The service's agent, for one request:
 Received + sendServiceReply(Async)  -> Sending: all parts stored; secure; submit; delete with wait for delivery
 Received + reject, or 180 s passed  -> Ended
 Sending  + the final part delivered -> Ended:   SSENT; the connection deleted
-Sending  + AUTH on a delivery       -> Ended:   the requester deleted the queue; the pending parts deleted; ERR once
-Sending  + a part not delivered 180 s after it was stored -> Ended: the pending parts deleted; ERR once
+Sending  + AUTH on a delivery       -> Ended:   the requester deleted the queue; ERR; the other pending parts deleted
+Sending  + a part not delivered 180 s after it was stored -> Ended: MERR for the part; MERRS for the other parts
 ```
+
+The events are those of the one-message reply of today: `ERR` on `AUTH` ([Agent.hs:2697][a2697]),
+and `MERR` with `MERRS` from `notifyDelMsgs` on expiry ([Agent.hs:2807-2816][a2807]).
+All parts are stored at once, so they expire together.
+
+A restart of the service between the storing of the parts and `ICReplyDel` can resume the delivery
+before the queue is secured ([Agent.hs:2072-2075][a2072], [Agent.hs:2607-2612][a2607]); the delivery gets `AUTH`,
+and the parts are deleted. The one-message reply of today has the same window; this plan keeps it.
 
 ## 3. Flows
 
@@ -206,6 +217,10 @@ Agent/Protocol.hs:
 Agent/Client.hs:
 
 - `PendingServiceRequest` and `serviceRequests` ([Client.hs:397][c397]).
+- `closeAgentClient` ([Client.hs:1011-1024][c1011]) ends each exchange after its first part:
+  `laterReply (Left INACTIVE)`, the entry removed. It is called by `disconnectAgentClient`, with which chat stops,
+  and by `disposeAgentClient` in the tests ([Agent.hs:349-362][a349]).
+  A request waiting for its first part ends at its timeout, as today.
 
 Agent.hs, the service:
 
@@ -218,8 +233,8 @@ Agent.hs, the service:
 - The delivery worker ([Agent.hs:2627-2800][a2627]):
   - sends `AM_SRV_RESP_MORE` with `sendConfirmation`, as `AM_SRV_RESP`; `AM_SRV_REPLY_` with `sendAgentMessage`;
   - notifies `SSENT` after `AM_SRV_RESP`, and after `AM_SRV_REPLY_` whose part is final;
-  - on `AUTH` for either, deletes the pending parts of the connection and notifies `ERR` once;
-  - expires either `serviceResponseTimeout` after it was stored, on `QUOTA` too.
+  - on `AUTH` for either: `ERR` as for `AM_SRV_RESP`; the other pending parts of the connection deleted;
+  - expires either `serviceResponseTimeout` after it was stored, on `QUOTA` too, with `notifyDelMsgs`.
 
 Agent.hs, the requester:
 
@@ -228,7 +243,8 @@ Agent.hs, the requester:
   - sets the deadline to the request's time plus `max timeout serviceResponseTimeout`;
   - returns the reply connection's ID with the first part;
   - removes the entry and deletes the connection after an error or a final part, as today;
-  - after a part that more follow, keeps both and starts a thread that ends the exchange at the deadline.
+  - after a part that more follow, keeps both and starts a thread that ends the exchange at the deadline,
+    unless the entry is removed before it.
 - The `JOIN` worker puts its error into `firstReply` ([Agent.hs:2295-2307][a2295]).
 - `processConnInfo` ([Agent.hs:3983-4001][a3983]): for `AgentServiceResponse` with `SRMore`,
   stores the ratchet, the queue's DH secret and the message hash, as `processConf` and `AgentConnInfo` do
@@ -243,8 +259,6 @@ Agent.hs, the requester:
   After a restart, a part on a reply queue without an entry is `ERR ASENoPendingRequest`;
   the connection is deleted.
 - `cancelServiceRequest`: removes the entry and deletes the connection, under the connection lock.
-- `disposeAgentClient` ([Agent.hs:357-362][a357]): ends each open exchange with `ASETimeout`
-  and kills the timer threads.
 
 Docs:
 
@@ -266,10 +280,10 @@ In tests/AgentTests/FunctionalAPITests.hs, beside the tests of today ([Functiona
 | R5 | a part that fails to decrypt: the handler gets an error, and the reply queue is deleted |
 | R7 | cancel after the first part: the next delivery gets `AUTH`; the service's pending parts are deleted |
 | R8 | the reply router down after the first part, with short timeouts: the handler gets `ASETimeout` |
-| R8 | a part not delivered within the timeout: the service's pending parts are deleted |
+| R8 | a part not delivered within the timeout: `MERR` and `MERRS`; the service's pending parts are deleted |
 | R9 | an agent of today receiving `P`: one reply, as today |
 | R10 | rejection before the reply: the call fails with `ASERejected`, as today |
-| R11 | the requester's agent disposed after the first part: the handler gets `ASETimeout` |
+| R11 | the requester's agent closed after the first part, by `disposeAgentClient`: the handler gets `INACTIVE` |
 | R11 | a part received after the requester's restart: `ERR ASENoPendingRequest`, and the connection is deleted |
 | R5 | a message other than `A_SRV_REPLY` on a reply queue is prohibited and not passed to the handler |
 | — | `SSENT` after the final part only |
@@ -301,16 +315,22 @@ The pull request of the directory search in simplex-chat depends on it and refer
 [p1043]: ../../src/Simplex/Messaging/Agent/Protocol.hs#L1043-L1051
 [p1134]: ../../src/Simplex/Messaging/Agent/Protocol.hs#L1134-L1149
 [c397]: ../../src/Simplex/Messaging/Agent/Client.hs#L397
-[a357]: ../../src/Simplex/Messaging/Agent.hs#L357-L362
+[c1011]: ../../src/Simplex/Messaging/Agent/Client.hs#L1011-L1024
+[a349]: ../../src/Simplex/Messaging/Agent.hs#L349-L362
 [a1798]: ../../src/Simplex/Messaging/Agent.hs#L1798-L1804
 [a1806]: ../../src/Simplex/Messaging/Agent.hs#L1806-L1812
 [a1814]: ../../src/Simplex/Messaging/Agent.hs#L1814-L1828
 [a1855]: ../../src/Simplex/Messaging/Agent.hs#L1855-L1871
 [a2295]: ../../src/Simplex/Messaging/Agent.hs#L2295-L2307
+[a2072]: ../../src/Simplex/Messaging/Agent.hs#L2072-L2075
 [a2352]: ../../src/Simplex/Messaging/Agent.hs#L2352-L2355
 [a2514]: ../../src/Simplex/Messaging/Agent.hs#L2514-L2580
+[a2607]: ../../src/Simplex/Messaging/Agent.hs#L2607-L2612
 [a2627]: ../../src/Simplex/Messaging/Agent.hs#L2627-L2800
+[a2697]: ../../src/Simplex/Messaging/Agent.hs#L2697
+[a2807]: ../../src/Simplex/Messaging/Agent.hs#L2807-L2816
 [a3492]: ../../src/Simplex/Messaging/Agent.hs#L3492-L3497
+[a3576]: ../../src/Simplex/Messaging/Agent.hs#L3576-L3582
 [a3691]: ../../src/Simplex/Messaging/Agent.hs#L3691-L3880
 [a3983]: ../../src/Simplex/Messaging/Agent.hs#L3983-L4001
 [a4011]: ../../src/Simplex/Messaging/Agent.hs#L4011-L4018

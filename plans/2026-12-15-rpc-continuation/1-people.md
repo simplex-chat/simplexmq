@@ -108,7 +108,7 @@ sequenceDiagram
   that the requester's app reads replies in parts. A request from an older app gets a reply of one message, as today.
 - **R10** (U2). A service rejects a request only before its reply.
 - **R11** (U4; [RFC, out of scope][rfc107]). Nothing of an exchange is kept after its end.
-  It ends at a restart of the requester, and at the disposal of its agent, with an error.
+  It ends with an error when the requester's agent is stopped, and at its restart.
 - **R12** ([RFC, request][rfc73]). A request stays one message.
 
 ## 6. System design
