@@ -53,7 +53,6 @@ import qualified Crypto.PubKey.ECC.Types as ECC
 import qualified Crypto.PubKey.Ed25519 as Ed25519
 import qualified Crypto.PubKey.Ed448 as Ed448
 import qualified Crypto.PubKey.RSA as RSA
-import qualified Crypto.Store.X509 as SX
 import qualified Data.ByteString as B
 import Data.Bifunctor (first)
 import Data.Default (def)
@@ -65,7 +64,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.X509 as X
 import Data.X509.EC (unserializePoint)
-import Data.X509.File (PEMError (..))
+import Data.X509.File (PEMError (..), readSignedObject)
 import Data.X509.Validation (Fingerprint (..))
 import qualified Data.X509.Validation as XV
 import Foreign.C.Error
@@ -213,6 +212,7 @@ runTransportServerSocketState_ ss started getSocket threadLabel tlsSetupTimeout 
   labelMyThread $ "transport server for " <> threadLabel
   runTCPServerSocket ss started getSocket $ \conn -> do
     labelMyThread $ threadLabel <> "/setup"
+    setSocketOption conn NoDelay 1
     E.bracket
       (timeout tlsSetupTimeout (setupTLS conn) >>= maybe (fail "tls setup timeout") pure)
       (closeConnection . snd)
@@ -293,6 +293,7 @@ startTCPServer started host port = withSocketsDo $ resolve >>= open >>= setStart
     resolve =
       let hints = defaultHints {addrFlags = [AI_PASSIVE], addrSocketType = Stream}
        in select <$> getAddrInfo (Just hints) host (Just port)
+    select :: [AddrInfo] -> AddrInfo
     select as = fromJust $ family AF_INET6 <|> family AF_INET
       where
         family f = find ((== f) . addrFamily) as
@@ -452,5 +453,5 @@ loadFingerprint ServerCredentials {caCertificateFile} = case caCertificateFile o
 
 loadFileFingerprint :: FilePath -> IO Fingerprint
 loadFileFingerprint certificateFile = do
-  (cert : _) <- SX.readSignedObject certificateFile
+  (cert : _) <- readSignedObject certificateFile
   pure $ XV.getFingerprint (cert :: X.SignedExact X.Certificate) X.HashSHA256

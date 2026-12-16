@@ -1,10 +1,11 @@
 {-# LANGUAGE BlockArguments #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
+{-# LANGUAGE OverloadedLists #-}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TupleSections #-}
 {-# LANGUAGE TypeApplications #-}
@@ -46,8 +47,7 @@ import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy as LB
 import Data.Int (Int64)
-import Data.List (foldl')
-import Data.List.NonEmpty (NonEmpty (..))
+import Data.List.NonEmpty (NonEmpty (..), (<|))
 import Data.Maybe (listToMaybe)
 import Data.Time.Clock (UTCTime)
 import Data.Word (Word32)
@@ -85,7 +85,7 @@ import Simplex.Messaging.Protocol
     ProtocolServer (..),
     RecipientId,
     SenderId,
-    pattern NoEntity,
+    data NoEntity,
   )
 import Simplex.Messaging.Transport (ALPN, CertChainPubKey (..), HandshakeError (..), SessionId, THandleAuth (..), THandleParams (..), TransportError (..), TransportPeer (..), defaultSupportedParams)
 import Simplex.Messaging.Transport.Client (TransportClientConfig (..), TransportHost)
@@ -342,7 +342,7 @@ singleChunkSize size' =
   where
     chunkSize = fromIntegral size'
 
-prepareChunkSizes :: Int64 -> [Word32]
+prepareChunkSizes :: Int64 -> NonEmpty Word32
 prepareChunkSizes size' = prepareSizes size'
   where
     (smallSize, bigSize)
@@ -350,16 +350,14 @@ prepareChunkSizes size' = prepareSizes size'
       | size' > size34 chunkSize2 = (chunkSize1, chunkSize2)
       | otherwise = (chunkSize0, chunkSize1)
     size34 sz = (fromIntegral sz * 3) `div` 4
-    prepareSizes 0 = []
     prepareSizes size
-      | size >= fromIntegral bigSize = replicate (fromIntegral n1) bigSize <> prepareSizes remSz
+      | size > fromIntegral bigSize = bigSize <| prepareSizes (size - fromIntegral bigSize)
       | size > size34 bigSize = [bigSize]
-      | otherwise = replicate (fromIntegral n2') smallSize
+      | otherwise = smallSize :| replicate (fromIntegral n2' - 1) smallSize
       where
-        (n1, remSz) = size `divMod` fromIntegral bigSize
         n2' = let (n2, remSz2) = (size `divMod` fromIntegral smallSize) in if remSz2 == 0 then n2 else n2 + 1
 
-prepareChunkSpecs :: FilePath -> [Word32] -> [XFTPChunkSpec]
+prepareChunkSpecs :: FilePath -> NonEmpty Word32 -> [XFTPChunkSpec]
 prepareChunkSpecs filePath chunkSizes = reverse . snd $ foldl' addSpec (0, []) chunkSizes
   where
     addSpec :: (Int64, [XFTPChunkSpec]) -> Word32 -> (Int64, [XFTPChunkSpec])

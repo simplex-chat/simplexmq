@@ -30,7 +30,6 @@ import Crypto.Random (ChaChaDRG)
 import Data.Bifunctor (first)
 import Data.Either (fromRight, partitionEithers)
 import Data.Functor (($>))
-import Data.List (foldl')
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
 import qualified Data.Map.Strict as M

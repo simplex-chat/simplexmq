@@ -40,7 +40,7 @@ module Simplex.Messaging.Agent.Protocol
   ( -- * Protocol parameters
     VersionSMPA,
     VersionRangeSMPA,
-    pattern VersionSMPA,
+    data VersionSMPA,
     ratchetOnConfSMPAgentVersion,
     rpcAddressSMPAgentVersion,
     currentSMPAgentVersion,
@@ -91,8 +91,8 @@ module Simplex.Messaging.Agent.Protocol
     MsgReceiptStatus (..),
     SndQAddr,
     SMPServer,
-    pattern SMPServer,
-    pattern ProtoServerWithAuth,
+    data SMPServer,
+    data ProtoServerWithAuth,
     SMPServerWithAuth,
     SrvLoc (..),
     SMPQueue (..),
@@ -247,8 +247,8 @@ import Simplex.Messaging.Crypto.Ratchet
     RcvE2ERatchetParams,
     RcvE2ERatchetParamsUri,
     SndE2ERatchetParams,
-    pattern PQSupportOff,
-    pattern PQSupportOn,
+    data PQSupportOff,
+    data PQSupportOn,
   )
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
@@ -283,8 +283,8 @@ import Simplex.Messaging.Protocol
     shortLinksSMPClientVersion,
     sndAuthKeySMPClientVersion,
     srvHostnamesSMPClientVersion,
-    pattern ProtoServerWithAuth,
-    pattern SMPServer,
+    data ProtoServerWithAuth,
+    data SMPServer,
   )
 import qualified Simplex.Messaging.Protocol as SMP
 import Simplex.Messaging.ServiceScheme
@@ -1846,11 +1846,8 @@ isPresetServer srv@(SMPServer hs p kh) presetSrvs = case findPresetServer srv pr
       && kh == kh'
   Nothing -> False
 
--- explicit bidirectional is used for ghc 8.10.7 compatibility, [h]/[] patterns are not reversible.
 pattern SMPServerOnlyHost :: TransportHost -> SMPServer
-pattern SMPServerOnlyHost h <- SMPServer [h] "" (C.KeyHash "")
-  where
-    SMPServerOnlyHost h = SMPServer [h] "" (C.KeyHash "")
+pattern SMPServerOnlyHost h = SMPServer [h] "" (C.KeyHash "")
 
 -- the servers passed to this function should be all preset servers, not servers configured by the user.
 restoreShortLink :: NonEmpty SMPServer -> ConnShortLink m -> ConnShortLink m

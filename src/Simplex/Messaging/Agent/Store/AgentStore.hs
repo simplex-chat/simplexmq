@@ -302,7 +302,7 @@ import qualified Data.ByteString.Lazy as LB
 import Data.Either (partitionEithers)
 import Data.Functor (($>))
 import Data.Int (Int64)
-import Data.List (foldl', sortBy)
+import Data.List (sortBy)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
 import Data.Map.Strict (Map)
@@ -1032,12 +1032,13 @@ setLastBrokerTs db connId dbQueueId brokerTs =
   DB.execute db "UPDATE rcv_queues SET last_broker_ts = ? WHERE conn_id = ? AND rcv_queue_id = ? AND (last_broker_ts IS NULL OR last_broker_ts < ?)" (brokerTs, connId, dbQueueId, brokerTs)
 
 createSndMsgBody :: DB.Connection -> AMessage -> IO Int64
-createSndMsgBody db aMessage =
-  fromOnly . head <$>
+createSndMsgBody db aMessage = do
+  Only bodyId : _ <-
     DB.query
       db
       "INSERT INTO snd_message_bodies (agent_msg) VALUES (?) RETURNING snd_message_body_id"
       (Only aMessage)
+  pure bodyId
 
 updateSndIds :: DB.Connection -> ConnId -> IO (Either StoreError (InternalId, InternalSndId, PrevSndMsgHash))
 updateSndIds db connId = runExceptT $ do
@@ -1276,9 +1277,9 @@ toRcvMsg ((agentMsgId, internalTs, brokerId, brokerTs) :. (sndMsgId, integrity, 
    in RcvMsg {internalId = InternalId agentMsgId, msgMeta, msgType, msgBody, internalHash, msgReceipt, userAck}
 
 incMsgRcvAttempts :: DB.Connection -> ConnId -> InternalId -> IO Int
-incMsgRcvAttempts db connId (InternalId msgId) =
-  fromOnly . head
-    <$> DB.query
+incMsgRcvAttempts db connId (InternalId msgId) = do
+  Only attempts : _ <-
+    DB.query
       db
       [sql|
         UPDATE rcv_messages
@@ -1287,6 +1288,7 @@ incMsgRcvAttempts db connId (InternalId msgId) =
         RETURNING receive_attempts
       |]
       (connId, msgId)
+  pure attempts
 
 checkRcvMsgHashExists :: DB.Connection -> ConnId -> ByteString -> IO Bool
 checkRcvMsgHashExists db connId hash =
@@ -1666,7 +1668,9 @@ createCommand db corrId connId srv_ cmd = runExceptT $ do
       Nothing -> pure (Nothing, Nothing, Nothing)
 
 insertedRowId :: DB.Connection -> IO Int64
-insertedRowId db = fromOnly . head <$> DB.query_ db q
+insertedRowId db = do
+  Only rowId : _ <- DB.query_ db q
+  pure rowId
   where
 #if defined(dbPostgres)
     q = "SELECT lastval()"
