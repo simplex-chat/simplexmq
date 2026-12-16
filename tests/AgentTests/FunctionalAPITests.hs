@@ -98,7 +98,7 @@ import SMPAgentClient
 import SMPClient
 import Simplex.Messaging.Agent hiding (acceptContact, createConnection, deleteConnection, deleteConnections, getConnShortLink, joinConnection, sendMessage, setConnShortLink, subscribeConnection, suspendConnection)
 import qualified Simplex.Messaging.Agent as A
-import Simplex.Messaging.Agent.Client (AgentOpState (..), ProtocolTestFailure (..), ProtocolTestStep (..), ServerQueueInfo (..), UserNetworkInfo (..), UserNetworkType (..), Worker, getAgentWorker, runUntilIdle, sendAgentMessage, waitForUserNetwork, withWork_)
+import Simplex.Messaging.Agent.Client (AgentOpState (..), ProtocolTestFailure (..), ProtocolTestStep (..), ServerQueueInfo (..), UserNetworkInfo (..), UserNetworkType (..), Worker, getAgentWorker', runUntilIdle, sendAgentMessage, waitForUserNetwork, withWork_)
 import qualified Simplex.Messaging.Agent.Client as AC
 import Simplex.Messaging.Agent.Env.SQLite (AgentConfig (..), Env (..), InitialAgentServers (..), createAgentStore)
 import Simplex.Messaging.Agent.Protocol hiding (CON, CONF, INFO, REQ, SENT)
@@ -128,12 +128,13 @@ import Simplex.Messaging.Server.StoreLog (StoreLogRecord (..))
 import qualified Simplex.Messaging.TMap as TM
 import Simplex.Messaging.Transport (ASrvTransport, SMPVersion, VersionSMP, currentServerSMPRelayVersion, minClientSMPRelayVersion, minServerSMPRelayVersion, alpnSupportedSMPHandshakes)
 import Simplex.Messaging.Transport.Server (TransportServerConfig (..))
-import Simplex.Messaging.Util (bshow, diffToMicroseconds)
+import Simplex.Messaging.Util (bshow, diffToMicroseconds, whenM)
 import Simplex.Messaging.Version (VersionRange (..))
 import qualified Simplex.Messaging.Version as V
 import Simplex.Messaging.Version.Internal (Version (..))
 import System.Directory (copyFile, removeFile, renameFile)
 import System.FilePath ((</>))
+import System.IO.Unsafe (unsafePerformIO)
 import Test.Hspec hiding (fit, it)
 import UnliftIO
 import Util
@@ -3496,17 +3497,34 @@ testWorkerSignalWhileEnding :: HasTestEnv => IO ()
 testWorkerSignalWhileEnding =
   withAgent 1 agentCfg initAgentServers testDB $ \c -> do
     ws <- TM.emptyIO
-    forConcurrently_ ([1 .. 10] :: [Int]) $ \key -> do
-      pending <- newTVarIO (0 :: Int)
-      processed <- newTVarIO (0 :: Int)
-      let takeItem = readTVar pending >>= \n -> if n > 0 then Just () <$ writeTVar pending (n - 1) else pure Nothing
-          work :: Worker -> AE ()
-          work w = runUntilIdle ws id key w $ withWork_ c (AC.doWork w) (Right @StoreError <$> atomically takeItem) $ \_ ->
-            atomically $ modifyTVar' processed (+ 1)
-      forM_ ([1 .. 1000] :: [Int]) $ \i -> do
-        atomically $ modifyTVar' pending (+ 1)
-        void $ getAgentWorker "test" True c key ws work
-        timeout 5000000 (atomically $ readTVar processed >>= checkSTM . (>= i)) `shouldReturn` Just ()
+    pending <- newTVarIO (0 :: Int)
+    processed <- newTVarIO (0 :: Int)
+    noWorkRead <- newEmptyMVar
+    workerResumed <- newEmptyMVar
+    signalling <- newEmptyMVar
+    workerRemoved <- newEmptyMVar
+    pauseWorker <- newIORef True
+    pauseSignal <- newIORef False
+    let pauseOnce flag before after = whenM (atomicModifyIORef' flag (False,)) $ putMVar before () >> takeMVar after
+        getWork = do
+          item <- atomically $ readTVar pending >>= \n -> if n > 0 then Just () <$ writeTVar pending (n - 1) else pure Nothing
+          when (isNothing item) $ pauseOnce pauseWorker noWorkRead workerResumed
+          pure $ Right @StoreError item
+        toW w = unsafePerformIO $ w <$ pauseOnce pauseSignal signalling workerRemoved
+        work :: Worker -> AE ()
+        work w = runUntilIdle ws toW (1 :: Int) w $ withWork_ c (AC.doWork w) (liftIO getWork) $ \_ ->
+          atomically $ modifyTVar' processed (+ 1)
+    void $ getAgentWorker' toW pure "test" True c 1 ws work
+    takeMVar noWorkRead
+    atomically $ modifyTVar' pending (+ 1)
+    writeIORef pauseSignal True
+    withAsync (getAgentWorker' toW pure "test" True c 1 ws work) $ \producer -> do
+      takeMVar signalling
+      putMVar workerResumed ()
+      atomically $ TM.lookup 1 ws >>= mapM_ (const retrySTM)
+      putMVar workerRemoved ()
+      void $ wait producer
+    timeout 5000000 (atomically $ readTVar processed >>= checkSTM . (> 0)) `shouldReturn` Just ()
 
 testBatchedSubscriptions :: HasTestEnv => Int -> Int -> (ASrvTransport, AStoreType) -> IO ()
 testBatchedSubscriptions nCreate nDel ps@(t, ASType qsType _) = do
