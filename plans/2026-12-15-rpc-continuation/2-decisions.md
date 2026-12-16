@@ -51,7 +51,7 @@ The owner's decisions, each with its date and place.
 
 ### D5 (Q3). Large responses streamed
 
-- Decision: the RPC carries large responses as a stream of blobs, delivered as they arrive.
+- Decision: large responses are sent by the RPC as a stream of blobs, delivered as they arrive.
 - Date: 2026-12-16
 - Place: the SimpleX group of the cc Claude Code session, the owner's message on JSONL and streaming;
   it answers question Q3, the limit of a response in messages.
