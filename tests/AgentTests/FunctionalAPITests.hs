@@ -98,11 +98,12 @@ import SMPAgentClient
 import SMPClient
 import Simplex.Messaging.Agent hiding (acceptContact, createConnection, deleteConnection, deleteConnections, getConnShortLink, joinConnection, sendMessage, setConnShortLink, subscribeConnection, suspendConnection)
 import qualified Simplex.Messaging.Agent as A
-import Simplex.Messaging.Agent.Client (AgentOpState (..), ProtocolTestFailure (..), ProtocolTestStep (..), ServerQueueInfo (..), UserNetworkInfo (..), UserNetworkType (..), sendAgentMessage, waitForUserNetwork)
+import Simplex.Messaging.Agent.Client (AgentOpState (..), ProtocolTestFailure (..), ProtocolTestStep (..), ServerQueueInfo (..), UserNetworkInfo (..), UserNetworkType (..), Worker, getAgentWorker, runUntilIdle, sendAgentMessage, waitForUserNetwork, withWork_)
+import qualified Simplex.Messaging.Agent.Client as AC
 import Simplex.Messaging.Agent.Env.SQLite (AgentConfig (..), Env (..), InitialAgentServers (..), createAgentStore)
 import Simplex.Messaging.Agent.Protocol hiding (CON, CONF, INFO, REQ, SENT)
 import qualified Simplex.Messaging.Agent.Protocol as A
-import Simplex.Messaging.Agent.Store (Connection' (..), SomeConn' (..), StoredRcvQueue (..), StoredSndQueue (..))
+import Simplex.Messaging.Agent.Store (Connection' (..), SomeConn' (..), StoreError, StoredRcvQueue (..), StoredSndQueue (..))
 import Simplex.Messaging.Agent.Store.AgentStore (deleteRatchetKeyHashesExpired, deleteSndMsgsExpired, getConn, getConnIds, getRatchetX3dhKeys)
 import Simplex.Messaging.Agent.Store.Common (DBStore (..), withTransaction)
 import Simplex.Messaging.Agent.Store.Interface
@@ -124,6 +125,7 @@ import Simplex.Messaging.Server.Information (ServerPublicInfo (..))
 import Simplex.Messaging.Server.MsgStore.Types (SMSType (..), SQSType (..))
 import Simplex.Messaging.Server.QueueStore.QueueInfo
 import Simplex.Messaging.Server.StoreLog (StoreLogRecord (..))
+import qualified Simplex.Messaging.TMap as TM
 import Simplex.Messaging.Transport (ASrvTransport, SMPVersion, VersionSMP, currentServerSMPRelayVersion, minClientSMPRelayVersion, minServerSMPRelayVersion, alpnSupportedSMPHandshakes)
 import Simplex.Messaging.Transport.Server (TransportServerConfig (..))
 import Simplex.Messaging.Util (bshow, diffToMicroseconds)
@@ -546,6 +548,10 @@ functionalAPITests ps = do
       testSuspendingAgentTimeout ps
     it "should send messages queued after file is sent before agent is suspended" $
       testSuspendingAgentCompleteSendingFile ps
+    it "should suspend agent after the sends in progress complete" $
+      testSuspendingAgentWhileSending ps
+  describe "Agent workers" $
+    it "should process work signalled while the worker ends" testWorkerSignalWhileEnding
   describe "Batching SMP commands" $ do
     it "should subscribe to multiple (200) subscriptions with batching" $
       testBatchedSubscriptions 200 20 ps
@@ -3463,6 +3469,44 @@ testSuspendingAgentCompleteSendingFile ps =
     waitSuspendedOp c op = atomically $ readTVar (op c) >>= checkSTM . opSuspended
     suspendedOps :: AgentClient -> IO [Bool]
     suspendedOps c = mapM (\op -> opSuspended <$> readTVarIO (op c)) [rcvNetworkOp, sndFilesOp, msgDeliveryOp]
+
+testSuspendingAgentWhileSending :: HasTestEnv => (ASrvTransport, AStoreType) -> IO ()
+testSuspendingAgentWhileSending (t, msType) =
+  withSmpServerConfigOn t (updateCfg (cfgMS msType) $ \cfg' -> cfg' {authErrorDelay = 3000000}) testPort $ \_ ->
+    withAgent 2 agentCfg initAgentServers testDB2 $ \b -> do
+      a <- getSMPAgentClient' 1 agentCfg initAgentServers testDB
+      (bId1, bId2) <- runRight $ do
+        (aId1, bId1) <- makeConnection a b
+        (_, bId2) <- makeConnection a b
+        deleteConnection b aId1
+        pure (bId1, bId2)
+      disposeAgentClient a
+      a' <- getSMPAgentClient' 3 agentCfg initAgentServers testDB
+      runRight_ $ do
+        msgId1 <- sendMessage a' bId1 SMP.noMsgFlags "hello"
+        liftIO $ threadDelay 500000
+        msgId2 <- sendMessage a' bId2 SMP.noMsgFlags "hello"
+        get a' ##> ("", bId2, SENT msgId2)
+        liftIO $ suspendAgent a' 10000000
+        get a' =##> \case ("", c, MERR mId (SMP _ AUTH)) -> c == bId1 && mId == msgId1; _ -> False
+        nGet a' ##> ("", "", SUSPENDED)
+      disposeAgentClient a'
+
+testWorkerSignalWhileEnding :: HasTestEnv => IO ()
+testWorkerSignalWhileEnding =
+  withAgent 1 agentCfg initAgentServers testDB $ \c -> do
+    ws <- TM.emptyIO
+    forConcurrently_ [1 .. 10 :: Int] $ \key -> do
+      pending <- newTVarIO (0 :: Int)
+      processed <- newTVarIO (0 :: Int)
+      let takeItem = readTVar pending >>= \n -> if n > 0 then Just () <$ writeTVar pending (n - 1) else pure Nothing
+          work :: Worker -> AE ()
+          work w = runUntilIdle ws id key w $ withWork_ c (AC.doWork w) (Right @StoreError <$> atomically takeItem) $ \_ ->
+            atomically $ modifyTVar' processed (+ 1)
+      forM_ [1 .. 1000] $ \i -> do
+        atomically $ modifyTVar' pending (+ 1)
+        void $ getAgentWorker "test" True c key ws work
+        timeout 5000000 (atomically $ readTVar processed >>= checkSTM . (>= i)) `shouldReturn` Just ()
 
 testBatchedSubscriptions :: HasTestEnv => Int -> Int -> (ASrvTransport, AStoreType) -> IO ()
 testBatchedSubscriptions nCreate nDel ps@(t, ASType qsType _) = do

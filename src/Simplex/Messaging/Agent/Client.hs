@@ -132,6 +132,7 @@ module Simplex.Messaging.Agent.Client
     AgentLocks (..),
     getAgentWorker,
     getAgentWorker',
+    runUntilIdle,
     cancelWorker,
     waitForWork,
     hasWorkToDo,
@@ -414,13 +415,13 @@ getAgentWorker = getAgentWorker' id pure
 
 getAgentWorker' :: forall a k e m. (Ord k, Show k, AnyError e, MonadUnliftIO m) => (a -> Worker) -> (Worker -> STM a) -> String -> Bool -> AgentClient -> k -> TMap k a -> (a -> ExceptT e m ()) -> m a
 getAgentWorker' toW fromW name hasWork c@AgentClient {agentEnv} key ws work = do
-  liftIO (TM.lookupOrInsertIO key createWorker ws) >>= either pure whenExists >>= \w -> runWorker w $> w
+  lookupOrInsertWorker >>= \w -> runWorker w $> w
   where
     getWorker = TM.lookup key ws
     createWorker = fromW =<< newWorker c
-    whenExists w
-      | hasWork = atomically $ hasWorkToDo (toW w) $> w
-      | otherwise = pure w
+    lookupOrInsertWorker
+      | hasWork = atomically $ getWorker >>= maybe (createWorker >>= \w -> w <$ TM.insert key w ws) (\w -> hasWorkToDo (toW w) $> w)
+      | otherwise = either id id <$> liftIO (TM.lookupOrInsertIO key createWorker ws)
     runWorker w = runWorkerAsync (toW w) runWork
       where
         runWork :: m ()
@@ -472,6 +473,13 @@ runWorkerAsync Worker {action} work =
     (\a -> if isNothing a then start else void $ atomically $ tryPutTMVar action a) -- start worker if it's not running
   where
     start = atomically . putTMVar action . Just =<< mkWeakThreadId =<< forkIO work
+
+runUntilIdle :: (Ord k, MonadIO m) => TMap k a -> (a -> Worker) -> k -> Worker -> m () -> m ()
+runUntilIdle ws toW key Worker {workerId = wId, doWork} iteration = loop
+  where
+    loop = unlessM (atomically removeIdle) $ iteration >> loop
+    removeIdle = ifM (isEmptyTMVar doWork) (True <$ deleteWorker) (pure False)
+    deleteWorker = TM.lookup key ws >>= mapM_ (\w -> when (workerId (toW w) == wId) $ TM.delete key ws)
 
 data AgentOperation = AONtfNetwork | AORcvNetwork | AOSndFiles | AOMsgDelivery | AOSndNetwork | AODatabase
   deriving (Eq, Show)
