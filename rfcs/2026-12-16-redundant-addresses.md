@@ -539,6 +539,8 @@ Q1 and Q2 are questions of the owners' consensus; Q3 is shared with it.
     No longer link; old text links work while any of their links answers.
     Each retired link takes 280-340 bytes in every record: for a channel with 3 links, 6 owners and 3 relays, about
     400 bytes remain beside a profile of 10,240 bytes, so one retired link at most.
+    Each listed link also gets a marker, current or retired, one byte per entry: without it, a retired link finds
+    itself listed in its own record and is kept as current.
   - Not an option: the entity ID in the text link. Whoever writes the text link writes that ID too, and while the
     first link does not answer, nothing contradicts it. The first link's fixed data, bound to its key by hash,
     cannot be forged.
