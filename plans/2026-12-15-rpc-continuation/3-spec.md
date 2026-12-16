@@ -101,14 +101,21 @@ any       + a message other than A_SRV_REPLY -> unchanged: prohibited; ack
 
 The deadline is the request's time plus `max timeout serviceResponseTimeout`; it is stored
 as `service_request_expires_at` of the reply connection.
-The timer's thread waits for the deadline or the removal of the entry, whichever is first.
+The timer's thread waits for the deadline or the removal of the entry, whichever is first;
+at the deadline, it takes the connection lock, as `cancelServiceRequest` does.
 After `closeAgentClient`, the reply connection is deleted by the cleanup after its deadline,
 as today ([Agent.hs:3576-3582][a3576]).
 
 The handler's contract:
 
-- it is called on the agent's subscriber thread, inside `processSMP`, under the connection lock
-  ([Agent.hs:3492-3497][a3492]), so it returns at once and does not block;
+- it is called under the reply connection's lock, so the calls for one exchange are in order, from one of three paths:
+  - the subscriber's thread, inside `processSMP` ([Agent.hs:3698][a3698]);
+  - the timer's thread, at the deadline;
+  - `closeAgentClient`, after the protocol clients are closed;
+- it returns at once and does not block;
+- a final part or an error is passed by the path that removes the entry from `serviceRequests`,
+  in the STM transaction that finds it, so each exchange has one such call and no call after it;
+  a part that more follow is passed only while the entry exists;
 - it can be called for the second part before the call's thread has returned the first one,
   so the caller keeps the parts in order;
 - its exceptions are caught and logged, and the message is acknowledged.
@@ -217,8 +224,9 @@ Agent/Protocol.hs:
 Agent/Client.hs:
 
 - `PendingServiceRequest` and `serviceRequests` ([Client.hs:397][c397]).
-- `closeAgentClient` ([Client.hs:1011-1024][c1011]) ends each exchange after its first part:
-  `laterReply (Left INACTIVE)`, the entry removed. It is called by `disconnectAgentClient`, with which chat stops,
+- `closeAgentClient` ([Client.hs:1011-1024][c1011]), after it closes the protocol clients, ends each exchange
+  after its first part under its connection lock: `laterReply (Left INACTIVE)`, the entry removed.
+  It is called by `disconnectAgentClient`, with which chat stops,
   and by `disposeAgentClient` in the tests ([Agent.hs:349-362][a349]).
   A request waiting for its first part ends at its timeout, as today.
 
@@ -244,7 +252,7 @@ Agent.hs, the requester:
   - returns the reply connection's ID with the first part;
   - removes the entry and deletes the connection after an error or a final part, as today;
   - after a part that more follow, keeps both and starts a thread that ends the exchange at the deadline,
-    unless the entry is removed before it.
+    under the connection lock, unless the entry is removed before it.
 - The `JOIN` worker puts its error into `firstReply` ([Agent.hs:2295-2307][a2295]).
 - `processConnInfo` ([Agent.hs:3983-4001][a3983]): for `AgentServiceResponse` with `SRMore`,
   stores the ratchet, the queue's DH secret and the message hash, as `processConf` and `AgentConnInfo` do
@@ -329,9 +337,9 @@ The pull request of the directory search in simplex-chat depends on it and refer
 [a2627]: ../../src/Simplex/Messaging/Agent.hs#L2627-L2800
 [a2697]: ../../src/Simplex/Messaging/Agent.hs#L2697
 [a2807]: ../../src/Simplex/Messaging/Agent.hs#L2807-L2816
-[a3492]: ../../src/Simplex/Messaging/Agent.hs#L3492-L3497
 [a3576]: ../../src/Simplex/Messaging/Agent.hs#L3576-L3582
 [a3691]: ../../src/Simplex/Messaging/Agent.hs#L3691-L3880
+[a3698]: ../../src/Simplex/Messaging/Agent.hs#L3698
 [a3983]: ../../src/Simplex/Messaging/Agent.hs#L3983-L4001
 [a4011]: ../../src/Simplex/Messaging/Agent.hs#L4011-L4018
 [a4031]: ../../src/Simplex/Messaging/Agent.hs#L4031-L4033
