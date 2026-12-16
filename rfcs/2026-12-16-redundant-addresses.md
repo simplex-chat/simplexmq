@@ -62,9 +62,9 @@ flowchart LR
     C["record ciphertext under the link's key and a new nonce;<br>owners' recipient keys; address ratchet keys"]
   end
   R -- "authorizes the first owners" --> OL
-  OL -- "any owner signs a new link's fixed data" --> FD
+  OL -- "any owner signs a new link's fixed data:<br>only updated apps read that link" --> FD
   OL -- "any owner signs a record write" --> V
-  R -- "signs at creation" --> FD
+  R -- "signs at creation, or later by a holder of R:<br>released apps read that link too" --> FD
   FD -- "hash" --> K
   K -- "is the key of" --> C
   V -- "the same plaintext" --> C
@@ -137,10 +137,19 @@ pqRootCommit = %s"0" / (%s"1" length 32*32 OCTET) ; SHA3-256 of the root's PQ pu
 - The fixed data of a link is signed by the root key or by an owner's key.
   A reader verifies it with the root key or with the key of an owner listed in the record of the same link,
   as it verifies the record today (Crypto/ShortLink.hs:116); today the fixed data is verified with the root key only
-  (Crypto/ShortLink.hs:111).
+  (Crypto/ShortLink.hs:110-111), so this check changes in updated apps.
   - At creation, the creator's app signs with the root key, so released apps read these links.
   - A link added later is signed by the owner that adds it, with its owner key, or with the root key by an owner
     that holds it.
+- Released apps read only links whose fixed data the root key signed; a link signed by another owner is read only
+  by updated apps.
+  - An owner without the root key adds a link that released apps read only with a root key's signature: its app
+    sends the prepared fixed data to a holder of the root key, which signs it. Cost: a new message between owners,
+    and a holder online; with several holders, the root key shared, which a removed owner keeps.
+  - A link with the owner's own key as its root key is no way: released apps check the record's owners from the
+    fixed data's root key (Agent/Protocol.hs:2012-2026), so the shared record is refused there.
+  - The owner's app places a root-signed link first in the text link while one exists, as released apps read only
+    the first link. No cost beyond the order.
 - A link's fixed data is read with its own record, which lists its signer from the link's creation, so the owner
   list being briefly out of sync between links does not affect it.
 - When an owner is removed, the links whose fixed data it signed are no longer verified: the remover's app adds a
@@ -343,9 +352,10 @@ The rounds, the ballots, and when a write is complete are defined by the owners'
 
 - A text link is parsed as its first link; `s` is ignored.
 - The first link's record is read; the new fields are skipped; its owners are valid, as the root key is the same.
-- A link whose fixed data an owner signed, not the root key, fails their check (30d3edf0 Crypto/ShortLink.hs:111),
-  so they cannot open a text link that starts with such a link; the links made at creation are signed by the root
-  key.
+- They read links whose fixed data the root key signed: the links made at creation, and links a holder of the root
+  key signed later. A link whose fixed data another owner signed fails their check (30d3edf0 Crypto/ShortLink.hs:111),
+  so they cannot open a text link that starts with such a link; the owner's app places a root-signed link first
+  while one exists (Fixed data).
 - Requests go to the first link's queue.
 - A link they share is re-encoded without `s` (simplex-chat v7.1.9 Markdown.hs:561), so they pass on the first link.
 - Their stored link is replaced from a channel profile with a new text link, and only its first link is kept
