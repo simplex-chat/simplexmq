@@ -21,8 +21,8 @@ Line numbers are of simplexmq master at ab2e289d.
 ## 1. Problem
 
 A service answers a request with one message, at most 11,106 bytes before encryption.
-The first page of 10 directory results with their pictures is 110,315 bytes of JSON,
-so in the draft [#7939][pr7939] a page is cut to what fits, often one entry.
+The first page of 10 directory results with their pictures is 110,315 bytes of JSON;
+the draft [#7939][pr7939] cuts a page to what fits one message, often one entry.
 
 | What | Today | Code |
 |---|---|---|
@@ -194,8 +194,12 @@ Design choices, each with its reason:
   numbered and hash-chained in their header ([Agent.hs:2581-2585][a2581]).
 - **The final mark.** The first part's mark is its tag: a final first part is the `P` message of today,
   so that an older requester reads it. In a later part, the mark is a field.
-- **No agent version change.** A requester's version is agreed with the address's version range,
-  which is fixed when the address is created ([Agent.hs:1607-1614][a1607], [Agent.hs:1118-1127][a1118]).
+- **No agent version change.** A requester's version is agreed with the range in the fixed data
+  of the address's short link ([Agent.hs:1363-1365][a1363], [Agent.hs:1607-1614][a1607]).
+  The fixed data is signed when the short link is made, and kept on each update
+  ([Agent.hs:1281-1293][a1281], [Agent.hs:1272-1276][a1272]).
+  The range in the link's other data is signed again on each update ([Agent.hs:1278][a1278]), but requesters
+  do not read it; reading it would need a fallback for addresses whose link data is older.
   So a long reply depends on the request's protocol (R9).
 - **A handler for later parts (D3).** It is called from the agent's processing of received messages:
   it returns at once; in chat, it adds the part to a queue of the stream.
@@ -246,7 +250,10 @@ sendServiceReplyAsync :: AgentClient -> ACorrId -> UserId -> InvitationId -> Msg
 [pr7939]: https://github.com/simplex-chat/simplex-chat/pull/7939
 [p947]: ../../src/Simplex/Messaging/Agent/Protocol.hs#L947-L969
 [p346]: ../../src/Simplex/Messaging/Agent/Protocol.hs#L346-L356
-[a1118]: ../../src/Simplex/Messaging/Agent.hs#L1118-L1127
+[a1272]: ../../src/Simplex/Messaging/Agent.hs#L1272-L1276
+[a1278]: ../../src/Simplex/Messaging/Agent.hs#L1278
+[a1281]: ../../src/Simplex/Messaging/Agent.hs#L1281-L1293
+[a1363]: ../../src/Simplex/Messaging/Agent.hs#L1363-L1365
 [a1607]: ../../src/Simplex/Messaging/Agent.hs#L1607-L1614
 [a1798]: ../../src/Simplex/Messaging/Agent.hs#L1798-L1812
 [a1806]: ../../src/Simplex/Messaging/Agent.hs#L1806-L1812
