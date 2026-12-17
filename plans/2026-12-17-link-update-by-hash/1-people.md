@@ -50,10 +50,11 @@ sequenceDiagram
 - R1 (U1, U2). The server stores the new user data only when the SHA3-256 of its stored encrypted user data equals the hash in the command. The comparison and the store are one step for the queue.
 - R2 (U1, U2). When the hashes differ, the server keeps the stored data and answers with it.
 - R3 (U1). The server keeps the link ID and the fixed data.
-- R4 (U1). The server accepts the command for contact queues with link data, signed by a recipient key of the queue.
+- R4 (U1). The server accepts the command for the queues that accept `LGET`, with link data, signed by a recipient key of the queue.
 - R5 (U3). The command is part of SMP v24. Clients send it only in sessions of v24 and later.
 - R6 (U4). Commands, responses and encodings of earlier versions are unchanged. The server applies `LSET` as before: the new data replaces the stored data.
-- R7 (U5). The store log of the memory store records the writes of the command in the order the server applies them.
+- R7 (U5). The store log of the memory store records the link writes of `LSET`, `LSWP` and `LDEL` in the order the server applies them.
+- R8 (U1). When the server answers with data whose hash equals the hash of the data the client has just sent, the client counts the write as applied: the answer is to a repeated command whose first answer was lost.
 
 ## 6. System design
 
@@ -77,6 +78,10 @@ stateDiagram-v2
 ```
 
 The server computes the hash of the stored data for each command. The hash is not stored.
+
+Known limits:
+- The store log is flushed after each record and written to disk by the operating system, so U5 holds for restarts of the server; a crash of its host is outside this step.
+- The optional store log of the PostgreSQL store (`db_store_log`, off by default) records concurrent link writes in the order of the log writes, after their transactions. The link data in the database is in the order of the transactions.
 
 ## 7. Core types
 

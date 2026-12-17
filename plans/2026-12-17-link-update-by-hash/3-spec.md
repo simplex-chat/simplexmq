@@ -57,9 +57,12 @@ data STMQueueStore q = STMQueueStore
     serviceCerts :: TMap CertFingerprint ServiceId,
     links :: TMap LinkId RecipientId,
     storeLog :: TVar (Maybe (StoreLog 'WriteMode)),
-    swapLock :: Lock
+    linkLock :: Lock
   }
 ```
+
+`linkLock` is held by `addQueueLinkData`, `swapQueueLinkData` and `deleteQueueLinkData`, each from before its step
+until after its store log record. None of them calls another while holding it.
 
 Client.hs:
 
@@ -68,7 +71,7 @@ swapSMPQueueLink :: SMPClient -> NetworkRequestMode -> RcvPrivateAuthKey -> Reci
 ```
 
 - `Nothing`: the server stored the new user data.
-- `Just d`: the server kept `d`.
+- `Just d`: the server kept `d`. When `d` has the sent user data, the write was applied by an earlier attempt (R8).
 - `PCETransportError TEVersion`: the session version is below v24.
 
 ## 2. State machines
@@ -82,12 +85,14 @@ Link data of one queue under `LSWP h u'`, signed by a recipient key of the queue
 | contact queue without link data | | `ERR AUTH` | without link data |
 | messaging queue | | `ERR AUTH` | unchanged |
 
+A contact queue is a queue for which `isContactQueue` holds, as for `LGET`.
+
 Server:
 
 ```
 LSWP h u' for queue q:
-  mode q /= contact -> ERR AUTH
-  memory store: take swapLock
+  not (isContactQueue q) -> ERR AUTH
+  memory store: take linkLock
   one step:
     linkData q
       none -> ERR AUTH
@@ -95,10 +100,11 @@ LSWP h u' for queue q:
         sha3_256 u == h -> linkData q := (lnkId, (fd, u'))
         otherwise -> LNK (senderId q) (fd, u)
   after a store: store log record CreateLink q lnkId (fd, u'), then OK
-  memory store: release swapLock
+  memory store: release linkLock
 ```
 
-In the memory store, `swapLock` is held from before the step until after the store log record.
+In the memory store, `linkLock` is held from before the step until after the store log record,
+as in `LSET` and `LDEL`.
 In PostgreSQL, the step is one transaction, with the queue's row locked by `SELECT ... FOR UPDATE`.
 
 ## 3. Flows
@@ -110,12 +116,12 @@ sequenceDiagram
   participant M as Memory store
   participant L as Store log
   C->>S: LSWP h u'
-  S->>S: check signature and queue mode
+  S->>S: check signature and contact queue
   S->>M: swapQueueLinkData
-  M->>M: take swapLock
+  M->>M: take linkLock
   M->>M: compare hash, store u'
   M->>L: CreateLink
-  M->>M: release swapLock
+  M->>M: release linkLock
   S-->>C: OK
 ```
 
@@ -179,19 +185,19 @@ The update is executed only when the stored link data is present and its hash eq
 - `src/Simplex/Messaging/Transport.hs`:
   - `linkSwapSMPVersion`, exported;
   - current client and server versions 24;
-  - version history line 24;
-  - comment of `proxiedSMPRelayVersion` without the sentences about the pin to 23.
+  - the version history line and the comment of `proxiedSMPRelayVersion` wait for the user's approval of comments.
 - `src/Simplex/Messaging/Protocol.hs`:
   - `LinkDataHash` and `linkDataHash`, exported;
   - `LSWP` and `LSWP_`;
   - tag encoding and decoding;
   - `encodeProtocol`: `LSWP h u -> e (LSWP_, ' ', h, u)`;
   - `protocolP`: `LSWP_ -> LSWP <$> _smpP <*> smpP`.
-- `src/Simplex/Messaging/Server.hs`: `LSWP h u -> withQueue $ \q qr -> checkMode QMContact qr $ maybe OK (LNK (senderId qr)) <$$> liftIO (swapQueueLinkData (queueStore ms) q h u)`.
+- `src/Simplex/Messaging/Server.hs`: `LSWP h u -> withQueue $ \q qr -> checkContact qr $ maybe OK (LNK (senderId qr)) <$$> liftIO (swapQueueLinkData (queueStore ms) q h u)`.
 - `src/Simplex/Messaging/Server/QueueStore/Types.hs`: `swapQueueLinkData`.
 - `src/Simplex/Messaging/Server/QueueStore/STM.hs`:
-  - `swapLock`, created in `newQueueStore`;
-  - `swapQueueLinkData`: the step in `atomically`, the store log record after it, both in `withLock' swapLock`.
+  - `linkLock`, created in `newQueueStore`;
+  - `swapQueueLinkData`: the step in `atomically`, the store log record after it, both in `withLock' linkLock`;
+  - `addQueueLinkData`, `deleteQueueLinkData`: the same.
 - `src/Simplex/Messaging/Server/QueueStore/Postgres.hs`: `swapQueueLinkData`: the transaction of section 5, then the queue record and the store log record, as `addQueueLinkData`.
 - `src/Simplex/Messaging/Client.hs`: `swapSMPQueueLink`, exported; below v24 it returns `TEVersion`, as `directResolveName`.
 - `protocol/simplex-messaging.md`:
@@ -218,10 +224,11 @@ Reused from simplex-chat/simplexmq#2005:
 | R2 | same test: `LSWP` with another hash returns `LNK` with the stored data; `LGET` returns it unchanged |
 | R1, R2 | "stores one of concurrent swaps from the same data": two connections send `LSWP` with one hash; one receives `OK`, the other `LNK` with the stored data; a swap from that data returns `OK` |
 | R4 | "refuses swaps of queues without link data and of messaging queues": `ERR AUTH` for each, and for a signature by another key |
+| R8 | in the first test: the applied `LSWP` sent again returns `LNK` with the sent user data |
 | R4 | SMP syntax, `LSWP`: without signature and without queue ID, `CMD NO_AUTH` |
 | R5 | "sends swaps only in v24 sessions": a client with versions up to v23 receives `TEVersion`; a v24 client stores the data |
 | R6 | tests of "Short links" and "SMP syntax", unchanged<br>agent tests at the previous version (`smpCfgVPrev`), now v23<br>`testChangedFwdVersion`, with forwarding below v23 |
-| R7 | "restores swapped link data after restart": memory store with store log, and PostgreSQL; three swaps, restart, `LGET` returns the last data, and a swap from it returns `OK` |
+| R7 | "restores swapped link data after restart": memory store with store log, and PostgreSQL; three swaps, restart, `LGET` returns the last data, and a swap from it returns `OK`; then `LDEL`, restart, `LGET` returns `ERR AUTH` |
 
 Reduced build selection: `/`.
 
