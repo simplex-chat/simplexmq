@@ -99,6 +99,39 @@ The `cc-options` of the library include `-fwrapv`, the option of the libntruprim
 They are passed to all C code of the library, blst, libbbs and libsecp256k1 included:
 with `-fwrapv`, signed integer overflow wraps around in two's complement.
 
+### Verification of the release
+
+- The tarball is identified by its URL and SHA-256 in [libntruprime-SOURCE](./libntruprime-SOURCE).
+- libntruprime's releases are published without signatures.
+- The release folder equals Debian's copy of the release,
+  [`libntruprime_0~20260717.orig.tar.xz`](https://snapshot.debian.org/file/8e15991cbf1eb7a3738f16d859f9f2bfafeb06a3)
+  of Debian unstable since 21 July 2026, with SHA-256 fc373ae1d5cbc672012a1d20beb056104dc2aac079d51aff300dd3f9c55bca68.
+  Its extraction has the git tree ef9515884cd82ede682bbcb073bd1ca050454a46, the tree of the release folder.
+- Debian's files of a version are listed at
+  `https://snapshot.debian.org/mr/package/libntruprime/0~<version>-1/srcfiles?fileinfo=1`.
+
+The comparison with Debian's copy is repeated from the repository root.
+The last two commands print the same tree:
+
+```sh
+curl -fsSL -o /tmp/libntruprime-debian.tar.xz https://snapshot.debian.org/file/8e15991cbf1eb7a3738f16d859f9f2bfafeb06a3
+echo "fc373ae1d5cbc672012a1d20beb056104dc2aac079d51aff300dd3f9c55bca68  /tmp/libntruprime-debian.tar.xz" \
+  | shasum -a 256 -c
+mkdir -p /tmp/libntruprime-debian
+tar -xJf /tmp/libntruprime-debian.tar.xz -C /tmp/libntruprime-debian
+git -C /tmp/libntruprime-debian init -q
+git -C /tmp/libntruprime-debian add -A -f
+git -C /tmp/libntruprime-debian write-tree --prefix='libntruprime-0~20260717/'
+git rev-parse HEAD:cbits/libntruprime-20260717
+```
+
+- The generated folder has the git tree a31fed611bbe7502357e83adea41dcb35ebfccaf.
+- In CI, the generated folder is regenerated and compared with the committed files,
+  in step "Regenerate the files of cbits/simplex_libntruprime".
+- In CI, the release folder is compared with the tarball, in step
+  "Compare the libntruprime release folder with the tarball when it, SOURCE or the scripts changed".
+- libntruprime's own tests, with the checksums of the release, are run in CI (CI guide, section "libntruprime's tests").
+
 ## Checks and updates
 
 In steps of the ubuntu-24.04 x86-64 entry of [build.yml](../.github/workflows/build.yml)
@@ -113,6 +146,8 @@ In steps of the ubuntu-24.04 x86-64 entry of [build.yml](../.github/workflows/bu
 To move to another release, from the repository root:
 
 1. the new release is extracted into `cbits/libntruprime-<version>`, and the previous folder is removed;
+   when Debian has the new release, the folder is compared with Debian's copy,
+   and section "Verification of the release" is updated;
 2. `cbits/libntruprime-SOURCE` is set to the URL and the SHA-256 of the new tarball,
    and `SRC` of the generator to the new folder;
 3. `scripts/libntruprime-generate.py` is run;
