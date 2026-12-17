@@ -1154,7 +1154,13 @@ commandKey = length x509encoded
 
 The proxy router will forward the encrypted transmission in `RFWD` command (see below).
 
-Having received the `RRES` response from the destination router, proxy router will forward `PRES` response to the client. `PRES` response should use the same correlation ID as `PFWD` command. The destination router will use this correlation ID increased by 1 as a nonce for encryption of the response. When `smpVersion` in `PFWD` is 23 or higher, the destination router uses a random nonce instead, and sends it before the encrypted response.
+Having received the `RRES` response from the destination router,
+proxy router will forward `PRES` response to the client.
+`PRES` response should use the same correlation ID as `PFWD` command.
+The destination router will use this correlation ID with its bytes in reverse order
+as a nonce for encryption of the response.
+When `smpVersion` in `PFWD` is 23 or higher, the destination router uses a random nonce instead,
+and sends it as `responseNonce` before the encrypted response.
 
 ```abnf
 proxyResponse = %s"PRES" SP [responseNonce] <encrypted padded(forwardedResponse, 16226)>
@@ -1166,14 +1172,18 @@ forwardedResponse = *OCTET ; client-encrypted SMP response, decrypted by client 
 
 Having received `PFWD` command from the client, the router should additionally encrypt it (without padding, as the received transmission is already encrypted by the client and padded to a fixed size) together with the correlation ID, sender command key, and protocol version, and forward it to the destination router as `RFWD` command:
 
-Transmission forwarded to destination router uses empty entity ID and its unique random correlation ID is used as a nonce to encrypt forwarded transmission. Correlation ID increased by 1 is used by the destination router as a nonce to encrypt responses.
+Transmission forwarded to destination router uses empty entity ID,
+and its unique random correlation ID is used as a nonce to encrypt forwarded transmission.
+This correlation ID with its bytes in reverse order is used by the destination router
+as a nonce to encrypt `RRES` response, in all versions.
 
 ```abnf
 relayForward = %s"RFWD" SP <encrypted(forwardedTransmission)>
 forwardedTransmission = fwdCorrId fwdSmpVersion fwdCommandKey transmission
 fwdCorrId = length 24*24 OCTET
-  ; `fwdCorrId` - correlation ID used in `PFWD` command transmission - it is used as a nonce for client encryption,
-  ; and `fwdCorrId + 1` is used as a nonce for the destination router response encryption.
+  ; `fwdCorrId` - correlation ID used in `PFWD` command transmission - it is used as a nonce for client encryption.
+  ; Below v23, `fwdCorrId` with its bytes in reverse order is used as a nonce
+  ; for the destination router response encryption; from v23, `responseNonce` is used.
 fwdSmpVersion = 2*2 OCTET
 fwdCommandKey = length x509encoded
 transmission = *OCTET ; note that it is not prefixed with the length
@@ -1186,6 +1196,7 @@ The shared secret for encrypting transmission bodies between proxy router and de
 
 ```abnf
 relayResponse = %s"RRES" SP [responseNonce] <encrypted(responseTransmission)>
+  ; responseNonce (from v23) is the nonce of forwardedResponse encryption, sent unchanged in PRES
 responseTransmission = fwdCorrId forwardedResponse
   ; fwdCorrId and forwardedResponse defined above in RFWD section
 ```
