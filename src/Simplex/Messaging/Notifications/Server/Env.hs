@@ -123,12 +123,12 @@ newNtfServerEnv config@NtfServerConfig {pushQSize, smpAgentCfg, apnsConfig, dbSt
   random <- C.newRandom
   store <- newNtfDbStore dbStoreConfig
   tlsServerCreds <- loadServerCredential ntfCredentials
-  XV.Fingerprint fp <- loadFingerprint ntfCredentials
+  serverIdentity <- loadFingerprint ntfCredentials
   let dbService = if useServiceCreds then Just $ mkDbService random store else Nothing
   subscriber <- newNtfSubscriber smpAgentCfg dbService random
   pushServer <- newNtfPushServer pushQSize apnsConfig
   serverStats <- newNtfServerStats =<< getCurrentTime
-  pure NtfEnv {config, subscriber, pushServer, store, random, tlsServerCreds, serverIdentity = C.KeyHash (SB.toShort fp), serverStats}
+  pure NtfEnv {config, subscriber, pushServer, store, random, tlsServerCreds, serverIdentity, serverStats}
   where
     mkDbService g st = DBService {getCredentials, updateServiceId}
       where

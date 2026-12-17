@@ -24,7 +24,6 @@ import Control.Monad.IO.Class
 import Control.Monad.Trans.Except
 import Crypto.Random (ChaChaDRG)
 import Data.ByteString.Char8 (ByteString)
-import qualified Data.ByteString.Short as SB
 import Data.Int (Int64)
 import qualified Data.Map.Strict as M
 import Data.Time.Clock.System (SystemTime (..), getSystemTime)
@@ -51,6 +50,7 @@ import AgentTests.FunctionalAPITests (runRight)
 import Control.Concurrent (forkIO)
 import Control.Concurrent.Async (AsyncCancelled (..), async, cancel, waitCatch)
 import qualified Control.Exception as E
+import qualified Data.ByteString.Short as SB
 import Database.PostgreSQL.Simple (Binary (..), Only (..))
 import qualified Database.PostgreSQL.Simple as DB
 import Database.PostgreSQL.Simple.FromField (FromField)
@@ -367,7 +367,7 @@ testStoreLogTimeout = do
 mkMsgNtf :: TVar ChaChaDRG -> Int64 -> IO MsgNtf
 mkMsgNtf g ts = do
   ntfMsgId <- atomically $ randomMsgId 24 g
-  ntfNonce <- atomically $ SB.toShort . C.unCbNonce <$> C.randomCbNonce g
+  ntfNonce <- atomically $ C.randomCbNonce g
   pure MsgNtf {ntfMsgId, ntfTs = MkSystemTime ts 0, ntfNonce, ntfEncMeta = "meta"}
 
 ntfCounts :: NtfStore -> IO [(NotifierId, Int)]

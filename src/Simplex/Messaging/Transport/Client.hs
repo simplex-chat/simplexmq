@@ -49,7 +49,6 @@ import Data.String
 import Data.Word (Word32, Word8)
 import qualified Data.X509 as X
 import qualified Data.X509.CertificateStore as XS
-import Data.X509.Validation (Fingerprint (..))
 import qualified Data.X509.Validation as XV
 import GHC.IO.Exception (IOErrorType (..))
 import Network.Socket
@@ -312,12 +311,12 @@ mkTLSClientParams supported caStore_ host port cafp_ clientCreds_ clientCredsSen
       Nothing -> \_ -> pure Nothing
 
 validateCertificateChain :: C.KeyHash -> HostName -> ByteString -> X.CertificateChain -> IO [XV.FailedReason]
-validateCertificateChain (C.KeyHash kh) host port cc = case chainIdCaCerts cc of
+validateCertificateChain keyHash host port cc = case chainIdCaCerts cc of
   CCEmpty -> pure [XV.EmptyChain]
   CCSelf _ -> pure [XV.EmptyChain]
   CCValid {idCert} -> validate idCert
   CCLong -> pure [XV.AuthorityTooDeep]
   where
     validate idCert
-      | Fingerprint (SB.fromShort kh) == XV.getFingerprint idCert X.HashSHA256 = x509validate (host, port) cc
+      | keyHash == C.certificateFingerprint idCert = x509validate (host, port) cc
       | otherwise = pure [XV.UnknownCA]

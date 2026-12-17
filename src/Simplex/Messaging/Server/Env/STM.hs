@@ -83,7 +83,6 @@ import Control.Monad
 import Control.Monad.Reader (ReaderT)
 import qualified Crypto.PubKey.RSA as RSA
 import Crypto.Random
-import qualified Data.ByteString.Short as SB
 import Data.Int (Int64)
 import Data.IntMap.Strict (IntMap)
 import qualified Data.IntMap.Strict as IM
@@ -98,7 +97,6 @@ import qualified Data.Text as T
 import Data.Time.Clock (getCurrentTime)
 import Data.Time.Clock.System (SystemTime)
 import qualified Data.X509 as X
-import Data.X509.Validation (Fingerprint (..))
 import GHC.TypeLits (TypeError)
 import qualified GHC.TypeLits as TE
 import Network.Socket (ServiceName)
@@ -581,8 +579,7 @@ newEnv config@ServerConfig {smpCredentials, httpCredentials, serverStoreCfg, smp
     cred <- getCredentials "HTTPS" creds
     either exitHTTPSCredentialError pure $ checkHTTPSCredentials cred
     newReloadableCredential checkHTTPSCredentials creds cred
-  Fingerprint fp <- loadFingerprint smpCredentials
-  let serverIdentity = KeyHash (SB.toShort fp)
+  serverIdentity <- loadFingerprint smpCredentials
   serverStats <- newServerStats =<< getCurrentTime
   sockets <- newTVarIO []
   clientSeq <- newTVarIO 0

@@ -792,14 +792,14 @@ smpServerHandshake srvCert srvSignKey c (k, pk) kh smpVersionRange serverInfoByt
 --
 -- See https://github.com/simplex-chat/simplexmq/blob/master/protocol/simplex-messaging.md#appendix-a
 smpClientHandshake :: forall c. Transport c => c 'TClient -> Maybe C.KeyPairX25519 -> C.KeyHash -> VersionRangeSMP -> Bool -> Maybe (ServiceCredentials, C.KeyPairEd25519) -> ExceptT TransportError IO (THandleSMP c 'TClient)
-smpClientHandshake c ks_ keyHash@(C.KeyHash kh) smpVRange proxyServer serviceKeys_ = do
+smpClientHandshake c ks_ keyHash smpVRange proxyServer serviceKeys_ = do
   SMPServerHandshake {sessionId = sessId, smpVersionRange, authPubKey = certKey@(CertChainPubKey chain exact), serverInfoBytes} <- getHandshake th
   when (sessionId /= sessId) $ throwE TEBadSession
   case smpVersionRange `compatibleVRange` smpVRange of
     Just (Compatible vr) -> do
       ck <- liftEitherWith (const $ TEHandshake BAD_AUTH) $ do
         case chainIdCaCerts chain of
-          CCValid {idCert} | XV.Fingerprint (SB.fromShort kh) == XV.getFingerprint idCert X.HashSHA256 -> pure ()
+          CCValid {idCert} | keyHash == C.certificateFingerprint idCert -> pure ()
           _ -> throwError "bad certificate"
         serverKey <- getServerVerifyKey c
         (,certKey) <$> (C.x509ToPublic' =<< C.verifyX509 serverKey exact)

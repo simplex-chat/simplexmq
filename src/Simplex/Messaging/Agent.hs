@@ -1122,7 +1122,7 @@ prepareLinkParams rootKey@(_, plpRootPrivKey) linkEntityId clientData plpInitKey
   AgentConfig {smpClientVRange, smpAgentVRange} <- asks config
   plpNonce@(C.CbNonce corrId) <- atomically $ C.randomCbNonce g
   plpQueueE2EKeys@(e2ePubKey, _) <- atomically $ C.generateKeyPair g
-  let sndId = SMP.EntityId $ SB.toShort $ B.take 24 $ C.sha3_384 corrId
+  let sndId = SMP.senderIdFromCorrId corrId
       qUri = SMPQueueUri smpClientVRange $ SMPQueueAddress srv sndId e2ePubKey (Just qm)
       connReq = mkConnReq $ ConnReqUriData SSSimplex smpAgentVRange [qUri] clientData
       (plpLinkKey, plpSignedFixedData) = SL.encodeSignFixedData rootKey smpAgentVRange connReq linkEntityId
@@ -1439,7 +1439,7 @@ newRcvConnSrv c nm userId connId enableNtfs cMode userLinkData_ clientData pqIni
       sigKeys@(_, privSigKey) <- atomically $ C.generateKeyPair @'C.Ed25519 g
       AgentConfig {smpClientVRange = vr, smpAgentVRange} <- asks config
       -- the remaining 24 bytes are reserved, possibly for notifier ID in the new notifications protocol
-      let sndId = SMP.EntityId $ SB.toShort $ B.take 24 $ C.sha3_384 corrId
+      let sndId = SMP.senderIdFromCorrId corrId
           qm = case cMode of SCMContact -> QMContact; SCMInvitation -> QMMessaging
           qUri = SMPQueueUri vr $ SMPQueueAddress srv sndId e2eDhKey (Just qm)
       connReq <- createConnReq addrKeys_ qUri
@@ -1901,7 +1901,7 @@ toConnResult :: ConnId -> Map ConnId (Either AgentErrorType a) -> AM a
 toConnResult connId rs = case M.lookup connId rs of
   Just (Right r) -> r <$ when (M.size rs > 1) (logError $ T.pack $ "too many results " <> show (M.size rs))
   Just (Left e) -> throwE e
-  _ -> throwE $ INTERNAL $ "no result for connection " <> B.unpack (SB.fromShort connId)
+  _ -> throwE $ INTERNAL $ "no result for connection " <> unpackShort connId
 
 type QCmdResult = (QueueStatus, Either AgentErrorType ())
 

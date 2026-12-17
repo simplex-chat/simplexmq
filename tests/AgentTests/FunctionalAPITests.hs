@@ -86,6 +86,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map as M
 import Data.Maybe (isJust, isNothing)
 import qualified Data.Set as S
+import Data.String (fromString)
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeLatin1)
 import qualified Data.Text.IO as T
@@ -4829,10 +4830,10 @@ testDeliveryReceiptsConcurrent (t, msType) =
               pure ()
             (_, _, MSG MsgMeta {recipient = (msgId, _), integrity = MsgOk} _ _) -> do
               -- liftIO $ print $ cName <> ": MSG " <> show msgId
-              ackMessageAsync client (SB.toShort . B.pack . show $ n) connId msgId (Just "")
+              ackMessageAsync client (fromString . show $ n) connId msgId (Just "")
             (_, _, RCVD MsgMeta {recipient = (msgId, _), integrity = MsgOk} _) -> do
               -- liftIO $ print $ cName <> ": RCVD " <> show msgId
-              ackMessageAsync client (SB.toShort . B.pack . show $ n) connId msgId Nothing
+              ackMessageAsync client (fromString . show $ n) connId msgId Nothing
             (_, _, OK) -> do
               -- liftIO $ print $ cName <> ": OK"
               pure ()

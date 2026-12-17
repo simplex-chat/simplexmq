@@ -65,12 +65,12 @@ import qualified Data.Text as T
 import qualified Data.X509 as X
 import Data.X509.EC (unserializePoint)
 import Data.X509.File (PEMError (..), readSignedObject)
-import Data.X509.Validation (Fingerprint (..))
 import qualified Data.X509.Validation as XV
 import Foreign.C.Error
 import GHC.IO.Exception (IOException, ioe_errno)
 import Network.Socket
 import qualified Network.TLS as T
+import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Transport
 import Simplex.Messaging.Transport.Shared
 import Simplex.Messaging.Util (catchAll_, labelMyThread, stateTVar', tshow, unlessM)
@@ -446,12 +446,12 @@ validateClientCertificate cc = case chainIdCaCerts cc of
           | XV.UnknownCA `elem` r -> T.CertificateRejectUnknownCA
           | otherwise -> T.CertificateRejectOther (show r)
 
-loadFingerprint :: ServerCredentials -> IO Fingerprint
+loadFingerprint :: ServerCredentials -> IO C.KeyHash
 loadFingerprint ServerCredentials {caCertificateFile} = case caCertificateFile of
   Just certificateFile -> loadFileFingerprint certificateFile
   Nothing -> error "CA file must be used in protocol credentials"
 
-loadFileFingerprint :: FilePath -> IO Fingerprint
+loadFileFingerprint :: FilePath -> IO C.KeyHash
 loadFileFingerprint certificateFile = do
   (cert : _) <- readSignedObject certificateFile
-  pure $ XV.getFingerprint (cert :: X.SignedExact X.Certificate) X.HashSHA256
+  pure $ C.certificateFingerprint cert

@@ -2243,7 +2243,7 @@ instance (E.Typeable c, ConnectionModeI c) => FromField (ConnectionRequestUri c)
 
 instance ToField RatchetKeyId where toField (RatchetKeyId s) = toField $ Binary s
 
-instance FromField RatchetKeyId where fromField = blobFieldDecoder $ Right . RatchetKeyId . SB.toShort
+deriving newtype instance FromField RatchetKeyId
 
 instance ToField ContactRequest where
   toField = toField . Binary . \case

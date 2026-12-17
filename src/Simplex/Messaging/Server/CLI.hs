@@ -56,7 +56,6 @@ module Simplex.Messaging.Server.CLI
 import Control.Logger.Simple (LogLevel (..))
 import Control.Monad
 import Data.ASN1.Types (asn1CharacterToString)
-import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.Either (fromRight)
 import Data.Ini (Ini, lookupValue)
@@ -66,11 +65,11 @@ import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
 import qualified Data.X509 as X
 import qualified Data.X509.File as XF
-import Data.X509.Validation (Fingerprint (..))
 import Network.Socket (HostName, ServiceName)
 import Options.Applicative
 import Simplex.Messaging.Agent.Store.Postgres.Options (DBOpts (..))
 import Simplex.Messaging.Agent.Store.Shared (MigrationConfirmation (..))
+import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Protocol (ProtoServerWithAuth (..), ProtocolServer (..), ProtocolTypeI)
 import Simplex.Messaging.Server.Env.STM (ServerStoreCfg (..), StartOptions (..), dbStoreCfg, storeLogFile')
@@ -145,10 +144,10 @@ simplexmqVersionCommit = simplexMQVersion <> " / " <> take 7 simplexmqCommit
 simplexmqCommit :: String
 simplexmqCommit = $(gitCommit)
 
-createServerX509 :: FilePath -> X509Config -> IO ByteString
+createServerX509 :: FilePath -> X509Config -> IO C.KeyHash
 createServerX509 = createServerX509_ True
 
-createServerX509_ :: Bool -> FilePath -> X509Config -> IO ByteString
+createServerX509_ :: Bool -> FilePath -> X509Config -> IO C.KeyHash
 createServerX509_ createCA cfgPath x509cfg = do
   let alg = show $ signAlgorithm (x509cfg :: X509Config)
   -- CA certificate (identity/offline)
@@ -193,7 +192,7 @@ createServerX509_ createCA cfgPath x509cfg = do
         )
 
     saveFingerprint = do
-      Fingerprint fp <- loadFileFingerprint $ c caCrtFile
+      fp <- loadFileFingerprint $ c caCrtFile
       withFile (c fingerprintFile) WriteMode (`B.hPutStrLn` strEncode fp)
       pure fp
 
@@ -401,10 +400,10 @@ settingIsOn section name ini
   | iniOnOff section name ini == Just True = Just ()
   | otherwise = Nothing
 
-checkSavedFingerprint :: FilePath -> X509Config -> IO ByteString
+checkSavedFingerprint :: FilePath -> X509Config -> IO C.KeyHash
 checkSavedFingerprint cfgPath x509cfg = do
   savedFingerprint <- withFile (c fingerprintFile) ReadMode hGetLine
-  Fingerprint fp <- loadFileFingerprint (c caCrtFile)
+  fp <- loadFileFingerprint (c caCrtFile)
   when (B.pack savedFingerprint /= strEncode fp) $
     exitError "Stored fingerprint is invalid."
   pure fp

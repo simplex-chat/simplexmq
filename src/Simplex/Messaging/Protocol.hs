@@ -126,6 +126,7 @@ module Simplex.Messaging.Protocol
     SrvLoc (..),
     CorrId (..),
     data NoCorrId,
+    senderIdFromCorrId,
     EntityId (..),
     data NoEntity,
     QueueId,
@@ -1468,6 +1469,9 @@ instance ToJSON CorrId where
 
 instance FromJSON CorrId where
   parseJSON = strParseJSON "CorrId"
+
+senderIdFromCorrId :: ByteString -> SenderId
+senderIdFromCorrId = EntityId . SB.toShort . B.take 24 . C.sha3_384
 
 -- | Queue IDs and keys
 data QueueIdsKeys = QIK

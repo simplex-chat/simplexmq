@@ -1765,7 +1765,7 @@ instance StrEncoding AConnShortLink where
         lnkId <- strP <* A.char '/'
         k <- strP
         srv <- serverQueryP h_
-        pure $ ACSL SCMInvitation $ CSLInvitation sch srv (SMP.EntityId lnkId) (LinkKey k)
+        pure $ ACSL SCMInvitation $ CSLInvitation sch srv lnkId (LinkKey k)
       Just ct -> do
         k <- strP
         srv <- serverQueryP h_
