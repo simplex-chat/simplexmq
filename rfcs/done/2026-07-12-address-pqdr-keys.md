@@ -23,7 +23,7 @@ Three properties follow. The first message, including the profile, is under the 
 
 ## Design
 
-Syntax uses [ABNF][1] with [case-sensitive strings extension][2]. Key and ratchet types are as in `Crypto.Ratchet` and the [agent protocol](../protocol/agent-protocol.md); all DH keys are X448, the KEM is sntrup761.
+Syntax uses [ABNF][1] with [case-sensitive strings extension][2]. Key and ratchet types are as in `Crypto.Ratchet` and the [agent protocol](../../protocol/agent-protocol.md); all DH keys are X448, the KEM is sntrup761.
 
 ### Published keys in link data
 
