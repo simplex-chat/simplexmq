@@ -145,9 +145,9 @@ Faster duplex connection process is possible with the `SKEY` command added in v9
 4. Bob uses agent `joinConnection` api function with the connection link as a parameter to agent B to accept the connection.
 5. Agent B secures Alice's queue with SMP command `SKEY` - this command can be proxied.
 6. Agent B creates Bob's SMP reply queue with SMP router `NEW` command (with the flag allowing the sender to secure the queue).
-7. Agent B confirms the connection: sends an "SMP confirmation" with SMP router `SEND` command to the SMP queue specified in the connection link - SMP confirmation is an unauthenticated message with an ephemeral key that will be used to authenticate Bob's commands to the queue, as described in SMP protocol, and Bob's info (profile, public key for E2E encryption, and the connection link to this 2nd queue to Agent A - this connection link SHOULD use "simplex" URI scheme). This message is encrypted using key passed in the connection link (or with the derived shared secret, in which case public key for key derivation should be sent in clear text).
+7. Agent B confirms the connection: sends an "SMP confirmation" with SMP router `SEND` command to the SMP queue specified in the connection link - SMP confirmation is authorized with the key that agent B set with `SKEY` in step 5, and it contains Bob's info (profile, public key for E2E encryption, and the connection link to this 2nd queue to Agent A - this connection link SHOULD use "simplex" URI scheme). This message is encrypted using key passed in the connection link (or with the derived shared secret, in which case public key for key derivation should be sent in clear text).
 8. Alice confirms the connection:
-  - Agent A receives the SMP confirmation containing Bob's key, reply queue and info as SMP router `MSG`.
+  - Agent A receives the SMP confirmation containing Bob's E2E encryption keys, reply queue and info as SMP router `MSG`.
   - Agent A notifies Alice sending `CONF` notification with Bob's info (that indicates that Agent B already secured the queue).
   - Alice allows connection to continue with agent `allowConnection` api function.
   - Agent A secures Bob's queue with SMP command `SKEY`.
@@ -188,6 +188,9 @@ A request to an address that publishes ratchet keys is encrypted with double rat
 4. The owner's agent initializes the receiving ratchet from the private keys with this key ID
    and from the requester's ratchet parameters.
    It decrypts the request and notifies the client with `REQ`.
+   A request with the same requester's ratchet keys as an earlier request to this address is ignored.
+   A request with an unknown key ID, or one that fails to decrypt, is dropped,
+   and the client is notified with `ERR`.
 5. To accept the request, the owner's agent creates a connection with this ratchet, secures the reply queue with `SKEY`,
    creates a new receiving queue, and sends a confirmation to the reply queue.
    This confirmation is `agentConfirmation` without ratchet parameters.
@@ -199,6 +202,8 @@ A request to an address that publishes ratchet keys is encrypted with double rat
 When the owner's client rejects the request with a reason, the owner's agent secures the reply queue with `SKEY`,
 and sends the reason in `agentRejection` in a confirmation without ratchet parameters.
 The requester's agent notifies the client with `RJCT`.
+A rejection without a reason sends nothing.
+A rejection with a reason of a request sent in `agentInvitation` envelope fails with `CMD PROHIBITED` error.
 
 ### Service requests
 
@@ -212,12 +217,14 @@ without a lasting connection:
    and then the request, so it is bound to the ratchet of this request.
 2. The owner's agent decrypts the request as in step 4, and notifies the client with `SREQ`.
    `SREQ` contains the request and, when the request is signed, the signature key.
+   A request with an invalid signature is dropped, and the client is notified with `ERR` with `ASEBadSignature` error.
 3. The owner's client sends a reply, or rejects the request with a reason.
    The owner's agent secures the reply queue with `SKEY`, and sends the reply in `agentServiceResponse`
    or the reason in `agentRejection`, in a confirmation without ratchet parameters.
    The owner's agent notifies the client with `SSENT` when the reply is sent, and deletes the reply connection.
    A reply or a rejection is sent only within a time limit after the request is received
-   (180 seconds in the reference implementation); a later one fails with `ASETimeout` error.
+   (180 seconds in the reference implementation); a later one fails with `ASETimeout` error,
+   or with `CMD PROHIBITED` error once the owner's agent deleted the expired request.
 4. The requester's agent returns the reply or the rejection reason (`ASERejected` error) to the client,
    and deletes the connection.
    When no reply arrives within a time limit (30 seconds by default in the reference implementation),
@@ -431,7 +438,7 @@ to both the old queue and the new queue, when the agent version of the connectio
 ![Queue rotation procedure](./diagrams/duplex-messaging/queue-rotation.svg)
 
 From agent version 8, queue rotation does not depend on the current receiving queue of the client that initiates it.
-Alice rotates her receiving queue, and Bob sends messages to it:
+Alice rotates her receiving queue, and Bob sends messages to it, as shown on the fast queue rotation diagram below:
 
 1. Alice creates a new receiving queue that Bob can secure with `SKEY`, preferably on another router.
    She sends `QADD` with its address and the address of the replaced queue.
