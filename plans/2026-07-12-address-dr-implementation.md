@@ -1,6 +1,6 @@
 # Establishing the double ratchet from address data - implementation plan
 
-RFC: [../rfcs/2026-07-12-address-pqdr-keys.md](../rfcs/2026-07-12-address-pqdr-keys.md)
+RFC: [../rfcs/done/2026-07-12-address-pqdr-keys.md](../rfcs/done/2026-07-12-address-pqdr-keys.md)
 
 All references are to the current tree. Names of new constructors, fields, tables and functions are provisional.
 
