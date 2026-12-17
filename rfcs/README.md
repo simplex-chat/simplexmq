@@ -144,7 +144,7 @@ As more protocols are designated as Core IP, development naturally transitions t
 | Location | Contents | Count |
 |----------|----------|-------|
 | `protocol/` | Consolidated specs (SMP v23, Agent v8, XFTP v4, XRCP v1, NTF v3, PQDR v1) | 6 specs + overview, security, crypto registry |
-| `rfcs/` root | Active draft proposals | 12 |
-| `rfcs/done/` | Implemented, not yet verified | 6 (+10 sub-RFCs) |
+| `rfcs/` root | Active draft proposals | 9 |
+| `rfcs/done/` | Implemented, not yet verified | 9 (+10 sub-RFCs) |
 | `rfcs/standard/` | Verified against implementation | 31 |
 | `rfcs/rejected/` | Draft proposals not accepted | 7 |
