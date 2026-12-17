@@ -3473,7 +3473,7 @@ testSuspendingAgentCompleteSendingFile ps =
 
 testSuspendingAgentWhileSending :: HasTestEnv => (ASrvTransport, AStoreType) -> IO ()
 testSuspendingAgentWhileSending (t, msType) =
-  withSmpServerConfigOn t (updateCfg (cfgMS msType) $ \cfg' -> cfg' {authErrorDelay = 3000000}) testPort $ \_ ->
+  withSmpServerConfigOn t (updateCfg (cfgMS msType) $ \cfg' -> cfg' {authErrorDelay = 1000000}) testPort $ \_ ->
     withAgent 2 agentCfg initAgentServers testDB2 $ \b -> do
       a <- getSMPAgentClient' 1 agentCfg initAgentServers testDB
       (bId1, bId2) <- runRight $ do
