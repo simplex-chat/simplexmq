@@ -23,6 +23,7 @@ import Data.Bifunctor (first)
 import qualified Data.ByteString.Base64.URL as U
 import Data.ByteString.Char8 (ByteString)
 import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.List (isInfixOf)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
@@ -252,7 +253,7 @@ testNotificationSubscription (ATransport t, msType) createQueue =
                 let Right verification = nd .-> "verification"
                     Right nonce = C.cbNonce =<< nd .-> "nonce"
                     Right pt = C.cbDecrypt dhSecret nonce verification
-                 in NtfRegCode pt
+                 in NtfRegCode (SB.toShort pt)
           let code = decryptCode ntfData
           -- test repeated request - should return the same token ID
           RespNtf "1a" NoEntity (NRTknId tId1 ntfDh1) <- signSendRecvNtf nh tknKey ("1a", NoEntity, TNEW $ NewNtfTkn tkn tknPub dhPub)
@@ -298,7 +299,7 @@ testNotificationSubscription (ATransport t, msType) createQueue =
             getMockNotification apns tkn'
           let Right verification2 = ntfData2 .-> "verification"
               Right nonce2 = C.cbNonce =<< ntfData2 .-> "nonce"
-              Right code2 = NtfRegCode <$> C.cbDecrypt dhSecret nonce2 verification2
+              Right code2 = NtfRegCode . SB.toShort <$> C.cbDecrypt dhSecret nonce2 verification2
           RespNtf "8" _ NROk <- signSendRecvNtf nh tknKey ("8", tId, TVFY code2)
           RespNtf "8a" _ (NRTkn NTActive) <- signSendRecvNtf nh tknKey ("8a", tId, TCHK)
           -- send message
@@ -496,7 +497,7 @@ registerToken nh apns token = do
         let Right verification = nd .-> "verification"
             Right nonce = C.cbNonce =<< nd .-> "nonce"
             Right pt = C.cbDecrypt dhSecret nonce verification
-         in NtfRegCode pt
+         in NtfRegCode (SB.toShort pt)
   let code = decryptCode ntfData
   pure (tknKey, dhSecret, tId, code)
 

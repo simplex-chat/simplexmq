@@ -177,7 +177,7 @@ import qualified Data.Aeson.TH as JQ
 import Data.Bifunctor (bimap, first)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
-import qualified Data.ByteString.Short as SBS
+import qualified Data.ByteString.Short as SB
 import Data.Composition
 import Data.Either (fromRight, isRight, partitionEithers, rights)
 import Data.Foldable (toList)
@@ -1122,7 +1122,7 @@ prepareLinkParams rootKey@(_, plpRootPrivKey) linkEntityId clientData plpInitKey
   AgentConfig {smpClientVRange, smpAgentVRange} <- asks config
   plpNonce@(C.CbNonce corrId) <- atomically $ C.randomCbNonce g
   plpQueueE2EKeys@(e2ePubKey, _) <- atomically $ C.generateKeyPair g
-  let sndId = SMP.senderIdFromCorrId corrId
+  let sndId = SMP.EntityId $ SB.toShort $ B.take 24 $ C.sha3_384 corrId
       qUri = SMPQueueUri smpClientVRange $ SMPQueueAddress srv sndId e2ePubKey (Just qm)
       connReq = mkConnReq $ ConnReqUriData SSSimplex smpAgentVRange [qUri] clientData
       (plpLinkKey, plpSignedFixedData) = SL.encodeSignFixedData rootKey smpAgentVRange connReq linkEntityId
@@ -1439,7 +1439,7 @@ newRcvConnSrv c nm userId connId enableNtfs cMode userLinkData_ clientData pqIni
       sigKeys@(_, privSigKey) <- atomically $ C.generateKeyPair @'C.Ed25519 g
       AgentConfig {smpClientVRange = vr, smpAgentVRange} <- asks config
       -- the remaining 24 bytes are reserved, possibly for notifier ID in the new notifications protocol
-      let sndId = SMP.senderIdFromCorrId corrId
+      let sndId = SMP.EntityId $ SB.toShort $ B.take 24 $ C.sha3_384 corrId
           qm = case cMode of SCMContact -> QMContact; SCMInvitation -> QMMessaging
           qUri = SMPQueueUri vr $ SMPQueueAddress srv sndId e2eDhKey (Just qm)
       connReq <- createConnReq addrKeys_ qUri
@@ -1901,7 +1901,7 @@ toConnResult :: ConnId -> Map ConnId (Either AgentErrorType a) -> AM a
 toConnResult connId rs = case M.lookup connId rs of
   Just (Right r) -> r <$ when (M.size rs > 1) (logError $ T.pack $ "too many results " <> show (M.size rs))
   Just (Left e) -> throwE e
-  _ -> throwE $ INTERNAL $ "no result for connection " <> unpackShort connId
+  _ -> throwE $ INTERNAL $ "no result for connection " <> B.unpack (SB.fromShort connId)
 
 type QCmdResult = (QueueStatus, Either AgentErrorType ())
 
@@ -2174,7 +2174,7 @@ sendMessagesB' c reqs = do
   lift $ sendMessagesB_ c reqs connIds
   where
     addConnId acc@(Right (prevId, s)) (Right (connId, _, _, _))
-      | SBS.null connId = if SBS.null prevId then Left $ INTERNAL "sendMessages: empty first connId" else acc
+      | SB.null connId = if SB.null prevId then Left $ INTERNAL "sendMessages: empty first connId" else acc
       | connId `S.member` s = Left $ INTERNAL "sendMessages: duplicate connId"
       | otherwise = Right (connId, S.insert connId s)
     addConnId acc _ = acc
@@ -2190,7 +2190,7 @@ sendMessagesB_ c reqs connIds = withConnLocks c connIds "sendMessages" $ do
     getConn_ :: DB.Connection -> TVar (Maybe (Either AgentErrorType SomeConn)) -> MsgReq -> IO (MsgReq, Either AgentErrorType SomeConn)
     getConn_ db prev req@(connId, _, _, _) =
       (req,)
-        <$> if SBS.null connId
+        <$> if SB.null connId
           then fromMaybe (Left $ INTERNAL "sendMessagesB_: empty prev connId") <$> readTVarIO prev
           else do
             conn <- first storeError <$> getConn db connId
@@ -3304,7 +3304,7 @@ verifyNtfToken' c nm deviceToken nonce code =
   withStore' c getSavedNtfToken >>= \case
     Just tkn@NtfToken {deviceToken = savedDeviceToken, ntfTokenId = Just tknId, ntfDhSecret = Just dhSecret, ntfMode} -> do
       when (deviceToken /= savedDeviceToken) . throwE $ CMD PROHIBITED "verifyNtfToken: different token"
-      code' <- liftEither . bimap cryptoError NtfRegCode $ C.cbDecrypt dhSecret nonce code
+      code' <- liftEither . bimap cryptoError (NtfRegCode . SB.toShort) $ C.cbDecrypt dhSecret nonce code
       toStatus <-
         withToken c nm tkn (Just (NTConfirmed, NTAVerify code')) (NTActive, Just NTACheck) $
           agentNtfVerifyToken c nm tknId tkn code'
@@ -3889,7 +3889,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
               notifyEnd removed
                 | removed = do
                     forM_ clientServiceId_ $ \serviceId ->
-                      notify_ "" $ SERVICE_END srv $ ServiceSub serviceId n idsHash
+                      notify_ SB.empty $ SERVICE_END srv $ ServiceSub serviceId n idsHash
                     logServer "<--" c srv rId "ENDS"
                 | otherwise = logServer "<--" c srv rId "ENDS from disconnected client - ignored"
           -- TODO [certs rcv] Possibly, we need to add some flag to connection that it was deleted

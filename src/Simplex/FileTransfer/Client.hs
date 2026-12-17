@@ -47,12 +47,14 @@ import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy as LB
 import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty (..), (<|))
 import Data.Maybe (listToMaybe)
 import Data.Time.Clock (UTCTime)
 import Data.Word (Word32)
 import qualified Data.X509 as X
+import qualified Data.X509.Validation as XV
 import qualified Network.HTTP.Types as N
 import qualified Network.HTTP2.Client as H
 import Network.Socket (HostName)
@@ -158,7 +160,7 @@ getXFTPClient transportSession@(_, srv, _) config@XFTPClientConfig {clientALPN, 
   pure c
 
 xftpClientHandshakeV1 :: VersionRangeXFTP -> C.KeyHash -> HTTP2Client -> (SessionId -> IO (Maybe EntitlementProof)) -> THandleParamsXFTP 'TClient -> ExceptT XFTPClientError IO (THandleParamsXFTP 'TClient)
-xftpClientHandshakeV1 serverVRange keyHash c@HTTP2Client {sessionId, serverKey} mkEntitlementProof thParams0 = do
+xftpClientHandshakeV1 serverVRange keyHash@(C.KeyHash kh) c@HTTP2Client {sessionId, serverKey} mkEntitlementProof thParams0 = do
   shs@XFTPServerHandshake {authPubKey = ck, serverInfoBytes} <- getServerHandshake
   (vr, sk) <- processServerHandshake shs
   let v = maxVersion vr
@@ -183,7 +185,7 @@ xftpClientHandshakeV1 serverVRange keyHash c@HTTP2Client {sessionId, serverKey} 
           fmap (vr,) . liftTransportErr (TEHandshake BAD_AUTH) $ do
             let CertChainPubKey (X.CertificateChain cert) exact = serverAuth
             case cert of
-              [_leaf, ca] | keyHash == C.certificateFingerprint ca -> pure ()
+              [_leaf, ca] | XV.Fingerprint (SB.fromShort kh) == XV.getFingerprint ca X.HashSHA256 -> pure ()
               _ -> throwError "bad certificate"
             pubKey <- maybe (throwError "bad server key type") (`C.verifyX509` exact) serverKey
             C.x509ToPublic' pubKey

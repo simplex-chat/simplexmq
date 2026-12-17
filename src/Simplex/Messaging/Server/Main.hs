@@ -43,8 +43,9 @@ import Control.Exception (finally)
 import Control.Logger.Simple
 import Control.Monad
 import qualified Data.Attoparsec.ByteString.Char8 as A
-import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Char (isAlpha, isAscii, toUpper)
 import Data.Either (fromRight)
 import Data.Functor (($>))
@@ -362,7 +363,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
           basicAuth <- mapM createServerPassword password
           controlPortPwds <- forM controlPort $ \_ -> let pwd = decodeLatin1 <$> randomBase64 18 in (,) <$> pwd <*> pwd
           let host = fromMaybe (if ip == "127.0.0.1" then "<hostnames>" else ip) fqdn
-              srv = ProtoServerWithAuth (SMPServer [THDomainName host] "" fp) basicAuth
+              srv = ProtoServerWithAuth (SMPServer [THDomainName host] "" (C.KeyHash $ SB.toShort fp)) basicAuth
           T.writeFile iniFile $ iniFileContent cfgPath logPath opts' host basicAuth controlPortPwds
           putStrLn $ "Server initialized, please provide additional server information in " <> iniFile <> "."
           putStrLn $ "Run `" <> executableName <> " start` to start server."
@@ -388,7 +389,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
               serverStoreCfg = iniStoreCfg qs ms
               cfg@ServerConfig {information, newQueueBasicAuth, messageExpiration, inactiveClientExpiration} = serverConfig serverStoreCfg
               sourceCode' = (\ServerPublicInfo {sourceCode} -> sourceCode) <$> information
-              srv = ProtoServerWithAuth (SMPServer [THDomainName host] (if port == "5223" then "" else port) fp) newQueueBasicAuth
+              srv = ProtoServerWithAuth (SMPServer [THDomainName host] (if port == "5223" then "" else port) (C.KeyHash $ SB.toShort fp)) newQueueBasicAuth
           printServiceInfo serverVersion srv
           printSourceCode sourceCode'
           printSMPServerConfig transports serverStoreCfg
@@ -537,8 +538,8 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
               information = serverPublicInfo ini,
               startOptions
             }
-        textToOwnServers :: Text -> [ByteString]
-        textToOwnServers = map encodeUtf8 . T.words
+        textToOwnServers :: Text -> [ShortByteString]
+        textToOwnServers = map (SB.toShort . encodeUtf8) . T.words
         runWebServer webStaticPath webHttpsParams si = do
           let onionHost =
                 either (const Nothing) (find isOnion) $

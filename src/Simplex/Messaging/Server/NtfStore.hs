@@ -15,13 +15,15 @@ module Simplex.Messaging.Server.NtfStore
 
 import Control.Concurrent.STM
 import Control.Monad (foldM)
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Functor (($>))
 import Data.Int (Int64)
 import qualified Data.Map.Strict as M
 import Data.Time.Clock.System (SystemTime (..))
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding.String
-import Simplex.Messaging.Protocol (EncNMsgMeta, MsgId, NotifierId)
+import Simplex.Messaging.Protocol (MsgId, NotifierId)
 import Simplex.Messaging.TMap (TMap)
 import qualified Simplex.Messaging.TMap as TM
 import Simplex.Messaging.Util (whenM)
@@ -31,8 +33,8 @@ newtype NtfStore = NtfStore (TMap NotifierId (TVar [MsgNtf]))
 data MsgNtf = MsgNtf
   { ntfMsgId :: MsgId,
     ntfTs :: SystemTime,
-    ntfNonce :: C.CbNonce,
-    ntfEncMeta :: EncNMsgMeta
+    ntfNonce :: ShortByteString,
+    ntfEncMeta :: ShortByteString
   }
 
 storeNtf :: NtfStore -> NotifierId -> MsgNtf -> IO ()
@@ -72,8 +74,8 @@ data NtfLogRecord = NLRv1 NotifierId MsgNtf
 instance StrEncoding MsgNtf where
   strEncode MsgNtf {ntfMsgId, ntfTs, ntfNonce, ntfEncMeta} = strEncode (ntfMsgId, ntfTs, ntfNonce, ntfEncMeta)
   strP = do
-    (ntfMsgId, ntfTs, ntfNonce, ntfEncMeta) <- strP
-    pure MsgNtf {ntfMsgId, ntfTs, ntfNonce, ntfEncMeta}
+    (ntfMsgId, ntfTs, C.CbNonce nonce, ntfEncMeta) <- strP
+    pure MsgNtf {ntfMsgId, ntfTs, ntfNonce = SB.toShort nonce, ntfEncMeta}
 
 instance StrEncoding NtfLogRecord where
   strEncode (NLRv1 nId ntf) = strEncode (Str "v1", nId, ntf)

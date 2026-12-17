@@ -78,7 +78,7 @@ import Data.Bifunctor (first)
 import qualified Data.ByteString.Base64 as B64
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
-import qualified Data.ByteString.Short as SBS
+import qualified Data.ByteString.Short as SB
 import Data.Either (isRight, partitionEithers)
 import Data.Int (Int64)
 import Data.List (find, isInfixOf, isPrefixOf, isSuffixOf)
@@ -86,7 +86,6 @@ import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map as M
 import Data.Maybe (isJust, isNothing)
 import qualified Data.Set as S
-import Data.String (fromString)
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeLatin1)
 import qualified Data.Text.IO as T
@@ -4830,10 +4829,10 @@ testDeliveryReceiptsConcurrent (t, msType) =
               pure ()
             (_, _, MSG MsgMeta {recipient = (msgId, _), integrity = MsgOk} _ _) -> do
               -- liftIO $ print $ cName <> ": MSG " <> show msgId
-              ackMessageAsync client (fromString . show $ n) connId msgId (Just "")
+              ackMessageAsync client (SB.toShort . B.pack . show $ n) connId msgId (Just "")
             (_, _, RCVD MsgMeta {recipient = (msgId, _), integrity = MsgOk} _) -> do
               -- liftIO $ print $ cName <> ": RCVD " <> show msgId
-              ackMessageAsync client (fromString . show $ n) connId msgId Nothing
+              ackMessageAsync client (SB.toShort . B.pack . show $ n) connId msgId Nothing
             (_, _, OK) -> do
               -- liftIO $ print $ cName <> ": OK"
               pure ()
@@ -5768,7 +5767,7 @@ testServerQueueInfo = do
     Just srvMsgId <- checkMsgQ bob aliceId 1
     get bob =##> \case
       ("", c, MSG MsgMeta {integrity = MsgOk, broker = (smId, _), recipient = (mId, _), pqEncryption = PQEncOn} _ "hello") ->
-        c == aliceId && decodeLatin1 (B64.encode $ SBS.fromShort $ SMP.unMsgId smId) == srvMsgId && mId == msgId
+        c == aliceId && decodeLatin1 (B64.encode $ SB.fromShort $ SMP.unMsgId smId) == srvMsgId && mId == msgId
       _ -> False
     ackMessage bob aliceId msgId Nothing
     liftIO $ threadDelay 200000

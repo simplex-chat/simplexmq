@@ -26,7 +26,7 @@ import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Internal (c2w, w2c)
 import Data.ByteString.Short (ShortByteString)
-import qualified Data.ByteString.Short as SBS
+import qualified Data.ByteString.Short as SB
 import Data.Text (Text)
 import Data.Text.Encoding (decodeUtf8', encodeUtf8)
 import Data.Int (Int64)
@@ -109,9 +109,9 @@ instance Encoding ByteString where
   {-# INLINE smpP #-}
 
 instance Encoding ShortByteString where
-  smpEncode = smpEncode . SBS.fromShort
+  smpEncode = smpEncode . SB.fromShort
   {-# INLINE smpEncode #-}
-  smpP = smpP >>= \s -> pure $! SBS.toShort s
+  smpP = smpP >>= \s -> pure $! SB.toShort s
   {-# INLINE smpP #-}
 
 lenEncode :: Int -> Char

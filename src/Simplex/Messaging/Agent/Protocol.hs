@@ -214,7 +214,7 @@ import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy as LB
 import Data.ByteString.Short (ShortByteString)
-import qualified Data.ByteString.Short as SBS
+import qualified Data.ByteString.Short as SB
 import Data.Char (toLower, toUpper)
 import Data.Foldable (find)
 import Data.Functor (($>))
@@ -1744,13 +1744,13 @@ instance ConnectionModeI m => StrEncoding (ConnShortLink m) where
           (baseUri, paramHosts) = case sch of
             SLSSimplex -> (SSSimplex, h : hs)
             SLSServer -> (SSAppServer (SrvLoc h ""), hs)
-          lnkIdStr = if SBS.null lnkId then "" else B64.encodeUnpadded (SBS.fromShort lnkId) <> "/"
+          lnkIdStr = if SB.null lnkId then "" else B64.encodeUnpadded (SB.fromShort lnkId) <> "/"
           queryStr = if B.null query then "" else "?" <> query
           query =
             strEncode . QSP QEscape $
               [("h", strEncode (TransportHosts_ paramHosts)) | not (null paramHosts)]
                 <> [("p", B.pack port) | not (null port)]
-                <> [("c", B64.encodeUnpadded $ SBS.fromShort kh) | not (SBS.null kh)]
+                <> [("c", B64.encodeUnpadded $ SB.fromShort kh) | not (SB.null kh)]
   strP = (\(ACSL _ l) -> checkConnMode l) <$?> strP
   {-# INLINE strP #-}
 
@@ -1765,7 +1765,7 @@ instance StrEncoding AConnShortLink where
         lnkId <- strP <* A.char '/'
         k <- strP
         srv <- serverQueryP h_
-        pure $ ACSL SCMInvitation $ CSLInvitation sch srv lnkId (LinkKey k)
+        pure $ ACSL SCMInvitation $ CSLInvitation sch srv (SMP.EntityId lnkId) (LinkKey k)
       Just ct -> do
         k <- strP
         srv <- serverQueryP h_
@@ -2333,7 +2333,7 @@ commandP binaryP =
       LSET_ -> s (LSET <$> strP <*> optional (A.space *> strP))
       LGET_ -> s (LGET <$> strP)
       JOIN_ -> s (JOIN <$> strP_ <*> (strP_ <|> pure SMP.SMSubscribe) <*> binaryP)
-      LET_ -> s (LET . SBS.toShort <$> A.takeTill (== ' ') <* A.space <*> binaryP)
+      LET_ -> s (LET . SB.toShort <$> A.takeTill (== ' ') <* A.space <*> binaryP)
       ACK_ -> s (ACK <$> A.decimal <*> optional (A.space *> binaryP))
       SWCH_ -> pure SWCH
       DEL_ -> pure DEL
@@ -2350,7 +2350,7 @@ serializeCommand = \case
   LSET uld cd_ -> s (LSET_, uld) <> maybe "" (B.cons ' ' . s) cd_
   LGET sl -> s (LGET_, sl)
   JOIN joinReq subMode cInfo -> s (JOIN_, joinReq, subMode, Str $ serializeBinary cInfo)
-  LET confId cInfo -> B.unwords [s LET_, SBS.fromShort confId, serializeBinary cInfo]
+  LET confId cInfo -> B.unwords [s LET_, SB.fromShort confId, serializeBinary cInfo]
   ACK mId rcptInfo_ -> s (ACK_, mId) <> maybe "" (B.cons ' ' . serializeBinary) rcptInfo_
   SWCH -> s SWCH_
   DEL -> s DEL_

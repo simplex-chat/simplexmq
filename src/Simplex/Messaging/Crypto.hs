@@ -251,7 +251,7 @@ import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Lazy (fromStrict, toStrict)
 import Data.ByteString.Short (ShortByteString)
-import qualified Data.ByteString.Short as SBS
+import qualified Data.ByteString.Short as SB
 import Data.Constraint (Dict (..))
 import Data.Kind (Constraint, Type)
 import qualified Data.List.NonEmpty as L
@@ -1247,7 +1247,7 @@ certificateFingerprint = signedFingerprint
 {-# INLINE certificateFingerprint #-}
 
 signedFingerprint :: (ASN1Object o, Eq o, Show o) => X.SignedExact o -> KeyHash
-signedFingerprint o = KeyHash $ SBS.toShort fp
+signedFingerprint o = KeyHash $ SB.toShort fp
   where
     Fingerprint fp = getFingerprint o X.HashSHA256
 
@@ -1455,7 +1455,7 @@ randomBytes' n gVar = stateTVar' gVar $ randomBytesGenerate n
 {-# INLINE randomBytes' #-}
 
 randomShortBytes :: Int -> TVar ChaChaDRG -> STM ShortByteString
-randomShortBytes n gVar = SBS.toShort <$!> randomBytes n gVar
+randomShortBytes n gVar = SB.toShort <$!> randomBytes n gVar
 {-# INLINE randomShortBytes #-}
 
 reverseNonce :: CbNonceI n => n -> CbNonce
@@ -1521,7 +1521,7 @@ newtype SbChainKey = SecretBoxChainKey {unSbChainKey :: ByteString}
 sbcInit :: ByteArrayAccess secret => ShortByteString -> secret -> (SbChainKey, SbChainKey)
 sbcInit salt secret = (SecretBoxChainKey ck1, SecretBoxChainKey ck2)
   where
-    (ck1, ck2) = B.splitAt 32 $ hkdf (SBS.fromShort salt) secret "SimpleXSbChainInit" 64
+    (ck1, ck2) = B.splitAt 32 $ hkdf (SB.fromShort salt) secret "SimpleXSbChainInit" 64
 
 type SbKeyNonce = (SbKey, CbNonce)
 

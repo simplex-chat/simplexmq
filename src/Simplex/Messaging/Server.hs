@@ -60,7 +60,7 @@ import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
 import Data.ByteString.Short (ShortByteString)
-import qualified Data.ByteString.Short as SBS
+import qualified Data.ByteString.Short as SB
 import Data.Constraint (Dict (..))
 import Data.Dynamic (toDyn)
 import Data.Either (fromRight, isRight, partitionEithers)
@@ -393,7 +393,7 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
                 ntfs -> do
                   writeTVar v []
                   pure $ foldl' (\acc' ntf -> nmsg nId ntf : acc') acc ntfs -- reverses, to order by time
-            nmsg nId MsgNtf {ntfNonce, ntfEncMeta} = (NoCorrId, nId, NMSG ntfNonce ntfEncMeta)
+            nmsg nId MsgNtf {ntfNonce, ntfEncMeta} = (NoCorrId, nId, NMSG (C.unsafeCbNonce $ SB.fromShort ntfNonce) (SB.fromShort ntfEncMeta))
             updateNtfStats :: Client s' -> Either SomeException Int -> IO ()
             updateNtfStats Client {clientId} = \case
               Right 0 -> pure ()
@@ -1701,7 +1701,7 @@ client
                 pure (notifierKey, C.dh' dhKey ntfPrivDhKey, ntfPubDhKey)
               let randId = EntityId <$> atomically (C.randomShortBytes idSize g)
                   -- the remaining 24 bytes are reserved, possibly for notifier ID in the new notifications protocol
-                  sndId' = senderIdFromCorrId (bs corrId)
+                  sndId' = SB.toShort $ B.take 24 $ C.sha3_384 (bs corrId)
                   tryCreate 0 = pure $ ERR INTERNAL
                   tryCreate n = do
                     (sndId, clntIds, queueData) <- case queueReqData of
@@ -1711,7 +1711,7 @@ client
                     -- The condition that client-provided sender ID must match hash of correlation ID
                     -- prevents "ID oracle" attack, when creating queue with supplied ID can be used to check
                     -- if queue with this ID still exists.
-                    if clntIds && sndId /= sndId'
+                    if clntIds && unEntityId sndId /= sndId'
                       then pure $ ERR $ CMD PROHIBITED
                       else do
                         rcvId <- randId
@@ -2155,7 +2155,7 @@ client
               ntfNonce <- atomically . C.randomCbNonce =<< asks random
               let msgMeta = NMsgMeta {msgId, msgTs}
                   encNMsgMeta = C.cbEncrypt rcvNtfDhSecret ntfNonce (smpEncode msgMeta) 128
-              pure $ MsgNtf {ntfMsgId = msgId, ntfTs = msgTs, ntfNonce, ntfEncMeta = fromRight "" encNMsgMeta}
+              pure $ MsgNtf {ntfMsgId = msgId, ntfTs = msgTs, ntfNonce = SB.toShort $ C.unCbNonce ntfNonce, ntfEncMeta = SB.toShort $ fromRight "" encNMsgMeta}
 
         processForwardedCommand :: EncFwdTransmission -> M s (Maybe BrokerMsg)
         processForwardedCommand (EncFwdTransmission s) = fmap (either (Just . ERR) id) . runExceptT $ do
@@ -2335,7 +2335,7 @@ randomId = fmap EntityId . randomId'
 {-# INLINE randomId #-}
 
 encode :: ShortByteString -> ByteString
-encode = B64.encode . SBS.fromShort
+encode = B64.encode . SB.fromShort
 
 saveServerMessages :: Bool -> MsgStore s -> IO ()
 saveServerMessages drainMsgs ms = case ms of

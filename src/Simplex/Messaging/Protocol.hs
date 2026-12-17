@@ -126,7 +126,6 @@ module Simplex.Messaging.Protocol
     SrvLoc (..),
     CorrId (..),
     data NoCorrId,
-    senderIdFromCorrId,
     EntityId (..),
     data NoEntity,
     QueueId,
@@ -258,7 +257,7 @@ import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy as LB
 import Data.ByteString.Short (ShortByteString)
-import qualified Data.ByteString.Short as SBS
+import qualified Data.ByteString.Short as SB
 import Data.Char (isPrint, isSpace)
 import Data.Constraint (Dict (..))
 import Data.Functor (($>))
@@ -823,7 +822,7 @@ toMsgInfo = \case
   Message {msgId, msgTs} -> msgInfo msgId msgTs MTMessage
   MessageQuota {msgId, msgTs} -> msgInfo msgId msgTs MTQuota
   where
-    msgInfo msgId msgTs msgType = MsgInfo {msgId = decodeLatin1 $ B64.encode $ SBS.fromShort $ unMsgId msgId, msgTs = systemToUTCTime msgTs, msgType}
+    msgInfo msgId msgTs msgType = MsgInfo {msgId = decodeLatin1 $ B64.encode $ SB.fromShort $ unMsgId msgId, msgTs = systemToUTCTime msgTs, msgType}
 
 messageId :: Message -> MsgId
 messageId = \case
@@ -1470,9 +1469,6 @@ instance ToJSON CorrId where
 instance FromJSON CorrId where
   parseJSON = strParseJSON "CorrId"
 
-senderIdFromCorrId :: ByteString -> SenderId
-senderIdFromCorrId = EntityId . SBS.toShort . B.take 24 . C.sha3_384
-
 -- | Queue IDs and keys
 data QueueIdsKeys = QIK
   { rcvId :: RecipientId,
@@ -1531,7 +1527,7 @@ newtype MsgId = MsgId {unMsgId :: ShortByteString}
   deriving (Eq, Show)
 
 instance C.CbNonceI MsgId where
-  unCbNonce (MsgId s) = B.take 24 $ SBS.fromShort s
+  unCbNonce (MsgId s) = B.take 24 $ SB.fromShort s
 
 instance Encoding MsgId where
   smpEncode (MsgId s) = smpEncode s
@@ -1541,13 +1537,13 @@ instance StrEncoding MsgId where
   strEncode (MsgId s) = strEncode s
   strP = mkMsgId <$?> strP
 
-instance FromField MsgId where fromField = blobFieldDecoder $ mkMsgId . SBS.toShort
+instance FromField MsgId where fromField = blobFieldDecoder $ mkMsgId . SB.toShort
 
 instance ToField MsgId where toField (MsgId s) = toField $ Binary s
 
 mkMsgId :: ShortByteString -> Either String MsgId
 mkMsgId s
-  | SBS.length s >= 24 = Right $ MsgId s
+  | SB.length s >= 24 = Right $ MsgId s
   | otherwise = Left "MsgId: invalid length"
 
 unsafeMsgId :: ShortByteString -> MsgId
@@ -1593,12 +1589,12 @@ instance ToField IdsHash where
   {-# INLINE toField #-}
 
 instance Semigroup IdsHash where
-  (IdsHash s1) <> (IdsHash s2) = IdsHash $! SBS.pack $ zipWith xor (SBS.unpack s1) (SBS.unpack s2)
+  (IdsHash s1) <> (IdsHash s2) = IdsHash $! SB.pack $ zipWith xor (SB.unpack s1) (SB.unpack s2)
 
 instance Monoid IdsHash where
-  mempty = IdsHash $ SBS.replicate 16 0
+  mempty = IdsHash $ SB.replicate 16 0
   mconcat ss =
-    let !s' = SBS.pack $ foldl' (\ !r (IdsHash s) -> zipWith xor' r (SBS.unpack s)) (replicate 16 0) ss -- to prevent packing/unpacking in <> on each step with default mappend
+    let !s' = SB.pack $ foldl' (\ !r (IdsHash s) -> zipWith xor' r (SB.unpack s)) (replicate 16 0) ss -- to prevent packing/unpacking in <> on each step with default mappend
      in IdsHash s'
 
 xor' :: Word8 -> Word8 -> Word8
@@ -1608,7 +1604,7 @@ queueIdsHash :: [QueueId] -> IdsHash
 queueIdsHash = mconcat . map queueIdHash
 
 queueIdHash :: QueueId -> IdsHash
-queueIdHash = IdsHash . SBS.toShort . C.md5Hash . SBS.fromShort . unEntityId
+queueIdHash = IdsHash . SB.toShort . C.md5Hash . SB.fromShort . unEntityId
 {-# INLINE queueIdHash #-}
 
 addServiceSubs :: (Int64, IdsHash) -> (Int64, IdsHash) -> (Int64, IdsHash)
@@ -1929,11 +1925,11 @@ instance PartyI p => ProtocolEncoding SMPVersion ErrorType (Command p) where
     -- NEW must have signature but NOT queue ID
     NEW {}
       | isNothing auth -> Left $ CMD NO_AUTH
-      | not (SBS.null entId) -> Left $ CMD HAS_AUTH
+      | not (SB.null entId) -> Left $ CMD HAS_AUTH
       | otherwise -> Right cmd
     -- SEND must have queue ID, signature is not always required
     SEND {}
-      | SBS.null entId -> Left $ CMD NO_ENTITY
+      | SB.null entId -> Left $ CMD NO_ENTITY
       | otherwise -> Right cmd
     LGET -> entityCmd
     PING -> noAuthCmd
@@ -1945,22 +1941,22 @@ instance PartyI p => ProtocolEncoding SMPVersion ErrorType (Command p) where
     NSUB -> serviceCmd
     -- other client commands must have both signature and queue ID
     _
-      | isNothing auth || SBS.null entId -> Left $ CMD NO_AUTH
+      | isNothing auth || SB.null entId -> Left $ CMD NO_AUTH
       | otherwise -> Right cmd
     where
       -- command must not have entity ID (queue or session ID) or signature
       noAuthCmd :: Either ErrorType (Command p)
       noAuthCmd
-        | isNothing auth && SBS.null entId = Right cmd
+        | isNothing auth && SB.null entId = Right cmd
         | otherwise = Left $ CMD HAS_AUTH
       entityCmd :: Either ErrorType (Command p)
       entityCmd
-        | SBS.null entId = Left $ CMD NO_ENTITY
+        | SB.null entId = Left $ CMD NO_ENTITY
         | isNothing auth = Right cmd
         | otherwise = Left $ CMD HAS_AUTH
       serviceCmd :: Either ErrorType (Command p)
       serviceCmd
-        | isNothing auth || SBS.null entId = Left $ CMD NO_AUTH
+        | isNothing auth || SB.null entId = Left $ CMD NO_AUTH
         | otherwise = Right cmd
 
 instance ProtocolEncoding SMPVersion ErrorType Cmd where
@@ -2147,12 +2143,12 @@ instance ProtocolEncoding SMPVersion ErrorType BrokerMsg where
     RNAME {} -> noEntityMsg
     -- other broker responses must have queue ID
     _
-      | SBS.null entId -> Left $ CMD NO_ENTITY
+      | SB.null entId -> Left $ CMD NO_ENTITY
       | otherwise -> Right cmd
     where
       noEntityMsg :: Either ErrorType BrokerMsg
       noEntityMsg
-        | SBS.null entId = Right cmd
+        | SB.null entId = Right cmd
         | otherwise = Left $ CMD HAS_AUTH
 
 -- | Parse SMP protocol commands and broker messages

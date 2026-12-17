@@ -48,7 +48,7 @@ import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Short (ShortByteString)
-import qualified Data.ByteString.Short as SBS
+import qualified Data.ByteString.Short as SB
 import Data.Functor (($>))
 import Data.Kind
 import Data.List.NonEmpty (NonEmpty (..))
@@ -138,7 +138,7 @@ instance ProtocolMsgTag NtfCmdTag where
 instance NtfEntityI e => ProtocolMsgTag (NtfCommandTag e) where
   decodeTag s = decodeTag s >>= (\(NCT _ t) -> checkEntity' t)
 
-newtype NtfRegCode = NtfRegCode ByteString
+newtype NtfRegCode = NtfRegCode ShortByteString
   deriving (Eq, Show)
 
 instance Encoding NtfRegCode where
@@ -250,16 +250,16 @@ instance NtfEntityI e => ProtocolEncoding NTFVersion ErrorType (NtfCommand e) wh
     TNEW {} -> sigNoEntity
     SNEW {} -> sigNoEntity
     PING
-      | isNothing auth && SBS.null entityId -> Right cmd
+      | isNothing auth && SB.null entityId -> Right cmd
       | otherwise -> Left $ CMD HAS_AUTH
     -- other client commands must have both signature and entity ID
     _
-      | isNothing auth || SBS.null entityId -> Left $ CMD NO_AUTH
+      | isNothing auth || SB.null entityId -> Left $ CMD NO_AUTH
       | otherwise -> Right cmd
     where
       sigNoEntity
         | isNothing auth = Left $ CMD NO_AUTH
-        | not (SBS.null entityId) = Left $ CMD HAS_AUTH
+        | not (SB.null entityId) = Left $ CMD HAS_AUTH
         | otherwise = Right cmd
 
 instance ProtocolEncoding NTFVersion ErrorType NtfCmd where
@@ -370,11 +370,11 @@ instance ProtocolEncoding NTFVersion ErrorType NtfResponse where
     NRPong -> noEntity
     -- other server responses must have entity ID
     _
-      | SBS.null entId -> Left $ CMD NO_ENTITY
+      | SB.null entId -> Left $ CMD NO_ENTITY
       | otherwise -> Right cmd
     where
       noEntity
-        | SBS.null entId = Right cmd
+        | SB.null entId = Right cmd
         | otherwise = Left $ CMD HAS_AUTH
 
 data SMPQueueNtf = SMPQueueNtf
@@ -391,7 +391,7 @@ instance Encoding SMPQueueNtf where
     pure SMPQueueNtf {smpServer, notifierId}
     where
       requireKeyHash srv
-        | SBS.null (C.unKeyHash (keyHash srv)) = Left "SMP server without key hash"
+        | SB.null (C.unKeyHash (keyHash srv)) = Left "SMP server without key hash"
         | otherwise = Right srv
 
 instance StrEncoding SMPQueueNtf where
@@ -448,23 +448,23 @@ instance Encoding DeviceToken where
   smpP = DeviceToken <$> smpP <*> smpP
 
 instance StrEncoding DeviceToken where
-  strEncode (DeviceToken p t) = strEncode p <> " " <> SBS.fromShort t
+  strEncode (DeviceToken p t) = strEncode p <> " " <> SB.fromShort t
   strP = nullToken <|> hexToken
     where
       nullToken = "apns_null test_ntf_token" $> DeviceToken PPApnsNull "test_ntf_token"
       hexToken = DeviceToken <$> strP <* A.space <*> hexStringP
       hexStringP =
         A.takeWhile (`B.elem` "0123456789abcdef") >>= \s ->
-          if even (B.length s) then pure $! SBS.toShort s else fail "odd number of hex characters"
+          if even (B.length s) then pure $! SB.toShort s else fail "odd number of hex characters"
 
 instance ToJSON DeviceToken where
-  toEncoding (DeviceToken pp t) = J.pairs $ "pushProvider" .= decodeLatin1 (strEncode pp) <> "token" .= decodeLatin1 (SBS.fromShort t)
-  toJSON (DeviceToken pp t) = J.object ["pushProvider" .= decodeLatin1 (strEncode pp), "token" .= decodeLatin1 (SBS.fromShort t)]
+  toEncoding (DeviceToken pp t) = J.pairs $ "pushProvider" .= decodeLatin1 (strEncode pp) <> "token" .= decodeLatin1 (SB.fromShort t)
+  toJSON (DeviceToken pp t) = J.object ["pushProvider" .= decodeLatin1 (strEncode pp), "token" .= decodeLatin1 (SB.fromShort t)]
 
 instance FromJSON DeviceToken where
   parseJSON = J.withObject "DeviceToken" $ \o -> do
     pp <- strDecode . encodeUtf8 <$?> o .: "pushProvider"
-    t <- SBS.toShort . encodeUtf8 <$> o .: "token"
+    t <- SB.toShort . encodeUtf8 <$> o .: "token"
     pure $ DeviceToken pp t
 
 -- List of PNMessageData uses semicolon-separated encoding instead of strEncode,

@@ -29,7 +29,7 @@ import Data.ByteString.Builder (Builder, byteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
 import Data.ByteString.Short (ShortByteString)
-import qualified Data.ByteString.Short as SBS
+import qualified Data.ByteString.Short as SB
 import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as L
@@ -213,7 +213,7 @@ xftpServer cfg@XFTPServerConfig {xftpPort, transportConfig, inactiveClientExpira
                     _ -> EntNotChecked
               fst kp <$ TM.insert sessionId (HandshakeSent (snd kp) ent_) sessions
           let authPubKey = CertChainPubKey chain (C.signX509 serverSignKey $ C.publicToX509 k)
-              webIdentityProof = C.sign serverSignKey . (<> SBS.fromShort sessionId) <$> challenge_
+              webIdentityProof = C.sign serverSignKey . (<> SB.fromShort sessionId) <$> challenge_
               serverInfoBytes = LB.toStrict . J.encode <$> information
           let hs = XFTPServerHandshake {xftpVersionRange = xftpServerVRange, sessionId, authPubKey, webIdentityProof, serverInfoBytes}
           shs <- encodeXftp hs
@@ -251,7 +251,7 @@ xftpServer cfg@XFTPServerConfig {xftpPort, transportConfig, inactiveClientExpira
             case entCfg of
               Just cfg | entitlementValid now expiresAt -> do
                 keys <- asks $ entitlementKeys . config
-                liftIO (verifyEntitlement keys (BBSPresHeader $ SBS.fromShort sessionId) proof) >>= \case
+                liftIO (verifyEntitlement keys (BBSPresHeader $ SB.fromShort sessionId) proof) >>= \case
                   EVValid -> pure $ Just SessionEntitlement {expiresAt, entConfig = cfg}
                   r -> Nothing <$ logError ("entitlement not verified: " <> tshow r)
               _ -> pure Nothing

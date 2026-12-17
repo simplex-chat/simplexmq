@@ -20,7 +20,7 @@ import Control.Monad.Except (runExceptT)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Short (ShortByteString)
-import qualified Data.ByteString.Short as SBS
+import qualified Data.ByteString.Short as SB
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.X509 as X
 import qualified Data.X509.File as XF
@@ -183,9 +183,9 @@ runSMPServiceClient _ serviceCreds test' = testSMPServiceClient serviceCreds tes
 testNtfServiceClient :: (HasTestEnv, Transport c) => TProxy c 'TServer -> C.KeyPairEd25519 -> (THandleSMP c 'TClient -> IO a) -> IO a
 testNtfServiceClient _ keys client = do
   tlsNtfServerCreds <- loadServerCredential ntfTestServerCredentials
-  C.KeyHash kh <- loadFingerprint ntfTestServerCredentials
+  serviceCertHash <- loadFingerprint ntfTestServerCredentials
   Right serviceSignKey <- pure $ C.x509ToPrivate' $ snd tlsNtfServerCreds
-  let service = ServiceCredentials {serviceRole = SRNotifier, serviceCreds = tlsNtfServerCreds, serviceCertHash = XV.Fingerprint $ SBS.fromShort kh, serviceSignKey}
+  let service = ServiceCredentials {serviceRole = SRNotifier, serviceCreds = tlsNtfServerCreds, serviceCertHash, serviceSignKey}
       tcConfig =
         defaultTransportClientConfig
           { clientCredentials = Just tlsNtfServerCreds,
@@ -447,8 +447,8 @@ credentialReloadWait = 10 * testCredentialCheckInterval
 servedCertificateShouldBe :: HasCallStack => ServiceName -> String -> IO ()
 servedCertificateShouldBe port name = do
   chain <- X.CertificateChain <$> XF.readSignedObject (fixtureFile name ".crt")
-  caFingerprint <- loadFileFingerprint $ fixtureFile "web_ca" ".crt"
-  runTLSTransportClient defaultSupportedParamsHTTPS Nothing defaultTransportClientConfig Nothing "localhost" port (Just caFingerprint) $ \(tls :: TLS 'TClient) ->
+  XV.Fingerprint caFingerprint <- loadFileFingerprint $ fixtureFile "web_ca" ".crt"
+  runTLSTransportClient defaultSupportedParamsHTTPS Nothing defaultTransportClientConfig Nothing "localhost" port (Just $ C.KeyHash (SB.toShort caFingerprint)) $ \(tls :: TLS 'TClient) ->
     tlsPeerCert tls `shouldBe` chain
 
 withSmpServerThreadOn :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> ServiceName -> (HasCallStack => ThreadId -> IO a) -> IO a

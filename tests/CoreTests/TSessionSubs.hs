@@ -9,6 +9,8 @@ module CoreTests.TSessionSubs where
 
 import AgentTests.EqInstances ()
 import Control.Monad
+import qualified Data.ByteString.Char8 as B
+import qualified Data.ByteString.Short as SB
 import qualified Data.Map as M
 import Data.String (IsString (..))
 import Simplex.Messaging.Agent.Protocol (ConnId, QueueStatus (..), UserId)
@@ -25,7 +27,7 @@ import Util
 tSessionSubsTests :: Spec
 tSessionSubsTests = it "subscription lifecycle" $ testSessionSubs
 
-instance IsString EntityId where fromString = EntityId . fromString
+instance IsString EntityId where fromString = EntityId . SB.toShort . B.pack
 
 dumpSessionSubs :: SS.TSessionSubs -> IO (M.Map SMPTransportSession (Maybe SessionId, (M.Map RecipientId RcvQueueSub, M.Map RecipientId RcvQueueSub)))
 dumpSessionSubs =

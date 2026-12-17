@@ -30,7 +30,7 @@ import qualified Data.ByteString.Base64 as B64
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Short (ShortByteString)
-import qualified Data.ByteString.Short as SBS
+import qualified Data.ByteString.Short as SB
 import Data.Foldable (foldrM, toList)
 import Data.Hashable (hash)
 import qualified Data.IntSet as IS
@@ -512,13 +512,13 @@ testDuplex =
       (bDhPub, bDhPriv :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
       Resp "abcd" _ (Ids bRcv bSnd bSrvDh) <- signSendRecv bob brKey ("abcd", NoEntity, New brPub bDhPub)
       let bDec = decryptMsgV3 $ C.dh' bSrvDh bDhPriv
-      Resp "bcda" _ OK <- signSendRecv bob bsKey ("bcda", aSnd, _SEND $ "reply_id " <> B64.encode (SBS.fromShort $ unEntityId bSnd))
+      Resp "bcda" _ OK <- signSendRecv bob bsKey ("bcda", aSnd, _SEND $ "reply_id " <> B64.encode (SB.fromShort $ unEntityId bSnd))
       -- "reply_id ..." is ad-hoc, not a part of SMP protocol
 
       Resp "" _ (Msg mId2 msg2) <- tGet1 alice
       Resp "cdab" _ OK <- signSendRecv alice arKey ("cdab", aRcv, ACK mId2)
       Right ["reply_id", bId] <- pure $ B.words <$> aDec mId2 msg2
-      (bId, B64.encode (SBS.fromShort $ unEntityId bSnd)) #== "reply queue ID received from Bob"
+      (bId, B64.encode (SB.fromShort $ unEntityId bSnd)) #== "reply queue ID received from Bob"
 
       (asPub, asKey) <- atomically $ C.generateAuthKeyPair C.SEd448 g
       Resp "dabc" _ OK <- sendRecv alice ("", "dabc", bSnd, _SEND $ "key " <> strEncode asPub)
@@ -721,7 +721,7 @@ testSubPendingDelivery =
       C.CbNonce corrId <- atomically $ C.randomCbNonce g
       lnkId <- EntityId <$> atomically (C.randomShortBytes 24 g)
       let linkData = (EncDataBytes "", EncDataBytes $ B.replicate 13000 '-')
-          qrd = QRContact $ Just (lnkId, (senderIdFromCorrId corrId, linkData))
+          qrd = QRContact $ Just (lnkId, (EntityId $ SB.toShort $ B.take 24 $ C.sha3_384 corrId, linkData))
       Resp _ NoEntity (IDS _) <- signSendRecv sh rKey (corrId, NoEntity, NEW (NewQueueReq rPub dhPub Nothing SMOnlyCreate (Just qrd) Nothing))
       let TransmissionForAuth {tToSend = lget} = encodeTransmissionForAuth params (CorrId "", lnkId, LGET)
           TransmissionForAuth {tToSend = probe} = encodeTransmissionForAuth params (CorrId "p", probeSId, _SEND "probe")
@@ -1732,8 +1732,8 @@ tlsKeyExchangeTests = do
     withSmpServerWebConfigOn (transport @TLS) webServerCfg testPort $ \_ -> do
       runTransportClient defaultTransportClientConfig {useSNI = False} Nothing "localhost" testPort (Just testKeyHash) keyExchange
         `shouldReturn` Just (Just T.X448, Just T.FullHandshake)
-      fp <- loadFileFingerprint "tests/fixtures/web_ca.crt"
-      runTLSTransportClient browserParams Nothing defaultTransportClientConfig Nothing "localhost" testPort (Just fp) keyExchange
+      XV.Fingerprint fp <- loadFileFingerprint "tests/fixtures/web_ca.crt"
+      runTLSTransportClient browserParams Nothing defaultTransportClientConfig Nothing "localhost" testPort (Just $ C.KeyHash (SB.toShort fp)) keyExchange
         `shouldReturn` Just (Just T.X25519, Just T.FullHandshake)
   it "should reject a client without a supported group" $
     withSmpServerConfigOn (transport @TLS) cfg testPort $ \_ ->
@@ -2307,7 +2307,7 @@ testInvQueueLinkData =
       (rPub, rKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
       (dhPub, _dhPriv :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
       C.CbNonce corrId <- atomically $ C.randomCbNonce g
-      let sId = senderIdFromCorrId corrId
+      let sId = EntityId $ SB.toShort $ B.take 24 $ C.sha3_384 corrId
           ld = (EncDataBytes "fixed data", EncDataBytes "user data")
           qrd = QRMessaging $ Just (sId, ld)
       -- sender ID must be derived from corrId
@@ -2364,7 +2364,7 @@ testContactQueueLinkData =
       (dhPub, _dhPriv :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
       C.CbNonce corrId <- atomically $ C.randomCbNonce g
       lnkId <- EntityId <$> atomically (C.randomShortBytes 24 g)
-      let sId = senderIdFromCorrId corrId
+      let sId = EntityId $ SB.toShort $ B.take 24 $ C.sha3_384 corrId
           ld = (EncDataBytes "fixed data", EncDataBytes "user data")
           qrd = QRContact $ Just (lnkId, (sId, ld))
       -- sender ID must be derived from corrId
@@ -2424,7 +2424,7 @@ testDuplicateQueueLinkData =
       (victimDhPub, _victimDhPriv :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
       C.CbNonce corrId <- atomically $ C.randomCbNonce g
       lnkId <- EntityId <$> atomically (C.randomShortBytes 24 g)
-      let victimSId = senderIdFromCorrId corrId
+      let victimSId = EntityId $ SB.toShort $ B.take 24 $ C.sha3_384 corrId
           victimLD = (EncDataBytes "fixed data", EncDataBytes "victim user data")
           victimQRD = QRContact $ Just (lnkId, (victimSId, victimLD))
           victimReq = NEW (NewQueueReq victimPub victimDhPub Nothing SMSubscribe (Just victimQRD) Nothing)

@@ -13,20 +13,23 @@ import Control.Concurrent.STM
 import Crypto.Random (ChaChaDRG)
 import Data.ASN1.Types (getObjectID)
 import Data.ASN1.Types.String (ASN1StringEncoding (UTF8))
+import qualified Data.ByteString.Short as SB
 import Data.Hourglass (Hours (..), timeAdd)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
 import Data.Text (Text)
 import Data.Text.Encoding (encodeUtf8)
 import qualified Data.X509 as X509
+import Data.X509.Validation (Fingerprint (..), getFingerprint)
 import qualified Network.TLS as TLS
 import qualified Simplex.Messaging.Crypto as C
 import qualified Time.System as Hourglass
 import qualified Time.Types as HT
 
 tlsCredentials :: NonEmpty Credentials -> (C.KeyHash, TLS.Credential)
-tlsCredentials credentials = (C.certificateFingerprint root, (X509.CertificateChain certs, privateToTls $ snd leafKey))
+tlsCredentials credentials = (C.KeyHash (SB.toShort rootFP), (X509.CertificateChain certs, privateToTls $ snd leafKey))
   where
+    Fingerprint rootFP = getFingerprint root X509.HashSHA256
     leafKey = fst $ L.head credentials
     root = snd $ L.last credentials
     certs = map snd $ L.toList credentials

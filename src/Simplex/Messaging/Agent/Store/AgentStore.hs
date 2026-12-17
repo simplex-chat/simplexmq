@@ -300,7 +300,7 @@ import qualified Data.ByteString.Base64.URL as U
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy as LB
 import Data.ByteString.Short (ShortByteString)
-import qualified Data.ByteString.Short as SBS
+import qualified Data.ByteString.Short as SB
 import Data.Either (partitionEithers)
 import Data.Functor (($>))
 import Data.Int (Int64)
@@ -2243,7 +2243,7 @@ instance (E.Typeable c, ConnectionModeI c) => FromField (ConnectionRequestUri c)
 
 instance ToField RatchetKeyId where toField (RatchetKeyId s) = toField $ Binary s
 
-deriving newtype instance FromField RatchetKeyId
+instance FromField RatchetKeyId where fromField = blobFieldDecoder $ Right . RatchetKeyId . SB.toShort
 
 instance ToField ContactRequest where
   toField = toField . Binary . \case
@@ -3177,7 +3177,7 @@ createWithRandomId' db gVar create = tryCreate 3
 #endif
 
 randomId :: TVar ChaChaDRG -> Int -> IO ShortByteString
-randomId gVar n = atomically $ SBS.toShort . U.encode <$> C.randomBytes n gVar
+randomId gVar n = atomically $ SB.toShort . U.encode <$> C.randomBytes n gVar
 
 ntfSubAndSMPAction :: NtfSubAction -> (Maybe NtfSubNTFAction, Maybe NtfSubSMPAction)
 ntfSubAndSMPAction (NSANtf action) = (Just action, Nothing)

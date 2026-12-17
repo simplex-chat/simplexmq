@@ -46,6 +46,8 @@ import Control.Monad.Trans.Except
 import Crypto.Random (ChaChaDRG)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Constraint (Dict (..))
 import Data.Functor (($>))
 import Data.List.NonEmpty (NonEmpty)
@@ -110,7 +112,7 @@ data SMPClientAgentConfig = SMPClientAgentConfig
     msgQSize :: Maybe Natural,
     agentQSize :: Natural,
     agentSubsBatchSize :: Int,
-    ownServerDomains :: [ByteString]
+    ownServerDomains :: [ShortByteString]
   }
 
 defaultSMPClientAgentConfig :: SMPClientAgentConfig
@@ -250,8 +252,8 @@ getSMPServerClient'' ca@SMPClientAgent {agentCfg, smpClients, smpSessions, worke
 
 isOwnServer :: SMPClientAgent p -> SMPServer -> OwnServer
 isOwnServer SMPClientAgent {agentCfg} ProtocolServer {host} =
-  let srv = strEncode $ L.head host
-   in any (\s -> s == srv || B.cons '.' s `B.isSuffixOf` srv) (ownServerDomains agentCfg)
+  let srv = SB.toShort $ strEncode $ L.head host
+   in any (\s -> s == srv || ("." <> s) `SB.isSuffixOf` srv) (ownServerDomains agentCfg)
 
 -- | Run an SMP client for SMPClientVar
 connectClient :: SMPClientAgent p -> SMPServer -> SMPClientVar -> IO (Either SMPClientError SMPClient)

@@ -33,7 +33,7 @@ import Control.Logger.Simple
 import Control.Monad.Except
 import Control.Monad.Trans.Except
 import Crypto.Random
-import qualified Data.ByteString.Short as SBS
+import qualified Data.ByteString.Short as SB
 import Data.Int (Int64)
 import Simplex.Messaging.Agent.RetryInterval
 import Data.List.NonEmpty (NonEmpty)
@@ -123,12 +123,12 @@ newNtfServerEnv config@NtfServerConfig {pushQSize, smpAgentCfg, apnsConfig, dbSt
   random <- C.newRandom
   store <- newNtfDbStore dbStoreConfig
   tlsServerCreds <- loadServerCredential ntfCredentials
-  serverIdentity <- loadFingerprint ntfCredentials
+  XV.Fingerprint fp <- loadFingerprint ntfCredentials
   let dbService = if useServiceCreds then Just $ mkDbService random store else Nothing
   subscriber <- newNtfSubscriber smpAgentCfg dbService random
   pushServer <- newNtfPushServer pushQSize apnsConfig
   serverStats <- newNtfServerStats =<< getCurrentTime
-  pure NtfEnv {config, subscriber, pushServer, store, random, tlsServerCreds, serverIdentity, serverStats}
+  pure NtfEnv {config, subscriber, pushServer, store, random, tlsServerCreds, serverIdentity = C.KeyHash (SB.toShort fp), serverStats}
   where
     mkDbService g st = DBService {getCredentials, updateServiceId}
       where
@@ -137,7 +137,7 @@ newNtfServerEnv config@NtfServerConfig {pushQSize, smpAgentCfg, apnsConfig, dbSt
           ExceptT (withClientDB "" st $ \db -> getNtfServiceCredentials db srv >>= mapM (mkServiceCreds db)) >>= \case
             Just (C.KeyHash kh, serviceCreds) -> do
               serviceSignKey <- liftEitherWith PCEIOError $ C.x509ToPrivate' $ snd serviceCreds
-              pure ServiceCredentials {serviceRole = SRNotifier, serviceCreds, serviceCertHash = XV.Fingerprint $ SBS.fromShort kh, serviceSignKey}
+              pure ServiceCredentials {serviceRole = SRNotifier, serviceCreds, serviceCertHash = XV.Fingerprint $ SB.fromShort kh, serviceSignKey}
             Nothing -> throwE PCEServiceUnavailable -- this error cannot happen, as clients never connect to unknown servers
         mkServiceCreds db = \case
           (_, Just tlsCreds) -> pure tlsCreds

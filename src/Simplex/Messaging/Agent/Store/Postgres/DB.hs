@@ -27,7 +27,7 @@ import Control.Monad (void, (<$!>))
 import qualified Data.ByteString as B
 import Data.ByteString.Char8 (ByteString)
 import Data.ByteString.Short (ShortByteString)
-import qualified Data.ByteString.Short as SBS
+import qualified Data.ByteString.Short as SB
 import Data.Int (Int64)
 import Data.Text (Text)
 import Data.Text.Encoding (decodeUtf8)
@@ -98,13 +98,13 @@ instance FromField Word16 where
       then pure (fromIntegral i :: Word16)
       else returnError ConversionFailed field "Negative value can't be converted to Word16"
 
-instance ToField ShortByteString where toField = toField . SBS.fromShort
+instance ToField ShortByteString where toField = toField . SB.fromShort
 
-instance FromField ShortByteString where fromField f dat = SBS.toShort <$!> fromField f dat
+instance FromField ShortByteString where fromField f dat = SB.toShort <$!> fromField f dat
 
-instance ToField (PSQL.Binary ShortByteString) where toField = toField . fmap SBS.fromShort
+instance ToField (PSQL.Binary ShortByteString) where toField = toField . fmap SB.fromShort
 
-instance FromField (PSQL.Binary ShortByteString) where fromField f dat = fmap SBS.toShort <$!> fromField f dat
+instance FromField (PSQL.Binary ShortByteString) where fromField f dat = fmap SB.toShort <$!> fromField f dat
 
 blobFieldDecoder :: Typeable k => (ByteString -> Either String k) -> FieldParser k
 blobFieldDecoder dec f val = do

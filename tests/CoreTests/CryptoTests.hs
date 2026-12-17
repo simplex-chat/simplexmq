@@ -19,6 +19,7 @@ import qualified Data.Aeson as J
 import Data.Bits (xor)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
+import qualified Data.ByteString.Short as SB
 import Data.Either (isLeft, isRight)
 import Data.Int (Int64)
 import qualified Data.Map.Strict as M
@@ -331,7 +332,9 @@ testValidateX509 = do
   expiredOp <- genCredentials g (Just root) (48, -24) "operator"
   expiredOpIdent <- genCredentials g (Just expiredOp) (1, 24) "identity"
   expiredOpLeaf <- genCredentials g (Just expiredOpIdent) (1, 24) "leaf"
-  let checkPinned creds = validateCertificateChain (C.certificateFingerprint $ snd $ creds !! 1) "localhost" "5223" $ X.CertificateChain $ map snd creds
+  let checkPinned creds = validateCertificateChain (C.KeyHash (SB.toShort fp)) "localhost" "5223" $ X.CertificateChain $ map snd creds
+        where
+          XV.Fingerprint fp = XV.getFingerprint (snd $ creds !! 1) X.HashSHA256
   checkPinned [leaf, ident, op] `shouldReturn` []
   checkPinned [expiredOpLeaf, expiredOpIdent, expiredOp] `shouldReturn` [XV.Expired]
   checkPinned [leaf, ident] `shouldReturn` [XV.UnknownCA]
@@ -347,7 +350,8 @@ testValidateSessionCertificate = do
   Right onlineSignKey <- pure $ C.x509ToPrivate' onlineKey
   g <- C.newRandom
   (_, session) <- genCredentials g (Just (C.signatureKeyPair onlineSignKey, online)) (1, 24) "session"
-  validateCertificateChain (C.certificateFingerprint online) "localhost" "5223" (X.CertificateChain [session, online, offline]) `shouldReturn` []
+  let XV.Fingerprint fp = XV.getFingerprint online X.HashSHA256
+  validateCertificateChain (C.KeyHash (SB.toShort fp)) "localhost" "5223" (X.CertificateChain [session, online, offline]) `shouldReturn` []
 
 testSNTRUP761 :: IO ()
 testSNTRUP761 = do
