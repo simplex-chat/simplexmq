@@ -12,32 +12,33 @@ The current code is a copy of an Internet draft, kept only in this repository.
 
 ## Solution
 
-Committed by the maintainer, with the commands of the pull request:
+In the submodule `cbits/libntruprime`, the repository simplex-chat/libntruprime, committed by the maintainer:
 
-- `cbits/libntruprime-20260717/`: the release tarball, extracted unmodified, with its symbolic links.
-- `cbits/simplex_libntruprime/`: the output of the generator.
+- `libntruprime-20260717/`: the release tarball, extracted unmodified, with its symbolic links.
+- `simplex_libntruprime/`: the output of its `generate.py`, run by the maintainer there.
 
 Reviewable:
 
+- `cbits/libntruprime`: the submodule, pinned to the commit of `simplex_libntruprime/`.
 - `cbits/libntruprime-SOURCE`: the URL and the SHA-256 of the tarball.
 - `scripts/libntruprime.sh`:
   - the tarball is downloaded, and its SHA-256 is checked;
   - the tarball is extracted to a temporary folder;
   - the folder is compared with the release folder by `diff -r --no-dereference`.
-- `scripts/libntruprime-generate.py`: `cbits/simplex_libntruprime/` is written from the release folder:
+- `generate.py` of the submodule, reviewed there: `simplex_libntruprime/` is written from the release folder:
   - the `.c` and `.h` files of each used implementation, with symbolic links resolved,
     as the build of libntruprime links them into its build directories;
   - for each used primitive other than the KEM:
     - the headers of the `api` file, as the build of libntruprime writes them,
       with `crypto_<operation>.h` in the folder of its implementation;
-    - a `.c` file of 2 lines: the symbol prefix and the `.c` file of the implementation;
-  - `crypto_kem.h`, `crypto_hash_sha512.h` and `randombytes.h`:
-    the KEM functions with internal linkage, SHA-512 by OpenSSL, randomness from the call's buffer.
+    - a `.c` file of 2 lines: the symbol prefix and the `.c` file of the implementation.
+- `cbits/crypto_kem.h`, `cbits/crypto_hash_sha512.h` and `cbits/randombytes.h`, included by the KEM:
+  the KEM functions with internal linkage, SHA-512 by OpenSSL, randomness from the call's buffer.
 - `cbits/sntrup761.c`: the functions of `cbits/sntrup761.h`, unchanged, over the KEM of libntruprime.
   The position in the buffer and the remaining count are static variables.
 - `Bindings/FFI.hs`: `sntrup761_keypair` and `sntrup761_enc` are called under one lock, from Bindings.hs and the tests.
 - `simplexmq.cabal`:
-  - the generated `.c` files and the optblocker files of cryptoint as C sources;
+  - the generated `.c` files and the optblocker files of cryptoint, in the submodule, as C sources;
   - their include directories;
   - `-fwrapv`, the option of the libntruprime code in its own build.
 - `scripts/ci/libntruprime-test.sh`: libntruprime's tests of the used primitives and of the KEM,
@@ -45,29 +46,32 @@ Reviewable:
 - CI: steps of the ubuntu-24.04 x86-64 build entry, after the C fixture steps:
   - the test script on x86-64, i686, armv7 Arm, armv7 Thumb and aarch64 with gcc,
     and on x86-64, armv7 Arm and aarch64 with clang,
-    when the C code, the test script, or `c-sources`, `include-dirs` or `cc-options` of simplexmq.cabal changed;
-  - the generator in every run, failing on any difference;
-  - the check script when the release folder, SOURCE or the scripts changed.
-- Unchanged: the tests, the fixture files and scripts/ci/sntrup761-c.sh.
-  The script takes the C sources and options from simplexmq.cabal.
+    when the C code, the 3 headers, the commit of the submodule, the test script,
+    or `c-sources`, `include-dirs` or `cc-options` of simplexmq.cabal changed;
+  - the generator of the submodule in every run, failing on any difference;
+  - the check script when the commit of the submodule, SOURCE or the script changed.
+- Unchanged: the tests and the fixture files.
+  In scripts/ci/sntrup761-c.sh, the C sources and options are taken from simplexmq.cabal,
+  those of the submodule included.
 - Removed: the previous C code of `cbits/sntrup761.c`.
 - Docs: cbits/README.md, the crypto registry, the CI guide and the plan of the known-answer tests.
 
 ```mermaid
 flowchart LR
-  T["libntruprime-20260717.tar.gz"] -->|"extracted, links kept"| R["cbits/libntruprime-20260717"]
+  T["libntruprime-20260717.tar.gz"] -->|"extracted, links kept"| R["cbits/libntruprime/libntruprime-20260717"]
   S["cbits/libntruprime-SOURCE<br>URL, SHA-256"] --> C["scripts/libntruprime.sh<br>download, check, diff -r"]
   R --> C
-  R --> G["scripts/libntruprime-generate.py"]
-  G --> O["cbits/simplex_libntruprime<br>implementation files, wrappers, headers"]
+  R --> G["cbits/libntruprime/generate.py<br>run by the maintainer in simplex-chat/libntruprime"]
+  G --> O["cbits/libntruprime/simplex_libntruprime<br>implementation files, wrappers, headers"]
   O --> B["C sources of simplexmq.cabal"]
   W["cbits/sntrup761.c<br>static buffer position"] -->|includes| K["KEM of libntruprime"]
+  K -->|includes| GL["cbits/crypto_kem.h, crypto_hash_sha512.h, randombytes.h"]
   K --> B
   H["Bindings.hs, tests"] -->|"buffer of 6,279 or 3,044 bytes"| F["Bindings/FFI.hs<br>one lock"]
   F --> W
   CI["steps of the x86-64 build entry"] -->|"every run: regenerate and compare"| G
-  CI -->|"on change"| C
-  CI -->|"on change: libntruprime's tests"| B
+  CI -->|"on a change of the submodule's commit, SOURCE or the script"| C
+  CI -->|"on a change of the code, the submodule's commit or the build: libntruprime's tests"| B
 ```
 
 ## Acceptance
