@@ -57,7 +57,7 @@ This document describes SMP agent protocol version 8. Versions 1-5 are discontin
 - v6: sender auth key - supports sender authentication key in confirmations (current minimum version)
 - v7: ratchet on confirmation - initializes double ratchet during confirmation
 - v8: requests to contact addresses encrypted with double ratchet from the first message, service requests,
-  request rejection, and queue rotation that does not use the current receiving queue
+  request rejection, and queue rotation that does not depend on the current receiving queue
 
 ## SMP agent
 
@@ -196,8 +196,8 @@ A request to an address that publishes ratchet keys is encrypted with double rat
    The connection continues as in step 8 of the [fast duplex connection procedure](#fast-duplex-connection-procedure),
    with the requester as Alice and the owner as Bob.
 
-When the owner's client rejects the request with a reason, the reason is sent in `agentRejection`
-in a confirmation to the reply queue, as in step 5.
+When the owner's client rejects the request with a reason, the owner's agent secures the reply queue with `SKEY`,
+and sends the reason in `agentRejection` in a confirmation without ratchet parameters.
 The requester's agent notifies the client with `RJCT`.
 
 ### Service requests
@@ -213,8 +213,8 @@ without a lasting connection:
 2. The owner's agent decrypts the request as in step 4, and notifies the client with `SREQ`.
    `SREQ` contains the request and, when the request is signed, the signature key.
 3. The owner's client sends a reply, or rejects the request with a reason.
-   The reply is sent in `agentServiceResponse` and the reason in `agentRejection`,
-   in a confirmation to the reply queue, as in step 5.
+   The owner's agent secures the reply queue with `SKEY`, and sends the reply in `agentServiceResponse`
+   or the reason in `agentRejection`, in a confirmation without ratchet parameters.
    The owner's agent notifies the client with `SSENT` when the reply is sent, and deletes the reply connection.
    A reply or a rejection is sent only within a time limit after the request is received
    (180 seconds in the reference implementation); a later one fails with `ASETimeout` error.
@@ -430,7 +430,7 @@ to both the old queue and the new queue, when the agent version of the connectio
 
 ![Queue rotation procedure](./diagrams/duplex-messaging/queue-rotation.svg)
 
-From agent version 8, queue rotation does not use the current receiving queue of the client that initiates it.
+From agent version 8, queue rotation does not depend on the current receiving queue of the client that initiates it.
 Alice rotates her receiving queue, and Bob sends messages to it:
 
 1. Alice creates a new receiving queue that Bob can secure with `SKEY`, preferably on another router.
