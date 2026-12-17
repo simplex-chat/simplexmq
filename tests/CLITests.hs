@@ -19,7 +19,6 @@ import Data.Maybe (mapMaybe)
 import qualified Data.Text as T
 import qualified Data.X509 as X
 import qualified Data.X509.File as XF
-import Data.X509.Validation (Fingerprint (..))
 import qualified Network.HTTP.Client as H1
 import qualified Network.HTTP.Types as N
 import qualified Network.HTTP2.Client as H2
@@ -28,7 +27,6 @@ import qualified Network.TLS as TLS
 import Network.Wai (Application, responseLBS)
 import SMPClient (copyWebCredential, fixtureFile, testCredentialCheckInterval, testWebCredentialReload, testWebCredentialReplaced, testWebCredentials, webServerCfg, withServerCfg)
 import Simplex.FileTransfer.Server.Main (xftpServerCLI)
-import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Server.CLI (simplexmqVersionCommit)
 import Simplex.Messaging.Server.Env.STM (ServerConfig (serverStoreCfg), ServerStoreCfg (SSCMemory), checkHTTPSCredentials, newEnv)
 import Simplex.Messaging.Server.Main (smpServerCLI, smpServerCLI_)
@@ -174,8 +172,7 @@ smpServerTestStatic = do
     html <- BL.readFile $ webPath <> "/index.html"
 
     -- "external" CA signing HTTP credentials
-    Fingerprint fpHTTP <- loadFileFingerprint "tests/fixtures/web_ca.crt"
-    let caHTTP = C.KeyHash fpHTTP
+    caHTTP <- loadFileFingerprint "tests/fixtures/web_ca.crt"
     manager <- H1.newManager H1.defaultManagerSettings
     H1.responseBody <$> H1.httpLbs "http://127.0.0.1:8000" manager `shouldReturn` html
     logDebug "Plain HTTP works"
@@ -202,8 +199,7 @@ smpServerTestStatic = do
     logDebug "Combined HTTPS works"
 
     -- "local" CA signing SMP credentials
-    Fingerprint fpSMP <- loadFileFingerprint (cfgPath <> "/ca.crt")
-    let caSMP = C.KeyHash fpSMP
+    caSMP <- loadFileFingerprint (cfgPath <> "/ca.crt")
     let cfgSmp = defaultTransportClientConfig {clientALPN = Just ["smp/1"], useSNI = False}
     runTLSTransportClient defaultSupportedParams Nothing cfgSmp Nothing "localhost" "5223" (Just caSMP) $ \tls -> do
       tlsALPN tls `shouldBe` Just "smp/1"
@@ -250,8 +246,8 @@ testStaticSiteKeyExchange = do
   copyWebCredential "web"
   race_ (runHTTPSServer staticSiteParams emptyApp) $ do
     threadDelay httpsServerStartWait
-    Fingerprint fp <- loadFileFingerprint "tests/fixtures/web_ca.crt"
-    let connect groups = runTLSTransportClient defaultSupportedParamsHTTPS {TLS.supportedGroups = groups} Nothing defaultTransportClientConfig Nothing "localhost" staticSitePort (Just $ C.KeyHash fp) keyExchange
+    fp <- loadFileFingerprint "tests/fixtures/web_ca.crt"
+    let connect groups = runTLSTransportClient defaultSupportedParamsHTTPS {TLS.supportedGroups = groups} Nothing defaultTransportClientConfig Nothing "localhost" staticSitePort (Just fp) keyExchange
     connect [TLS.X25519MLKEM768, TLS.X25519] `shouldReturn` Just (Just TLS.X25519, Just TLS.FullHandshake)
     connect [TLS.FFDHE2048] `shouldThrow` \case
       TLS.HandshakeFailed (TLS.Error_Protocol _ TLS.HandshakeFailure) -> True

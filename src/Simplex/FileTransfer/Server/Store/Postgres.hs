@@ -25,6 +25,7 @@ import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Builder (Builder)
 import qualified Data.ByteString.Builder as BB
 import qualified Data.ByteString.Lazy as LB
+import Data.ByteString.Short (ShortByteString)
 import Data.Functor (($>))
 import Data.Int (Int32, Int64)
 import Data.List (intersperse)
@@ -182,7 +183,7 @@ mkFileRec senderId fileInfo path createdAt expiresAt status = do
   fileStatus <- newTVarIO status
   pure FileRec {senderId, fileInfo, filePath, recipientIds, createdAt, expiresAt, fileStatus}
 
-type FileRecRow = (SenderId, Int32, ByteString, ByteString, Maybe FilePath, RoundedFileTime, Maybe RoundedFileTime, ServerEntityStatus)
+type FileRecRow = (SenderId, Int32, ShortByteString, ByteString, Maybe FilePath, RoundedFileTime, Maybe RoundedFileTime, ServerEntityStatus)
 
 rowToFileRec :: FileRecRow -> IO (Either XFTPErrorType FileRec)
 rowToFileRec (sId, size, digest, sndKeyBs, path, createdAt, expiresAt, status) =
@@ -285,7 +286,7 @@ exportFileStore storeLogFilePath dbCfg = do
       db
       "SELECT sender_id, file_size, file_digest, sender_key, file_path, created_at, expires_at, status FROM files ORDER BY created_at"
       (0 :: Int)
-      ( \(!fc) (sId, size :: Int32, digest :: ByteString, sndKeyBs :: ByteString, path :: Maybe String, createdAt, expiresAt, status) ->
+      ( \(!fc) (sId, size :: Int32, digest :: ShortByteString, sndKeyBs :: ByteString, path :: Maybe String, createdAt, expiresAt, status) ->
           case C.decodePubKey sndKeyBs of
             Right sndKey -> do
               let fileInfo = FileInfo {sndKey, size = fromIntegral size, digest}

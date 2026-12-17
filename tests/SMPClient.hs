@@ -19,6 +19,8 @@ import Control.Monad
 import Control.Monad.Except (runExceptT)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.X509 as X
 import qualified Data.X509.File as XF
@@ -181,9 +183,9 @@ runSMPServiceClient _ serviceCreds test' = testSMPServiceClient serviceCreds tes
 testNtfServiceClient :: (HasTestEnv, Transport c) => TProxy c 'TServer -> C.KeyPairEd25519 -> (THandleSMP c 'TClient -> IO a) -> IO a
 testNtfServiceClient _ keys client = do
   tlsNtfServerCreds <- loadServerCredential ntfTestServerCredentials
-  serviceCertHash <- loadFingerprint ntfTestServerCredentials
+  C.KeyHash kh <- loadFingerprint ntfTestServerCredentials
   Right serviceSignKey <- pure $ C.x509ToPrivate' $ snd tlsNtfServerCreds
-  let service = ServiceCredentials {serviceRole = SRNotifier, serviceCreds = tlsNtfServerCreds, serviceCertHash, serviceSignKey}
+  let service = ServiceCredentials {serviceRole = SRNotifier, serviceCreds = tlsNtfServerCreds, serviceCertHash = XV.Fingerprint $ SB.fromShort kh, serviceSignKey}
       tcConfig =
         defaultTransportClientConfig
           { clientCredentials = Just tlsNtfServerCreds,
@@ -445,8 +447,8 @@ credentialReloadWait = 10 * testCredentialCheckInterval
 servedCertificateShouldBe :: HasCallStack => ServiceName -> String -> IO ()
 servedCertificateShouldBe port name = do
   chain <- X.CertificateChain <$> XF.readSignedObject (fixtureFile name ".crt")
-  XV.Fingerprint caFingerprint <- loadFileFingerprint $ fixtureFile "web_ca" ".crt"
-  runTLSTransportClient defaultSupportedParamsHTTPS Nothing defaultTransportClientConfig Nothing "localhost" port (Just $ C.KeyHash caFingerprint) $ \(tls :: TLS 'TClient) ->
+  caFingerprint <- loadFileFingerprint $ fixtureFile "web_ca" ".crt"
+  runTLSTransportClient defaultSupportedParamsHTTPS Nothing defaultTransportClientConfig Nothing "localhost" port (Just caFingerprint) $ \(tls :: TLS 'TClient) ->
     tlsPeerCert tls `shouldBe` chain
 
 withSmpServerThreadOn :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> ServiceName -> (HasCallStack => ThreadId -> IO a) -> IO a
@@ -526,11 +528,11 @@ smpServerTest ::
   forall c smp.
   (HasTestEnv, Transport c, Encoding smp) =>
   TProxy c 'TServer ->
-  (Maybe TAuthorizations, ByteString, ByteString, smp) ->
-  IO (Maybe TAuthorizations, ByteString, ByteString, BrokerMsg)
+  (Maybe TAuthorizations, ByteString, ShortByteString, smp) ->
+  IO (Maybe TAuthorizations, ByteString, ShortByteString, BrokerMsg)
 smpServerTest _ t = runSmpTest (ASType SQSMemory SMSMemory) $ \h -> tPut' h t >> tGet' h
   where
-    tPut' :: THandleSMP c 'TClient -> (Maybe TAuthorizations, ByteString, ByteString, smp) -> IO ()
+    tPut' :: THandleSMP c 'TClient -> (Maybe TAuthorizations, ByteString, ShortByteString, smp) -> IO ()
     tPut' h@THandle {params = THandleParams {sessionId, implySessId}} (sig, corrId, queueId, smp) = do
       let t' = if implySessId then smpEncode (corrId, queueId, smp) else smpEncode (sessionId, corrId, queueId, smp)
       [Right ()] <- tPut h [Right (sig, t')]

@@ -351,9 +351,7 @@ testValidateX509 = do
   expiredOp <- genCredentials g (Just root) (48, -24) "operator"
   expiredOpIdent <- genCredentials g (Just expiredOp) (1, 24) "identity"
   expiredOpLeaf <- genCredentials g (Just expiredOpIdent) (1, 24) "leaf"
-  let checkPinned creds = validateCertificateChain (C.KeyHash fp) "localhost" "5223" $ X.CertificateChain $ map snd creds
-        where
-          XV.Fingerprint fp = XV.getFingerprint (snd $ creds !! 1) X.HashSHA256
+  let checkPinned creds = validateCertificateChain (C.certificateFingerprint $ snd $ creds !! 1) "localhost" "5223" $ X.CertificateChain $ map snd creds
   checkPinned [leaf, ident, op] `shouldReturn` []
   checkPinned [expiredOpLeaf, expiredOpIdent, expiredOp] `shouldReturn` [XV.Expired]
   checkPinned [leaf, ident] `shouldReturn` [XV.UnknownCA]
@@ -369,8 +367,7 @@ testValidateSessionCertificate = do
   Right onlineSignKey <- pure $ C.x509ToPrivate' onlineKey
   g <- C.newRandom
   (_, session) <- genCredentials g (Just (C.signatureKeyPair onlineSignKey, online)) (1, 24) "session"
-  let XV.Fingerprint fp = XV.getFingerprint online X.HashSHA256
-  validateCertificateChain (C.KeyHash fp) "localhost" "5223" (X.CertificateChain [session, online, offline]) `shouldReturn` []
+  validateCertificateChain (C.certificateFingerprint online) "localhost" "5223" (X.CertificateChain [session, online, offline]) `shouldReturn` []
 
 testSNTRUP761 :: IO ()
 testSNTRUP761 = do

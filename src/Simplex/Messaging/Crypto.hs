@@ -180,6 +180,7 @@ module Simplex.Messaging.Crypto
     -- * pseudo-random bytes
     randomBytes,
     randomBytes',
+    randomShortBytes,
 
     -- * digests
     sha256Hash,
@@ -249,6 +250,8 @@ import qualified Data.ByteString.Base64.URL as U
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Lazy (fromStrict, toStrict)
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Constraint (Dict (..))
 import Data.Kind (Constraint, Type)
 import qualified Data.List.NonEmpty as L
@@ -1008,7 +1011,7 @@ instance Encoding AuthTag where
 -- | Certificate fingerpint newtype.
 --
 -- Previously was used for server's public key hash in ad-hoc transport scheme, kept as is for compatibility.
-newtype KeyHash = KeyHash {unKeyHash :: ByteString} deriving (Eq, Ord, Show)
+newtype KeyHash = KeyHash {unKeyHash :: ShortByteString} deriving (Eq, Ord, Show)
 
 instance Encoding KeyHash where
   smpEncode = smpEncode . unKeyHash
@@ -1244,7 +1247,7 @@ certificateFingerprint = signedFingerprint
 {-# INLINE certificateFingerprint #-}
 
 signedFingerprint :: (ASN1Object o, Eq o, Show o) => X.SignedExact o -> KeyHash
-signedFingerprint o = KeyHash fp
+signedFingerprint o = KeyHash $ SB.toShort fp
   where
     Fingerprint fp = getFingerprint o X.HashSHA256
 
@@ -1451,6 +1454,10 @@ randomBytes' :: ByteArray a => Int -> TVar ChaChaDRG -> STM a
 randomBytes' n gVar = stateTVar' gVar $ randomBytesGenerate n
 {-# INLINE randomBytes' #-}
 
+randomShortBytes :: Int -> TVar ChaChaDRG -> STM ShortByteString
+randomShortBytes n gVar = SB.toShort <$!> randomBytes n gVar
+{-# INLINE randomShortBytes #-}
+
 reverseNonce :: CbNonceI n => n -> CbNonce
 reverseNonce = CryptoBoxNonce . B.reverse . unCbNonce
 
@@ -1511,10 +1518,10 @@ randomSbKey gVar = SecretBoxKey <$> randomBytes 32 gVar
 newtype SbChainKey = SecretBoxChainKey {unSbChainKey :: ByteString}
   deriving (Eq, Show)
 
-sbcInit :: ByteArrayAccess secret => ByteString -> secret -> (SbChainKey, SbChainKey)
+sbcInit :: ByteArrayAccess secret => ShortByteString -> secret -> (SbChainKey, SbChainKey)
 sbcInit salt secret = (SecretBoxChainKey ck1, SecretBoxChainKey ck2)
   where
-    (ck1, ck2) = B.splitAt 32 $ hkdf salt secret "SimpleXSbChainInit" 64
+    (ck1, ck2) = B.splitAt 32 $ hkdf (SB.fromShort salt) secret "SimpleXSbChainInit" 64
 
 type SbKeyNonce = (SbKey, CbNonce)
 

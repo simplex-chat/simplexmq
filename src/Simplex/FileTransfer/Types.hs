@@ -31,7 +31,7 @@ module Simplex.FileTransfer.Types
 
 import qualified Data.Aeson.TH as J
 import qualified Data.Attoparsec.ByteString.Char8 as A
-import Data.ByteString.Char8 (ByteString)
+import Data.ByteString.Short (ShortByteString)
 import Data.Int (Int64)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -50,9 +50,9 @@ import Simplex.Messaging.Protocol (XFTPServer)
 import Simplex.Messaging.Util (safeDecodeUtf8, (<$$>))
 import System.FilePath ((</>))
 
-type RcvFileId = ByteString -- Agent entity ID
+type RcvFileId = ShortByteString -- Agent entity ID
 
-type SndFileId = ByteString -- Agent entity ID
+type SndFileId = ShortByteString -- Agent entity ID
 
 authTagSize :: Int64
 authTagSize = fromIntegral C.authTagSize

@@ -665,7 +665,7 @@ testLateResponseDelivered =
     ts <- getCurrentTime
     msgQ <- newTBQueueIO 4
     c <- either (fail . show) pure =<< getProtocolClient g NRMBackground (1, testSMPServer, Nothing) defaultSMPClientConfig [] (Just msgQ) ts (\_ -> pure ())
-    rId <- atomically $ SMP.EntityId <$> C.randomBytes 24 g
+    rId <- atomically $ SMP.EntityId <$> C.randomShortBytes 24 g
     (_, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
     runExceptT (sendProtocolCommand_ c NRMBackground Nothing (Just 100000) (Just rpKey) rId (SMP.Cmd SMP.SRecipient SMP.SUB))
       `shouldReturn` Left PCEResponseTimeout
