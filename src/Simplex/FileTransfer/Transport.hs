@@ -54,7 +54,6 @@ import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
 import Data.ByteString.Short (ShortByteString)
-import qualified Data.ByteString.Short as SBS
 import Data.Functor (($>))
 import Data.Word (Word16, Word32)
 import Network.HTTP2.Client (HTTP2Error)
@@ -241,7 +240,7 @@ receiveSbFile getBody h = receive
 receiveFile_ :: (Handle -> Word32 -> IO (Either XFTPErrorType ())) -> XFTPRcvChunkSpec -> ExceptT XFTPErrorType IO ()
 receiveFile_ receive XFTPRcvChunkSpec {filePath, chunkSize, chunkDigest} = do
   ExceptT $ withFile filePath WriteMode (`receive` chunkSize)
-  digest' <- liftIO $ SBS.toShort . LC.sha256Hash <$> LB.readFile filePath
+  digest' <- liftIO $ LC.sha256Hash <$> LB.readFile filePath
   when (digest' /= chunkDigest) $ throwE DIGEST
 
 data XFTPErrorType

@@ -11,7 +11,6 @@ import Control.Monad (forM_, zipWithM_)
 import Control.Monad.Trans.Except (runExceptT)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
-import qualified Data.ByteString.Short as SBS
 import Data.Either (isRight)
 import qualified Data.List.NonEmpty as L
 import qualified Data.Yaml as Y
@@ -269,7 +268,7 @@ testHashChunks = do
       chunks = zipWith B.replicate sizes ['a' ..]
   zipWithM_ B.writeFile paths chunks
   digest <- sha512HashChunks paths
-  digest `shouldBe` SBS.toShort (LC.sha512Hash $ LB.fromStrict $ B.concat chunks)
+  digest `shouldBe` LC.sha512Hash (LB.fromStrict $ B.concat chunks)
 
 testDecryptChunks :: HasTestEnv => IO ()
 testDecryptChunks =

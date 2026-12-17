@@ -47,7 +47,6 @@ import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy as LB
 import Data.ByteString.Short (ShortByteString)
-import qualified Data.ByteString.Short as SBS
 import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty (..), (<|))
 import Data.Maybe (listToMaybe)
@@ -371,4 +370,4 @@ getChunkDigest XFTPChunkSpec {filePath = chunkPath, chunkOffset, chunkSize} =
   withFile chunkPath ReadMode $ \h -> do
     hSeek h AbsoluteSeek $ fromIntegral chunkOffset
     chunk <- LB.hGet h (fromIntegral chunkSize)
-    pure $! SBS.toShort $ LC.sha256Hash chunk
+    pure $! LC.sha256Hash chunk

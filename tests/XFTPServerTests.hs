@@ -134,7 +134,7 @@ runTestFileChunkDelivery s r = do
   (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   (rcvKey, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   bytes <- liftIO $ createTestChunk testChunkPath
-  digest <- liftIO $ SBS.toShort . LC.sha256Hash <$> LB.readFile testChunkPath
+  digest <- liftIO $ LC.sha256Hash <$> LB.readFile testChunkPath
   let file = FileInfo {sndKey, size = chSize, digest}
       chunkSpec = XFTPChunkSpec {filePath = testChunkPath, chunkOffset = 0, chunkSize = chSize}
   (sId, [rId]) <- createXFTPChunk s spKey file [rcvKey] Nothing
@@ -156,7 +156,7 @@ testFileChunkDeliveryAddRecipients = xftpTest4 $ \s r1 r2 r3 -> runRight_ $ do
   (rcvKey2, rpKey2) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   (rcvKey3, rpKey3) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   bytes <- liftIO $ createTestChunk testChunkPath
-  digest <- liftIO $ SBS.toShort . LC.sha256Hash <$> LB.readFile testChunkPath
+  digest <- liftIO $ LC.sha256Hash <$> LB.readFile testChunkPath
   let file = FileInfo {sndKey, size = chSize, digest}
       chunkSpec = XFTPChunkSpec {filePath = testChunkPath, chunkOffset = 0, chunkSize = chSize}
   (sId, [rId1]) <- createXFTPChunk s spKey file [rcvKey1] Nothing
@@ -181,7 +181,7 @@ runTestFileChunkDelete s r = do
   (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   (rcvKey, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   bytes <- liftIO $ createTestChunk testChunkPath
-  digest <- liftIO $ SBS.toShort . LC.sha256Hash <$> LB.readFile testChunkPath
+  digest <- liftIO $ LC.sha256Hash <$> LB.readFile testChunkPath
   let file = FileInfo {sndKey, size = chSize, digest}
       chunkSpec = XFTPChunkSpec {filePath = testChunkPath, chunkOffset = 0, chunkSize = chSize}
   (sId, [rId]) <- createXFTPChunk s spKey file [rcvKey] Nothing
@@ -204,7 +204,7 @@ testWrongChunkSize = xftpTest $ \c -> do
   (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   (rcvKey, _rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   B.writeFile testChunkPath =<< atomically (C.randomBytes (kb 96) g)
-  digest <- SBS.toShort . LC.sha256Hash <$> LB.readFile testChunkPath
+  digest <- LC.sha256Hash <$> LB.readFile testChunkPath
   let file = FileInfo {sndKey, size = kb 96, digest}
   runRight_ $
     void (createXFTPChunk c spKey file [rcvKey] Nothing)
@@ -217,7 +217,7 @@ testFileChunkExpiration fsType = withXFTPServerConfigOn (updateXFTPCfg (cfgFS fs
     (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
     (rcvKey, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
     bytes <- liftIO $ createTestChunk testChunkPath
-    digest <- liftIO $ SBS.toShort . LC.sha256Hash <$> LB.readFile testChunkPath
+    digest <- liftIO $ LC.sha256Hash <$> LB.readFile testChunkPath
     let file = FileInfo {sndKey, size = chSize, digest}
         chunkSpec = XFTPChunkSpec {filePath = testChunkPath, chunkOffset = 0, chunkSize = chSize}
     (sId, [rId]) <- createXFTPChunk c spKey file [rcvKey] Nothing
@@ -294,7 +294,7 @@ testFileStorageQuota fsType = withXFTPServerConfigOn (updateXFTPCfg (cfgFS fsTyp
     (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
     (rcvKey, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
     bytes <- liftIO $ createTestChunk testChunkPath
-    digest <- liftIO $ SBS.toShort . LC.sha256Hash <$> LB.readFile testChunkPath
+    digest <- liftIO $ LC.sha256Hash <$> LB.readFile testChunkPath
     let file = FileInfo {sndKey, size = chSize, digest}
         chunkSpec = XFTPChunkSpec {filePath = testChunkPath, chunkOffset = 0, chunkSize = chSize}
         download rId = do
@@ -322,7 +322,7 @@ testInterruptedUploadStorage fsType = withXFTPServerConfigOn (updateXFTPCfg (cfg
     (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
     (rcvKey, _) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
     void $ createTestChunk testChunkPath
-    digest <- SBS.toShort . LC.sha256Hash <$> LB.readFile testChunkPath
+    digest <- LC.sha256Hash <$> LB.readFile testChunkPath
     let file = FileInfo {sndKey, size = chSize, digest}
         chunkSpec = XFTPChunkSpec {filePath = testChunkPath, chunkOffset = 0, chunkSize = chSize}
         interruptUpload = testXFTPClient $ \c@XFTPClient {http2Client, thParams} -> do
@@ -347,7 +347,7 @@ testFileLog _ = do
   (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   (rcvKey1, rpKey1) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   (rcvKey2, rpKey2) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
-  digest <- liftIO $ SBS.toShort . LC.sha256Hash <$> LB.readFile testChunkPath
+  digest <- liftIO $ LC.sha256Hash <$> LB.readFile testChunkPath
   sIdVar <- newTVarIO NoEntity
   rIdVar1 <- newTVarIO NoEntity
   rIdVar2 <- newTVarIO NoEntity
@@ -420,7 +420,7 @@ testFileBasicAuth allowNewFiles newFileBasicAuth clntAuth success fsType =
       (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
       (rcvKey, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
       bytes <- createTestChunk testChunkPath
-      digest <- SBS.toShort . LC.sha256Hash <$> LB.readFile testChunkPath
+      digest <- LC.sha256Hash <$> LB.readFile testChunkPath
       let file = FileInfo {sndKey, size = chSize, digest}
           chunkSpec = XFTPChunkSpec {filePath = testChunkPath, chunkOffset = 0, chunkSize = chSize}
       runRight_ $
@@ -442,7 +442,7 @@ testFileSkipCommitted fsType =
       (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
       (rcvKey, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
       bytes <- createTestChunk testChunkPath
-      digest <- SBS.toShort . LC.sha256Hash <$> LB.readFile testChunkPath
+      digest <- LC.sha256Hash <$> LB.readFile testChunkPath
       let file = FileInfo {sndKey, size = chSize, digest}
           chunkSpec = XFTPChunkSpec {filePath = testChunkPath, chunkOffset = 0, chunkSize = chSize}
       runRight_ $ do

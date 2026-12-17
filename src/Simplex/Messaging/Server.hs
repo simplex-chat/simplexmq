@@ -1701,7 +1701,7 @@ client
                 pure (notifierKey, C.dh' dhKey ntfPrivDhKey, ntfPubDhKey)
               let randId = EntityId <$> atomically (C.randomShortBytes idSize g)
                   -- the remaining 24 bytes are reserved, possibly for notifier ID in the new notifications protocol
-                  sndId' = SBS.toShort $ B.take 24 $ C.sha3_384 (bs corrId)
+                  sndId' = senderIdFromCorrId (bs corrId)
                   tryCreate 0 = pure $ ERR INTERNAL
                   tryCreate n = do
                     (sndId, clntIds, queueData) <- case queueReqData of
@@ -1711,7 +1711,7 @@ client
                     -- The condition that client-provided sender ID must match hash of correlation ID
                     -- prevents "ID oracle" attack, when creating queue with supplied ID can be used to check
                     -- if queue with this ID still exists.
-                    if clntIds && unEntityId sndId /= sndId'
+                    if clntIds && sndId /= sndId'
                       then pure $ ERR $ CMD PROHIBITED
                       else do
                         rcvId <- randId

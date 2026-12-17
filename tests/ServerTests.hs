@@ -721,7 +721,7 @@ testSubPendingDelivery =
       C.CbNonce corrId <- atomically $ C.randomCbNonce g
       lnkId <- EntityId <$> atomically (C.randomShortBytes 24 g)
       let linkData = (EncDataBytes "", EncDataBytes $ B.replicate 13000 '-')
-          qrd = QRContact $ Just (lnkId, (EntityId $ SBS.toShort $ B.take 24 $ C.sha3_384 corrId, linkData))
+          qrd = QRContact $ Just (lnkId, (senderIdFromCorrId corrId, linkData))
       Resp _ NoEntity (IDS _) <- signSendRecv sh rKey (corrId, NoEntity, NEW (NewQueueReq rPub dhPub Nothing SMOnlyCreate (Just qrd) Nothing))
       let TransmissionForAuth {tToSend = lget} = encodeTransmissionForAuth params (CorrId "", lnkId, LGET)
           TransmissionForAuth {tToSend = probe} = encodeTransmissionForAuth params (CorrId "p", probeSId, _SEND "probe")
@@ -2307,7 +2307,7 @@ testInvQueueLinkData =
       (rPub, rKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
       (dhPub, _dhPriv :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
       C.CbNonce corrId <- atomically $ C.randomCbNonce g
-      let sId = EntityId $ SBS.toShort $ B.take 24 $ C.sha3_384 corrId
+      let sId = senderIdFromCorrId corrId
           ld = (EncDataBytes "fixed data", EncDataBytes "user data")
           qrd = QRMessaging $ Just (sId, ld)
       -- sender ID must be derived from corrId
@@ -2364,7 +2364,7 @@ testContactQueueLinkData =
       (dhPub, _dhPriv :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
       C.CbNonce corrId <- atomically $ C.randomCbNonce g
       lnkId <- EntityId <$> atomically (C.randomShortBytes 24 g)
-      let sId = EntityId $ SBS.toShort $ B.take 24 $ C.sha3_384 corrId
+      let sId = senderIdFromCorrId corrId
           ld = (EncDataBytes "fixed data", EncDataBytes "user data")
           qrd = QRContact $ Just (lnkId, (sId, ld))
       -- sender ID must be derived from corrId
@@ -2424,7 +2424,7 @@ testDuplicateQueueLinkData =
       (victimDhPub, _victimDhPriv :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
       C.CbNonce corrId <- atomically $ C.randomCbNonce g
       lnkId <- EntityId <$> atomically (C.randomShortBytes 24 g)
-      let victimSId = EntityId $ SBS.toShort $ B.take 24 $ C.sha3_384 corrId
+      let victimSId = senderIdFromCorrId corrId
           victimLD = (EncDataBytes "fixed data", EncDataBytes "victim user data")
           victimQRD = QRContact $ Just (lnkId, (victimSId, victimLD))
           victimReq = NEW (NewQueueReq victimPub victimDhPub Nothing SMSubscribe (Just victimQRD) Nothing)
