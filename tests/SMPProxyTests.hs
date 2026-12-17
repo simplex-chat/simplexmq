@@ -277,8 +277,7 @@ agentDeliverMessageViaProxy aTestCfg@(aSrvs, _, aViaProxy) bTestCfg@(bSrvs, _, b
       2 <- msgId <$> A.sendMessage alice bobId pqEnc noMsgFlags msg2
       get alice ##> ("", bobId, A.SENT (baseId + 2) aProxySrv)
       get bob =##> \case ("", c, Msg' _ pq msg1') -> c == aliceId && pq == pqEnc && msg1 == msg1'; _ -> False
-      ackMessage bob aliceId (baseId + 1) Nothing
-      get bob =##> \case ("", c, Msg' _ pq msg2') -> c == aliceId && pq == pqEnc && msg2 == msg2'; _ -> False
+      ackGetNext bob aliceId (baseId + 1) $ \case ("", c, Msg' _ pq msg2') -> c == aliceId && pq == pqEnc && msg2 == msg2'; _ -> False
       ackMessage bob aliceId (baseId + 2) Nothing
       let bProxySrv = if bViaProxy then Just $ L.head bSrvs else Nothing
       3 <- msgId <$> A.sendMessage bob aliceId pqEnc noMsgFlags msg1
@@ -286,8 +285,7 @@ agentDeliverMessageViaProxy aTestCfg@(aSrvs, _, aViaProxy) bTestCfg@(bSrvs, _, b
       4 <- msgId <$> A.sendMessage bob aliceId pqEnc noMsgFlags msg2
       get bob ##> ("", aliceId, A.SENT (baseId + 4) bProxySrv)
       get alice =##> \case ("", c, Msg' _ pq msg1') -> c == bobId && pq == pqEnc && msg1 == msg1'; _ -> False
-      ackMessage alice bobId (baseId + 3) Nothing
-      get alice =##> \case ("", c, Msg' _ pq msg2') -> c == bobId && pq == pqEnc && msg2 == msg2'; _ -> False
+      ackGetNext alice bobId (baseId + 3) $ \case ("", c, Msg' _ pq msg2') -> c == bobId && pq == pqEnc && msg2 == msg2'; _ -> False
       ackMessage alice bobId (baseId + 4) Nothing
   where
     msgId = subtract baseId . fst
@@ -338,7 +336,7 @@ agentDeliverMessagesViaProxyConc agentServers msgs =
           forever $
             get bob >>= \case
               ("", _, A.SENT _ _) -> pure ()
-              ("", _, Msg' mId' _ _) -> runExceptT' $ ackMessage alice bobId mId' Nothing
+              ("", _, Msg' mId' _ _) -> runExceptT' $ ackMessageAsync alice "" bobId mId' Nothing
               huh -> fail (show huh)
       bSender <- async $ forM_ msgs $ runExceptT' . A.sendMessage bob aliceId pqEnc noMsgFlags
       aRecipient <-
@@ -346,7 +344,8 @@ agentDeliverMessagesViaProxyConc agentServers msgs =
           forever $
             get alice >>= \case
               ("", _, A.SENT _ _) -> pure ()
-              ("", _, Msg' mId' _ _) -> runExceptT' $ ackMessage alice bobId mId' Nothing
+              ("", _, Msg' mId' _ _) -> runExceptT' $ ackMessageAsync alice "" bobId mId' Nothing
+              ("", _, OK) -> pure ()
               huh -> fail (show huh)
       logDebug "run waiting..."
       a2b <- async $ (waitCatch aSender >>= either throwIO pure) `finally` cancel bRecipient -- stopped sender cancels paired recipient loop
