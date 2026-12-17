@@ -19,7 +19,7 @@ In the submodule `cbits/libntruprime`, the repository simplex-chat/libntruprime,
 
 Reviewable:
 
-- `cbits/libntruprime`: the submodule, pinned to the commit of `simplex_libntruprime/`.
+- `.gitmodules` and the commit of the submodule `cbits/libntruprime`.
 - `cbits/libntruprime-SOURCE`: the URL and the SHA-256 of the tarball.
 - `scripts/libntruprime.sh`:
   - the tarball is downloaded, and its SHA-256 is checked;
@@ -46,13 +46,12 @@ Reviewable:
 - CI: steps of the ubuntu-24.04 x86-64 build entry, after the C fixture steps:
   - the test script on x86-64, i686, armv7 Arm, armv7 Thumb and aarch64 with gcc,
     and on x86-64, armv7 Arm and aarch64 with clang,
-    when the C code, the 3 headers, the commit of the submodule, the test script,
+    when the C code, the 3 headers, the commit of the submodule, SOURCE, the test script,
     or `c-sources`, `include-dirs` or `cc-options` of simplexmq.cabal changed;
   - the generator of the submodule in every run, failing on any difference;
   - the check script when the commit of the submodule, SOURCE or the script changed.
 - Unchanged: the tests and the fixture files.
-  In scripts/ci/sntrup761-c.sh, the C sources and options are taken from simplexmq.cabal,
-  those of the submodule included.
+- `scripts/ci/sntrup761-c.sh`: the C sources of simplexmq.cabal in the submodule are compiled.
 - Removed: the previous C code of `cbits/sntrup761.c`.
 - Docs: cbits/README.md, the crypto registry, the CI guide and the plan of the known-answer tests.
 
@@ -70,8 +69,8 @@ flowchart LR
   H["Bindings.hs, tests"] -->|"buffer of 6,279 or 3,044 bytes"| F["Bindings/FFI.hs<br>one lock"]
   F --> W
   CI["steps of the x86-64 build entry"] -->|"every run: regenerate and compare"| G
-  CI -->|"on a change of the submodule's commit, SOURCE or the script"| C
-  CI -->|"on a change of the code, the submodule's commit or the build: libntruprime's tests"| B
+  CI -->|"on change, the submodule's commit included"| C
+  CI -->|"on change, the submodule's commit included: libntruprime's tests"| B
 ```
 
 ## Acceptance
