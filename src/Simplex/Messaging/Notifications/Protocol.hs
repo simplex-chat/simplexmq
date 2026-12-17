@@ -47,6 +47,7 @@ import qualified Data.Aeson.Encoding as JE
 import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
+import Data.ByteString.Short (ShortByteString)
 import qualified Data.ByteString.Short as SBS
 import Data.Functor (($>))
 import Data.Kind
@@ -390,7 +391,7 @@ instance Encoding SMPQueueNtf where
     pure SMPQueueNtf {smpServer, notifierId}
     where
       requireKeyHash srv
-        | B.null (C.unKeyHash (keyHash srv)) = Left "SMP server without key hash"
+        | SBS.null (C.unKeyHash (keyHash srv)) = Left "SMP server without key hash"
         | otherwise = Right srv
 
 instance StrEncoding SMPQueueNtf where
@@ -439,7 +440,7 @@ instance FromField PushProvider where fromField = fromTextField_ $ eitherToMaybe
 
 instance ToField PushProvider where toField = toField . decodeLatin1 . strEncode
 
-data DeviceToken = DeviceToken PushProvider ByteString
+data DeviceToken = DeviceToken PushProvider ShortByteString
   deriving (Eq, Ord, Show)
 
 instance Encoding DeviceToken where
@@ -447,23 +448,23 @@ instance Encoding DeviceToken where
   smpP = DeviceToken <$> smpP <*> smpP
 
 instance StrEncoding DeviceToken where
-  strEncode (DeviceToken p t) = strEncode p <> " " <> t
+  strEncode (DeviceToken p t) = strEncode p <> " " <> SBS.fromShort t
   strP = nullToken <|> hexToken
     where
       nullToken = "apns_null test_ntf_token" $> DeviceToken PPApnsNull "test_ntf_token"
       hexToken = DeviceToken <$> strP <* A.space <*> hexStringP
       hexStringP =
         A.takeWhile (`B.elem` "0123456789abcdef") >>= \s ->
-          if even (B.length s) then pure s else fail "odd number of hex characters"
+          if even (B.length s) then pure $! SBS.toShort s else fail "odd number of hex characters"
 
 instance ToJSON DeviceToken where
-  toEncoding (DeviceToken pp t) = J.pairs $ "pushProvider" .= decodeLatin1 (strEncode pp) <> "token" .= decodeLatin1 t
-  toJSON (DeviceToken pp t) = J.object ["pushProvider" .= decodeLatin1 (strEncode pp), "token" .= decodeLatin1 t]
+  toEncoding (DeviceToken pp t) = J.pairs $ "pushProvider" .= decodeLatin1 (strEncode pp) <> "token" .= decodeLatin1 (SBS.fromShort t)
+  toJSON (DeviceToken pp t) = J.object ["pushProvider" .= decodeLatin1 (strEncode pp), "token" .= decodeLatin1 (SBS.fromShort t)]
 
 instance FromJSON DeviceToken where
   parseJSON = J.withObject "DeviceToken" $ \o -> do
     pp <- strDecode . encodeUtf8 <$?> o .: "pushProvider"
-    t <- encodeUtf8 <$> o .: "token"
+    t <- SBS.toShort . encodeUtf8 <$> o .: "token"
     pure $ DeviceToken pp t
 
 -- List of PNMessageData uses semicolon-separated encoding instead of strEncode,

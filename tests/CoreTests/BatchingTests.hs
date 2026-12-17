@@ -17,7 +17,6 @@ import Control.Monad.Trans.Except (runExceptT)
 import Crypto.Random (ChaChaDRG)
 import qualified Data.ByteString as B
 import Data.ByteString.Char8 (ByteString)
-import qualified Data.ByteString.Short as SBS
 import Data.ByteString.Unsafe (unsafeUseAsCString)
 import qualified Data.List.NonEmpty as L
 import Data.Time.Clock.System (SystemTime, getSystemTime)
@@ -61,7 +60,7 @@ batchingTests = do
 
 testBatchSubscriptions :: IO ()
 testBatchSubscriptions = do
-  sessId <- atomically . C.randomBytes 32 =<< C.newRandom
+  sessId <- atomically . C.randomShortBytes 32 =<< C.newRandom
   subs <- replicateM 300 $ randomSUB sessId
   let thParams = testTHandleParams sessId
   let batches = batchTransmissions thParams $ L.fromList subs
@@ -72,7 +71,7 @@ testBatchSubscriptions = do
 
 testBatchWithMessage :: IO ()
 testBatchWithMessage = do
-  sessId <- atomically . C.randomBytes 32 =<< C.newRandom
+  sessId <- atomically . C.randomShortBytes 32 =<< C.newRandom
   subs1 <- replicateM 60 $ randomSUB sessId
   send <- randomSEND sessId 8000
   subs2 <- replicateM 40 $ randomSUB sessId
@@ -86,7 +85,7 @@ testBatchWithMessage = do
 
 testBatchWithLargeMessage :: IO ()
 testBatchWithLargeMessage = do
-  sessId <- atomically . C.randomBytes 32 =<< C.newRandom
+  sessId <- atomically . C.randomShortBytes 32 =<< C.newRandom
   subs1 <- replicateM 60 $ randomSUB sessId
   send <- randomSEND sessId 17000
   subs2 <- replicateM 150 $ randomSUB sessId
@@ -186,7 +185,7 @@ testClientBatchWithLargeMessage = do
 
 testDecodeServerCopiesIds :: IO ()
 testDecodeServerCopiesIds = do
-  sessId <- atomically . C.randomBytes 32 =<< C.newRandom
+  sessId <- atomically . C.randomShortBytes 32 =<< C.newRandom
   subs <- replicateM 2 $ randomSUB sessId
   let thParams = testTHandleParams sessId
   [TBTransmissions s 2 _] <- pure $ batchTransmissions thParams $ L.fromList subs
@@ -287,81 +286,81 @@ testClientStub = testClientStub_ Nothing
 testClientStub_ :: Maybe (TBQueue (ServerTransmissionBatch SMPVersion ErrorType BrokerMsg)) -> IO (ProtocolClient SMPVersion ErrorType BrokerMsg)
 testClientStub_ msgQ = do
   g <- C.newRandom
-  sessId <- atomically $ C.randomBytes 32 g
+  sessId <- atomically $ C.randomShortBytes 32 g
   (rKey, _) <- atomically $ C.generateAuthKeyPair C.SX25519 g
   thAuth_ <- testTHandleAuth g rKey
   smpClientStub g sessId currentClientSMPRelayVersion thAuth_ msgQ
 
-randomSUB :: ByteString -> IO (Either TransportError (Maybe TAuthorizations, ByteString))
+randomSUB :: SessionId -> IO (Either TransportError (Maybe TAuthorizations, ByteString))
 randomSUB sessId = do
   g <- C.newRandom
-  rId <- atomically $ C.randomBytes 24 g
+  rId <- atomically $ C.randomShortBytes 24 g
   nonce@(C.CbNonce corrId) <- atomically $ C.randomCbNonce g
   (rKey, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   thAuth_ <- testTHandleAuth g rKey
   let thParams = testTHandleParams sessId
-      TransmissionForAuth {tForAuth, tToSend} = encodeTransmissionForAuth thParams (CorrId corrId, EntityId (SBS.toShort rId), Cmd SRecipient SUB)
+      TransmissionForAuth {tForAuth, tToSend} = encodeTransmissionForAuth thParams (CorrId corrId, EntityId rId, Cmd SRecipient SUB)
   pure $ (,tToSend) <$> authTransmission thAuth_ True (Just rpKey) (Just nonce) tForAuth
 
 randomSUBCmd :: ProtocolClient SMPVersion ErrorType BrokerMsg -> IO (PCTransmission ErrorType BrokerMsg)
 randomSUBCmd c = do
   g <- C.newRandom
-  rId <- atomically $ C.randomBytes 24 g
+  rId <- atomically $ C.randomShortBytes 24 g
   (_, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
-  mkTransmission c (EntityId (SBS.toShort rId), Just rpKey, Cmd SRecipient SUB)
+  mkTransmission c (EntityId rId, Just rpKey, Cmd SRecipient SUB)
 
 randomSUBClientCmd :: TVar ChaChaDRG -> STM (ClientCommand BrokerMsg)
 randomSUBClientCmd g = do
-  rId <- C.randomBytes 24 g
+  rId <- C.randomShortBytes 24 g
   (_, rpKey) <- C.generateAuthKeyPair C.SEd25519 g
-  pure (EntityId (SBS.toShort rId), Just rpKey, Cmd SRecipient SUB)
+  pure (EntityId rId, Just rpKey, Cmd SRecipient SUB)
 
 randomENDCmd :: IO (Transmission BrokerMsg)
 randomENDCmd = do
   g <- C.newRandom
-  rId <- atomically $ C.randomBytes 24 g
-  pure (CorrId "", EntityId (SBS.toShort rId), END)
+  rId <- atomically $ C.randomShortBytes 24 g
+  pure (CorrId "", EntityId rId, END)
 
 randomNMSGCmd :: SystemTime -> IO (Transmission BrokerMsg)
 randomNMSGCmd ts = do
   g <- C.newRandom
-  nId <- atomically $ C.randomBytes 24 g
+  nId <- atomically $ C.randomShortBytes 24 g
   msgId <- atomically $ randomMsgId 24 g
   (k, pk) <- atomically $ C.generateKeyPair g
   nonce <- atomically $ C.randomCbNonce g
   let msgMeta = NMsgMeta {msgId, msgTs = ts}
   Right encNMsgMeta <- pure $ C.cbEncrypt (C.dh' k pk) nonce (smpEncode msgMeta) 128
-  pure (CorrId "", EntityId (SBS.toShort nId), NMSG nonce encNMsgMeta)
+  pure (CorrId "", EntityId nId, NMSG nonce encNMsgMeta)
 
 randomSOK :: IO (Transmission BrokerMsg)
 randomSOK = do
   g <- C.newRandom
   corrId <- atomically $ C.randomBytes 24 g
-  rId <- atomically $ C.randomBytes 24 g
-  pure (CorrId corrId, EntityId (SBS.toShort rId), SOK Nothing)
+  rId <- atomically $ C.randomShortBytes 24 g
+  pure (CorrId corrId, EntityId rId, SOK Nothing)
 
 randomMSG :: IO (Transmission BrokerMsg)
 randomMSG = do
   g <- C.newRandom
   corrId <- atomically $ C.randomBytes 24 g
-  rId <- atomically $ C.randomBytes 24 g
+  rId <- atomically $ C.randomShortBytes 24 g
   msgId <- atomically $ randomMsgId 24 g
   msg <- atomically $ C.randomBytes maxMessageLength g
-  pure (CorrId corrId, EntityId (SBS.toShort rId), MSG RcvMessage {msgId, msgBody = EncRcvMsgBody msg})
+  pure (CorrId corrId, EntityId rId, MSG RcvMessage {msgId, msgBody = EncRcvMsgBody msg})
 
-randomSEND :: ByteString -> Int -> IO (Either TransportError (Maybe TAuthorizations, ByteString))
+randomSEND :: SessionId -> Int -> IO (Either TransportError (Maybe TAuthorizations, ByteString))
 randomSEND sessId len = do
   g <- C.newRandom
-  sId <- atomically $ C.randomBytes 24 g
+  sId <- atomically $ C.randomShortBytes 24 g
   nonce@(C.CbNonce corrId) <- atomically $ C.randomCbNonce g
   (sKey, spKey) <- atomically $ C.generateAuthKeyPair C.SX25519 g
   thAuth_ <- testTHandleAuth g sKey
   msg <- atomically $ C.randomBytes len g
   let thParams = testTHandleParams sessId
-      TransmissionForAuth {tForAuth, tToSend} = encodeTransmissionForAuth thParams (CorrId corrId, EntityId (SBS.toShort sId), Cmd SSender $ SEND noMsgFlags msg)
+      TransmissionForAuth {tForAuth, tToSend} = encodeTransmissionForAuth thParams (CorrId corrId, EntityId sId, Cmd SSender $ SEND noMsgFlags msg)
   pure $ (,tToSend) <$> authTransmission thAuth_ False (Just spKey) (Just nonce) tForAuth
 
-testTHandleParams :: ByteString -> THandleParams SMPVersion p
+testTHandleParams :: SessionId -> THandleParams SMPVersion p
 testTHandleParams sessionId =
   THandleParams
     { sessionId,
@@ -390,10 +389,10 @@ testTHandleAuth g (C.APublicAuthKey a peerServerPubKey) = case a of
 randomSENDCmd :: ProtocolClient SMPVersion ErrorType BrokerMsg -> Int -> IO (PCTransmission ErrorType BrokerMsg)
 randomSENDCmd c len = do
   g <- C.newRandom
-  sId <- atomically $ C.randomBytes 24 g
+  sId <- atomically $ C.randomShortBytes 24 g
   (_, rpKey) <- atomically $ C.generateAuthKeyPair C.SX25519 g
   msg <- atomically $ C.randomBytes len g
-  mkTransmission c (EntityId (SBS.toShort sId), Just rpKey, Cmd SSender $ SEND noMsgFlags msg)
+  mkTransmission c (EntityId sId, Just rpKey, Cmd SSender $ SEND noMsgFlags msg)
 
 lenOk :: ByteString -> Bool
 lenOk s = 0 < B.length s && B.length s <= smpBlockSize - 2

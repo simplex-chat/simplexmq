@@ -38,6 +38,7 @@ module Simplex.FileTransfer.Protocol
 import qualified Data.Aeson.TH as J
 import Data.Bifunctor (first)
 import Data.ByteString.Char8 (ByteString)
+import Data.ByteString.Short (ShortByteString)
 import qualified Data.ByteString.Short as SBS
 import Data.Int (Int64)
 import Data.Kind (Type)
@@ -194,7 +195,7 @@ deriving instance Show FileCmd
 data FileInfo = FileInfo
   { sndKey :: SndPublicAuthKey,
     size :: Word32,
-    digest :: ByteString
+    digest :: ShortByteString
   }
   deriving (Show)
 

@@ -25,6 +25,8 @@ import Data.Bits (shiftL, shiftR, (.|.))
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Internal (c2w, w2c)
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SBS
 import Data.Text (Text)
 import Data.Text.Encoding (decodeUtf8', encodeUtf8)
 import Data.Int (Int64)
@@ -104,6 +106,12 @@ instance Encoding ByteString where
   smpEncode s = B.cons (lenEncode $ B.length s) s
   {-# INLINE smpEncode #-}
   smpP = A.take =<< lenP
+  {-# INLINE smpP #-}
+
+instance Encoding ShortByteString where
+  smpEncode = smpEncode . SBS.fromShort
+  {-# INLINE smpEncode #-}
+  smpP = smpP >>= \s -> pure $! SBS.toShort s
   {-# INLINE smpP #-}
 
 lenEncode :: Int -> Char

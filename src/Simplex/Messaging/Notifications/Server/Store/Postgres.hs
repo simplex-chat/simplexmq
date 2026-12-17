@@ -62,6 +62,7 @@ import Control.Monad.Trans.Except
 import Data.Bitraversable (bimapM)
 import qualified Data.ByteArray.Encoding as BAE
 import Data.ByteString.Char8 (ByteString)
+import Data.ByteString.Short (ShortByteString)
 import qualified Data.ByteString.Short as SBS
 import Data.Either (fromRight)
 import Data.Functor (($>))
@@ -199,7 +200,7 @@ updateTokenDate db NtfTknRec {ntfTknId, tknUpdatedAt} = do
   when (maybe True (ts /=) tknUpdatedAt) $ do
     void $ DB.execute db "UPDATE tokens SET updated_at = ? WHERE token_id = ?" (ts, ntfTknId)
 
-type NtfTknRow = (NtfTokenId, PushProvider, Binary ByteString, NtfTknStatus, NtfPublicAuthKey, C.PrivateKeyX25519, C.DhSecretX25519, Binary ByteString, Word16, Maybe SystemDate)
+type NtfTknRow = (NtfTokenId, PushProvider, Binary ShortByteString, NtfTknStatus, NtfPublicAuthKey, C.PrivateKeyX25519, C.DhSecretX25519, Binary ByteString, Word16, Maybe SystemDate)
 
 ntfTknQuery :: Query
 ntfTknQuery =

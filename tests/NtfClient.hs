@@ -25,6 +25,7 @@ import qualified Data.Aeson.Types as JT
 import Data.ByteString.Builder (lazyByteString)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
+import Data.ByteString.Short (ShortByteString)
 import qualified Data.ByteString.Short as SBS
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map.Strict as M
@@ -202,18 +203,18 @@ ntfServerTest ::
   forall c smp.
   (HasTestEnv, Transport c, Encoding smp) =>
   TProxy c 'TServer ->
-  (Maybe TAuthorizations, ByteString, ByteString, smp) ->
-  IO (Maybe TAuthorizations, ByteString, ByteString, NtfResponse)
+  (Maybe TAuthorizations, ByteString, ShortByteString, smp) ->
+  IO (Maybe TAuthorizations, ByteString, ShortByteString, NtfResponse)
 ntfServerTest _ t = runNtfTest $ \h -> tPut' h t >> tGet' h
   where
-    tPut' :: THandleNTF c 'TClient -> (Maybe TAuthorizations, ByteString, ByteString, smp) -> IO ()
+    tPut' :: THandleNTF c 'TClient -> (Maybe TAuthorizations, ByteString, ShortByteString, smp) -> IO ()
     tPut' h@THandle {params = THandleParams {sessionId, implySessId}} (sig, corrId, queueId, smp) = do
       let t' = if implySessId then smpEncode (corrId, queueId, smp) else smpEncode (sessionId, corrId, queueId, smp)
       [Right ()] <- tPut h [Right (sig, t')]
       pure ()
     tGet' h = do
       [(CorrId corrId, EntityId qId, Right cmd)] <- tGetClient h
-      pure (Nothing, corrId, SBS.fromShort qId, cmd)
+      pure (Nothing, corrId, qId, cmd)
 
 ntfTest :: (HasTestEnv, Transport c) => TProxy c 'TServer -> (THandleNTF c 'TClient -> IO ()) -> Expectation
 ntfTest _ test' = runNtfTest test' `shouldReturn` ()
@@ -226,7 +227,7 @@ data APNSMockResponse = APNSRespOk | APNSRespError Status Text
 
 data APNSMockServer = APNSMockServer
   { action :: Async (),
-    notifications :: TM.TMap ByteString (TBQueue APNSMockRequest),
+    notifications :: TM.TMap ShortByteString (TBQueue APNSMockRequest),
     http2Server :: HTTP2Server
   }
 
@@ -288,7 +289,7 @@ getAPNSMockServer config@HTTP2ServerConfig {qSize} = do
               sendResponse . H.responseBuilder status [] . lazyByteString $ J.encode APNSErrorResponse {reason}
       case J.decodeStrict' bodyHead of
         Just notification -> do
-          Just token <- pure $ B.stripPrefix "/3/device/" =<< H.requestPath request
+          Just token <- pure $ SBS.toShort <$> (B.stripPrefix "/3/device/" =<< H.requestPath request)
           q <- atomically $ TM.lookup token notifications >>= maybe (newTokenQueue token) pure
           atomically $ writeTBQueue q APNSMockRequest {notification}
           sendApnsResponse APNSRespOk

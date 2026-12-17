@@ -33,6 +33,8 @@ import qualified Data.Attoparsec.ByteString.Char8 as A
 import qualified Data.ByteString.Base64.URL as U
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SBS
 import Data.Char (isAlphaNum)
 import Data.Int (Int64)
 import Data.IntSet (IntSet)
@@ -79,6 +81,14 @@ instance StrEncoding ByteString where
   strDecode = U.decode
   {-# INLINE strDecode #-}
   strP = base64urlP
+  {-# INLINE strP #-}
+
+instance StrEncoding ShortByteString where
+  strEncode = strEncode . SBS.fromShort
+  {-# INLINE strEncode #-}
+  strDecode = fmap SBS.toShort . strDecode
+  {-# INLINE strDecode #-}
+  strP = strP >>= \s -> pure $! SBS.toShort s
   {-# INLINE strP #-}
 
 base64urlP :: Parser ByteString

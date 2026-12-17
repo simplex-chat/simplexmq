@@ -25,6 +25,7 @@ import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Builder (Builder)
 import qualified Data.ByteString.Builder as BB
 import qualified Data.ByteString.Lazy as LB
+import Data.ByteString.Short (ShortByteString)
 import Data.Functor (($>))
 import Data.Int (Int32, Int64)
 import Data.List (intersperse)
@@ -51,6 +52,7 @@ import Simplex.Messaging.Agent.Store.Postgres.Options (DBOpts (..))
 import Simplex.Messaging.Agent.Store.Shared (MigrationConfig (..), MigrationConfirmation (..))
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Protocol (RcvPublicAuthKey, RecipientId, SenderId)
+import Simplex.Messaging.Transport (EntityId (..))
 import Simplex.Messaging.Server.QueueStore (ServerEntityStatus (..))
 import Simplex.Messaging.Server.QueueStore.Postgres ()
 import Simplex.Messaging.Server.StoreLog (openWriteStoreLog)
@@ -181,7 +183,7 @@ mkFileRec senderId fileInfo path createdAt expiresAt status = do
   fileStatus <- newTVarIO status
   pure FileRec {senderId, fileInfo, filePath, recipientIds, createdAt, expiresAt, fileStatus}
 
-type FileRecRow = (SenderId, Int32, ByteString, ByteString, Maybe FilePath, RoundedFileTime, Maybe RoundedFileTime, ServerEntityStatus)
+type FileRecRow = (SenderId, Int32, ShortByteString, ByteString, Maybe FilePath, RoundedFileTime, Maybe RoundedFileTime, ServerEntityStatus)
 
 rowToFileRec :: FileRecRow -> IO (Either XFTPErrorType FileRec)
 rowToFileRec (sId, size, digest, sndKeyBs, path, createdAt, expiresAt, status) =
@@ -284,7 +286,7 @@ exportFileStore storeLogFilePath dbCfg = do
       db
       "SELECT sender_id, file_size, file_digest, sender_key, file_path, created_at, expires_at, status FROM files ORDER BY created_at"
       (0 :: Int)
-      ( \(!fc) (sId, size :: Int32, digest :: ByteString, sndKeyBs :: ByteString, path :: Maybe String, createdAt, expiresAt, status) ->
+      ( \(!fc) (sId, size :: Int32, digest :: ShortByteString, sndKeyBs :: ByteString, path :: Maybe String, createdAt, expiresAt, status) ->
           case C.decodePubKey sndKeyBs of
             Right sndKey -> do
               let fileInfo = FileInfo {sndKey, size = fromIntegral size, digest}
@@ -332,7 +334,7 @@ fileRecToCSV sId FileRec {fileInfo = FileInfo {sndKey, size, digest}, filePath, 
   pure $ LB.toStrict $ BB.toLazyByteString $ mconcat (BB.char7 ',' `intersperse` fields path status) <> BB.char7 '\n'
   where
     fields path status =
-      [ renderField (toField sId),
+      [ renderField (toField (Binary (unEntityId sId))),
         renderField (toField (fromIntegral size :: Int32)),
         renderField (toField (Binary digest)),
         renderField (toField (Binary (C.encodePubKey sndKey))),
@@ -347,8 +349,8 @@ recipientToCSV rId sId rKey =
   LB.toStrict $ BB.toLazyByteString $ mconcat (BB.char7 ',' `intersperse` fields) <> BB.char7 '\n'
   where
     fields =
-      [ renderField (toField rId),
-        renderField (toField sId),
+      [ renderField (toField (Binary (unEntityId rId))),
+        renderField (toField (Binary (unEntityId sId))),
         renderField (toField (Binary (C.encodePubKey rKey)))
       ]
 

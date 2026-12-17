@@ -682,9 +682,9 @@ instance ToField SMPServiceRole where toField = toField . decodeLatin1 . smpEnco
 instance FromField SMPServiceRole where fromField = fromTextField_ $ eitherToMaybe . smpDecode . encodeUtf8
 
 #if !defined(dbPostgres)
-instance ToField EntityId where toField (EntityId s) = toField $ Binary $ SBS.fromShort s
+instance ToField EntityId where toField (EntityId s) = toField $ Binary s
 
-instance FromField EntityId where fromField = blobFieldDecoder $ Right . EntityId . SBS.toShort
+deriving newtype instance FromField EntityId
 
 instance FromField QueueMode where fromField = fromTextField_ $ eitherToMaybe . smpDecode . encodeUtf8
 
@@ -708,7 +708,7 @@ deriving newtype instance FromField EncDataBytes
 
 instance ToField MsgId where toField = toField . Binary . unMsgId
 
-instance FromField MsgId where fromField = blobFieldDecoder mkMsgId
+instance FromField MsgId where fromField = blobFieldDecoder $ mkMsgId . SBS.toShort
 
 deriving newtype instance ToField (RoundedSystemTime t)
 

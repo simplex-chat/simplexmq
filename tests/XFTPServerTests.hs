@@ -17,7 +17,6 @@ import Control.Monad.Except
 import Control.Monad.IO.Unlift
 import qualified Crypto.PubKey.RSA as RSA
 import Data.Bifunctor (first)
-import qualified Data.ByteString.Base64.URL as B64
 import Data.ByteString.Builder (byteString)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
@@ -29,7 +28,6 @@ import Data.List (find, isInfixOf)
 import Data.List.NonEmpty (NonEmpty)
 import Data.Time.Clock (getCurrentTime)
 import qualified Data.X509 as X
-import Data.X509.Validation (Fingerprint (..), getFingerprint)
 import Network.HPACK.Token (tokenKey)
 import qualified Network.HTTP2.Client as H2
 import qualified Network.TLS as T
@@ -40,12 +38,13 @@ import qualified Simplex.FileTransfer.Client as A
 import Simplex.FileTransfer.Description (kb)
 import Simplex.FileTransfer.Protocol (FileCmd (..), FileCommand (..), FileInfo (..), SFileParty (..), XFTPFileId, xftpBlockSize, xftpEncodeAuthTransmission)
 import Simplex.FileTransfer.Server.Env (AFStoreType, XFTPServerConfig (..))
+import Simplex.FileTransfer.Server.StoreLog (serverFileName)
 import Simplex.FileTransfer.Transport (XFTPClientHandshake (..), XFTPClientHello (..), XFTPErrorType (..), XFTPRcvChunkSpec (..), XFTPServerHandshake (..), receiveFile, data VersionXFTP)
 import Simplex.Messaging.Client (NetworkConfig (..), NetworkTimeout (..), ProtocolClientError (..), defaultNetworkConfig)
 import qualified Simplex.Messaging.Crypto as C
 import qualified Simplex.Messaging.Crypto.Lazy as LC
 import Simplex.Messaging.Encoding (smpDecode, smpEncode)
-import Simplex.Messaging.Protocol (BasicAuth, EntityId (..), RecipientId, SenderId, data NoEntity)
+import Simplex.Messaging.Protocol (BasicAuth, RecipientId, SenderId, data NoEntity)
 import Simplex.Messaging.Server.Expiration (ExpirationConfig (..))
 import Simplex.Messaging.Transport (CertChainPubKey (..), TLS (..), TransportPeer (..), closeTLS, defaultSupportedParams, defaultSupportedParamsHTTPS)
 import Simplex.Messaging.Transport.Client (TransportClientConfig (..), TransportHost (..), defaultTransportClientConfig, runTLSTransportClient)
@@ -121,7 +120,7 @@ createXFTPChunk :: XFTPClient -> C.APrivateAuthKey -> FileInfo -> NonEmpty C.APu
 createXFTPChunk c spKey file rcps auth = (\(sId, rIds, _) -> (sId, rIds)) <$> A.createXFTPChunk c spKey file rcps auth Nothing
 
 readChunk :: HasTestEnv => XFTPFileId -> IO ByteString
-readChunk sId = B.readFile (xftpServerFiles </> B.unpack (B64.encode $ SBS.fromShort $ unEntityId sId))
+readChunk sId = B.readFile (xftpServerFiles </> serverFileName sId)
 
 testFileChunkDelivery :: HasTestEnv => AFStoreType -> Expectation
 testFileChunkDelivery = xftpTest $ \c -> runRight_ $ runTestFileChunkDelivery c c
@@ -135,7 +134,7 @@ runTestFileChunkDelivery s r = do
   (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   (rcvKey, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   bytes <- liftIO $ createTestChunk testChunkPath
-  digest <- liftIO $ LC.sha256Hash <$> LB.readFile testChunkPath
+  digest <- liftIO $ SBS.toShort . LC.sha256Hash <$> LB.readFile testChunkPath
   let file = FileInfo {sndKey, size = chSize, digest}
       chunkSpec = XFTPChunkSpec {filePath = testChunkPath, chunkOffset = 0, chunkSize = chSize}
   (sId, [rId]) <- createXFTPChunk s spKey file [rcvKey] Nothing
@@ -157,7 +156,7 @@ testFileChunkDeliveryAddRecipients = xftpTest4 $ \s r1 r2 r3 -> runRight_ $ do
   (rcvKey2, rpKey2) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   (rcvKey3, rpKey3) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   bytes <- liftIO $ createTestChunk testChunkPath
-  digest <- liftIO $ LC.sha256Hash <$> LB.readFile testChunkPath
+  digest <- liftIO $ SBS.toShort . LC.sha256Hash <$> LB.readFile testChunkPath
   let file = FileInfo {sndKey, size = chSize, digest}
       chunkSpec = XFTPChunkSpec {filePath = testChunkPath, chunkOffset = 0, chunkSize = chSize}
   (sId, [rId1]) <- createXFTPChunk s spKey file [rcvKey1] Nothing
@@ -182,7 +181,7 @@ runTestFileChunkDelete s r = do
   (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   (rcvKey, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   bytes <- liftIO $ createTestChunk testChunkPath
-  digest <- liftIO $ LC.sha256Hash <$> LB.readFile testChunkPath
+  digest <- liftIO $ SBS.toShort . LC.sha256Hash <$> LB.readFile testChunkPath
   let file = FileInfo {sndKey, size = chSize, digest}
       chunkSpec = XFTPChunkSpec {filePath = testChunkPath, chunkOffset = 0, chunkSize = chSize}
   (sId, [rId]) <- createXFTPChunk s spKey file [rcvKey] Nothing
@@ -205,7 +204,7 @@ testWrongChunkSize = xftpTest $ \c -> do
   (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   (rcvKey, _rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   B.writeFile testChunkPath =<< atomically (C.randomBytes (kb 96) g)
-  digest <- LC.sha256Hash <$> LB.readFile testChunkPath
+  digest <- SBS.toShort . LC.sha256Hash <$> LB.readFile testChunkPath
   let file = FileInfo {sndKey, size = kb 96, digest}
   runRight_ $
     void (createXFTPChunk c spKey file [rcvKey] Nothing)
@@ -218,7 +217,7 @@ testFileChunkExpiration fsType = withXFTPServerConfigOn (updateXFTPCfg (cfgFS fs
     (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
     (rcvKey, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
     bytes <- liftIO $ createTestChunk testChunkPath
-    digest <- liftIO $ LC.sha256Hash <$> LB.readFile testChunkPath
+    digest <- liftIO $ SBS.toShort . LC.sha256Hash <$> LB.readFile testChunkPath
     let file = FileInfo {sndKey, size = chSize, digest}
         chunkSpec = XFTPChunkSpec {filePath = testChunkPath, chunkOffset = 0, chunkSize = chSize}
     (sId, [rId]) <- createXFTPChunk c spKey file [rcvKey] Nothing
@@ -295,7 +294,7 @@ testFileStorageQuota fsType = withXFTPServerConfigOn (updateXFTPCfg (cfgFS fsTyp
     (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
     (rcvKey, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
     bytes <- liftIO $ createTestChunk testChunkPath
-    digest <- liftIO $ LC.sha256Hash <$> LB.readFile testChunkPath
+    digest <- liftIO $ SBS.toShort . LC.sha256Hash <$> LB.readFile testChunkPath
     let file = FileInfo {sndKey, size = chSize, digest}
         chunkSpec = XFTPChunkSpec {filePath = testChunkPath, chunkOffset = 0, chunkSize = chSize}
         download rId = do
@@ -323,7 +322,7 @@ testInterruptedUploadStorage fsType = withXFTPServerConfigOn (updateXFTPCfg (cfg
     (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
     (rcvKey, _) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
     void $ createTestChunk testChunkPath
-    digest <- LC.sha256Hash <$> LB.readFile testChunkPath
+    digest <- SBS.toShort . LC.sha256Hash <$> LB.readFile testChunkPath
     let file = FileInfo {sndKey, size = chSize, digest}
         chunkSpec = XFTPChunkSpec {filePath = testChunkPath, chunkOffset = 0, chunkSize = chSize}
         interruptUpload = testXFTPClient $ \c@XFTPClient {http2Client, thParams} -> do
@@ -348,7 +347,7 @@ testFileLog _ = do
   (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   (rcvKey1, rpKey1) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   (rcvKey2, rpKey2) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
-  digest <- liftIO $ LC.sha256Hash <$> LB.readFile testChunkPath
+  digest <- liftIO $ SBS.toShort . LC.sha256Hash <$> LB.readFile testChunkPath
   sIdVar <- newTVarIO NoEntity
   rIdVar1 <- newTVarIO NoEntity
   rIdVar2 <- newTVarIO NoEntity
@@ -421,7 +420,7 @@ testFileBasicAuth allowNewFiles newFileBasicAuth clntAuth success fsType =
       (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
       (rcvKey, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
       bytes <- createTestChunk testChunkPath
-      digest <- LC.sha256Hash <$> LB.readFile testChunkPath
+      digest <- SBS.toShort . LC.sha256Hash <$> LB.readFile testChunkPath
       let file = FileInfo {sndKey, size = chSize, digest}
           chunkSpec = XFTPChunkSpec {filePath = testChunkPath, chunkOffset = 0, chunkSize = chSize}
       runRight_ $
@@ -443,7 +442,7 @@ testFileSkipCommitted fsType =
       (sndKey, spKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
       (rcvKey, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
       bytes <- createTestChunk testChunkPath
-      digest <- LC.sha256Hash <$> LB.readFile testChunkPath
+      digest <- SBS.toShort . LC.sha256Hash <$> LB.readFile testChunkPath
       let file = FileInfo {sndKey, size = chSize, digest}
           chunkSpec = XFTPChunkSpec {filePath = testChunkPath, chunkOffset = 0, chunkSize = chSize}
       runRight_ $ do
@@ -508,9 +507,8 @@ withH2Client tlsParams cfg caHash action =
 testSNICertSelection :: HasTestEnv => Expectation
 testSNICertSelection =
   withXFTPServerSNI $ \_ -> do
-    Fingerprint fpHTTP <- loadFileFingerprint "tests/fixtures/web_ca.crt"
-    let caHTTP = C.KeyHash fpHTTP
-        cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
+    caHTTP <- loadFileFingerprint "tests/fixtures/web_ca.crt"
+    let cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
     runTLSTransportClient defaultSupportedParamsHTTPS Nothing cfg Nothing "localhost" xftpTestPort (Just caHTTP) $ \(tls :: TLS 'TClient) -> do
       tlsALPN tls `shouldBe` Just "h2"
       case getCerts tls of
@@ -521,9 +519,8 @@ testSNICertSelection =
 testNoSNICertSelection :: HasTestEnv => Expectation
 testNoSNICertSelection =
   withXFTPServerSNI $ \_ -> do
-    Fingerprint fpXFTP <- loadFileFingerprint "tests/fixtures/ca.crt"
-    let caXFTP = C.KeyHash fpXFTP
-        cfg = defaultTransportClientConfig {clientALPN = Just ["xftp/1"], useSNI = False}
+    caXFTP <- loadFileFingerprint "tests/fixtures/ca.crt"
+    let cfg = defaultTransportClientConfig {clientALPN = Just ["xftp/1"], useSNI = False}
     runTLSTransportClient defaultSupportedParams Nothing cfg Nothing "localhost" xftpTestPort (Just caXFTP) $ \(tls :: TLS 'TClient) -> do
       tlsALPN tls `shouldBe` Just "xftp/1"
       case getCerts tls of
@@ -549,9 +546,8 @@ testSNICertReload = do
 testCORSHeaders :: HasTestEnv => Expectation
 testCORSHeaders =
   withXFTPServerSNI $ \_ -> do
-    Fingerprint fpHTTP <- loadFileFingerprint "tests/fixtures/web_ca.crt"
-    let caHTTP = C.KeyHash fpHTTP
-        cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
+    caHTTP <- loadFileFingerprint "tests/fixtures/web_ca.crt"
+    let cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
     withH2Client defaultSupportedParamsHTTPS cfg caHTTP $ \h2 -> do
       let req = H2.requestNoBody "POST" "/" []
       HC.HTTP2Response {HC.response} <- either (error . show) pure =<< HC.sendRequest h2 req (Just 5000000)
@@ -561,9 +557,8 @@ testCORSHeaders =
 testCORSPreflight :: HasTestEnv => Expectation
 testCORSPreflight =
   withXFTPServerSNI $ \_ -> do
-    Fingerprint fpHTTP <- loadFileFingerprint "tests/fixtures/web_ca.crt"
-    let caHTTP = C.KeyHash fpHTTP
-        cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
+    caHTTP <- loadFileFingerprint "tests/fixtures/web_ca.crt"
+    let cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
     withH2Client defaultSupportedParamsHTTPS cfg caHTTP $ \h2 -> do
       let req = H2.requestNoBody "OPTIONS" "/" []
       HC.HTTP2Response {HC.response} <- either (error . show) pure =<< HC.sendRequest h2 req (Just 5000000)
@@ -575,9 +570,8 @@ testCORSPreflight =
 testNoCORSWithoutSNI :: HasTestEnv => Expectation
 testNoCORSWithoutSNI =
   withXFTPServerSNI $ \_ -> do
-    Fingerprint fpXFTP <- loadFileFingerprint "tests/fixtures/ca.crt"
-    let caXFTP = C.KeyHash fpXFTP
-        cfg = defaultTransportClientConfig {clientALPN = Just ["xftp/1"], useSNI = False}
+    caXFTP <- loadFileFingerprint "tests/fixtures/ca.crt"
+    let cfg = defaultTransportClientConfig {clientALPN = Just ["xftp/1"], useSNI = False}
     withH2Client defaultSupportedParams cfg caXFTP $ \h2 -> do
       let req = H2.requestNoBody "POST" "/" []
       HC.HTTP2Response {HC.response} <- either (error . show) pure =<< HC.sendRequest h2 req (Just 5000000)
@@ -590,11 +584,9 @@ testFileChunkDeliverySNI =
 testWebHandshake :: HasTestEnv => Expectation
 testWebHandshake =
   withXFTPServerSNI $ \_ -> do
-    Fingerprint fpWeb <- loadFileFingerprint "tests/fixtures/web_ca.crt"
-    Fingerprint fpXFTP <- loadFileFingerprint "tests/fixtures/ca.crt"
-    let webCaHash = C.KeyHash fpWeb
-        keyHash = C.KeyHash fpXFTP
-        cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
+    webCaHash <- loadFileFingerprint "tests/fixtures/web_ca.crt"
+    keyHash <- loadFileFingerprint "tests/fixtures/ca.crt"
+    let cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
     withH2Client defaultSupportedParamsHTTPS cfg webCaHash $ \h2 -> do
       -- Send web challenge as XFTPClientHello
       g <- C.newRandom
@@ -612,11 +604,10 @@ testWebHandshake =
       (leafCert, idCert) <- case chainIdCaCerts certChain of
         CCValid {leafCert, idCert} -> pure (leafCert, idCert)
         _ -> error "expected CCValid chain"
-      let Fingerprint idCertFP = getFingerprint idCert X.HashSHA256
-      C.KeyHash idCertFP `shouldBe` keyHash
+      C.certificateFingerprint idCert `shouldBe` keyHash
       -- Verify challenge signature (identity proof)
       leafPubKey <- either error pure $ C.x509ToPublic' $ X.certPubKey $ X.signedObject $ X.getSigned leafCert
-      C.verify leafPubKey sig (challenge <> sessionId) `shouldBe` True
+      C.verify leafPubKey sig (challenge <> SBS.fromShort sessionId) `shouldBe` True
       -- Verify signedPubKey (DH key auth)
       void $ either error pure $ C.verifyX509 leafPubKey signedPubKey
       -- Send client handshake with echoed challenge
@@ -630,11 +621,9 @@ testWebHandshake =
 testWebReHandshake :: HasTestEnv => Expectation
 testWebReHandshake =
   withXFTPServerSNI $ \_ -> do
-    Fingerprint fpWeb <- loadFileFingerprint "tests/fixtures/web_ca.crt"
-    Fingerprint fpXFTP <- loadFileFingerprint "tests/fixtures/ca.crt"
-    let webCaHash = C.KeyHash fpWeb
-        keyHash = C.KeyHash fpXFTP
-        cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
+    webCaHash <- loadFileFingerprint "tests/fixtures/web_ca.crt"
+    keyHash <- loadFileFingerprint "tests/fixtures/ca.crt"
+    let cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
     withH2Client defaultSupportedParamsHTTPS cfg webCaHash $ \h2 -> do
       g <- C.newRandom
       -- First handshake
@@ -662,9 +651,8 @@ testWebReHandshake =
 testStaleWebSession :: HasTestEnv => Expectation
 testStaleWebSession =
   withXFTPServerSNI $ \_ -> do
-    Fingerprint fpWeb <- loadFileFingerprint "tests/fixtures/web_ca.crt"
-    let webCaHash = C.KeyHash fpWeb
-        cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
+    webCaHash <- loadFileFingerprint "tests/fixtures/web_ca.crt"
+    let cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
     withH2Client defaultSupportedParamsHTTPS cfg webCaHash $ \h2 -> do
       -- Send a command on web connection without doing hello (no xftp-web-hello header)
       dummyBody <- either (error . show) pure $ C.pad "PING" xftpBlockSize

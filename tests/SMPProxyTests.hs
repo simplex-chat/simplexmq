@@ -22,7 +22,6 @@ import Control.Monad (forM, forM_, forever, replicateM_)
 import Control.Monad.Trans.Except (ExceptT, runExceptT)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
-import qualified Data.ByteString.Short as SBS
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as L
 import Data.Time.Clock (getCurrentTime)
@@ -501,7 +500,7 @@ testFwdCorrIdSize =
         g <- C.newRandom
         (cmdPubKey, _) <- atomically $ C.generateKeyPair g
         forM_ (["", "2", "3333333333333333333333333"] :: [ByteString]) $ \corrId -> do
-          (_, _, reply) <- sendRecv th (Nothing, corrId, SMP.EntityId $ SBS.toShort sessId, SMP.PFWD currentClientSMPRelayVersion cmdPubKey (SMP.EncTransmission ""))
+          (_, _, reply) <- sendRecv th (Nothing, corrId, SMP.EntityId sessId, SMP.PFWD currentClientSMPRelayVersion cmdPubKey (SMP.EncTransmission ""))
           reply `shouldBe` Right (SMP.ERR $ SMP.CMD SMP.SYNTAX)
 
 testForwardedAuthErrorDelay :: HasTestEnv => IO ()
@@ -543,7 +542,7 @@ testForwardedQueueLocked =
       let proxySend sId = runExceptT' $ proxySMPMessage pc NRMInteractive sess Nothing sId noMsgFlags "hello"
       withPostgres $ \locker -> withPostgres $ \db -> do
         PSQL.begin locker
-        [Only (1 :: Int)] <- PSQL.query locker "SELECT 1 FROM msg_queues WHERE recipient_id = ? FOR UPDATE" (Only $ Binary $ SBS.fromShort rIdA)
+        [Only (1 :: Int)] <- PSQL.query locker "SELECT 1 FROM msg_queues WHERE recipient_id = ? FOR UPDATE" (Only $ Binary rIdA)
         [Only (lockerPid :: Int)] <- PSQL.query_ locker "SELECT pg_backend_pid()"
         withAsync (proxySend sIdA) $ \sendA -> do
           let waitBlocked =
@@ -666,7 +665,7 @@ testLateResponseDelivered =
     ts <- getCurrentTime
     msgQ <- newTBQueueIO 4
     c <- either (fail . show) pure =<< getProtocolClient g NRMBackground (1, testSMPServer, Nothing) defaultSMPClientConfig [] (Just msgQ) ts (\_ -> pure ())
-    rId <- atomically $ SMP.EntityId . SBS.toShort <$> C.randomBytes 24 g
+    rId <- atomically $ SMP.EntityId <$> C.randomShortBytes 24 g
     (_, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
     runExceptT (sendProtocolCommand_ c NRMBackground Nothing (Just 100000) (Just rpKey) rId (SMP.Cmd SMP.SRecipient SMP.SUB))
       `shouldReturn` Left PCEResponseTimeout

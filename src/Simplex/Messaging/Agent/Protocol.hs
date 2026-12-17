@@ -213,6 +213,7 @@ import qualified Data.ByteString.Base64.URL as B64
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy as LB
+import Data.ByteString.Short (ShortByteString)
 import qualified Data.ByteString.Short as SBS
 import Data.Char (toLower, toUpper)
 import Data.Foldable (find)
@@ -361,9 +362,9 @@ type ATransmission = (ACorrId, AEntityId, AEvt)
 
 type UserId = Int64
 
-type AEntityId = ByteString
+type AEntityId = ShortByteString
 
-type ACorrId = ByteString
+type ACorrId = ShortByteString
 
 data AEntity = AEConn | AERcvFile | AESndFile | AENone
   deriving (Eq, Show)
@@ -1393,11 +1394,11 @@ connModeT = \case
   _ -> Nothing
 
 -- | SMP agent connection ID.
-type ConnId = ByteString
+type ConnId = ShortByteString
 
-type ConfirmationId = ByteString
+type ConfirmationId = ShortByteString
 
-type InvitationId = ByteString
+type InvitationId = ShortByteString
 
 data ConnVerifyCodes = ConnVerifyCodes
   { codeAD :: ByteString,
@@ -1734,7 +1735,7 @@ instance FromJSON AConnectionLink where
 
 instance ConnectionModeI m => StrEncoding (ConnShortLink m) where
   strEncode = \case
-    CSLInvitation sch srv (SMP.EntityId lnkId) (LinkKey k) -> slEncode sch srv 'i' (SBS.fromShort lnkId) k
+    CSLInvitation sch srv (SMP.EntityId lnkId) (LinkKey k) -> slEncode sch srv 'i' lnkId k
     CSLContact sch ct srv (LinkKey k) -> slEncode sch srv (toLower $ ctTypeChar ct) "" k
     where
       slEncode sch (SMPServer (h :| hs) port (C.KeyHash kh)) linkType lnkId k =
@@ -1743,13 +1744,13 @@ instance ConnectionModeI m => StrEncoding (ConnShortLink m) where
           (baseUri, paramHosts) = case sch of
             SLSSimplex -> (SSSimplex, h : hs)
             SLSServer -> (SSAppServer (SrvLoc h ""), hs)
-          lnkIdStr = if B.null lnkId then "" else B64.encodeUnpadded lnkId <> "/"
+          lnkIdStr = if SBS.null lnkId then "" else B64.encodeUnpadded (SBS.fromShort lnkId) <> "/"
           queryStr = if B.null query then "" else "?" <> query
           query =
             strEncode . QSP QEscape $
               [("h", strEncode (TransportHosts_ paramHosts)) | not (null paramHosts)]
                 <> [("p", B.pack port) | not (null port)]
-                <> [("c", B64.encodeUnpadded kh) | not (B.null kh)]
+                <> [("c", B64.encodeUnpadded $ SBS.fromShort kh) | not (SBS.null kh)]
   strP = (\(ACSL _ l) -> checkConnMode l) <$?> strP
   {-# INLINE strP #-}
 
@@ -1917,7 +1918,7 @@ deriving instance Eq (ConnLinkData c)
 
 deriving instance Show (ConnLinkData c)
 
-newtype RatchetKeyId = RatchetKeyId ByteString
+newtype RatchetKeyId = RatchetKeyId ShortByteString
   deriving (Eq, Show)
   deriving newtype (Encoding, StrEncoding)
 
@@ -2332,7 +2333,7 @@ commandP binaryP =
       LSET_ -> s (LSET <$> strP <*> optional (A.space *> strP))
       LGET_ -> s (LGET <$> strP)
       JOIN_ -> s (JOIN <$> strP_ <*> (strP_ <|> pure SMP.SMSubscribe) <*> binaryP)
-      LET_ -> s (LET <$> A.takeTill (== ' ') <* A.space <*> binaryP)
+      LET_ -> s (LET . SBS.toShort <$> A.takeTill (== ' ') <* A.space <*> binaryP)
       ACK_ -> s (ACK <$> A.decimal <*> optional (A.space *> binaryP))
       SWCH_ -> pure SWCH
       DEL_ -> pure DEL
@@ -2349,7 +2350,7 @@ serializeCommand = \case
   LSET uld cd_ -> s (LSET_, uld) <> maybe "" (B.cons ' ' . s) cd_
   LGET sl -> s (LGET_, sl)
   JOIN joinReq subMode cInfo -> s (JOIN_, joinReq, subMode, Str $ serializeBinary cInfo)
-  LET confId cInfo -> B.unwords [s LET_, confId, serializeBinary cInfo]
+  LET confId cInfo -> B.unwords [s LET_, SBS.fromShort confId, serializeBinary cInfo]
   ACK mId rcptInfo_ -> s (ACK_, mId) <> maybe "" (B.cons ' ' . serializeBinary) rcptInfo_
   SWCH -> s SWCH_
   DEL -> s DEL_

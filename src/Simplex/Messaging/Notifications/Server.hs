@@ -31,7 +31,6 @@ import Control.Monad.Reader
 import Data.Bifunctor (first)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
-import qualified Data.ByteString.Short as SBS
 import Data.Either (partitionEithers)
 import Data.Functor (($>))
 import Data.Hashable (hash)
@@ -942,7 +941,9 @@ client NtfServerClient {rcvQ, sndQ} ns@NtfSubscriber {smpAgent = ca} ps =
           PING -> pure NRPong
       NtfReqPing corrId entId -> pure (corrId, entId, NRPong)
     getId :: M NtfEntityId
-    getId = fmap (EntityId . SBS.toShort) . randomBytes =<< asks (subIdBytes . config)
+    getId = do
+      n <- asks $ subIdBytes . config
+      fmap EntityId . atomically . C.randomShortBytes n =<< asks random
     getRegCode :: M NtfRegCode
     getRegCode = NtfRegCode <$> (randomBytes =<< asks (regCodeBytes . config))
     randomBytes :: Int -> M ByteString

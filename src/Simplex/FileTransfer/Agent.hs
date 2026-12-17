@@ -43,6 +43,7 @@ import Control.Monad.Trans.Except
 import Data.Bifunctor (first)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
+import qualified Data.ByteString.Short as SBS
 import Data.Coerce (coerce)
 import Data.Composition ((.:))
 import Data.Either (partitionEithers, rights)
@@ -476,7 +477,7 @@ runXFTPSndPrepareWorker c Worker {doWork} = do
               Just chunkSize -> pure [chunkSize]
           let encSize = sum $ L.map fromIntegral chunkSizes
           void $ liftError (FILE . FILE_IO . show) $ encryptFile srcFile fileHdr key nonce fileSize' encSize fsEncPath
-          digest <- liftIO $ LC.sha512Hash <$> LB.readFile fsEncPath
+          digest <- liftIO $ SBS.toShort . LC.sha512Hash <$> LB.readFile fsEncPath
           let chunkSpecs = prepareChunkSpecs fsEncPath chunkSizes
           chunkDigests <- liftIO $ mapM getChunkDigest chunkSpecs
           pure (FileDigest digest, zip chunkSpecs $ coerce chunkDigests)

@@ -44,6 +44,8 @@ import qualified Data.ByteString.Base64.URL as U
 import Data.ByteString.Builder (lazyByteString)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Lazy.Char8 as LB
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SBS
 import qualified Data.CaseInsensitive as CI
 import Data.Int (Int64)
 import Data.List (find)
@@ -303,12 +305,12 @@ $(JQ.deriveToJSON apnsJSONOptions ''APNSNotificationBody)
 
 $(JQ.deriveToJSON defaultJSON ''APNSNotification)
 
-apnsRequest :: APNSPushClient -> ByteString -> APNSNotification -> IO Request
+apnsRequest :: APNSPushClient -> ShortByteString -> APNSNotification -> IO Request
 apnsRequest c tkn ntf@APNSNotification {aps} = do
   signedJWT <- getApnsJWTToken c
   pure $ H.requestBuilder N.methodPost path (headers signedJWT) (lazyByteString $ J.encode ntf)
   where
-    path = "/3/device/" <> tkn
+    path = "/3/device/" <> SBS.fromShort tkn
     headers signedJWT =
       [ (hApnsTopic, appName $ apnsCfg (c :: APNSPushClient)),
         (hApnsPushType, pushType aps),

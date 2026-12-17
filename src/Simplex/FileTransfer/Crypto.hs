@@ -21,6 +21,8 @@ import qualified Data.ByteArray as BA
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SBS
 import Data.Int (Int64)
 import Data.Text (Text)
 import Simplex.FileTransfer.Types (FileHeader (..), authTagSize)
@@ -117,8 +119,8 @@ decryptChunks encSize (chPath : chPaths) key nonce getDestFile = case reverse ch
         A.Partial _ -> throwE $ FTCEInvalidHeader "incomplete"
         A.Done rest hdr -> pure (hdr, LB.fromStrict rest <> s')
 
-sha512HashChunks :: [FilePath] -> IO ByteString
-sha512HashChunks = fmap (BA.convert . hashFinalize) . foldM hashChunk (hashInit :: Context SHA512)
+sha512HashChunks :: [FilePath] -> IO ShortByteString
+sha512HashChunks = fmap (SBS.toShort . BA.convert . hashFinalize) . foldM hashChunk (hashInit :: Context SHA512)
   where
     hashChunk ctx path = withFile path ReadMode $ hashHandle ctx
     hashHandle !ctx h = do

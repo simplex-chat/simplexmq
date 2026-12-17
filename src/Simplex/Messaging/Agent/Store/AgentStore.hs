@@ -299,6 +299,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString.Base64.URL as U
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy as LB
+import Data.ByteString.Short (ShortByteString)
 import qualified Data.ByteString.Short as SBS
 import Data.Either (partitionEithers)
 import Data.Functor (($>))
@@ -493,7 +494,7 @@ getClientServiceServers db userId =
       |]
       (Only userId)
 
-toServerService :: (NonEmpty TransportHost, ServiceName, C.KeyHash, ServiceId, Int64, Binary ByteString) -> (ProtocolServer 'PSMP, ServiceSub)
+toServerService :: (NonEmpty TransportHost, ServiceName, C.KeyHash, ServiceId, Int64, Binary ShortByteString) -> (ProtocolServer 'PSMP, ServiceSub)
 toServerService (host, port, kh, serviceId, n, Binary idsHash) =
   (SMPServer host port kh, ServiceSub serviceId n (IdsHash idsHash))
 
@@ -2242,7 +2243,7 @@ instance (E.Typeable c, ConnectionModeI c) => FromField (ConnectionRequestUri c)
 
 instance ToField RatchetKeyId where toField (RatchetKeyId s) = toField $ Binary s
 
-instance FromField RatchetKeyId where fromField = blobFieldDecoder $ Right . RatchetKeyId
+deriving newtype instance FromField RatchetKeyId
 
 instance ToField ContactRequest where
   toField = toField . Binary . \case
@@ -2291,9 +2292,9 @@ instance ToField (Version v) where toField (Version v) = toField v
 
 deriving newtype instance FromField (Version v)
 
-instance ToField EntityId where toField (EntityId s) = toField $ Binary $ SBS.fromShort s
+instance ToField EntityId where toField (EntityId s) = toField $ Binary s
 
-instance FromField EntityId where fromField = blobFieldDecoder $ Right . EntityId . SBS.toShort
+deriving newtype instance FromField EntityId
 
 deriving newtype instance ToField ChunkReplicaId
 
@@ -3152,13 +3153,13 @@ updateSndMsgHash db connId internalSndId internalHash =
     (Binary internalHash, connId, internalSndId)
 
 -- create record with a random ID
-createWithRandomId :: DB.Connection -> TVar ChaChaDRG -> (ByteString -> IO ()) -> IO (Either StoreError ByteString)
+createWithRandomId :: DB.Connection -> TVar ChaChaDRG -> (ShortByteString -> IO ()) -> IO (Either StoreError ShortByteString)
 createWithRandomId db gVar create = fst <$$> createWithRandomId' db gVar create
 
-createWithRandomId' :: forall a. DB.Connection -> TVar ChaChaDRG -> (ByteString -> IO a) -> IO (Either StoreError (ByteString, a))
+createWithRandomId' :: forall a. DB.Connection -> TVar ChaChaDRG -> (ShortByteString -> IO a) -> IO (Either StoreError (ShortByteString, a))
 createWithRandomId' db gVar create = tryCreate 3
   where
-    tryCreate :: Int -> IO (Either StoreError (ByteString, a))
+    tryCreate :: Int -> IO (Either StoreError (ShortByteString, a))
     tryCreate 0 = pure $ Left SEUniqueID
     tryCreate n = do
       id' <- randomId gVar 12
@@ -3175,8 +3176,8 @@ createWithRandomId' db gVar create = tryCreate 3
       | otherwise = pure . Left . SEInternal $ bshow e
 #endif
 
-randomId :: TVar ChaChaDRG -> Int -> IO ByteString
-randomId gVar n = atomically $ U.encode <$> C.randomBytes n gVar
+randomId :: TVar ChaChaDRG -> Int -> IO ShortByteString
+randomId gVar n = atomically $ SBS.toShort . U.encode <$> C.randomBytes n gVar
 
 ntfSubAndSMPAction :: NtfSubAction -> (Maybe NtfSubNTFAction, Maybe NtfSubSMPAction)
 ntfSubAndSMPAction (NSANtf action) = (Just action, Nothing)

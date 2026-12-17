@@ -35,6 +35,8 @@ import Data.Aeson (FromJSON (..), ToJSON (..))
 import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SBS
 import Data.Char (isAsciiLower, isDigit, isHexDigit)
 import Data.Default (def)
 import Data.Functor (($>))
@@ -47,7 +49,6 @@ import Data.String
 import Data.Word (Word32, Word8)
 import qualified Data.X509 as X
 import qualified Data.X509.CertificateStore as XS
-import Data.X509.Validation (Fingerprint (..))
 import qualified Data.X509.Validation as XV
 import GHC.IO.Exception (IOErrorType (..))
 import Network.Socket
@@ -70,7 +71,7 @@ import UnliftIO.STM
 data TransportHost
   = THIPv4 (Word8, Word8, Word8, Word8)
   | THIPv6 (Word32, Word32, Word32, Word32)
-  | THOnionHost ByteString
+  | THOnionHost ShortByteString
   | THDomainName HostName
   deriving (Eq, Ord, Show)
 
@@ -82,13 +83,13 @@ instance StrEncoding TransportHost where
   strEncode = \case
     THIPv4 (a1, a2, a3, a4) -> B.intercalate "." $ map bshow [a1, a2, a3, a4]
     THIPv6 addr -> bshow $ toIPv6w addr
-    THOnionHost host -> host
+    THOnionHost host -> SBS.fromShort host
     THDomainName host -> B.pack host
   strP =
     A.choice
       [ THIPv4 <$> ((,,,) <$> ipNum <*> ipNum <*> ipNum <*> A.decimal),
         maybe (Left "bad IPv6") (Right . THIPv6 . fromIPv6w) . readMaybe . B.unpack <$?> ipv6StrP,
-        THOnionHost <$> ((<>) <$> A.takeWhile (\c -> isAsciiLower c || isDigit c) <*> A.string ".onion"),
+        THOnionHost . SBS.toShort <$> ((<>) <$> A.takeWhile (\c -> isAsciiLower c || isDigit c) <*> A.string ".onion"),
         THDomainName . B.unpack <$> (notOnion <$?> A.takeWhile1 (A.notInClass ":#,;/ \n\r\t[]\0"))
       ]
     where
@@ -192,7 +193,7 @@ runTLSTransportClient tlsParams caStore_ cfg@TransportClientConfig {socksProxy, 
     hostAddr = \case
       THIPv4 addr -> SocksAddrIPV4 $ tupleToHostAddress addr
       THIPv6 addr -> SocksAddrIPV6 addr
-      THOnionHost h -> SocksAddrDomainName h
+      THOnionHost h -> SocksAddrDomainName $ SBS.fromShort h
       THDomainName h -> SocksAddrDomainName $ B.pack h
 
 connectTCPClient :: HostName -> ServiceName -> IO Socket
@@ -310,12 +311,12 @@ mkTLSClientParams supported caStore_ host port cafp_ clientCreds_ clientCredsSen
       Nothing -> \_ -> pure Nothing
 
 validateCertificateChain :: C.KeyHash -> HostName -> ByteString -> X.CertificateChain -> IO [XV.FailedReason]
-validateCertificateChain (C.KeyHash kh) host port cc = case chainIdCaCerts cc of
+validateCertificateChain keyHash host port cc = case chainIdCaCerts cc of
   CCEmpty -> pure [XV.EmptyChain]
   CCSelf _ -> pure [XV.EmptyChain]
   CCValid {idCert} -> validate idCert
   CCLong -> pure [XV.AuthorityTooDeep]
   where
     validate idCert
-      | Fingerprint kh == XV.getFingerprint idCert X.HashSHA256 = x509validate (host, port) cc
+      | keyHash == C.certificateFingerprint idCert = x509validate (host, port) cc
       | otherwise = pure [XV.UnknownCA]

@@ -9,10 +9,12 @@ import Data.Bits (shiftR)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Internal (w2c)
+import qualified Data.ByteString.Short as SBS
 import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Time.Clock.System (SystemTime (..), getSystemTime, utcToSystemTime)
 import Data.Time.ISO8601 (parseISO8601)
+import Data.Word (Word8)
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (parseAll)
@@ -48,6 +50,13 @@ encodingTests = modifyMaxSuccess (const 1000) $ do
       testSystemTime t'
     it "parse(encode(SystemTime) should equal the same Int64" . property $
       \i -> parseAll smpP (smpEncode i) == Right (i :: Int64)
+  describe "Encoding ShortByteString" $ do
+    it "should have the binary encoding of ByteString" . property $ \(ws :: [Word8]) ->
+      let s = B.pack $ map w2c $ take 255 ws
+       in smpEncode (SBS.toShort s) == smpEncode s && smpDecode (smpEncode s) == Right (SBS.toShort s)
+    it "should have the string encoding of ByteString" . property $ \(ws :: [Word8]) ->
+      let s = B.pack $ map w2c ws
+       in strEncode (SBS.toShort s) == strEncode s && strDecode (strEncode s) == Right (SBS.toShort s)
   describe "Encoding transport hosts" $ do
     describe "domain name hosts" $ do
       it "should encode / decode domain name" $ THDomainName "smp.simplex.im" #==# "smp.simplex.im"

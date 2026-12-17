@@ -1142,7 +1142,7 @@ generateAddressRatchetKeys pqInitKeys = do
   e2eVR <- asks $ e2eEncryptVRange . config
   let pqSupport = case pqInitKeys of CR.IKUsePQ -> PQSupportOn; _ -> PQSupportOff
   (pks, e2eParams) <- liftIO $ CR.generateRcvE2EParams g (maxVersion e2eVR) pqSupport
-  ratchetKeyId <- RatchetKeyId <$> atomically (C.randomBytes 16 g)
+  ratchetKeyId <- RatchetKeyId <$> atomically (C.randomShortBytes 16 g)
   pure ((ratchetKeyId, toVersionRangeT e2eParams e2eVR), (ratchetKeyId, pks))
 
 storeAddressRatchetKeys :: AgentClient -> ConnId -> (RatchetKeyId, CR.RcvE2EPrivRatchetParams 'C.X448) -> AM ()
@@ -1901,7 +1901,7 @@ toConnResult :: ConnId -> Map ConnId (Either AgentErrorType a) -> AM a
 toConnResult connId rs = case M.lookup connId rs of
   Just (Right r) -> r <$ when (M.size rs > 1) (logError $ T.pack $ "too many results " <> show (M.size rs))
   Just (Left e) -> throwE e
-  _ -> throwE $ INTERNAL $ "no result for connection " <> B.unpack connId
+  _ -> throwE $ INTERNAL $ "no result for connection " <> unpackShort connId
 
 type QCmdResult = (QueueStatus, Either AgentErrorType ())
 
@@ -2174,7 +2174,7 @@ sendMessagesB' c reqs = do
   lift $ sendMessagesB_ c reqs connIds
   where
     addConnId acc@(Right (prevId, s)) (Right (connId, _, _, _))
-      | B.null connId = if B.null prevId then Left $ INTERNAL "sendMessages: empty first connId" else acc
+      | SBS.null connId = if SBS.null prevId then Left $ INTERNAL "sendMessages: empty first connId" else acc
       | connId `S.member` s = Left $ INTERNAL "sendMessages: duplicate connId"
       | otherwise = Right (connId, S.insert connId s)
     addConnId acc _ = acc
@@ -2190,7 +2190,7 @@ sendMessagesB_ c reqs connIds = withConnLocks c connIds "sendMessages" $ do
     getConn_ :: DB.Connection -> TVar (Maybe (Either AgentErrorType SomeConn)) -> MsgReq -> IO (MsgReq, Either AgentErrorType SomeConn)
     getConn_ db prev req@(connId, _, _, _) =
       (req,)
-        <$> if B.null connId
+        <$> if SBS.null connId
           then fromMaybe (Left $ INTERNAL "sendMessagesB_: empty prev connId") <$> readTVarIO prev
           else do
             conn <- first storeError <$> getConn db connId
@@ -3481,7 +3481,7 @@ debugAgentLocks AgentClient {connLocks = cs, invLocks = is, deleteLock = d} = do
   delLock <- atomically $ tryReadTMVar d
   pure AgentLocks {connLocks, invLocks, delLock}
   where
-    getLocks ls = atomically $ M.mapKeys (safeDecodeUtf8 . strEncode . SBS.fromShort) . M.mapMaybe id <$> (mapM tryReadTMVar =<< readTVar ls)
+    getLocks ls = atomically $ M.mapKeys (safeDecodeUtf8 . strEncode) . M.mapMaybe id <$> (mapM tryReadTMVar =<< readTVar ls)
 
 getSMPServer :: AgentClient -> UserId -> AM SMPServerWithAuth
 getSMPServer c userId = getNextSMPServer c userId []
@@ -3889,7 +3889,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
               notifyEnd removed
                 | removed = do
                     forM_ clientServiceId_ $ \serviceId ->
-                      notify_ B.empty $ SERVICE_END srv $ ServiceSub serviceId n idsHash
+                      notify_ "" $ SERVICE_END srv $ ServiceSub serviceId n idsHash
                     logServer "<--" c srv rId "ENDS"
                 | otherwise = logServer "<--" c srv rId "ENDS from disconnected client - ignored"
           -- TODO [certs rcv] Possibly, we need to add some flag to connection that it was deleted

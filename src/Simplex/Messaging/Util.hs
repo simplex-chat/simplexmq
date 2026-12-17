@@ -10,6 +10,7 @@ module Simplex.Messaging.Util
     raceAny_,
     bshow,
     tshow,
+    unpackShort,
     maybeWord,
     liftError,
     liftError',
@@ -76,7 +77,10 @@ import qualified Data.Aeson as J
 import Data.Bifunctor (first, second)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
+import Data.ByteString.Internal (w2c)
 import qualified Data.ByteString.Lazy.Char8 as LB
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SBS
 import Data.IORef
 import Data.Int (Int64)
 import Data.List (groupBy, sortOn)
@@ -122,6 +126,10 @@ bshow = B.pack . show
 tshow :: Show a => a -> Text
 tshow = T.pack . show
 {-# INLINE tshow #-}
+
+unpackShort :: ShortByteString -> String
+unpackShort = map w2c . SBS.unpack
+{-# INLINE unpackShort #-}
 
 maybeWord :: (a -> ByteString) -> Maybe a -> ByteString
 maybeWord f = maybe "" $ B.cons ' ' . f

@@ -252,11 +252,11 @@ import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.Bifunctor (bimap, first)
 import Data.Bits (xor)
 import qualified Data.ByteArray as BA
-import qualified Data.ByteString as BS
 import qualified Data.ByteString.Base64 as B64
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy as LB
+import Data.ByteString.Short (ShortByteString)
 import qualified Data.ByteString.Short as SBS
 import Data.Char (isPrint, isSpace)
 import Data.Constraint (Dict (..))
@@ -822,7 +822,7 @@ toMsgInfo = \case
   Message {msgId, msgTs} -> msgInfo msgId msgTs MTMessage
   MessageQuota {msgId, msgTs} -> msgInfo msgId msgTs MTQuota
   where
-    msgInfo msgId msgTs msgType = MsgInfo {msgId = decodeLatin1 $ B64.encode $ unMsgId msgId, msgTs = systemToUTCTime msgTs, msgType}
+    msgInfo msgId msgTs msgType = MsgInfo {msgId = decodeLatin1 $ B64.encode $ SBS.fromShort $ unMsgId msgId, msgTs = systemToUTCTime msgTs, msgType}
 
 messageId :: Message -> MsgId
 messageId = \case
@@ -1523,11 +1523,11 @@ type RcvNtfPublicDhKey = C.PublicKeyX25519
 type RcvNtfDhSecret = C.DhSecretX25519
 
 -- | SMP message server ID.
-newtype MsgId = MsgId {unMsgId :: ByteString}
+newtype MsgId = MsgId {unMsgId :: ShortByteString}
   deriving (Eq, Show)
 
 instance C.CbNonceI MsgId where
-  unCbNonce (MsgId s) = B.take 24 s
+  unCbNonce (MsgId s) = B.take 24 $ SBS.fromShort s
 
 instance Encoding MsgId where
   smpEncode (MsgId s) = smpEncode s
@@ -1537,20 +1537,20 @@ instance StrEncoding MsgId where
   strEncode (MsgId s) = strEncode s
   strP = mkMsgId <$?> strP
 
-instance FromField MsgId where fromField = blobFieldDecoder mkMsgId
+instance FromField MsgId where fromField = blobFieldDecoder $ mkMsgId . SBS.toShort
 
 instance ToField MsgId where toField (MsgId s) = toField $ Binary s
 
-mkMsgId :: ByteString -> Either String MsgId
+mkMsgId :: ShortByteString -> Either String MsgId
 mkMsgId s
-  | B.length s >= 24 = Right $ MsgId s
+  | SBS.length s >= 24 = Right $ MsgId s
   | otherwise = Left "MsgId: invalid length"
 
-unsafeMsgId :: ByteString -> MsgId
+unsafeMsgId :: ShortByteString -> MsgId
 unsafeMsgId s = either error id $ mkMsgId s
 
 randomMsgId :: Int -> TVar ChaChaDRG -> STM MsgId
-randomMsgId n = fmap MsgId . C.randomBytes (max 24 n)
+randomMsgId n = fmap MsgId . C.randomShortBytes (max 24 n)
 
 -- | SMP message body.
 type MsgBody = ByteString
@@ -1580,7 +1580,7 @@ serviceSubResult s s' = ServiceSubResult subError_ s'
       | smpQueueIdsHash s /= smpQueueIdsHash s' = Just $ SSErrorQueueIdsHash (smpQueueIdsHash s) (smpQueueIdsHash s')
       | otherwise = Nothing
 
-newtype IdsHash = IdsHash {unIdsHash :: BS.ByteString}
+newtype IdsHash = IdsHash {unIdsHash :: ShortByteString}
   deriving (Eq, Show)
   deriving newtype (Encoding, FromField)
 
@@ -1589,12 +1589,12 @@ instance ToField IdsHash where
   {-# INLINE toField #-}
 
 instance Semigroup IdsHash where
-  (IdsHash s1) <> (IdsHash s2) = IdsHash $! BS.pack $ BS.zipWith xor s1 s2
+  (IdsHash s1) <> (IdsHash s2) = IdsHash $! SBS.pack $ zipWith xor (SBS.unpack s1) (SBS.unpack s2)
 
 instance Monoid IdsHash where
-  mempty = IdsHash $ BS.replicate 16 0
+  mempty = IdsHash $ SBS.replicate 16 0
   mconcat ss =
-    let !s' = BS.pack $ foldl' (\ !r (IdsHash s) -> zipWith xor' r (BS.unpack s)) (replicate 16 0) ss -- to prevent packing/unpacking in <> on each step with default mappend
+    let !s' = SBS.pack $ foldl' (\ !r (IdsHash s) -> zipWith xor' r (SBS.unpack s)) (replicate 16 0) ss -- to prevent packing/unpacking in <> on each step with default mappend
      in IdsHash s'
 
 xor' :: Word8 -> Word8 -> Word8
@@ -1604,7 +1604,7 @@ queueIdsHash :: [QueueId] -> IdsHash
 queueIdsHash = mconcat . map queueIdHash
 
 queueIdHash :: QueueId -> IdsHash
-queueIdHash = IdsHash . C.md5Hash . SBS.fromShort . unEntityId
+queueIdHash = IdsHash . SBS.toShort . C.md5Hash . SBS.fromShort . unEntityId
 {-# INLINE queueIdHash #-}
 
 addServiceSubs :: (Int64, IdsHash) -> (Int64, IdsHash) -> (Int64, IdsHash)
