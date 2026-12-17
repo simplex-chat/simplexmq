@@ -40,6 +40,7 @@ import Data.Set (Set)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.X509.Validation as XV
+import Simplex.Messaging.Agent.Lock (Lock, createLockIO, withLock')
 import Simplex.Messaging.Protocol
 import Simplex.Messaging.Server.QueueStore
 import Simplex.Messaging.Server.QueueStore.Types
@@ -59,7 +60,8 @@ data STMQueueStore q = STMQueueStore
     services :: TMap ServiceId STMService,
     serviceCerts :: TMap CertFingerprint ServiceId,
     links :: TMap LinkId RecipientId,
-    storeLog :: TVar (Maybe (StoreLog 'WriteMode))
+    storeLog :: TVar (Maybe (StoreLog 'WriteMode)),
+    linkLock :: Lock
   }
 
 data STMService = STMService
@@ -83,7 +85,8 @@ instance StoreQueueClass q => QueueStoreClass q (STMQueueStore q) where
     serviceCerts <- TM.emptyIO
     links <- TM.emptyIO
     storeLog <- newTVarIO Nothing
-    pure STMQueueStore {queues, senders, notifiers, links, services, serviceCerts, storeLog}
+    linkLock <- createLockIO
+    pure STMQueueStore {queues, senders, notifiers, links, services, serviceCerts, storeLog, linkLock}
 
   closeQueueStore :: STMQueueStore q -> IO ()
   closeQueueStore STMQueueStore {queues, senders, notifiers, storeLog} = do
@@ -166,8 +169,9 @@ instance StoreQueueClass q => QueueStoreClass q (STMQueueStore q) where
 
   addQueueLinkData :: STMQueueStore q -> q -> LinkId -> QueueLinkData -> IO (Either ErrorType ())
   addQueueLinkData st sq lnkId d =
-    atomically (readQueueRec qr $>>= add)
-      $>> withLog "addQueueLinkData" st (\s -> logCreateLink s rId lnkId d)
+    withLock' (linkLock st) "addQueueLinkData" $
+      atomically (readQueueRec qr $>>= add)
+        $>> withLog "addQueueLinkData" st (\s -> logCreateLink s rId lnkId d)
     where
       rId = recipientId sq
       qr = queueRec sq
@@ -186,10 +190,28 @@ instance StoreQueueClass q => QueueStoreClass q (STMQueueStore q) where
                 TM.insert lnkId rId $ links st
                 pure $ Right ()
 
+  swapQueueLinkData :: STMQueueStore q -> q -> LinkDataHash -> EncUserDataBytes -> IO (Either ErrorType (Maybe QueueLinkData))
+  swapQueueLinkData st sq h ud =
+    withLock' (linkLock st) "swapQueueLinkData" $
+      atomically (readQueueRec qr $>>= swap) $>>= \case
+        Right (lnkId, d) -> Nothing <$$ withLog "swapQueueLinkData" st (\s -> logCreateLink s (recipientId sq) lnkId d)
+        Left d -> pure $ Right $ Just d
+    where
+      qr = queueRec sq
+      swap q = case queueData q of
+        Just (lnkId, d@(fd, ud'))
+          | linkDataHash ud' == h -> do
+              let d' = (fd, ud)
+                  !q' = q {queueData = Just (lnkId, d')}
+              writeTVar qr (Just q') $> Right (Right (lnkId, d'))
+          | otherwise -> pure $ Right $ Left d
+        Nothing -> pure $ Left AUTH
+
   deleteQueueLinkData :: STMQueueStore q -> q -> IO (Either ErrorType ())
   deleteQueueLinkData st sq =
-    withQueueRec qr delete
-      $>> withLog "deleteQueueLinkData" st (`logDeleteLink` recipientId sq)
+    withLock' (linkLock st) "deleteQueueLinkData" $
+      withQueueRec qr delete
+        $>> withLog "deleteQueueLinkData" st (`logDeleteLink` recipientId sq)
     where
       qr = queueRec sq
       delete q = forM (queueData q) $ \(lnkId, _) -> do

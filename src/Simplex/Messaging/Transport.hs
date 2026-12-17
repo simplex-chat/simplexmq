@@ -54,6 +54,7 @@ module Simplex.Messaging.Transport
     serverInfoSMPVersion,
     nameAvailSMPVersion,
     fwdNoncesSMPVersion,
+    linkSwapSMPVersion,
     simplexMQVersion,
     smpBlockSize,
     TransportConfig (..),
@@ -222,6 +223,9 @@ nameAvailSMPVersion = VersionSMP 22
 fwdNoncesSMPVersion :: VersionSMP
 fwdNoncesSMPVersion = VersionSMP 23
 
+linkSwapSMPVersion :: VersionSMP
+linkSwapSMPVersion = VersionSMP 24
+
 minClientSMPRelayVersion :: VersionSMP
 minClientSMPRelayVersion = VersionSMP 15
 
@@ -229,10 +233,10 @@ minServerSMPRelayVersion :: VersionSMP
 minServerSMPRelayVersion = VersionSMP 15
 
 currentClientSMPRelayVersion :: VersionSMP
-currentClientSMPRelayVersion = VersionSMP 23
+currentClientSMPRelayVersion = VersionSMP 24
 
 currentServerSMPRelayVersion :: VersionSMP
-currentServerSMPRelayVersion = VersionSMP 23
+currentServerSMPRelayVersion = VersionSMP 24
 
 -- Max SMP protocol version to be used in e2e encrypted connection between
 -- client and server, as defined by SMP proxy. Normally set below the current

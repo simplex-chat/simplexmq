@@ -1,4 +1,4 @@
-Version 23, 2026-10-02
+Version 24, 2026-12-17
 
 # Simplex Messaging Protocol (SMP)
 
@@ -34,6 +34,7 @@ Version 23, 2026-10-02
     - [Secure queue by recipient](#secure-queue-by-recipient)
     - [Set queue recipient keys](#set-queue-recipient-keys)
     - [Set short link](#set-short-link)
+    - [Swap short link data](#swap-short-link-data)
     - [Delete short link](#delete-short-link)
     - [Enable notifications command](#enable-notifications-command)
     - [Disable notifications command](#disable-notifications-command)
@@ -86,7 +87,7 @@ It's designed with the focus on communication security and integrity, under the 
 
 It is designed as a low level protocol for other application protocols to solve the problem of secure and private message transmission, making [MITM attack][1] very difficult at any part of the message transmission system.
 
-This document describes SMP protocol version 23. Versions before 15 are discontinued. The version history:
+This document describes SMP protocol version 24. Versions before 15 are discontinued. The version history:
 
 - v1: binary protocol encoding
 - v2: message flags (used to control notifications)
@@ -110,6 +111,7 @@ This document describes SMP protocol version 23. Versions before 15 are disconti
 - v21: server public information in handshake
 - v22: `RNAME` says whether a name can be registered, not only what it resolves to
 - v23: version in nonces of forwarded commands, random nonces for forwarded responses
+- v24: LSWP command to update short link data only when the hash of the stored data matches
 
 ## Introduction
 
@@ -560,7 +562,8 @@ smpCommand = ping / recipientCmd / senderCommand /
              proxyCommand / notifierCommand / linkCommand / routerMsg
 recipientCmd = create / subscribe / subscribeMultiple / rcvSecure / recipientKeys /
                enableNotifications / disableNotifications / getMessage /
-               acknowledge / suspend / delete / getQueueInfo / setShortLink / deleteShortLink
+               acknowledge / suspend / delete / getQueueInfo / setShortLink / swapShortLink /
+               deleteShortLink
 senderCommand = send / sndSecure
 linkCommand = setLinkKey / getLinkData
 proxyCommand = proxySession / proxyForward / relayForward
@@ -735,6 +738,24 @@ length2 = 2*2 OCTET ; Word16, network byte order (big-endian)
 ```
 
 The router responds with `OK` response if successful.
+
+#### Swap short link data
+
+This command is used to replace the encrypted user data of a short link only when the router stores the data that the client expects (added in v24):
+
+```abnf
+swapShortLink = %s"LSWP " linkDataHash encUserData
+linkDataHash = shortString ; SHA3-256 of the encrypted user data the client expects the router to store
+encUserData = largeString ; new encrypted user data
+```
+
+The router computes the SHA3-256 of its stored encrypted user data and compares it with `linkDataHash`. The comparison and the replacement are one step for the queue.
+
+- When they are equal, the router stores the new user data and responds with `OK`. The link ID and the fixed data are unchanged.
+- When they differ, the router keeps the stored data and responds with `LNK` response containing the sender ID and the stored link data.
+- The router responds with `ERR AUTH` to a queue without link data and to a queue other than a contact queue.
+
+A client that receives `LNK` with the user data it has just sent counts the replacement as done: the response is to a repeated command whose first response was lost.
 
 #### Delete short link
 
@@ -1267,7 +1288,7 @@ The syntax for command-specific responses is shown together with the commands.
 
 #### Link response
 
-Sent in response to `LKEY` and `LGET` commands:
+Sent in response to `LKEY` and `LGET` commands, and to `LSWP` command when the hash of the stored data differs:
 
 ```abnf
 linkResponse = %s"LNK " senderId encFixedData encUserData
