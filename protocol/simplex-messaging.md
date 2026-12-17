@@ -1161,6 +1161,8 @@ The destination router will use this correlation ID with its bytes in reverse or
 as a nonce for encryption of the response.
 When `smpVersion` in `PFWD` is 23 or higher, the destination router uses a random nonce instead,
 and sends it as `responseNonce` before the encrypted response.
+`responseNonce` is present in `PRES` and `RRES` when the version of the session that carries them is 23 or higher,
+and it is `0` when `smpVersion` in `PFWD` is below 23.
 
 ```abnf
 proxyResponse = %s"PRES" SP [responseNonce] <encrypted padded(forwardedResponse, 16226)>
@@ -1181,7 +1183,8 @@ as a nonce to encrypt `RRES` response, in all versions.
 relayForward = %s"RFWD" SP <encrypted(forwardedTransmission)>
 forwardedTransmission = fwdCorrId fwdSmpVersion fwdCommandKey transmission
 fwdCorrId = length 24*24 OCTET
-  ; `fwdCorrId` - correlation ID used in `PFWD` command transmission - it is used as a nonce for client encryption.
+  ; `fwdCorrId` - correlation ID used in `PFWD` command transmission - it is used as a nonce for client encryption,
+  ; with its first 2 bytes XOR-ed with `fwdSmpVersion` when `fwdSmpVersion` is 23 or higher.
   ; Below v23, `fwdCorrId` with its bytes in reverse order is used as a nonce
   ; for the destination router response encryption; from v23, `responseNonce` is used.
 fwdSmpVersion = 2*2 OCTET
@@ -1740,7 +1743,8 @@ Client and router use [ALPN extension][18] of TLS to agree handshake version.
 The client offers `smp/1` protocol name, and the router selects it.
 This is added to allow support of older clients without breaking backward compatibility,
 and to extend or modify handshake syntax.
-A client configured to connect to routers via the web port offers `http/1.1` instead.
+A client configured to connect to routers via the web port offers `http/1.1` instead,
+also to a router whose address has a port; it connects to port 443 only when the address has no port.
 
 The router sends the same version range in `routerHello` whether or not `smp/1` is agreed.
 
