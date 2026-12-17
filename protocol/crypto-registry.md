@@ -155,7 +155,7 @@ Other derivations:
 |---|---|---|
 | crypton | 2.3.0 | Ed25519, Ed448, X25519, X448, XSalsa20, Poly1305, AES-GCM, HKDF, SHA-2, SHA-3, Keccak, MD5, ChaChaDRG, ECDSA, EC point arithmetic |
 | tls, crypton-x509, crypton-x509-store, crypton-x509-validation | 2.6.4, 1.11.0, 1.10.2, 1.11.0 | TLS, X.509, PKCS#8 |
-| `cbits/libntruprime` submodule ([simplex-chat/libntruprime](https://github.com/simplex-chat/libntruprime)), folder `libntruprime-20260717` ([libntruprime](https://libntruprime.cr.yp.to)) | `bf8c0b10`: 20260717, the release tarball extracted unmodified; URL and SHA-256 in [libntruprime-SOURCE](../cbits/libntruprime-SOURCE); portable code compiled through its folder `simplex_libntruprime`, generated from it ([cbits/README.md](../cbits/README.md)) | sntrup761 |
+| `cbits/libntruprime` submodule ([simplex-chat/libntruprime](https://github.com/simplex-chat/libntruprime)), folder `libntruprime-20260717` ([libntruprime](https://libntruprime.cr.yp.to)) | `bf8c0b10`: 20260717, the release tarball extracted unmodified; URL, SHA-256 and verification in its README.md; portable code compiled through its folder `simplex_libntruprime`, generated from it ([cbits/README.md](../cbits/README.md)) | sntrup761 |
 | [cbits/sha512.c](../cbits/sha512.c) and system OpenSSL `libcrypto` | system | SHA-512 for sntrup761 |
 | `cbits/libbbs` submodule ([simplex-chat/libbbs](https://github.com/simplex-chat/libbbs), branch `simplex`) | `5a51a430` | BBS+ (`bbs_sha256_ciphersuite`), SHA-256, SHAKE256 |
 | `cbits/blst` submodule ([supranational/blst](https://github.com/supranational/blst)) | `db3defd0` | BLS12-381 (C and `build/assembly.S`, `-D__BLST_PORTABLE__`) |

@@ -51,9 +51,6 @@ They are called from [Bindings.hs](../src/Simplex/Messaging/Crypto/SNTRUP761/Bin
   with its symbolic links.
   Its folder `simplex_libntruprime` contains the files generated from the release for this repository.
   Its README.md states how these files are generated and how the release was verified, Debian's copy included.
-- [libntruprime-SOURCE](./libntruprime-SOURCE): the URL and the SHA-256 of the tarball.
-- [scripts/libntruprime.sh](../scripts/libntruprime.sh): the tarball is downloaded, and its SHA-256 is checked.
-  Then it is extracted to a temporary folder and compared with the release folder by `diff -r --no-dereference`.
 
 The KEM of libntruprime includes three headers of this folder:
 
@@ -99,27 +96,17 @@ The verification of the release folder and of the generated files is stated in t
 the comparison with the tarball and with Debian's copy of the release,
 libntruprime's own build and tests, and the comparison of the generated files with the files of that build.
 
-In this repository, CI checks the commit of the submodule (section "Checks and updates"):
-the release folder is compared with the tarball of libntruprime-SOURCE,
-the generator of the submodule is run again, and libntruprime's own tests are run on the code as compiled here.
-
 ## Checks and updates
 
-In steps of the ubuntu-24.04 x86-64 entry of [build.yml](../.github/workflows/build.yml)
-(CI guide, section "libntruprime files"):
-
-- the generator of the submodule is run in every run, and the step fails when its output differs from its files;
-- scripts/libntruprime.sh is run when the commit of the submodule, SOURCE or the script changed;
-- libntruprime's own tests are run on x86-64, i686, armv7 and aarch64, with the library compiled as in simplexmq.cabal,
-  by gcc and, on x86-64, armv7 as Arm code and aarch64, also by clang,
-  when the library, its build or the test script changed (CI guide, section "libntruprime's tests").
+The submodule is checked in CI of simplex-chat/libntruprime (its README.md, section "Checks").
+In this repository, the code compiled as in simplexmq.cabal is checked by the sntrup761 tests
+and by the C fixture steps on x86-64, i686 and armv7 (CI guide, section "sntrup761 fixtures in C").
 
 To move to another release:
 
 1. in simplex-chat/libntruprime, the new release is committed, and then the files generated from it,
    as its README.md states;
-2. the submodule `cbits/libntruprime` is set to the commit of the generated files,
-   and `cbits/libntruprime-SOURCE` to the URL and the SHA-256 of the new tarball;
+2. the submodule `cbits/libntruprime` is set to the commit of the generated files;
 3. the version is updated in simplexmq.cabal, in this file
    and in [protocol/crypto-registry.md](../protocol/crypto-registry.md).
 
