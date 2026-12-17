@@ -45,24 +45,18 @@ They are called from [Bindings.hs](../src/Simplex/Messaging/Crypto/SNTRUP761/Bin
 
 ## libntruprime
 
-- [libntruprime-20260717](./libntruprime-20260717): the release tarball, extracted unmodified, with its symbolic links.
+- [libntruprime](./libntruprime): the submodule
+  [simplex-chat/libntruprime](https://github.com/simplex-chat/libntruprime).
+  Its folder `libntruprime-20260717`, the release folder, is the release tarball, extracted unmodified,
+  with its symbolic links.
+  Its folder `simplex_libntruprime` contains the files generated from the release for this repository.
+  Its README.md states how these files are generated and how the release was verified, Debian's copy included.
 - [libntruprime-SOURCE](./libntruprime-SOURCE): the URL and the SHA-256 of the tarball.
 - [scripts/libntruprime.sh](../scripts/libntruprime.sh): the tarball is downloaded, and its SHA-256 is checked.
   Then it is extracted to a temporary folder and compared with the release folder by `diff -r --no-dereference`.
-- [simplex_libntruprime](./simplex_libntruprime): the output of the generator, never edited by hand.
-- [scripts/libntruprime-generate.py](../scripts/libntruprime-generate.py): the generator, from the release folder.
 
-In the build of libntruprime, the files of each implementation are linked into a build directory,
-and headers are generated from the `api` file of the release.
-The same parts are written as files by the generator:
+The KEM of libntruprime includes three headers of this folder:
 
-- `<operation>_<primitive>_<implementation>/`: the `.c` and `.h` files of the implementation,
-  with symbolic links resolved, so that each `.c` file includes its own `params.h`;
-- `<operation>_<primitive>_<implementation>/crypto_<operation>.h`, `crypto_<operation>_<primitive>.h`:
-  the names, sizes and prototypes of the `api` file, as the build of libntruprime writes them,
-  with the prefix `simplex_libntruprime`;
-- `<operation>_<primitive>.c`: the symbol prefix of the primitive (`CRYPTO_NAMESPACE`)
-  and the `.c` file of its implementation;
 - `crypto_kem.h`: the KEM functions with internal linkage, called from the functions of sntrup761.h;
 - `crypto_hash_sha512.h`: SHA-512 by OpenSSL ([sha512.c](./sha512.c));
 - `randombytes.h`: randomness from the buffer of the call (`draw_random` of sntrup761.c).
@@ -101,63 +95,38 @@ with `-fwrapv`, signed integer overflow wraps around in two's complement.
 
 ### Verification of the release
 
-- The tarball is identified by its URL and SHA-256 in [libntruprime-SOURCE](./libntruprime-SOURCE).
-- libntruprime's releases are published without signatures.
-- The release folder equals Debian's copy of the release,
-  [`libntruprime_0~20260717.orig.tar.xz`](https://snapshot.debian.org/file/8e15991cbf1eb7a3738f16d859f9f2bfafeb06a3)
-  of Debian unstable since 21 July 2026, with SHA-256 fc373ae1d5cbc672012a1d20beb056104dc2aac079d51aff300dd3f9c55bca68.
-  Its extraction has the git tree ef9515884cd82ede682bbcb073bd1ca050454a46, the tree of the release folder.
-- Debian's files of a version are listed at
-  `https://snapshot.debian.org/mr/package/libntruprime/0~<version>-1/srcfiles?fileinfo=1`.
+The verification of the release folder and of the generated files is stated in the README.md of the submodule:
+the comparison with the tarball and with Debian's copy of the release,
+libntruprime's own build and tests, and the comparison of the generated files with the files of that build.
 
-The comparison with Debian's copy is repeated from the repository root.
-The last two commands print the same tree:
-
-```sh
-curl -fsSL -o /tmp/libntruprime-debian.tar.xz https://snapshot.debian.org/file/8e15991cbf1eb7a3738f16d859f9f2bfafeb06a3
-echo "fc373ae1d5cbc672012a1d20beb056104dc2aac079d51aff300dd3f9c55bca68  /tmp/libntruprime-debian.tar.xz" \
-  | shasum -a 256 -c
-mkdir -p /tmp/libntruprime-debian
-tar -xJf /tmp/libntruprime-debian.tar.xz -C /tmp/libntruprime-debian
-git -C /tmp/libntruprime-debian init -q
-git -C /tmp/libntruprime-debian add -A -f
-git -C /tmp/libntruprime-debian write-tree --prefix='libntruprime-0~20260717/'
-git rev-parse HEAD:cbits/libntruprime-20260717
-```
-
-- The generated folder has the git tree a31fed611bbe7502357e83adea41dcb35ebfccaf.
-- In CI, the generated folder is regenerated and compared with the committed files,
-  in step "Regenerate the files of cbits/simplex_libntruprime".
-- In CI, the release folder is compared with the tarball, in step
-  "Compare the libntruprime release folder with the tarball when it, SOURCE or the scripts changed".
-- libntruprime's own tests, with the checksums of the release, are run in CI (CI guide, section "libntruprime's tests").
+In this repository, CI checks the commit of the submodule (section "Checks and updates"):
+the release folder is compared with the tarball of libntruprime-SOURCE,
+the generator of the submodule is run again, and libntruprime's own tests are run on the code as compiled here.
 
 ## Checks and updates
 
 In steps of the ubuntu-24.04 x86-64 entry of [build.yml](../.github/workflows/build.yml)
 (CI guide, section "libntruprime files"):
 
-- the generator is run in every run, and the step fails when its output differs from the committed files;
-- scripts/libntruprime.sh is run when the release folder, SOURCE or the scripts changed;
+- the generator of the submodule is run in every run, and the step fails when its output differs from its files;
+- scripts/libntruprime.sh is run when the commit of the submodule, SOURCE or the script changed;
 - libntruprime's own tests are run on x86-64, i686, armv7 and aarch64, with the library compiled as in simplexmq.cabal,
   by gcc and, on x86-64, armv7 as Arm code and aarch64, also by clang,
   when the library, its build or the test script changed (CI guide, section "libntruprime's tests").
 
-To move to another release, from the repository root:
+To move to another release:
 
-1. the new release is extracted into `cbits/libntruprime-<version>`, and the previous folder is removed;
-   when Debian has the new release, the folder is compared with Debian's copy,
-   and section "Verification of the release" is updated;
-2. `cbits/libntruprime-SOURCE` is set to the URL and the SHA-256 of the new tarball,
-   and `SRC` of the generator to the new folder;
-3. `scripts/libntruprime-generate.py` is run;
-4. the version is updated in simplexmq.cabal, in this file
+1. in simplex-chat/libntruprime, the new release is committed, and then the files generated from it,
+   as its README.md states;
+2. the submodule `cbits/libntruprime` is set to the commit of the generated files,
+   and `cbits/libntruprime-SOURCE` to the URL and the SHA-256 of the new tarball;
+3. the version is updated in simplexmq.cabal, in this file
    and in [protocol/crypto-registry.md](../protocol/crypto-registry.md).
 
 Cabal compares the modification times of a C source and its object, but not of the files the source includes.
-So after the files of libntruprime change in a local checkout, a pull included,
+So after the files of libntruprime change in a local checkout, a pull or a submodule update included,
 the C files that include them are touched before the build:
 
 ```sh
-touch cbits/sntrup761.c cbits/simplex_libntruprime/*.c
+touch cbits/sntrup761.c cbits/libntruprime/simplex_libntruprime/*.c
 ```

@@ -24,7 +24,7 @@ submodules=$(sed -n 's/^[[:space:]]*path = //p' .gitmodules)
 in_submodule() {
   local submodule
   for submodule in $submodules; do
-    [[ $1 == "$submodule"/* ]] && return 0
+    [[ $submodule != cbits/libntruprime && $1 == "$submodule"/* ]] && return 0
   done
   return 1
 }
@@ -36,10 +36,10 @@ done
 includes=($(library_field include-dirs | sed 's/^/-I/'))
 cc=("${CC:-gcc}" "$@" -O2 $(library_field cc-options))
 read -r url < cbits/libntruprime-SOURCE
-release=cbits/$(basename "$url" .tar.gz)
-generated=($(printf '%s\n' "${sources[@]}" | sed -n 's|^cbits/simplex_libntruprime/\(.*\)\.c$|\1|p'))
+release=cbits/libntruprime/$(basename "$url" .tar.gz)
+generated=($(printf '%s\n' "${sources[@]}" | sed -n 's|^cbits/libntruprime/simplex_libntruprime/\(.*\)\.c$|\1|p'))
 if [ "${#generated[@]}" -eq 0 ]; then
-  echo "simplexmq.cabal lists no c-sources in cbits/simplex_libntruprime" >&2
+  echo "simplexmq.cabal lists no c-sources in cbits/libntruprime/simplex_libntruprime" >&2
   exit 1
 fi
 primitives=("${generated[@]}" kem_sntrup761)
@@ -78,7 +78,7 @@ static void ntruprime_kem_sntrup761_enc(unsigned char *c, unsigned char *k, cons
 EOF
   sed -n 's/^#define crypto_kem_sntrup761_/#define ntruprime_kem_sntrup761_/p' "$release/api"
   for primitive in "${generated[@]}"; do
-    sed 's/crypto_/ntruprime_/g' "cbits/simplex_libntruprime/crypto_$primitive.h"
+    sed 's/crypto_/ntruprime_/g' "cbits/libntruprime/simplex_libntruprime/crypto_$primitive.h"
   done
   for primitive in $(sed -n 's|^crypto_\([a-z]*\)/\([a-z0-9]*\) .*|\1_\2|p' "$release/api"); do
     if [[ " ${primitives[*]} " == *" $primitive "* ]]; then

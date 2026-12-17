@@ -24,7 +24,7 @@ draw_random (void *dst, long long length)
   random_left -= length;
 }
 
-#include "simplex_libntruprime/kem_sntrup761_factored/kem.c"
+#include "libntruprime/simplex_libntruprime/kem_sntrup761_factored/kem.c"
 
 int
 sntrup761_keypair (unsigned char *pk, unsigned char *sk,

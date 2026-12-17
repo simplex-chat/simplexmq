@@ -100,7 +100,8 @@ The checks are steps of the ubuntu-24.04 x86-64 entry of build.yml without the P
 tests/cbits/sntrup761_fixtures.c is compiled by gcc with `-O2`, the option of the platform, and:
 
 - the unconditional `include-dirs` and `cc-options` of the library stanza of simplexmq.cabal;
-- the unconditional `c-sources` of that stanza outside the submodules of .gitmodules, such as cbits/sntrup761.c;
+- the unconditional `c-sources` of that stanza outside the submodules of .gitmodules other than cbits/libntruprime,
+  such as cbits/sntrup761.c;
 - OpenSSL's libcrypto, for AES-256 and SHA-512.
 
 The program compares two texts with files of tests/fixtures/sntrup761, byte for byte:
@@ -117,7 +118,8 @@ After the steps of section "sntrup761 fixtures in C", step "Find changes of the 
 of the same entry compares the base of the run with the run's commit.
 The base of the run is the pull request's base, the merge queue's base, or the commit before a push.
 In a run without such a base commit, as a manual run and a tag push, the base is master of the run's repository.
-With a change of `cbits/sntrup761.*`, `cbits/sha512.*`, `cbits/simplex_libntruprime`, `cbits/libntruprime-*`,
+With a change of `cbits/sntrup761.*`, `cbits/sha512.*`, `cbits/crypto_*.h`, `cbits/randombytes.h`,
+the commit of the submodule `cbits/libntruprime`, `cbits/libntruprime-SOURCE`,
 `scripts/ci/libntruprime-test.sh` or a line of simplexmq.cabal that starts with `c-sources:`, `include-dirs:`,
 `cc-options:` or `cbits/` after its indentation, since the base,
 two steps run scripts/ci/libntruprime-test.sh on the same platforms and on aarch64; otherwise they are skipped:
@@ -136,12 +138,12 @@ The script compiles the library as scripts/ci/sntrup761-c.sh does, without the f
 and links it with these tests of the release folder:
 
 - `command/ntruprime-test.c`: `main`, the checksum functions, the known random bytes and the test of `crypto_verify`;
-- `command/ntruprime-test_<operation>_<primitive>.c` of each primitive of cbits/simplex_libntruprime
+- `command/ntruprime-test_<operation>_<primitive>.c` of each primitive of cbits/libntruprime/simplex_libntruprime
   other than `crypto_verify`, and of `crypto_kem/sntrup761`, with the expected checksums of the release.
 
 The tests include `ntruprime.h`, written by the script:
 
-- a primitive of cbits/simplex_libntruprime: its header there, with the prefix `crypto_` replaced by `ntruprime_`;
+- a primitive of cbits/libntruprime/simplex_libntruprime: its header there, with the prefix `crypto_` as `ntruprime_`;
 - `crypto_kem/sntrup761`: the functions of sntrup761.h, with the randomness of a call drawn by the test's `randombytes`;
 - each other primitive of the `api` file: no implementation, and its test is skipped.
 
@@ -149,7 +151,7 @@ The test of each primitive is run in its own process, as many at once as there a
 The compiled library is tested as the selected implementation, at the buffer offsets of the release.
 The step fails:
 
-- when simplexmq.cabal lists no `c-sources` in cbits/simplex_libntruprime;
+- when simplexmq.cabal lists no `c-sources` in cbits/libntruprime/simplex_libntruprime;
 - when a test of the release fails, as when a checksum or a precomputed test vector differs;
 - when the output of a process lacks the line `<operation>_<primitive> selected implementation` of its test.
 
@@ -158,16 +160,18 @@ The step fails:
 The libntruprime files are checked in two steps of the ubuntu-24.04 x86-64 entry of build.yml
 without the PostgreSQL agent store:
 
-- "Regenerate the files of cbits/simplex_libntruprime", in every run.
-  scripts/libntruprime-generate.py is run, and the step fails when git shows a changed, new or deleted file there.
-- "Compare the libntruprime release folder with the tarball when it, SOURCE or the scripts changed".
+- "Regenerate the files of cbits/libntruprime/simplex_libntruprime", in every run.
+  generate.py of the submodule is run in cbits/libntruprime,
+  and the step fails when git shows a changed, new or deleted file in its simplex_libntruprime.
+- "Compare the libntruprime release folder with the tarball when it, SOURCE or the script changed".
   The changes since the base are found in step "Find changes of the libntruprime files since the base"
   (section "libntruprime's tests").
-  Without a change of cbits/libntruprime-* or of the two scripts, the step is skipped.
+  Without a change of the commit of cbits/libntruprime, of cbits/libntruprime-SOURCE or of scripts/libntruprime.sh,
+  the step is skipped.
   Otherwise, scripts/libntruprime.sh is run:
   - the tarball of the URL in cbits/libntruprime-SOURCE is downloaded, and its SHA-256 is checked;
   - the tarball is extracted to a temporary folder;
-  - the folder is compared with the release folder of cbits by `diff -r --no-dereference`.
+  - the folder is compared with the release folder of cbits/libntruprime by `diff -r --no-dereference`.
 
   The step fails on a difference of contents or of the file list, symbolic links included.
   File modes are not compared.
