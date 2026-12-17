@@ -1598,7 +1598,7 @@ MUST NOT treat an answer as current without checking it.
 | `reservedReason_` | `registered` | string | a reason word, present only when the name is held back as well |
 | `nameRecord` | `registered` | object | the record, schema below |
 | `pricing` | `available` | object | `registrationPrices`, `basePrice` and `minLabelLength`, below |
-| `nameTerms` | `available` | object | optional; the terms a buyer of the name accepts, below |
+| `nameTerms` | `available` | object | optional, from v22; the terms a buyer of the name accepts, below |
 | `reservedReason` | `reserved` | string | a reason word |
 
 | `pricing` field | JSON type | Constraints |

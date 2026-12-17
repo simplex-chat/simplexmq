@@ -59,6 +59,8 @@ This document describes SMP agent protocol version 8. Versions 1-5 are discontin
 - v8: requests to contact addresses encrypted with double ratchet from the first message, service requests,
   request rejection, and queue rotation that does not depend on the current receiving queue
 
+A version named in this document, as in "from v8", is the version that introduced the feature.
+
 ## SMP agent
 
 SMP agents communicate with each other via SMP routers using [simplex messaging protocol (SMP)](./simplex-messaging.md) according to the API calls used by the client applications. This protocol is a middle layer in SimpleX protocols (above SMP protocol but below any application level protocol) - it is intended to be used by client-side applications that need secure asynchronous bi-directional communication channels ("connections").
