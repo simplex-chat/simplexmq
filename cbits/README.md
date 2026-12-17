@@ -104,8 +104,7 @@ and by the C fixture steps on x86-64, i686 and armv7 (CI guide, section "sntrup7
 
 To move to another release:
 
-1. in simplex-chat/libntruprime, the new release is committed, and then the files generated from it,
-   as its README.md states;
+1. in simplex-chat/libntruprime, the new release and the files generated from it are committed, as its README.md states;
 2. the submodule `cbits/libntruprime` is set to the commit of the generated files;
 3. the version is updated in simplexmq.cabal, in this file
    and in [protocol/crypto-registry.md](../protocol/crypto-registry.md).
