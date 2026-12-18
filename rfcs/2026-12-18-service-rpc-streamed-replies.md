@@ -29,14 +29,15 @@ Two services need more:
    by the service and the client application.
 3. The security objectives of the service RPC RFC hold for every reply message.
 4. A client waits for later replies at the cost of an open reply queue, in the background too,
-   and an exchange continues across restarts of both agents.
+   and an exchange continues across restarts of both agents. For apps that receive in the background
+   through push notifications, the reply queue gets notifications (open question Q11 of the plan).
 5. Clients of today keep working: a reply of one message is the reply message of today.
 
 ## Solution
 
 Each reply of the service is a call of its agent with a non-empty list of blobs and a flag that marks the reply final.
-Each blob is one message. The service's first reply names the request and returns the reply connection;
-each later reply names that connection. The blobs of one call are stored in one database transaction.
+Each blob is one message. Every reply names the request by the ID that the service receives with it,
+which is also the reply connection's ID. The blobs of one call are stored in one database transaction.
 
 The first blob is the confirmation of the reply queue, as the one reply is today; a final first blob is today's message.
 Each later blob is an agent message on the same ratchet, numbered and chained to the message before.
@@ -90,17 +91,22 @@ and their times.
 
 - The first reply is made within 180 s of the request, as today. It reads the stored request,
   and it can be made after a restart of the service within that time.
+- The reply connection's ID is the request's ID, which the service receives with the request.
+  The first reply stores the reply connection, its blobs and the deletion of the stored request
+  in one transaction, so a repeated first reply finds the connection and stores nothing again.
 - A reply stores all its blobs in one transaction, or none.
 - The first reply secures the reply queue before any blob is delivered. The blobs of later replies are submitted
   after it, also when a later reply is made before the first one's network operations complete, and after a restart.
-- The service holds the reply connection's ID, returned by its first reply, to make later replies,
-  also after its restart. The agent needs nothing in memory to continue an exchange.
+- The service makes later replies by the request's ID, also after its restart.
+  The agent needs nothing in memory to continue an exchange.
 - After the final reply, the reply connection is deleted once its blobs are delivered.
   The delivery event of the reply follows its final blob.
 - A correctly working service finalizes each exchange. An unfinished reply connection is an error case,
   deleted 2 days after its last reply: the time the agent tries to deliver a message.
 - When the client has deleted the reply queue, the next delivery fails; the agent deletes the reply connection
   with its blobs not yet delivered, and later replies fail.
+- A blob that is not delivered within its time ends the exchange in the same way,
+  because a later blob would follow a gap in the message numbers.
 
 ### Client
 
@@ -110,11 +116,14 @@ and their times.
   when more blobs follow.
 - Each later blob is an event of the reply connection, with its end mark. The final blob, or an error,
   is the last event of the exchange, and the reply connection is deleted with it.
-- An event can be read before the request call has returned the first blob, so the application matches events
-  by the connection's ID.
-- After the first blob, the agent sets no time limit. The application decides how long it waits, and cancels.
-  A reply connection left without a final blob is deleted 2 days after its last blob; by then the service's
-  reply connection is deleted, 2 days after its last reply.
+- An event can be read before the request call has returned the first blob. So the application keeps the events
+  of an ID it does not know until its pending request calls return; a reply connection that none of them returns
+  is one the application does not know, and it cancels it.
+- After the first blob, the agent sets no time limit for the exchange. The application decides how long it waits,
+  and cancels. The agent deletes a reply connection only as a leak guard, 23 days after its last blob:
+  the 2 days of the service's cleanup and the 21 days for which a router keeps an undelivered message.
+- Proposed, pending the plan's question Q11: once a first blob with more arrives, the agent turns notifications on
+  for the reply queue, so that later blobs reach an application in the background through push notifications.
 
 ### Clients of today
 
@@ -140,6 +149,7 @@ The section "Replies" of the [service RPC RFC](./done/2026-07-11-service-rpc.md)
   only the wait for the first blob is in memory.
 - The deadline applies to the first reply only. After it, the application decides how long it waits,
   and an unfinished exchange is cleaned up as an error case.
+- The service names the request by its ID in every reply; the reply connection has that ID.
 
 Unchanged:
 
@@ -151,7 +161,7 @@ Unchanged:
 ### Out of scope
 
 - The state of an exchange in the client application across its restarts: whether the application keeps it,
-  or leaves the reply connection to the agent's cleanup, is its own choice.
+  or cancels the reply connection at its next event, is its own choice.
 - MCP over service requests, which is paused: the blobs carry any encoding that an application chooses.
 
 [1]: https://tools.ietf.org/html/rfc5234
