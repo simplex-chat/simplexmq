@@ -1,31 +1,31 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="640" viewBox="0 0 900 640">
-<rect width="900" height="640" fill="#ffffff"/>
-<text x="20" y="28" font-size="15" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#0a64d6">One request, a reply in three parts: who sends what to whom</text>
-<text x="20" y="47" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#5d6878">The service sends one reply; its agent cuts it into full messages, the last one marked final</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="700" viewBox="0 0 900 700">
+<rect width="900" height="700" fill="#ffffff"/>
+<text x="20" y="28" font-size="15" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#0a64d6">One request, two replies, three blobs: who sends what to whom</text>
+<text x="20" y="47" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#5d6878">Each reply of the service is one call with a list of blobs; each blob is one message, the last one marked final</text>
 <rect x="0.0" y="62" width="120" height="42" rx="8" fill="#e6f0fd" stroke="#0a64d6"/>
 <text x="60" y="79" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" text-anchor="middle" fill="#1b2330">Requester&#x27;s app</text>
 <text x="60" y="96" font-size="11" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#5d6878">app or bot</text>
-<line x1="60" y1="104" x2="60" y2="600" stroke="#c9d0da" stroke-width="1.2" stroke-dasharray="4 4"/>
+<line x1="60" y1="104" x2="60" y2="660" stroke="#c9d0da" stroke-width="1.2" stroke-dasharray="4 4"/>
 <rect x="190.0" y="62" width="120" height="42" rx="8" fill="#e6f0fd" stroke="#0a64d6"/>
 <text x="250" y="79" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" text-anchor="middle" fill="#1b2330">Requester&#x27;s agent</text>
 <text x="250" y="96" font-size="11" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#5d6878">chat core + agent</text>
-<line x1="250" y1="104" x2="250" y2="600" stroke="#c9d0da" stroke-width="1.2" stroke-dasharray="4 4"/>
+<line x1="250" y1="104" x2="250" y2="660" stroke="#c9d0da" stroke-width="1.2" stroke-dasharray="4 4"/>
 <rect x="360.0" y="62" width="120" height="42" rx="8" fill="#ffffff" stroke="#9aa3ae"/>
 <text x="420" y="79" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" text-anchor="middle" fill="#1b2330">Reply router</text>
 <text x="420" y="96" font-size="11" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#5d6878">the requester&#x27;s</text>
-<line x1="420" y1="104" x2="420" y2="600" stroke="#c9d0da" stroke-width="1.2" stroke-dasharray="4 4"/>
+<line x1="420" y1="104" x2="420" y2="660" stroke="#c9d0da" stroke-width="1.2" stroke-dasharray="4 4"/>
 <rect x="505.0" y="62" width="120" height="42" rx="8" fill="#ffffff" stroke="#9aa3ae"/>
 <text x="565" y="79" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" text-anchor="middle" fill="#1b2330">Address router</text>
 <text x="565" y="96" font-size="11" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#5d6878">the service&#x27;s</text>
-<line x1="565" y1="104" x2="565" y2="600" stroke="#c9d0da" stroke-width="1.2" stroke-dasharray="4 4"/>
+<line x1="565" y1="104" x2="565" y2="660" stroke="#c9d0da" stroke-width="1.2" stroke-dasharray="4 4"/>
 <rect x="645.0" y="62" width="120" height="42" rx="8" fill="#e5f4eb" stroke="#2f7d4f"/>
 <text x="705" y="79" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" text-anchor="middle" fill="#1b2330">Service&#x27;s agent</text>
 <text x="705" y="96" font-size="11" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#5d6878">chat core + agent</text>
-<line x1="705" y1="104" x2="705" y2="600" stroke="#c9d0da" stroke-width="1.2" stroke-dasharray="4 4"/>
+<line x1="705" y1="104" x2="705" y2="660" stroke="#c9d0da" stroke-width="1.2" stroke-dasharray="4 4"/>
 <rect x="778.0" y="62" width="104" height="42" rx="8" fill="#e5f4eb" stroke="#2f7d4f"/>
 <text x="830" y="79" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" text-anchor="middle" fill="#1b2330">Service</text>
 <text x="830" y="96" font-size="11" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#5d6878">bot</text>
-<line x1="830" y1="104" x2="830" y2="600" stroke="#c9d0da" stroke-width="1.2" stroke-dasharray="4 4"/>
+<line x1="830" y1="104" x2="830" y2="660" stroke="#c9d0da" stroke-width="1.2" stroke-dasharray="4 4"/>
 <line x1="60" y1="132" x2="242.0" y2="132.0" stroke="#0a64d6" stroke-width="1.5"/>
 <path d="M250.0 132.0 L242.0 128.0 L242.0 136.0 z" fill="#0a64d6"/>
 <text x="155.0" y="126.0" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#1b2330">request, with a handler</text>
@@ -43,31 +43,37 @@
 <text x="767.5" y="258.0" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#1b2330">SREQ</text>
 <line x1="830" y1="297" x2="713.0" y2="297.0" stroke="#2f7d4f" stroke-width="1.5"/>
 <path d="M705.0 297.0 L713.0 301.0 L713.0 293.0 z" fill="#2f7d4f"/>
-<text x="767.5" y="291.0" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#1b2330">the reply: 30 KB</text>
+<text x="767.5" y="291.0" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#1b2330">reply 1: blobs 1, 2</text>
 <line x1="705" y1="330" x2="428.0" y2="330.0" stroke="#2f7d4f" stroke-width="1.5"/>
 <path d="M420.0 330.0 L428.0 334.0 L428.0 326.0 z" fill="#2f7d4f"/>
-<text x="562.5" y="324.0" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#1b2330">SKEY, then part 1, via a proxy</text>
+<text x="562.5" y="324.0" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#1b2330">SKEY, then blob 1, via a proxy</text>
 <line x1="420" y1="363" x2="258.0" y2="363.0" stroke="#7b8594" stroke-width="1.5"/>
 <path d="M250.0 363.0 L258.0 367.0 L258.0 359.0 z" fill="#7b8594"/>
-<text x="335.0" y="357.0" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#1b2330">part 1; ACK</text>
+<text x="335.0" y="357.0" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#1b2330">blob 1; ACK</text>
 <line x1="250" y1="396" x2="68.0" y2="396.0" stroke="#0a64d6" stroke-width="1.5"/>
 <path d="M60.0 396.0 L68.0 400.0 L68.0 392.0 z" fill="#0a64d6"/>
-<text x="155.0" y="390.0" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#1b2330">part 1: the call returns</text>
+<text x="155.0" y="390.0" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#1b2330">blob 1: the call returns</text>
 <line x1="705" y1="429" x2="428.0" y2="429.0" stroke="#2f7d4f" stroke-width="1.5"/>
 <path d="M420.0 429.0 L428.0 433.0 L428.0 425.0 z" fill="#2f7d4f"/>
-<text x="562.5" y="423.0" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#1b2330">parts 2, 3: agent messages</text>
-<line x1="420" y1="462" x2="258.0" y2="462.0" stroke="#7b8594" stroke-width="1.5"/>
-<path d="M250.0 462.0 L258.0 466.0 L258.0 458.0 z" fill="#7b8594"/>
-<text x="335.0" y="456.0" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#1b2330">each after an ACK</text>
-<line x1="250" y1="495" x2="68.0" y2="495.0" stroke="#0a64d6" stroke-width="1.5"/>
-<path d="M60.0 495.0 L68.0 499.0 L68.0 491.0 z" fill="#0a64d6"/>
-<text x="155.0" y="489.0" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#1b2330">parts 2, 3: to the handler</text>
-<line x1="250" y1="528" x2="412.0" y2="528.0" stroke="#0a64d6" stroke-width="1.5"/>
-<path d="M420.0 528.0 L412.0 524.0 L412.0 532.0 z" fill="#0a64d6"/>
-<text x="335.0" y="522.0" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#1b2330">DEL: the reply queue</text>
-<text x="711" y="553" font-size="11" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#5d6878">SSENT; reply</text>
-<text x="711" y="566" font-size="11" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#5d6878">connection deleted</text>
-<text x="711" y="579" font-size="11" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#5d6878">once part 3 is</text>
-<text x="711" y="592" font-size="11" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#5d6878">delivered</text>
-<text x="20" y="626" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#5d6878">Each part is one SMP message, encrypted by the request&#x27;s double ratchet: 11,103 bytes in the first, 13,572 later.</text>
+<text x="562.5" y="423.0" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#1b2330">blob 2: an agent message</text>
+<line x1="830" y1="462" x2="713.0" y2="462.0" stroke="#2f7d4f" stroke-width="1.5"/>
+<path d="M705.0 462.0 L713.0 466.0 L713.0 458.0 z" fill="#2f7d4f"/>
+<text x="767.5" y="456.0" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#1b2330">final reply: blob 3</text>
+<line x1="705" y1="495" x2="428.0" y2="495.0" stroke="#2f7d4f" stroke-width="1.5"/>
+<path d="M420.0 495.0 L428.0 499.0 L428.0 491.0 z" fill="#2f7d4f"/>
+<text x="562.5" y="489.0" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#1b2330">blob 3: an agent message</text>
+<line x1="420" y1="528" x2="258.0" y2="528.0" stroke="#7b8594" stroke-width="1.5"/>
+<path d="M250.0 528.0 L258.0 532.0 L258.0 524.0 z" fill="#7b8594"/>
+<text x="335.0" y="522.0" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#1b2330">each after an ACK</text>
+<line x1="250" y1="561" x2="68.0" y2="561.0" stroke="#0a64d6" stroke-width="1.5"/>
+<path d="M60.0 561.0 L68.0 565.0 L68.0 557.0 z" fill="#0a64d6"/>
+<text x="155.0" y="555.0" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#1b2330">blobs 2, 3: to the handler</text>
+<line x1="250" y1="594" x2="412.0" y2="594.0" stroke="#0a64d6" stroke-width="1.5"/>
+<path d="M420.0 594.0 L412.0 590.0 L412.0 598.0 z" fill="#0a64d6"/>
+<text x="335.0" y="588.0" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" text-anchor="middle" fill="#1b2330">DEL: the reply queue</text>
+<text x="711" y="619" font-size="11" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#5d6878">SSENT; reply</text>
+<text x="711" y="632" font-size="11" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#5d6878">connection deleted</text>
+<text x="711" y="645" font-size="11" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#5d6878">once blob 3 is</text>
+<text x="711" y="658" font-size="11" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#5d6878">delivered</text>
+<text x="20" y="686" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#5d6878">Each blob is one SMP message, encrypted by the request&#x27;s double ratchet: at most 11,103 bytes in the first, 13,572 later.</text>
 </svg>

@@ -56,3 +56,13 @@ The owner's decisions, each with its date and place.
 - Place: the SimpleX group of the cc Claude Code session, the owner's message on JSONL and streaming;
   it answers question Q3, the limit of a response in messages.
 - Shapes: R4
+
+### D7 (Q7). A call for each reply, with a list of blobs
+
+- Decision: each reply of a service is a separate agent call, which takes a list of blobs
+  and a flag that marks the list final. Whether blobs are separate replies or pieces of one response
+  is decided by their encoding, above the agent.
+- Date: 2026-12-18
+- Place: the SimpleX group of the cc Claude Code session, the owner's message on the agent API;
+  it answers question Q7, who forms the blobs of a reply.
+- Shapes: R1, R2, R4

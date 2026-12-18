@@ -1,19 +1,18 @@
 # Streamed replies to service requests
 
 Part 1 of the plan, for people. Decisions: [2-decisions.md](2-decisions.md). Specification: [3-spec.md](3-spec.md).
-Open questions: [questions.md](questions.md).
+Questions: [questions.md](questions.md).
 In the directory search plan of simplex-chat, `plans/2026-12-15-directory-search/`, search responses are sent
 in these replies.
-
-A rule with a question in its source is a proposal until that question is answered: it states the recommended option.
 
 Words:
 
 - *Service request*: one request to the contact address of a service, answered on a reply queue
   that the requester creates for that request only ([RFC][rfc]).
 - *Requester*: the app or bot that sends the request. *Service*: the bot that answers it.
-- *Reply*: the service's answer to a request, one body of bytes, opaque to the agent.
-- *Part*: the bytes of a reply in one message. *Exchange*: a request and all the parts of its reply.
+- *Blob*: bytes sent in one message, opaque to the agent.
+- *Reply*: one call of the service: a non-empty list of blobs, marked final or not.
+- *Exchange*: a request and the blobs of all its replies.
 - *Router*: an SMP server.
 
 Line numbers are of simplexmq master at ab2e289d.
@@ -21,7 +20,7 @@ Line numbers are of simplexmq master at ab2e289d.
 ## 1. Problem
 
 A service answers a request with one message, at most 11,106 bytes before encryption.
-The first page of 10 directory results with their pictures is 110,315 bytes of JSON;
+The first page of 10 directory results with their pictures is 110,315 bytes;
 the draft [#7939][pr7939] cuts a page to what fits one message, often one entry.
 
 | What | Today | Code |
@@ -40,24 +39,23 @@ the draft [#7939][pr7939] cuts a page to what fits one message, often one entry.
 | | Who, when | Outcome needed |
 |---|---|---|
 | U1 | A person searching the directory in the app | Up to 10 results with pictures, shown as they arrive |
-| U2 | A bot author whose reply is larger than one message | Sends it as a reply, without uploading a file |
+| U2 | A bot author whose response exceeds one message | Sends it in blobs, in one reply or more, without a file |
 | U4 | A person who changes the search text | The old request stops, in the app and at the service |
 | U5 | People on older app versions | Their requests are answered as today |
 
-Progress sent by a service before its reply is out of scope (Q7).
-
 ## 3. Product surface
 
-- Agent API, requester: the call returns the first part of the reply;
-  each later part is passed to a handler given with the call.
-- Agent API, requester: a cancel call for an exchange that continues after its first part.
-- Agent API, service: unchanged; a reply of any length is sent with the call of today.
+- Agent API, service: a call for each reply, with a non-empty list of blobs and a flag that marks it final.
+  The first call names the request; each later call names the reply connection that the first one returns.
+  The largest blob of the first message and of each later one are exported.
+- Agent API, requester: the call returns the first blob; each later blob is passed to a handler given with the call.
+- Agent API, requester: a cancel call for an exchange that continues after its first blob.
 - Chat core and apps: through the directory search plan; nothing new on screen in this plan.
 - SMP routers: unchanged.
 
 ## 4. Flows
 
-A reply sent in three parts ([1-01](images/1-01-exchange.svg)):
+An exchange of two replies, three blobs in all ([1-01](images/1-01-exchange.svg)):
 
 ```mermaid
 sequenceDiagram
@@ -72,41 +70,48 @@ sequenceDiagram
   RG->>AR: request and the reply queue, through a proxy
   AR->>SG: request
   SG->>S: SREQ
-  S->>SG: the reply, one body of 30 KB
-  SG->>RR: SKEY, then part 1 as the confirmation, through a proxy
-  RR->>RG: part 1
-  RG->>RA: part 1, the call returns
-  SG->>RR: parts 2 and 3, as agent messages
-  RR->>RG: each part after the ACK of the one before
-  RG->>RA: parts 2 and 3, to the handler
+  S->>SG: reply 1: blobs 1 and 2, more
+  SG->>RR: SKEY, then blob 1 as the confirmation, through a proxy
+  RR->>RG: blob 1
+  RG->>RA: blob 1, the call returns
+  SG->>RR: blob 2, as an agent message
+  S->>SG: reply 2: blob 3, final
+  SG->>RR: blob 3, as an agent message
+  RR->>RG: each blob after the ACK of the one before
+  RG->>RA: blobs 2 and 3, to the handler
   RG->>RR: DEL: the reply queue
-  Note over SG: the reply connection is deleted once part 3 is delivered
+  Note over SG: the reply connection is deleted once blob 3 is delivered
 ```
 
 ## 5. Principles and rules
 
-- **R1** (U1, U2; D1). A reply is sent in parts in order, on the request's own reply queue.
-  The last part is marked final, and the exchange ends with it.
-- **R2** (U1, U2; D4). The agent sends and delivers the parts and does not read them.
-  How a response is encoded in a reply is decided by the service and the requester's app.
-- **R3** (U1; D3). The requester's call returns the first part, with its mark.
-  Each later part is passed to the handler given with the call, as soon as it arrives.
-- **R4** (U1, U2; D5, Q7). The agent fills each message: 11,103 bytes of the reply in the first,
-  13,572 in each later one, and the rest in the last.
-- **R5** (U1, U2; [RFC, objective 3][rfc27]). Each part is encrypted under the request's double ratchet,
-  numbered and chained to the part before. At a part that is missing, out of order or not decrypted,
+- **R1** (U1, U2; D1, D7). A service answers a request with one reply or more.
+  Each reply is a call with a non-empty list of blobs; each blob is one message.
+  The blobs are delivered in order, on the request's own reply queue.
+  The reply marked final ends the exchange, and its last blob is marked final.
+- **R2** (U1, U2; D4, D7). The agent sends and delivers the blobs and does not read them.
+  How a response is encoded in blobs, and how the blobs relate, is decided by the service and the requester's app.
+- **R3** (U1; D3). The requester's call returns the first blob, with its mark.
+  Each later blob is passed to the handler given with the call, as soon as it arrives.
+- **R4** (U1, U2; D5, D7). Each blob fits one message:
+  the first blob of an exchange is at most 11,103 bytes;
+  every other blob is at most 13,572.
+  The agent exports both limits, and a call with a larger blob fails without sending any.
+- **R5** (U1, U2; [RFC, objective 3][rfc27]). Each blob is encrypted under the request's double ratchet,
+  numbered and chained to the blob before. At a blob that is missing, out of order or not decrypted,
   the exchange ends with an error.
 - **R6** (U1; [RFC, objective 1][rfc27]; D2). Each request has its own reply queue and ratchet, deleted at the end.
-  A part is one SMP message, padded as every message is; nothing else is padded.
+  A blob is one SMP message, padded as every message is; nothing else is padded.
 - **R7** (U4; [RFC, replies][rfc77]). The requester ends an exchange by deleting the reply queue:
-  at the final part, at the exchange's time limit, or when its app cancels.
-  The service's agent learns of the end at its next delivery, and drops the parts not yet delivered.
-- **R8** (U1). The call waits for the first part up to its timeout, 30 s by default.
-  The requester ends the exchange 180 s after the request; the service's agent drops a part
-  that is not delivered 180 s after the reply.
-- **R9** (U5; D4). A reply longer than one message is sent only to a request whose protocol states
-  that the requester's app reads replies in parts. A request from an older app gets a reply of one message, as today.
-- **R10** (U2). A service rejects a request only before its reply.
+  at the final blob, at the exchange's time limit, or when its app cancels.
+  The service's agent learns of the end at its next delivery: it drops the blobs not yet delivered,
+  and later calls of the service fail.
+- **R8** (U1). The call waits for the first blob up to its timeout, 30 s by default.
+  The exchange ends 180 s after the request: the requester ends it then, and the service's agent accepts
+  no reply after it; a blob that is not delivered 180 s after it was sent is dropped.
+- **R9** (U5; D4). More than one blob is sent only to a request whose protocol states
+  that the requester's app reads several blobs. A request from an older app gets one final reply of one blob, as today.
+- **R10** (U2). A service rejects a request only before its first reply.
 - **R11** (U4; [RFC, out of scope][rfc107]). Nothing of an exchange is kept after its end.
   It ends with an error when the requester's agent is stopped, and at its restart.
 - **R12** ([RFC, request][rfc73]). A request stays one message.
@@ -119,25 +124,25 @@ The agents of the requester and of the service change; the routers pass ordinary
 flowchart LR
   subgraph R["Requester"]
     RA["App or bot"] -->|"request, handler"| RG["Agent: reply queue"]
-    RG -->|"the first part returned, later ones to the handler"| RA
+    RG -->|"the first blob returned, later ones to the handler"| RA
   end
   subgraph Routers["SMP routers"]
     AR["Address router: the service's address queue"]
     RR["Reply router: the request's reply queue"]
   end
   subgraph S["Service"]
-    SG["Agent: cuts the reply into parts"] -->|"SREQ"| SB["Bot"]
-    SB -->|"the reply, one body"| SG
+    SG["Agent: each blob as one message"] -->|"SREQ"| SB["Bot"]
+    SB -->|"replies: lists of blobs, the last one final"| SG
   end
   RG -->|"request, through a proxy"| AR --> SG
-  SG -->|"parts, through a proxy"| RR --> RG
+  SG -->|"blobs, through a proxy"| RR --> RG
 ```
 
 | Component | Change |
 |---|---|
-| Requester's agent | keeps the reply queue until the final part; passes later parts to the handler; cancel |
-| Service's agent | cuts a long reply into parts, stored at once; deletes the connection once they are delivered |
-| Agent messages | the first part's mark in the confirmation; a new agent message for later parts |
+| Requester's agent | keeps the reply queue until the final blob; passes later blobs to the handler; cancel |
+| Service's agent | sends the blobs of each reply; keeps the reply connection until the final reply or the time limit |
+| Agent messages | the first blob's mark in the confirmation; a new agent message for later blobs |
 | SMP routers | none |
 
 The state of an exchange at both ends ([1-02](images/1-02-states.svg)):
@@ -152,26 +157,29 @@ stateDiagram-v2
     qx: Failed
     [*] --> q1: the app's request
     q1 --> q2: sent
-    q2 --> q4: the first part, final
-    q2 --> q3: the first part with more, returned by the call
-    q3 --> q3: a later part with more, to the handler
-    q3 --> q4: a later part, final, to the handler
+    q2 --> q4: the first blob, final
+    q2 --> q3: the first blob with more, returned by the call
+    q3 --> q3: a later blob with more, to the handler
+    q3 --> q4: a later blob, final, to the handler
     q2 --> qx: rejected or timeout
-    q3 --> qx: 180 s, a part missing or not decrypted, or cancel
+    q3 --> qx: 180 s, a blob missing or not decrypted, or cancel
     q4 --> [*]: reply queue deleted
     qx --> [*]: reply queue deleted
   }
   state "Service's agent" as SV {
     s1: Received
     s2: Sending
+    s3: Closing
     sx: Ended
     [*] --> s1: SREQ to the service
-    s1 --> s2: the reply, its parts stored, the queue secured
-    s2 --> s2: a part delivered
+    s1 --> s2: a reply with more, the queue secured
+    s1 --> s3: a final reply, the queue secured
+    s2 --> s2: a later reply with more
+    s2 --> s3: a later reply, final
+    s3 --> sx: the final blob delivered, the connection deleted
     s1 --> sx: rejected, or 180 s passed
-    s2 --> sx: the requester gone, or 180 s passed for a part
-    s2 --> [*]: the final part delivered, reply connection deleted
-    sx --> [*]: reply connection deleted
+    s2 --> sx: the requester gone, or 180 s passed
+    sx --> [*]
   }
 ```
 
@@ -185,29 +193,34 @@ What each party learns of one request, with private routing, the apps' default:
 
 Design choices, each with its reason:
 
-- **The service sends one reply.** The agent cuts it into full messages, so every producer fills them alike,
-  and all parts are stored before the reply queue is secured and delivered in order
-  ([Agent.hs:1806-1812][a1806], [Agent.hs:2352-2355][a2352]).
-- **Routers unchanged.** Every part is an ordinary send to the secured reply queue ([Client.hs:2132-2136][c2132]).
-- **The first part in the confirmation.** The reply queue is secured and the first part is sent
-  as its confirmation, as the one reply is today. Later parts are agent messages,
+- **A call for each reply (D7).** Each call takes a non-empty list of blobs and a flag that marks it final,
+  so a service sends a response that is known at once in one call, and pieces known over time in later calls.
+  Each blob is one message, so the agent neither cuts nor joins the service's bytes.
+- **The first call secures the queue.** The first call stores its blobs, then secures the reply queue
+  and submits them, as the one reply is today ([Agent.hs:1806-1812][a1806], [Agent.hs:2352-2355][a2352]).
+  A later call stores its blobs and leaves their submission to a command processed after the first call's,
+  so no blob is delivered before the queue is secured.
+- **Routers unchanged.** Every blob is an ordinary send to the secured reply queue ([Client.hs:2132-2136][c2132]).
+- **The first blob in the confirmation.** The first blob is sent as the reply queue's confirmation,
+  as the one reply is today. Later blobs are agent messages,
   numbered and hash-chained in their header ([Agent.hs:2581-2585][a2581]).
-- **The final mark.** The first part's mark is its tag: a final first part is the `P` message of today,
-  so that an older requester reads it. In a later part, the mark is a field.
+- **The final mark.** The first blob's mark is its tag: a final first blob is the `P` message of today,
+  so that an older requester reads it. In a later blob, the mark is a field.
 - **No agent version change.** A requester's version is agreed with the range in the fixed data
   of the address's short link ([Agent.hs:1363-1365][a1363], [Agent.hs:1607-1614][a1607]).
   The fixed data is signed when the short link is made, and kept on each update
   ([Agent.hs:1281-1293][a1281], [Agent.hs:1272-1276][a1272]).
   The range in the link's other data is signed again on each update ([Agent.hs:1278][a1278]), but requesters
   do not read it; reading it would need a fallback for addresses whose link data is older.
-  So a long reply depends on the request's protocol (R9).
-- **A handler for later parts (D3).** It is called from the agent's processing of received messages:
-  it returns at once; in chat, it adds the part to a queue of the stream.
-- **Cancel by the reply connection.** The call returns the reply connection's ID with the first part;
+  So more than one blob depends on the request's protocol (R9).
+- **A handler for later blobs (D3).** It is called from the agent's processing of received messages:
+  it returns at once; in chat, it adds the blob to a queue of the stream.
+- **Cancel by the reply connection.** The call returns the reply connection's ID with the first blob;
   the cancel call deletes that connection and its queue.
-- **Two limits.** The wait for the first part is bounded by the call's timeout, as the wait is today.
-  The exchange is bounded by 180 s, as the service's reply window is today.
-- **The delivery event after the final part.** `SSENT` keeps its meaning, the delivery of the reply.
+- **One time limit for the exchange.** The wait for the first blob is bounded by the call's timeout,
+  as the wait is today. The exchange is bounded by 180 s at both ends, as the service's reply window is today;
+  the service's reply connection stays open between its calls until then.
+- **The delivery event after the final blob.** `SSENT` keeps its meaning, the delivery of the reply.
 
 ## 7. Core types
 
@@ -215,30 +228,39 @@ Design choices, each with its reason:
 -- Agent/Protocol.hs
 data ServiceReplyEnd = SRMore | SRFinal
 
-data ServiceReply = ServiceReply {replyEnd :: ServiceReplyEnd, replyPart :: MsgBody}
+data ServiceBlob = ServiceBlob {blobEnd :: ServiceReplyEnd, blobBody :: MsgBody}
 
--- the first part, in the confirmation: tag 'P' when final (as today) and 'Q' when more follow
-data AgentMessage = ... | AgentServiceResponse ServiceReply | ...
+-- the first blob, in the confirmation: tag 'P' when final (as today) and 'Q' when more follow
+data AgentMessage = ... | AgentServiceResponse ServiceBlob | ...
 
--- each later part, as an agent message
-data AMessage = ... | A_SRV_REPLY ServiceReply
+-- each later blob, as an agent message
+data AMessage = ... | A_SRV_REPLY ServiceBlob
 
-data AgentServiceError = ... | ASEBadReply -- a part missing, out of order or not decrypted
+data AgentServiceError = ... | ASEBadReply -- a blob missing, out of order or not decrypted
+
+-- the largest blob: the first of an exchange, and every other one
+firstReplyBlobLength :: Int
+nextReplyBlobLength :: Int
 
 -- Agent.hs, the requester
-type ServiceReplyHandler = Either AgentErrorType ServiceReply -> IO ()
+type ServiceBlobHandler = Either AgentErrorType ServiceBlob -> IO ()
 
 sendServiceRequest ::
   AgentClient -> NetworkRequestMode -> UserId -> ConnectionRequestUri 'CMContact -> Maybe NominalDiffTime ->
-  Maybe C.PrivateKeyEd25519 -> ServiceReplyHandler -> MsgBody -> AE (ConnId, ServiceReply)
+  Maybe C.PrivateKeyEd25519 -> ServiceBlobHandler -> MsgBody -> AE (ConnId, ServiceBlob)
 sendServiceRequestAsync ::
   AgentClient -> UserId -> ConnectionRequestUri 'CMContact -> Maybe NominalDiffTime ->
-  Maybe C.PrivateKeyEd25519 -> ServiceReplyHandler -> MsgBody -> AE (ConnId, ServiceReply)
+  Maybe C.PrivateKeyEd25519 -> ServiceBlobHandler -> MsgBody -> AE (ConnId, ServiceBlob)
 cancelServiceRequest :: AgentClient -> ConnId -> AE ()
 
--- Agent.hs, the service: as today
-sendServiceReply :: AgentClient -> NetworkRequestMode -> UserId -> InvitationId -> MsgBody -> AE ConnId
-sendServiceReplyAsync :: AgentClient -> ACorrId -> UserId -> InvitationId -> MsgBody -> AE ConnId
+-- Agent.hs, the service: the first reply, to the request's invitation; it returns the reply connection
+sendServiceReply ::
+  AgentClient -> NetworkRequestMode -> UserId -> InvitationId -> ServiceReplyEnd -> NonEmpty MsgBody -> AE ConnId
+sendServiceReplyAsync ::
+  AgentClient -> ACorrId -> UserId -> InvitationId -> ServiceReplyEnd -> NonEmpty MsgBody -> AE ConnId
+
+-- Agent.hs, the service: each later reply, on the reply connection
+sendServiceReplyNext :: AgentClient -> ConnId -> ServiceReplyEnd -> NonEmpty MsgBody -> AE ()
 ```
 
 [rfc]: ../../rfcs/2026-07-11-service-rpc.md
