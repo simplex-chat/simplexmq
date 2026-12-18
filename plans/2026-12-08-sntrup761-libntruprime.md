@@ -34,16 +34,16 @@ Reviewable:
 - `cbits/crypto_kem.h`, `cbits/crypto_hash_sha512.h` and `cbits/randombytes.h`, included by the KEM:
   the KEM functions with internal linkage, SHA-512 by OpenSSL, randomness from the call's buffer.
 - `cbits/sntrup761.c`: the functions of `cbits/sntrup761.h`, unchanged, over the KEM of libntruprime.
-  The position in the buffer and the remaining count are static variables.
-- `Bindings/FFI.hs`: `sntrup761_keypair` and `sntrup761_enc` are called under one lock, from Bindings.hs and the tests.
+  The position in the buffer and the remaining count are kept per thread,
+  referenced by thread-specific data (`pthread_key_t`, `TlsAlloc` on Windows), so that no lock is required.
 - `simplexmq.cabal`:
   - the generated `.c` files and the optblocker files of cryptoint, in the submodule, as C sources;
   - their include directories;
   - `-fwrapv`, the option of the libntruprime code in its own build.
-- Unchanged: the tests, the fixture files and build.yml.
+- Unchanged: the tests, the fixture files, `Bindings/FFI.hs` and build.yml.
 - `scripts/ci/sntrup761-c.sh`: the C sources of simplexmq.cabal in the submodule are compiled.
 - Removed: the previous C code of `cbits/sntrup761.c`.
-- Docs: cbits/README.md, the crypto registry, the CI guide and the plan of the known-answer tests.
+- Docs: cbits/README.md, the crypto registry and the CI guide.
 
 ```mermaid
 flowchart LR
@@ -51,10 +51,10 @@ flowchart LR
   R --> G["cbits/libntruprime/generate.py<br>run by the maintainer in simplex-chat/libntruprime"]
   G --> O["cbits/libntruprime/simplex_libntruprime<br>implementation files, wrappers, headers"]
   O --> B["C sources of simplexmq.cabal"]
-  W["cbits/sntrup761.c<br>static buffer position"] -->|includes| K["KEM of libntruprime"]
+  W["cbits/sntrup761.c<br>buffer position per thread"] -->|includes| K["KEM of libntruprime"]
   K -->|includes| GL["cbits/crypto_kem.h, crypto_hash_sha512.h, randombytes.h"]
   K --> B
-  H["Bindings.hs, tests"] -->|"buffer of 6,279 or 3,044 bytes"| F["Bindings/FFI.hs<br>one lock"]
+  H["Bindings.hs, tests"] -->|"buffer of 6,279 or 3,044 bytes"| F["Bindings/FFI.hs"]
   F --> W
   CI["CI of simplex-chat/libntruprime"] -->|"every push: regenerate and compare with libntruprime's build"| G
   CI -->|"every push: compare with the tarball, build and test"| R

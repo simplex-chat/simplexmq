@@ -38,10 +38,12 @@ They are called from [Bindings.hs](../src/Simplex/Messaging/Crypto/SNTRUP761/Bin
   So the draws of g end at the latest at the first draw beyond the buffer.
 - `sntrup761_keypair` returns 0 when exactly the whole buffer was drawn, and −1 otherwise.
   In Bindings.hs, a key pair is accepted only with 0, after at most 10 attempts.
-- The position in the buffer and the remaining count are static variables of sntrup761.c,
-  as libntruprime's `randombytes` takes no context.
-  In [FFI.hs](../src/Simplex/Messaging/Crypto/SNTRUP761/Bindings/FFI.hs), key generation and encapsulation
-  are called under one lock, also from the tests.
+- The position in the buffer and the remaining count are kept per thread in sntrup761.c,
+  as libntruprime's `randombytes` takes no context:
+  in a structure on the stack of the call, referenced by thread-specific data of POSIX threads (`pthread_key_t`),
+  or on Windows by thread-local storage (`TlsAlloc`).
+  So concurrent calls are served from their own buffers, without a lock.
+  When the key cannot be created or set, the process is aborted.
 
 ## libntruprime
 
