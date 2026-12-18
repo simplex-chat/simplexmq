@@ -25,6 +25,8 @@ import Control.Monad.Trans.Except
 import Crypto.Random (ChaChaDRG)
 import Data.ByteArray (ScrubbedBytes)
 import Data.ByteString.Char8 (ByteString)
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
@@ -109,6 +111,7 @@ storeTests = do
     describe "db setup" $ do
       testCompiledThreadsafe
       testForeignKeysEnabled
+      testShortByteStringField
     describe "execSQL" $ do
       testExecSQL
       testExecSQLInvalidUtf8
@@ -226,6 +229,13 @@ testCompiledThreadsafe =
 
 withStoreTransaction :: (DB.Connection -> IO a) -> DBStore -> IO a
 withStoreTransaction = flip withTransaction
+
+testShortByteStringField :: SpecWith DBStore
+testShortByteStringField =
+  it "should store ShortByteString as ByteString" . withStoreTransaction $ \db -> do
+    let s = "\0\1\255short" :: ByteString
+    DB.query db "SELECT ?" (Only s) `shouldReturn` [Only (SB.toShort s)]
+    DB.query db "SELECT ?" (Only $ SB.toShort s) `shouldReturn` [Only s]
 
 testForeignKeysEnabled :: SpecWith DBStore
 testForeignKeysEnabled =
@@ -593,7 +603,7 @@ hw = encodeUtf8 "Hello world!"
 ts :: UTCTime
 ts = UTCTime (fromGregorian 2021 02 24) (secondsToDiffTime 0)
 
-mkRcvMsgData :: InternalId -> InternalRcvId -> ExternalSndId -> ByteString -> MsgHash -> RcvMsgData
+mkRcvMsgData :: InternalId -> InternalRcvId -> ExternalSndId -> ShortByteString -> MsgHash -> RcvMsgData
 mkRcvMsgData internalId internalRcvId externalSndId brokerId internalHash =
   RcvMsgData
     { internalRcvId,

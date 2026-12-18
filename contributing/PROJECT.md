@@ -76,8 +76,8 @@ src/Simplex/
 ## Protocol Documentation
 
 - `protocol/overview-tjr.md`: SMP protocols stack overview
-- `protocol/simplex-messaging.md`: SMP protocol spec (v19)
-- `protocol/agent-protocol.md`: Agent protocol spec (v7)
+- `protocol/simplex-messaging.md`: SMP protocol spec (v23)
+- `protocol/agent-protocol.md`: Agent protocol spec (v8)
 - `protocol/xftp.md`: File transfer protocol
 - `protocol/xrcp.md`: Remote control protocol
 - `rfcs/`: Design RFCs for features

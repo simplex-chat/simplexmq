@@ -47,6 +47,8 @@ import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
 import qualified Data.ByteString.Lazy.Internal as LB
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Composition ((.:.))
 import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty (..))
@@ -58,12 +60,12 @@ import Simplex.Messaging.Encoding
 type LazyByteString = LB.ByteString
 
 -- | SHA512 digest of a lazy bytestring.
-sha256Hash :: LazyByteString -> ByteString
-sha256Hash = BA.convert . (hashlazy :: LazyByteString -> Digest SHA256)
+sha256Hash :: LazyByteString -> ShortByteString
+sha256Hash = SB.toShort . BA.convert . (hashlazy :: LazyByteString -> Digest SHA256)
 
 -- | SHA512 digest of a lazy bytestring.
-sha512Hash :: LazyByteString -> ByteString
-sha512Hash = BA.convert . (hashlazy :: LazyByteString -> Digest SHA512)
+sha512Hash :: LazyByteString -> ShortByteString
+sha512Hash = SB.toShort . BA.convert . (hashlazy :: LazyByteString -> Digest SHA512)
 
 -- this function does not validate the length of the message to avoid consuming all chunks,
 -- but if the passed string is longer it will truncate it to specified length

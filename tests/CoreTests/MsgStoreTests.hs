@@ -50,8 +50,10 @@ import AgentTests.FunctionalAPITests (runRight)
 import Control.Concurrent (forkIO)
 import Control.Concurrent.Async (AsyncCancelled (..), async, cancel, waitCatch)
 import qualified Control.Exception as E
-import Database.PostgreSQL.Simple (Only (..))
+import qualified Data.ByteString.Short as SB
+import Database.PostgreSQL.Simple (Binary (..), Only (..))
 import qualified Database.PostgreSQL.Simple as DB
+import Database.PostgreSQL.Simple.FromField (FromField)
 import Simplex.Messaging.Agent.Store.Postgres.Common
 import Simplex.Messaging.Agent.Store.Shared (MigrationConfirmation (..))
 import Simplex.Messaging.Server.MsgStore.Postgres
@@ -73,6 +75,7 @@ msgStoreTests = do
     it "tryDelPeekMsg (ACK not from NSE) should reset message counts when queue is empty" $ withMsgStore testPostgresStoreConfig testResetMessageCounts
     it "should expire messages across commit batches" $ withMsgStore testPostgresStoreConfig testExpireMessagesInBatches
     it "should store the dates of several queues in the database" $ withMsgStore testPostgresStoreConfig testUpdateQueuesTimeDB
+    it "should store queue IDs as the bytes of ByteString" $ withMsgStore testPostgresStoreConfig testQueueIdBytesDB
     it "should estimate the notifier count from index statistics" $ withMsgStore testPostgresStoreConfig testEstimatedNotifierCount
     it "should fail database operations after the store is closed" $ withMsgStore testPostgresStoreConfig testClosedStore
     it "should time out database operation" $ withMsgStore testPostgresStoreConfig testDBOperationTimeout
@@ -149,7 +152,7 @@ testNewQueueRecData g qm queueData = do
           }
   pure (rId, qr)
   where
-    rndId = atomically $ EntityId <$> C.randomBytes 24 g
+    rndId = atomically $ EntityId <$> C.randomShortBytes 24 g
 
 testNtfCreds :: TVar ChaChaDRG -> IO NtfCreds
 testNtfCreds g = do
@@ -267,7 +270,7 @@ testLinkDataSecuredQueue ms = do
   (sKey, _) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   let st = queueStore ms
       ld = (EncDataBytes "fixed data", EncDataBytes "user data")
-      rndId = atomically $ EntityId <$> C.randomBytes 24 g
+      rndId = atomically $ EntityId <$> C.randomShortBytes 24 g
   (rId, qr) <- testNewQueueRec g QMMessaging
   (cId, cqr) <- testNewQueueRec g QMContact
   lnkId <- rndId
@@ -321,7 +324,7 @@ testDeleteQueueMaps :: STMMsgStore -> IO ()
 testDeleteQueueMaps ms = do
   g <- C.newRandom
   ntfCreds <- testNtfCreds g
-  let newLinkId = atomically $ EntityId <$> C.randomBytes 24 g
+  let newLinkId = atomically $ EntityId <$> C.randomShortBytes 24 g
   lnkId1 <- newLinkId
   lnkId2 <- newLinkId
   lnkId3 <- newLinkId
@@ -527,7 +530,7 @@ testEstimatedNotifierCount ms = do
     (rId, qr) <- testNewQueueRec g QMMessaging
     runRight $ ExceptT $ addQueue ms rId qr
   runRight_ $ forM_ (take notifierCount' qs) $ \q -> do
-    nId <- liftIO $ atomically $ EntityId <$> C.randomBytes 24 g
+    nId <- liftIO $ atomically $ EntityId <$> C.randomShortBytes 24 g
     creds <- liftIO $ testNtfCreds g
     void $ ExceptT $ addQueueNotifier st q creds {notifierId = nId}
   runRight_ $ do
@@ -558,6 +561,17 @@ testUpdateQueuesTimeDB ms = do
     storedDate rId =
       withTransaction (dbStore $ queueStore ms) $ \db ->
         map fromOnly <$> DB.query db "SELECT updated_at FROM msg_queues WHERE recipient_id = ?" (Only rId)
+
+testQueueIdBytesDB :: PostgresMsgStore -> IO ()
+testQueueIdBytesDB ms = do
+  g <- C.newRandom
+  (rId, qr) <- testNewQueueRec g QMMessaging
+  runRight_ $ void $ ExceptT $ addQueue ms rId qr
+  let rIdBytes = Binary $ SB.fromShort $ unEntityId rId
+      storedId :: FromField a => IO [Only a]
+      storedId = withTransaction (dbStore $ queueStore ms) $ \db -> DB.query db "SELECT recipient_id FROM msg_queues WHERE recipient_id = ?" (Only rIdBytes)
+  storedId `shouldReturn` [Only rIdBytes]
+  storedId `shouldReturn` [Only rId]
 
 testClosedStore :: PostgresMsgStore -> IO ()
 testClosedStore ms = do

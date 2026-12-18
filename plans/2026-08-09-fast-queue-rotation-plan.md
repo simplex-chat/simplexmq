@@ -1,6 +1,6 @@
 # Fast queue rotation — implementation plan
 
-Branch: ep/drop-agent-versions. RFC: ../rfcs/2026-08-09-fast-queue-rotation.md.
+Branch: ep/drop-agent-versions. RFC: ../rfcs/done/2026-08-09-fast-queue-rotation.md.
 
 Model: redundant delivery, no flip. `QADD` adds the new receive queue R'. From `QADD` until R' is
 secured the sender writes every message to both old and R' (double delivery, not a move); once R' is

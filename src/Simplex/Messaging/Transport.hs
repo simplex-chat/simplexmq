@@ -120,6 +120,8 @@ import Data.Bitraversable (bimapM)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Default (def)
 import Data.Functor (($>))
 import Data.Int (Int64)
@@ -341,7 +343,7 @@ getCertVerifyKey cert = C.x509ToPublic' $ X.certPubKey $ X.signedObject $ X.getS
 
 data TLS (p :: TransportPeer) = TLS
   { tlsContext :: T.Context,
-    tlsUniq :: ByteString,
+    tlsUniq :: SessionId,
     tlsBuffer :: TBuffer,
     tlsALPN :: Maybe ALPN,
     tlsCertSent :: Bool, -- see comment for certificateSent
@@ -368,10 +370,10 @@ getTLS cfg tlsCertSent tlsPeerCert cxt = withTlsUnique @TLS @p cxt newTLS
       tlsALPN <- T.getNegotiatedProtocol cxt
       pure TLS {tlsContext = cxt, tlsALPN, tlsTransportConfig = cfg, tlsCertSent, tlsPeerCert, tlsUniq, tlsBuffer}
 
-withTlsUnique :: forall c p. TransportPeerI p => T.Context -> (ByteString -> IO (c p)) -> IO (c p)
+withTlsUnique :: forall c p. TransportPeerI p => T.Context -> (SessionId -> IO (c p)) -> IO (c p)
 withTlsUnique cxt f =
   cxtFinished cxt
-    >>= maybe (closeTLS cxt >> ioe_EOF) (\(TI.VerifyData d) -> f d)
+    >>= maybe (closeTLS cxt >> ioe_EOF) (\(TI.VerifyData d) -> f $ SB.toShort d)
   where
     cxtFinished = case sTransportPeer @p of
       STServer -> T.getPeerFinished
@@ -529,18 +531,14 @@ data TSbChainKeys = TSbChainKeys
   }
 
 -- | TLS-unique channel binding
-type SessionId = ByteString
+type SessionId = ShortByteString
 
 type ServiceId = EntityId
 
 -- this type is used for server entities only
-newtype EntityId = EntityId {unEntityId :: ByteString}
+newtype EntityId = EntityId {unEntityId :: ShortByteString}
   deriving (Eq, Ord, Show)
-  deriving newtype (StrEncoding)
-
-instance Encoding EntityId where
-  smpEncode (EntityId s) = smpEncode s
-  smpP = smpP >>= \s -> pure $! EntityId (B.copy s)
+  deriving newtype (Encoding, StrEncoding)
 
 pattern NoEntity :: EntityId
 pattern NoEntity = EntityId ""
@@ -794,14 +792,14 @@ smpServerHandshake srvCert srvSignKey c (k, pk) kh smpVersionRange serverInfoByt
 --
 -- See https://github.com/simplex-chat/simplexmq/blob/master/protocol/simplex-messaging.md#appendix-a
 smpClientHandshake :: forall c. Transport c => c 'TClient -> Maybe C.KeyPairX25519 -> C.KeyHash -> VersionRangeSMP -> Bool -> Maybe (ServiceCredentials, C.KeyPairEd25519) -> ExceptT TransportError IO (THandleSMP c 'TClient)
-smpClientHandshake c ks_ keyHash@(C.KeyHash kh) smpVRange proxyServer serviceKeys_ = do
+smpClientHandshake c ks_ keyHash smpVRange proxyServer serviceKeys_ = do
   SMPServerHandshake {sessionId = sessId, smpVersionRange, authPubKey = certKey@(CertChainPubKey chain exact), serverInfoBytes} <- getHandshake th
   when (sessionId /= sessId) $ throwE TEBadSession
   case smpVersionRange `compatibleVRange` smpVRange of
     Just (Compatible vr) -> do
       ck <- liftEitherWith (const $ TEHandshake BAD_AUTH) $ do
         case chainIdCaCerts chain of
-          CCValid {idCert} | XV.Fingerprint kh == XV.getFingerprint idCert X.HashSHA256 -> pure ()
+          CCValid {idCert} | keyHash == C.certificateFingerprint idCert -> pure ()
           _ -> throwError "bad certificate"
         serverKey <- getServerVerifyKey c
         (,certKey) <$> (C.x509ToPublic' =<< C.verifyX509 serverKey exact)

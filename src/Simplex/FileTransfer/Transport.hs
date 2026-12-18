@@ -53,6 +53,7 @@ import Data.ByteString.Builder (Builder, byteString)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
+import Data.ByteString.Short (ShortByteString)
 import Data.Functor (($>))
 import Data.Word (Word16, Word32)
 import Network.HTTP2.Client (HTTP2Error)
@@ -73,7 +74,7 @@ import System.IO (Handle, IOMode (..), withFile)
 data XFTPRcvChunkSpec = XFTPRcvChunkSpec
   { filePath :: FilePath,
     chunkSize :: Word32,
-    chunkDigest :: ByteString
+    chunkDigest :: ShortByteString
   }
   deriving (Show)
 

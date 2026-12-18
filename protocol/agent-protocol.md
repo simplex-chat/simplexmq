@@ -1,4 +1,4 @@
-Version 7, 2025-01-24
+Version 8, 2026-08-01
 
 # SMP agent protocol - duplex communication over SMP protocol
 
@@ -11,6 +11,8 @@ Version 7, 2025-01-24
 - [Duplex connection procedure](#duplex-connection-procedure)
 - [Fast duplex connection procedure](#fast-duplex-connection-procedure)
 - [Contact addresses](#contact-addresses)
+  - [Requests with address ratchet keys](#requests-with-address-ratchet-keys)
+  - [Service requests](#service-requests)
 - [Communication between SMP agents](#communication-between-smp-agents)
   - [Message syntax](#messages-between-smp-agents)
     - [HELLO message](#hello-message)
@@ -45,15 +47,19 @@ It provides:
 
 SMP agent API provides no security between the agent and the client - it is assumed that the agent is executed in the trusted and secure environment, via the agent library, when the agent logic is included directly into the client application - [SimpleX Chat for terminal](https://github.com/simplex-chat/simplex-chat) uses this approach.
 
-This document describes SMP agent protocol version 7. The version history:
+This document describes SMP agent protocol version 8. Versions 1-5 are discontinued. The version history:
 
 - v1: initial version
 - v2: duplex handshake - allows including reply queue(s) in the initial confirmation
 - v3: ratchet sync - supports re-negotiating double ratchet encryption
 - v4: delivery receipts - supports acknowledging message delivery to the sender
 - v5: post-quantum - supports post-quantum key exchange in double ratchet (PQDR)
-- v6: sender auth key - supports sender authentication key in confirmations
+- v6: sender auth key - supports sender authentication key in confirmations (current minimum version)
 - v7: ratchet on confirmation - initializes double ratchet during confirmation
+- v8: requests to contact addresses encrypted with double ratchet from the first message, service requests,
+  request rejection, and queue rotation that does not depend on the current receiving queue
+
+A version named in this document, as in "from v8", is the version that introduced the feature.
 
 ## SMP agent
 
@@ -141,9 +147,9 @@ Faster duplex connection process is possible with the `SKEY` command added in v9
 4. Bob uses agent `joinConnection` api function with the connection link as a parameter to agent B to accept the connection.
 5. Agent B secures Alice's queue with SMP command `SKEY` - this command can be proxied.
 6. Agent B creates Bob's SMP reply queue with SMP router `NEW` command (with the flag allowing the sender to secure the queue).
-7. Agent B confirms the connection: sends an "SMP confirmation" with SMP router `SEND` command to the SMP queue specified in the connection link - SMP confirmation is an unauthenticated message with an ephemeral key that will be used to authenticate Bob's commands to the queue, as described in SMP protocol, and Bob's info (profile, public key for E2E encryption, and the connection link to this 2nd queue to Agent A - this connection link SHOULD use "simplex" URI scheme). This message is encrypted using key passed in the connection link (or with the derived shared secret, in which case public key for key derivation should be sent in clear text).
+7. Agent B confirms the connection: sends an "SMP confirmation" with SMP router `SEND` command to the SMP queue specified in the connection link - SMP confirmation is authorized with the key that agent B set with `SKEY` in step 5, and it contains Bob's info (profile, public key for E2E encryption, and the connection link to this 2nd queue to Agent A - this connection link SHOULD use "simplex" URI scheme). This message is encrypted using key passed in the connection link (or with the derived shared secret, in which case public key for key derivation should be sent in clear text).
 8. Alice confirms the connection:
-  - Agent A receives the SMP confirmation containing Bob's key, reply queue and info as SMP router `MSG`.
+  - Agent A receives the SMP confirmation containing Bob's E2E encryption keys, reply queue and info as SMP router `MSG`.
   - Agent A notifies Alice sending `CONF` notification with Bob's info (that indicates that Agent B already secured the queue).
   - Alice allows connection to continue with agent `allowConnection` api function.
   - Agent A secures Bob's queue with SMP command `SKEY`.
@@ -160,24 +166,102 @@ SMP agents support creating a special type of connection - a contact address - t
 
 This connection address uses a messaging queue on SMP router to receive invitations to connect - see `agentInvitation` message below. Once connection request is accepted, a new connection is created and the address itself is no longer used to send the messages - deleting this address does not disrupt the connections that were created via it.
 
+From v8, a contact address can publish double ratchet keys: two X448 keys, an optional sntrup761 key
+and the e2e version range, identified by a random 16-byte key ID.
+These keys are published in the `e2e` and `rk` parameters of the full link and in the short link data
+(see [Connection link](#connection-link-1-time-invitation-and-contact-address)).
+The owner can replace them; the owner's agent keeps the private keys of a few recent generations.
+A request to an address that publishes ratchet keys is sent in `agentContactRequest` envelope,
+and a request to other addresses in `agentInvitation` envelope.
+
+### Requests with address ratchet keys
+
+A request to an address that publishes ratchet keys is encrypted with double ratchet from its first message:
+
+1. The requester's agent creates its receiving queue (the reply queue).
+2. The requester's agent initializes the sending double ratchet from the address keys,
+   as the joining party does with the keys of a 1-time invitation (see [PQDR](./pqdr.md)).
+3. The requester's agent encrypts `agentConnInfoReply` with this ratchet.
+   It contains the reply queue and the requester's connection information.
+   The encrypted message is sent in `agentContactRequest` envelope,
+   with the requester's ratchet parameters and the key ID.
+   As `agentInvitation`, this envelope is sent to the address queue without authorization,
+   encrypted with the address queue key and an ephemeral X25519 key.
+4. The owner's agent initializes the receiving ratchet from the private keys with this key ID
+   and from the requester's ratchet parameters.
+   It decrypts the request and notifies the client with `REQ`.
+   A request with the same requester's ratchet keys as an earlier request to this address is ignored.
+   A request with an unknown key ID, or one that fails to decrypt, is dropped,
+   and the client is notified with `ERR`.
+5. To accept the request, the owner's agent creates a connection with this ratchet, secures the reply queue with `SKEY`,
+   creates a new receiving queue, and sends a confirmation to the reply queue.
+   This confirmation is `agentConfirmation` without ratchet parameters.
+   It contains `agentConnInfoReply` with the new queue and the owner's connection information.
+6. The requester's agent decrypts the confirmation with the ratchet from step 2.
+   The connection continues as in step 8 of the [fast duplex connection procedure](#fast-duplex-connection-procedure),
+   with the requester as Alice and the owner as Bob.
+
+When the owner's client rejects the request with a reason, the owner's agent secures the reply queue with `SKEY`,
+and sends the reason in `agentRejection` in a confirmation without ratchet parameters.
+The requester's agent notifies the client with `RJCT`.
+A rejection without a reason sends nothing.
+A rejection with a reason of a request sent in `agentInvitation` envelope fails with `CMD PROHIBITED` error.
+
+### Service requests
+
+From v8, a client can send one request to a contact address that publishes ratchet keys and receive one reply,
+without a lasting connection:
+
+1. The requester's agent creates the reply queue and the sending ratchet, as in steps 1-2 above.
+   It sends `agentServiceRequest` in `agentContactRequest` envelope, as in step 3.
+   `agentServiceRequest` contains the reply queue, the request and an optional Ed25519 signature.
+   The signature covers SHA3-256 of `"SimpleXService"` followed by the associated data of the double ratchet,
+   and then the request, so it is bound to the ratchet of this request.
+2. The owner's agent decrypts the request as in step 4, and notifies the client with `SREQ`.
+   `SREQ` contains the request and, when the request is signed, the signature key.
+   A request with an invalid signature is dropped, and the client is notified with `ERR` with `ASEBadSignature` error.
+3. The owner's client sends a reply, or rejects the request with a reason.
+   The owner's agent secures the reply queue with `SKEY`, and sends the reply in `agentServiceResponse`
+   or the reason in `agentRejection`, in a confirmation without ratchet parameters.
+   The owner's agent notifies the client with `SSENT` when the reply is sent, and deletes the reply connection.
+   A reply or a rejection is sent only within a time limit after the request is received
+   (180 seconds in the reference implementation); a later one fails with `ASETimeout` error,
+   or with `CMD PROHIBITED` error once the owner's agent deleted the expired request.
+4. The requester's agent returns the reply or the rejection reason (`ASERejected` error) to the client,
+   and deletes the connection.
+   When no reply arrives within a time limit (30 seconds by default in the reference implementation),
+   the request fails with `ASETimeout` error.
+
+A service request to an address without ratchet keys fails with `ASENotDRAddress` error, and it is not sent.
+
 ## Communication between SMP agents
 
 To establish duplex connections and to send messages on behalf of their clients, SMP agents communicate via SMP routers.
 
 Agents use SMP message client body (the part of the SMP message after header - see [SMP protocol](./simplex-messaging.md)) to transmit agent client messages and exchange messages between each other.
 
-These messages are encrypted with per-queue shared secret using NaCL crypto_box and can be of 4 types, as defined by `decryptedSMPClientMessage`:
-- `agentConfirmation` - used when confirming SMP queues, contains connection information encrypted with double ratchet. This envelope can only contain `agentConnInfo` or `agentConnInfoReply` encrypted with double ratchet.
+These messages are encrypted with per-queue shared secret using NaCL crypto_box and can be of 5 types,
+as defined by `decryptedSMPClientMessage`:
+- `agentConfirmation` - used when confirming SMP queues, contains connection information encrypted with double ratchet.
+  This envelope contains `agentConnInfo`, `agentConnInfoReply`, `agentServiceResponse` or `agentRejection`
+  encrypted with double ratchet.
+  From v8, the confirmation sent to a new queue during [queue rotation](#rotating-messaging-queue)
+  has empty `encConnInfo`.
 - `agentMsgEnvelope` - contains different agent messages encrypted with double ratchet, as defined in `agentMessage`.
 - `agentInvitation` - sent to SMP queue that is used as contact address, does not use double ratchet.
+- `agentContactRequest` - sent to SMP queue that is used as contact address with ratchet keys (v8).
+  It contains `agentConnInfoReply` or `agentServiceRequest` encrypted with double ratchet,
+  the requester's ratchet parameters and the ID of the address ratchet keys
+  (see [Requests with address ratchet keys](#requests-with-address-ratchet-keys)).
 - `agentRatchetKey` - used to re-negotiate double ratchet encryption - can contain additional information in `agentRatchetInfo`.
 
 ```abnf
-decryptedSMPClientMessage = agentConfirmation / agentMsgEnvelope / agentInvitation / agentRatchetKey
+decryptedSMPClientMessage = agentConfirmation / agentMsgEnvelope / agentInvitation /
+                            agentContactRequest / agentRatchetKey
 agentConfirmation = agentVersion %s"C" ("0" / "1" sndE2EEncryptionParams) encConnInfo
 agentVersion = 2*2 OCTET
 sndE2EEncryptionParams = <sender E2E ratchet parameters, see pqdr.md>
-encConnInfo = doubleRatchetEncryptedMessage
+encConnInfo = doubleRatchetEncryptedMessage / "" ; empty in the confirmation to a new queue in queue rotation (v8)
 
 agentMsgEnvelope = agentVersion %s"M" encAgentMessage
 encAgentMessage = doubleRatchetEncryptedMessage
@@ -186,6 +270,10 @@ agentInvitation = agentVersion %s"I" connReqLength connReq connInfo
 connReqLength = 2*2 OCTET ; Word16
 connReq = *OCTET ; URI text encoding of connection link, length given by connReqLength
 connInfo = *OCTET ; opaque connection information (remaining bytes)
+
+agentContactRequest = agentVersion %s"A" sndE2EEncryptionParams ratchetKeyIdLength ratchetKeyId encConnInfo
+ratchetKeyIdLength = 1*1 OCTET
+ratchetKeyId = *OCTET ; ID of the address ratchet keys, length given by ratchetKeyIdLength
 
 agentRatchetKey = agentVersion %s"R" rcvE2EEncryptionParams ratchetKeyInfo
 rcvE2EEncryptionParams = <receiver E2E ratchet parameters, see pqdr.md>
@@ -205,11 +293,17 @@ The PQ-on sizes are smaller because the ratchet header and reply link include la
 
 This syntax of decrypted SMP client message body is defined by `decryptedAgentMessage` below.
 
-Decrypted SMP message client body can be one of 4 types:
+Decrypted SMP message client body can be one of 7 types:
 - `agentConnInfo` - used by the initiating party when confirming reply queue - sent in `agentConfirmation` envelope.
 - `agentConnInfoReply` - used by accepting party, includes reply queue(s) in the initial confirmation - sent in `agentConfirmation` envelope.
+  From v8, it is also sent in `agentContactRequest` envelope, in a request to a contact address with ratchet keys.
 - `agentRatchetInfo` - used to pass additional information when renegotiating double ratchet encryption - sent in `agentRatchetKey` envelope. A key sent in reply to another key includes the hash of that key; agents do not reply to such keys.
 - `agentMessage` - all other agent messages.
+- `agentServiceRequest` - [service request](#service-requests) with the reply queue (v8),
+  sent in `agentContactRequest` envelope.
+- `agentServiceResponse` - reply to a service request (v8) - sent in `agentConfirmation` envelope.
+- `agentRejection` - rejection of a request to a contact address, with the reason (v8),
+  sent in `agentConfirmation` envelope.
 
 `agentMessage` contains these parts:
 - `agentMsgHeader` - agent message header that contains sequential agent message ID for a particular SMP queue and the hash of the previous message.
@@ -218,7 +312,7 @@ Decrypted SMP message client body can be one of 4 types:
   - to send and to confirm reception of user messages (`A_MSG`, `A_RCVD`).
   - to confirm that the new double ratchet encryption is agreed (`EREADY`).
   - to notify another party that it can continue sending messages after queue capacity was exceeded (`A_QCONT`).
-  - to manage SMP queue rotation (`QADD`, `QKEY`, `QUSE`, `QTEST`).
+  - to manage SMP queue rotation (`QADD`, `QKEY`, `QUSE`, `QTEST`, `QEND`).
 
 The encoded `agentMessage` is padded to a fixed size by the double ratchet encryption layer (see [ratchet message wire format](./pqdr.md#ratchet-message-wire-format)) to make all SMP messages have constant size, preventing routers from observing the actual message size.
 
@@ -227,7 +321,8 @@ The encoded `agentMessage` is padded to a fixed size by the double ratchet encry
 Message syntax below uses [ABNF][3] with [case-sensitive strings extension][4].
 
 ```abnf
-decryptedAgentMessage = agentConnInfo / agentConnInfoReply / agentRatchetInfo / agentMessage
+decryptedAgentMessage = agentConnInfo / agentConnInfoReply / agentRatchetInfo / agentMessage /
+                        agentServiceRequest / agentServiceResponse / agentRejection
 agentConnInfo = %s"I" connInfo
 connInfo = *OCTET
 agentConnInfoReply = %s"D" smpQueues connInfo
@@ -241,8 +336,19 @@ agentMsgHeader = agentMsgId prevMsgHash
 agentMsgId = 8*8 OCTET ; Int64
 prevMsgHash = shortString
 
+agentServiceRequest = %s"A" smpQueues optRequestSignature serviceRequest
+optRequestSignature = %s"0" / (%s"1" requestKey requestSignature)
+requestKey = length x509encoded ; Ed25519 public key
+requestSignature = length 64*64 OCTET ; Ed25519 signature of (serviceRequestBinding || serviceRequest)
+serviceRequestBinding = <SHA3-256 of ("SimpleXService" || associated data of the double ratchet)>
+serviceRequest = *OCTET ; remaining bytes
+agentServiceResponse = %s"P" serviceResponse
+serviceResponse = *OCTET ; remaining bytes
+agentRejection = %s"J" rejectionReason
+rejectionReason = *OCTET ; remaining bytes
+
 aMessage = HELLO / A_MSG / A_RCVD / EREADY / A_QCONT /
-           QADD / QKEY / QUSE / QTEST
+           QADD / QKEY / QUSE / QTEST / QEND
 
 HELLO = %s"H"
 
@@ -277,6 +383,8 @@ primary = %s"T" / %s"F"
 
 QTEST = %s"QT" sndQueueAddrs
 sndQueueAddrs = length 1*sndQueueAddr
+
+QEND = %s"QE" sndQueueAddrs ; v8
 
 sndQueueAddr = smpRouter senderId
 smpRouter = hosts port keyHash
@@ -318,17 +426,45 @@ This message is sent to notify the sender client that it can continue sending th
 
 ### Rotating messaging queue
 
-SMP agents SHOULD support 4 messages to rotate message reception to another messaging router:
+SMP agents SHOULD support 5 messages to rotate message reception to another messaging router:
 `QADD`: add the new queue address(es) to the connection - sent by the client that initiates rotation.
 `QKEY`: pass sender's key via existing connection (SMP confirmation message will not be used, to avoid the same "race" of the initial key exchange that would create the risk of intercepting the queue for the attacker) - sent by the client accepting the rotation
 `QUSE`: instruct the sender to use the new queue with sender's queue ID as parameter. From this point some messages can be sent to both the new queue and the old queue.
 `QTEST`: send test message to the new connection. Any other message can be sent if available to continue rotation, the absence of this message is not an error. Once this message is successfully sent the sender will stop using the old queue. Once this message (or any other message in the new queue) is received, the recipient will stop using the old queue and delete it.
+`QEND`: remove the queue(s) with these addresses from the connection - sent by the client accepting the rotation,
+to both the old queue and the new queue, when the agent version of the connection is 8 or higher.
+`QKEY`, `QUSE` and `QTEST` are used when the agent version of the connection is below 8.
 
 **Queue rotation procedure**
 
 ![Queue rotation procedure](./diagrams/duplex-messaging/queue-rotation.svg)
 
-`SKEY` command added in v9 of SMP protocol allows for faster queue rotation procedure.
+From agent version 8, queue rotation does not depend on the current receiving queue of the client that initiates it.
+Alice rotates her receiving queue, and Bob sends messages to it, as shown on the fast queue rotation diagram below:
+
+1. Alice creates a new receiving queue that Bob can secure with `SKEY`, preferably on another router.
+   She sends `QADD` with its address and the address of the replaced queue.
+2. Bob adds a sending queue for the new queue, and copies to it the messages pending in the replaced queue.
+   Until step 4, each new message is scheduled in both queues.
+   The messages scheduled in the new queue are delivered after step 3.
+3. Bob secures the new queue with `SKEY` and sends a confirmation to it.
+   This confirmation is `agentConfirmation` without ratchet parameters and with empty `encConnInfo`.
+   Its public header contains Bob's DH key for the per-queue encryption of the new queue.
+4. Bob makes the new queue primary and delivers the messages scheduled in it.
+   The next messages are sent only to the new queue.
+   Bob sends `QEND` with the address of the replaced queue to both queues.
+   Once `QEND` is sent to either queue, Bob removes the replaced queue from the connection.
+5. Alice receives the confirmation, agrees the per-queue secret of the new queue, and makes it primary.
+   A message received in both queues is processed once.
+6. When Alice receives `QEND` in the replaced queue, she deletes this queue.
+   When `QEND` arrives in the new queue first, the replaced queue is deleted once an `ACK` to it returns `OK`,
+   that is when it has no more messages.
+   Otherwise the replaced queue is deleted after a limited number of cleanup intervals,
+   while the new queue is subscribed.
+
+When the agent version of the connection is below 8, Bob replies to `QADD` with `QKEY`,
+and the rotation continues with `QUSE` and `QTEST`, as shown on the diagram above.
+Alice's agent processes the messages of either procedure.
 
 **Fast queue rotation procedure**
 
@@ -384,19 +520,29 @@ Connection links are generated by SMP agent in response to `createConnection` ap
 ### Full connection link syntax
 
 ```
-connectionLink = connectionScheme "/" connLinkType "#/?v=" versionRange "&smp=" smpQueues ["&e2e=" e2eEncryption] ["&data=" clientData]
+connectionLink = connectionScheme "/" connLinkType "#/?v=" versionRange "&smp=" smpQueues ["&e2e=" e2eEncryption] ["&rk=" ratchetKeyId] ["&data=" clientData]
 connLinkType = %s"invitation" / %s"contact"
 connectionScheme = (%s"https://" clientAppServer) / %s"simplex:"
 clientAppServer = hostname [ ":" port ]
 ; client app server, e.g. simplex.chat
 versionRange = 1*DIGIT / 1*DIGIT "-" 1*DIGIT ; agent version range
 e2eEncryption = <e2e encryption parameters for double ratchet>
+ratchetKeyId = <base64url ID of the address ratchet keys> ; v8, contact links only, together with e2eEncryption
 smpQueues = smpQueue *(";" smpQueue) ; SMP queues for the connection (semicolon-separated)
 smpQueue = <URL-encoded queueURI defined in SMP protocol>
 clientData = <URL-encoded application-specific data>
 ```
 
 All parameters are passed via URI hash to avoid sending them to the router (in case "https" scheme is used) - they can be used by the client-side code and processed by the client application. Parameters can be present in any order, any unknown additional parameters SHOULD be ignored.
+
+In a contact link, `e2e` and `rk` parameters contain the ratchet keys of the address and their ID (v8).
+They are used only together; `e2e` without `rk` in a contact link is ignored.
+
+When a contact link is parsed, the start of its agent version range is raised to version 6,
+the minimum supported version. A range that ends before version 6 is read as 6-6.
+
+Parsers of full and short links also accept the `simplex:` scheme without the following `/`,
+and a `/` between the link type and `#`.
 
 `clientAppServer` is not an SMP router - it is a server that shows the instruction on how to download the client app that will connect using this connection link. This server can also host a mobile or desktop app manifest so that this link is opened directly in the app if it is installed on the device.
 
@@ -487,14 +633,18 @@ invitationLinkData = %s"I" agentVersionRange userLinkData
 contactLinkData = %s"C" agentVersionRange userContactData
 userLinkData = shortString / (%xFF largeString) ; opaque application data (e.g., user profile)
   ; shortString length byte 0x00-0xFE (max 254 bytes); 0xFF is reserved as largeString sentinel
-userContactData = direct ownersList relaysList userLinkData
+userContactData = direct ownersList relaysList userLinkData [addressRatchetKeys]
 direct = %s"T" / %s"F" ; whether direct connection via connReq is allowed
 ownersList = length *ownerAuth
 ownerAuth = shortString ; length-prefixed encoding of (ownerId ownerKey authOwnerSig)
 ownerId = shortString ; application-specific owner ID (e.g., MemberId)
 ownerKey = length x509encoded ; Ed25519 public key
-authOwnerSig = length 64*64 OCTET ; Ed25519 signature of (ownerId || ownerKey) by previous owner
+authOwnerSig = length 64*64 OCTET
+  ; Ed25519 signature of (ownerId || ownerKey), without their length prefixes,
+  ; by the root key or by the key of an owner earlier in the list
 relaysList = length *connShortLink ; alternative relay short links
+addressRatchetKeys = %s"0" / (%s"1" ratchetKeyId e2eRatchetParams) ; v8, absent in link data of earlier versions
+ratchetKeyId = shortString ; 16 random bytes, ID of the address ratchet keys
 
 ; Binary encoding of connection request (used in linkConnReq)
 connReqData = agentVersionRange smpQueueUris clientData
@@ -602,6 +752,16 @@ Connection requests are delivered to the client application via `REQ` event.
 
 Client can `acceptContact` and `rejectContact`, with `OK` and `ERR` events in case of asynchronous calls.
 
+From v8, `rejectContact` can send a rejection reason to the requester,
+when the request used the [address ratchet keys](#requests-with-address-ratchet-keys).
+
+#### Send service request
+
+`sendServiceRequest` api sends a [service request](#service-requests) to a contact address that publishes ratchet keys,
+and returns the reply.
+The client of the address receives the request in `SREQ` event,
+and uses `sendServiceReply` api to reply or `rejectServiceRequest` api to reject it.
+
 #### Send message
 
 `sendMessage` api is always asynchronous. The api call returns message ID, `SENT` event once the message is sent to the router, `MWARN` event in case of temporary delivery failure that can be resolved by the user (e.g., by connecting via Tor or by upgrading the client) and `MERR` in case of permanent delivery failure.
@@ -652,6 +812,13 @@ Agent API uses these events dispatch to notify client application about events r
 - `INV` - connection invitation or connection address URI after connection is created.
 - `CONF` - confirmation that connection is accepted by another party. When the accepting party uses `joinConnection` api to accept connection invitation, the initiating party will receive `CONF` notification with some identifier and additional information from the accepting party (e.g., profile). To continue the connection the initiating party client should use `allowConnection` api.
 - `REQ` - connection request is sent when another party uses `joinConnection` api with contact address. The client application can use `acceptContact` or `rejectContact` api.
+  It includes the request binding: the verification codes of the double ratchet,
+  for a request with the address ratchet keys,
+  or otherwise one SHA-256 hash of the ratchet keys in the requester's invitation and the sender ID of the address.
+  It also includes whether a rejection reason can be sent to the requester.
+- `SREQ` - service request received by a contact address, with the request and, when it is signed, the signature key.
+- `SSENT` - notification that the reply to a service request was sent to the router.
+- `RJCT` - notification that the address owner rejected the connection request, with the rejection reason.
 - `INFO` - information from the party that initiated the connection with `createConnection` sent to the party accepting the connection with `joinConnection`.
 - `CON` - notification that connection is established sent to both parties of the connection.
 - `END` - notification that connection subscription is terminated when another client subscribed to the same messaging queue.  
