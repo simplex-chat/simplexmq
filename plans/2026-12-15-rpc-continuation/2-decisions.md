@@ -33,13 +33,13 @@ The owner's decisions, each with its date and place.
 
 ## Replies
 
-### D3 (Q2). The first reply returned, the others by a handler
+### D3 (Q2). The first blob returned, the others by a handler
 
-- Decision: the requester's call returns the first reply; each later one is passed to a handler,
-  and in chat it is sent as an event. How the replies are used is decided by the layer above the RPC.
+- Decision: the requester's call returns the first blob of the replies; each later blob is passed to a handler,
+  and in chat it is sent as an event. How the blobs are used is decided by the layer above the RPC.
 - Date: 2026-12-15
 - Place: the SimpleX group of the cc Claude Code session, the owner's message about MCP and service RPC.
-- Shapes: R3, R8
+- Shapes: R3
 
 ### D4. Blobs are opaque
 
@@ -61,8 +61,37 @@ The owner's decisions, each with its date and place.
 
 - Decision: each reply of a service is a separate agent call, which takes a list of blobs
   and a flag that marks the list final. Whether blobs are separate replies or pieces of one response
-  is decided by their encoding, above the agent.
+  is decided by their encoding, above the agent. The directory sends all blobs of a page in one reply;
+  a service such as name purchase sends a reply at each step of its progress, so that the app does not poll.
 - Date: 2026-12-18
-- Place: the SimpleX group of the cc Claude Code session, the owner's message on the agent API;
+- Place: the SimpleX group of the cc Claude Code session, the owner's messages on the agent API;
   it answers question Q7, who forms the blobs of a reply.
 - Shapes: R1, R2, R4
+
+### D8. The blobs of a call stored at once
+
+- Decision: the blobs of one call are stored in one database transaction, with the agent's batch store of messages.
+- Date: 2026-12-18
+- Place: the SimpleX group of the cc Claude Code session, the owner's message on the agent API.
+- Shapes: R1
+
+## Time and persistence
+
+### D9. A time limit for the first response only
+
+- Decision: the 180 s limit applies to the first response, as today. After it, the requester's agent sets no limit:
+  the application decides how long to wait, and cancels. A correctly working service finalizes each exchange;
+  an unfinished exchange is an error case, which the service's agent cleans up.
+- Date: 2026-12-18
+- Place: the SimpleX group of the cc Claude Code session, the owner's messages on time limits.
+- Shapes: R8
+
+### D10. The service's exchanges stored
+
+- Decision: the service's agent stores every exchange that is not finalized, and accepts further replies for it,
+  also after a restart, by the ID that the service holds. Whether the service's app keeps an exchange
+  or leaves it to the agent's cleanup is its own choice. Only the requester's call is held in memory;
+  keeping exchanges across restarts of the requester's app is out of scope.
+- Date: 2026-12-18
+- Place: the SimpleX group of the cc Claude Code session, the owner's messages on restarts.
+- Shapes: R11, R13

@@ -95,31 +95,28 @@ The requester's agent, for one request (`serviceRequests` and the reply connecti
 ```text
 Waiting   + confirmation P (final)        -> Done:      firstBlob := Right blob; the call returns; delete
 Waiting   + confirmation Q (more)         -> Receiving: store the ratchet, the queue's DH secret, the message hash;
-                                                        firstBlob := Right blob; the call returns; start the timer
+                                                        firstBlob := Right blob; the call returns
 Waiting   + confirmation J (rejection)    -> Failed:    firstBlob := Left ASERejected
 Waiting   + the call's timeout            -> Failed:    the call fails with ASETimeout
 Receiving + A_SRV_REPLY more, integrity OK  -> Receiving: laterBlob (Right blob); ackDel
 Receiving + A_SRV_REPLY final, integrity OK -> Done:      laterBlob (Right blob); ackDel; delete
 Receiving + A_SRV_REPLY, integrity error    -> Failed:    laterBlob (Left ASEBadReply); ackDel; delete
 Receiving + any other error on the queue    -> Failed:    laterBlob (Left error); delete
-Receiving + the timer at the deadline       -> Failed:    laterBlob (Left ASETimeout); delete
 Receiving + cancelServiceRequest            -> Failed:    delete; the handler is not called
 Receiving + closeAgentClient                -> Failed:    laterBlob (Left INACTIVE); the entry removed
 any       + a message other than A_SRV_REPLY -> unchanged: prohibited; ack
 ```
 
-The deadline is the request's time plus `max timeout serviceResponseTimeout`; it is stored
-as `service_request_expires_at` of the reply connection.
-The timer's thread waits for the deadline or the removal of the entry, whichever is first;
-at the deadline, it takes the connection lock, as `cancelServiceRequest` does.
-After `closeAgentClient`, the reply connection is deleted by the cleanup after its deadline,
-as today ([Agent.hs:3576-3582][a3576]).
+Receiving has no time limit: the app ends the wait with `cancelServiceRequest`.
+`service_request_expires_at` of the requester's reply connection is set as today, to the request's time
+plus the call's timeout. The cleanup of expired requests deletes such a connection only when it has no entry
+in `serviceRequests` ([Agent.hs:3576-3582][a3576]), so an exchange in memory is kept,
+and one left by a stop or a restart is deleted.
 
 The handler's contract:
 
-- it is called under the reply connection's lock, so the calls for one exchange are in order, from one of three paths:
+- it is called under the reply connection's lock, so the calls for one exchange are in order, from one of two paths:
   - the subscriber's thread, inside `processSMP` ([Agent.hs:3698][a3698]);
-  - the timer's thread, at the deadline;
   - `closeAgentClient`, after the protocol clients are closed;
 - it returns at once and does not block;
 - a final blob or an error is passed by the path that removes the entry from `serviceRequests`,
@@ -134,25 +131,50 @@ The service's agent, for one request:
 | State | Invitation | Reply connection | `service_request_expires_at` | Next |
 |---|---|---|---|---|
 | Received | stored | none | — | Sending · Closing · Ended |
-| Sending | deleted | blobs stored; secured by the first reply | request time + 180 s | Sending · Closing · Ended |
+| Sending | deleted | blobs stored; secured by the first reply | last reply + 2 days | Sending · Closing · Ended |
 | Closing | deleted | deleted with wait for delivery | unset | Ended |
 | Ended | deleted | deleted | — | — |
 
 ```text
 any      + a reply with a blob over its limit -> unchanged: CMD LARGE; nothing stored
-Received + sendServiceReply(Async), more  -> Sending: blobs stored; the deadline set; secure; submit (ICReply)
-Received + sendServiceReply(Async), final -> Closing: blobs stored; secure; submit; delete with wait (ICReplyDel)
+Received + sendServiceReply(Async), more  -> Sending: blobs stored; secure; submit (ICReply)
+Received + sendServiceReply(Async), final -> Closing: blobs stored, closed; secure; submit (ICReplyDel)
 Received + reject, or 180 s passed        -> Ended
-Sending  + sendServiceReplyNext, more     -> Sending: blobs stored; ICReply enqueued
-Sending  + sendServiceReplyNext, final    -> Closing: blobs stored; the deadline unset; ICReplyDel enqueued
-Sending  + sendServiceReplyNext, deadline passed -> Ended: ASETimeout; the connection deleted
-Sending  + the cleanup after the deadline -> Ended:   the connection deleted with its pending blobs
+Sending  + sendServiceReplyNext, more     -> Sending: blobs stored, the cleanup time moved; ICReply enqueued
+Sending  + sendServiceReplyNext, final    -> Closing: blobs stored, closed; ICReplyDel enqueued
+Sending  + the cleanup time passed        -> Ended:   the connection deleted with its pending blobs
 Sending, Closing + AUTH on a delivery     -> Ended:   ERR; the connection deleted with its pending blobs
-Sending, Closing + a blob not delivered 180 s after it was stored -> unchanged: MERR for it; MERRS for the others
+Sending, Closing + a blob expired         -> unchanged: MERR for it; MERRS for the other expired blobs
 Closing  + the final blob delivered       -> Ended:   SSENT; the connection deleted, as today
+any      + a restart of the service       -> unchanged: the stored blobs and commands resumed
 ```
 
-A closing connection whose blobs expired is deleted once nothing is left to deliver, as today.
+A reply stores its blobs in one transaction: the blobs are stored with `storeSentMsg`, as `enqueueMessageB` stores
+a batch ([Agent.hs:2514-2520][a2514]), and an error of any blob rolls the transaction back, so none is stored.
+In the same transaction:
+
+- the first reply stores its first blob, as `storeConfirmation` stores it ([Agent.hs:4470-4485][a4470]);
+- a later reply moves the cleanup time, and stores its command, as `enqueueCommand` does ([Agent.hs:2220-2223][a2220]);
+- a final reply closes the connection: it unsets the cleanup time, and marks the connection deleted
+  with wait for delivery ([AgentStore.hs:2787-2793][as2787]).
+
+The reply connection is created with its cleanup time, its creation plus `messageTimeout`, 2 days
+([Env/SQLite.hs:237][e237]), the time the agent tries to deliver a message; each later reply moves it
+to its own time plus `messageTimeout`. An unfinished connection is an error of the service,
+which finalizes each exchange; the cleanup deletes it at its cleanup time.
+A closed connection is deleted once nothing is left to deliver, or after `connDeleteDeliveryTimeout`,
+as today ([AgentStore.hs:614-633][as614]).
+
+A blob expires as messages do today ([Agent.hs:2662-2673][a2662], [Agent.hs:2702-2709][a2702]):
+on temporary errors, the first blob after `serviceResponseTimeout`, as `AM_SRV_RESP`,
+and a later blob after `messageTimeout`, as any agent message; on `QUOTA`, either after `quotaExceededTimeout`.
+The cleanup time of the reply connection bounds both.
+
+At a restart of the service, the deliveries and the commands are resumed from the database
+([Agent.hs:2013-2014][a2013]), and a later reply reads the reply connection from the database.
+So an exchange continues after a restart with nothing held in memory.
+The service has the reply connection's ID from its first call; in chat, from `CRServiceReplyAccepted`
+([Commands.hs:1578-1581][cm1578]).
 
 In the synchronous first call, the queue is secured and the blobs are submitted in the call, as today;
 in the asynchronous one, by `ICReply` or `ICReplyDel`.
@@ -164,10 +186,14 @@ and only submits ([Agent.hs:4445-4456][a4445]).
 The events are those of the one-message reply of today: `ERR` on `AUTH` ([Agent.hs:2697][a2697]),
 and `MERR` with `MERRS` from `notifyDelMsgs` on expiry ([Agent.hs:2807-2816][a2807]).
 
-A restart of the service between the storing of the blobs and the command that secures the queue
-can resume the delivery before the queue is secured ([Agent.hs:2072-2075][a2072], [Agent.hs:2607-2612][a2607]);
-the delivery gets `AUTH`, and the connection is deleted.
-The one-message reply of today has the same window; this plan keeps it.
+At a restart, the delivery of a reply queue that is not yet secured is not resumed:
+`resumeMsgDelivery` skips a new queue that its sender secures, as it skips a replacement queue
+([Agent.hs:2072-2075][a2072], [Agent.hs:2607-2612][a2607]). The queue's command, resumed with the others,
+secures it and submits its blobs. The other flows secure such a queue before they store a message for it:
+[Agent.hs:4410-4411][a4410]; [Agent.hs:4419-4422][a4419]; [Agent.hs:4427-4431][a4427].
+So the change applies to replies only.
+A synchronous first call that a restart interrupts fails as a call: the service repeats it
+by the invitation's ID within the 180 s, and the cleanup deletes the connection of the interrupted call.
 
 ## 3. Flows
 
@@ -235,9 +261,8 @@ sendServiceReplyNext :: AgentClient -> ConnId -> ServiceReplyEnd -> NonEmpty Msg
 Errors:
 
 - a blob over its limit: `CMD LARGE`, and nothing is stored;
-- `sendServiceReplyNext` on a connection without the service's deadline, as any other connection
+- `sendServiceReplyNext` on a connection without a cleanup time, as any other connection
   or a reply connection after its final reply: `CMD PROHIBITED`;
-- `sendServiceReplyNext` after the deadline: `AGENT (A_SERVICE ASETimeout)`, and the connection is deleted;
 - `sendServiceReplyNext` on a deleted connection, as after `AUTH` or the cleanup: `CONN NOT_FOUND`;
 - `cancelServiceRequest` on a connection other than a request's reply queue: `CMD PROHIBITED`.
 
@@ -248,11 +273,12 @@ the delivery of the reply.
 
 No migration. The new message types and `ICReply` are stored in the existing columns.
 
-`connections.service_request_expires_at` is set on the service's reply connection too, while its exchange is open:
-the request's time plus `serviceResponseTimeout`, unset by the final reply.
-The cleanup of expired requests then deletes a reply connection left open
+`connections.service_request_expires_at` is the cleanup time of the service's reply connection too:
+its last reply plus `messageTimeout`, unset by the final reply.
+The cleanup of expired requests then deletes a reply connection left unfinished
 ([Agent.hs:3576-3582][a3576], [AgentStore.hs:2814-2816][as2814]).
 Its reading at confirmations is unchanged, because a send connection receives none.
+At the requester, it is set as today, and the cleanup skips a connection whose exchange is in memory.
 
 ## 6. Changes by module
 
@@ -282,34 +308,38 @@ Agent.hs, the service:
 - `replyRequest_` ([Agent.hs:1798-1804][a1798]) checks the length of each blob before anything is stored,
   and passes the blobs and the mark to `prepareReply` and to the send.
 - `prepareReply` ([Agent.hs:1814-1828][a1814]):
-  - creates the reply connection with `serviceRequestExpiresAt`: the request's time plus `serviceResponseTimeout`
-    for a reply that more follow, unset for a final one; `newConnToAcceptDR` takes it ([Agent.hs:1523-1528][a1523]);
-  - stores the first blob with `storeConfirmation`, as today, and each other blob with `storeSentMsg`,
-    as `enqueueMessageB` stores messages ([Agent.hs:2514-2580][a2514]), without `submitSentMsg`.
+  - creates the reply connection with `serviceRequestExpiresAt`, its creation plus `messageTimeout`;
+    `newConnToAcceptDR` takes it ([Agent.hs:1523-1528][a1523]);
+  - in one transaction, stores the first blob as `storeConfirmation` does ([Agent.hs:4470-4485][a4470]),
+    and each other blob with `storeSentMsg`, as `enqueueMessageB` stores a batch ([Agent.hs:2514-2520][a2514]),
+    without `submitSentMsg`; for a final reply, closes the connection in it.
 - `sendReplySync` ([Agent.hs:1806-1812][a1806]) secures the queue and submits the pending blobs;
   it deletes the connection with wait for delivery after a final reply, and after a failure with either mark.
+  The rejection passes the final mark ([Agent.hs:1778-1782][a1778]).
 - `sendReplyAsync` enqueues `ICReplyDel` for a final reply and `ICReply` for a reply that more follow;
   each command calls `sendReplySync` with the mark of its reply ([Agent.hs:2352-2355][a2352]).
 - `sendServiceReplyNext`, under the connection lock:
-  - gets the connection, a `SndConnection` with `serviceRequestExpiresAt`, and checks the deadline;
+  - gets the connection, a `SndConnection` with `serviceRequestExpiresAt`;
   - checks the length of each blob;
-  - in one transaction, stores the blobs with `storeSentMsg`, and unsets `serviceRequestExpiresAt` for a final reply;
-  - enqueues `ICReply`, or `ICReplyDel` for a final reply.
+  - in one transaction, stores the blobs with `storeSentMsg` and the command: `ICReply`,
+    or `ICReplyDel` for a final reply; it moves the cleanup time, or for a final reply closes the connection;
+  - starts the connection's command worker.
+- `resumeMsgDelivery` ([Agent.hs:2607-2612][a2607]) also skips a queue with status `New` that its sender secures.
 - The delivery worker ([Agent.hs:2627-2800][a2627]):
   - sends `AM_SRV_RESP_MORE` with `sendConfirmation`, as `AM_SRV_RESP`; `AM_SRV_REPLY_` with `sendAgentMessage`;
   - notifies `SSENT` after `AM_SRV_RESP`, and after `AM_SRV_REPLY_` whose blob is final;
   - on `AUTH` for either: `ERR` as for `AM_SRV_RESP`; the reply connection deleted with its pending blobs;
-  - expires either `serviceResponseTimeout` after it was stored, on `QUOTA` too, with `notifyDelMsgs`.
+  - expires `AM_SRV_RESP_MORE` as `AM_SRV_RESP`, and `AM_SRV_REPLY_` as any agent message.
 
 Agent.hs, the requester:
 
+- The cleanup of expired requests ([Agent.hs:3576-3582][a3576]) skips a connection with an entry in `serviceRequests`.
+
 - `serviceRequest_` ([Agent.hs:1855-1871][a1855]):
   - registers `PendingServiceRequest` with the handler;
-  - sets the deadline to the request's time plus `max timeout serviceResponseTimeout`;
   - returns the reply connection's ID with the first blob;
   - removes the entry and deletes the connection after an error or a final blob, as today;
-  - after a blob that more follow, keeps both and starts a thread that ends the exchange at the deadline,
-    under the connection lock, unless the entry is removed before it.
+  - after a blob that more follow, keeps both, with no time limit.
 - The `JOIN` worker puts its error into `firstBlob` ([Agent.hs:2295-2307][a2295]).
 - `processConnInfo` ([Agent.hs:3983-4001][a3983]): for `AgentServiceResponse` with `SRMore`,
   stores the ratchet, the queue's DH secret and the message hash, as `processConf` and `AgentConnInfo` do
@@ -329,7 +359,7 @@ Docs:
 
 - [RFC][rfc], "Replies": the encoding as built; a call for each reply, one blob in each message.
 - [plans/2026-07-11-service-rpc-implementation.md][impl]: its scope and API sections point to this plan;
-  its record of `service_request_expires_at` and of the cleanup includes the service's open reply connection.
+  its record of `service_request_expires_at` and of the cleanup includes the service's unfinished reply connection.
 
 ## 7. Tests
 
@@ -341,20 +371,23 @@ In tests/AgentTests/FunctionalAPITests.hs, beside the tests of today ([Functiona
 | R1 | one final reply of one blob, sync and async: as today, with the new API |
 | R1 | an async first reply with more, and a later reply made before its command has run: all blobs delivered in order |
 | R1 | a later reply after the final one: `CMD PROHIBITED` |
+| R1 | the store of a reply whose third blob fails to pad, called below the API's length check: none is stored |
 | R4 | blobs of the two exported lengths are delivered; a byte more is `CMD LARGE`, and nothing is stored |
 | R4 | the async first reply of three blobs with the router down: all blobs delivered in order after it is up |
 | R5 | the second blob deleted from the service's pending messages in the test: the handler gets `ASEBadReply` |
 | R5 | a blob that fails to decrypt: the handler gets an error, and the reply queue is deleted |
 | R7 | cancel after the first blob: the next delivery gets `AUTH`; the service's reply connection is deleted |
 | R7 | a later reply after that `AUTH`: `CONN NOT_FOUND` |
-| R8 | the reply router down after the first blob, with short timeouts: the handler gets `ASETimeout` |
-| R8 | a later reply after the service's deadline: `ASETimeout`, and the connection is deleted |
-| R8 | a reply connection without a final reply is deleted by the cleanup after the deadline |
-| R8 | a blob not delivered within the timeout: `MERR` and `MERRS`; the service's pending blobs are deleted |
+| R8 | with `serviceResponseTimeout` of 1 s, a later reply 3 s after the first blob is delivered |
+| R8 | a reply connection without a final reply is deleted by the cleanup at its cleanup time, short in the test |
+| R8 | a later blob not delivered within `messageTimeout`, short in the test: `MERR` |
 | R9 | an agent of today receiving `P`: one reply, as today |
 | R10 | rejection before the first reply: the call fails with `ASERejected`, as today |
 | R11 | the requester's agent closed after the first blob, by `disposeAgentClient`: the handler gets `INACTIVE` |
 | R11 | a blob received after the requester's restart: `ERR ASENoPendingRequest`, and the connection is deleted |
+| R11 | the requester's reply connection past its expiry is kept by the cleanup while its exchange is in memory |
+| R13 | the service's agent restarted after an async first reply of 2 blobs: both are delivered after the restart |
+| R13 | the service's agent restarted between two replies: a later reply by the reply connection's ID is delivered |
 | R5 | a message other than `A_SRV_REPLY` on a reply queue is prohibited and not passed to the handler |
 | — | `SSENT` after the final blob only |
 
@@ -369,13 +402,13 @@ One pull request in simplexmq, from branch `ep/rpc-continuation`:
 
 1. Types and encodings with their round-trip tests.
 2. The service's side:
-   - the first reply with its blobs and mark, and `ICReply`;
-   - `sendServiceReplyNext` and the deadline of the reply connection;
-   - the delivery worker: the new types, `SSENT`, `AUTH` and the expiry.
+   - the first reply with its blobs and mark, stored in one transaction, and `ICReply`;
+   - `sendServiceReplyNext` and the cleanup time of the reply connection;
+   - the delivery worker: the new types, `SSENT`, `AUTH` and the expiry; the resumption at a restart.
 3. The requester's side:
    - the handler and the confirmation that more follow;
    - later blobs and errors;
-   - cancel, the timer and the stop of the agent.
+   - cancel, the stop of the agent, and the cleanup of expired requests.
 4. The functional tests of section 7, then the RFC and the implementation plan.
 
 simplex-chat calls `sendServiceReplyAsync` once ([Commands.hs:1580][cm1580]);
@@ -383,29 +416,38 @@ when it updates simplexmq, that call passes `SRFinal` and one blob.
 
 [rfc]: ../../rfcs/2026-07-11-service-rpc.md
 [impl]: ../2026-07-11-service-rpc-implementation.md
+[cm1578]: https://github.com/simplex-chat/simplex-chat/blob/f596a3cac/src/Simplex/Chat/Library/Commands.hs#L1578-L1581
 [cm1580]: https://github.com/simplex-chat/simplex-chat/blob/f596a3cac/src/Simplex/Chat/Library/Commands.hs#L1580
 [p958]: ../../src/Simplex/Messaging/Agent/Protocol.hs#L958-L969
 [p1043]: ../../src/Simplex/Messaging/Agent/Protocol.hs#L1043-L1051
 [p1134]: ../../src/Simplex/Messaging/Agent/Protocol.hs#L1134-L1149
 [s546]: ../../src/Simplex/Messaging/Agent/Store.hs#L546-L628
+[as614]: ../../src/Simplex/Messaging/Agent/Store/AgentStore.hs#L614-L633
 [as1717]: ../../src/Simplex/Messaging/Agent/Store/AgentStore.hs#L1717-L1742
+[as2787]: ../../src/Simplex/Messaging/Agent/Store/AgentStore.hs#L2787-L2793
 [as2814]: ../../src/Simplex/Messaging/Agent/Store/AgentStore.hs#L2814-L2816
+[e237]: ../../src/Simplex/Messaging/Agent/Env/SQLite.hs#L237
 [c397]: ../../src/Simplex/Messaging/Agent/Client.hs#L397
 [c1011]: ../../src/Simplex/Messaging/Agent/Client.hs#L1011-L1024
 [a349]: ../../src/Simplex/Messaging/Agent.hs#L349-L362
 [a1523]: ../../src/Simplex/Messaging/Agent.hs#L1523-L1528
+[a1778]: ../../src/Simplex/Messaging/Agent.hs#L1778-L1782
 [a1798]: ../../src/Simplex/Messaging/Agent.hs#L1798-L1804
 [a1806]: ../../src/Simplex/Messaging/Agent.hs#L1806-L1812
 [a1814]: ../../src/Simplex/Messaging/Agent.hs#L1814-L1828
 [a1855]: ../../src/Simplex/Messaging/Agent.hs#L1855-L1871
+[a2013]: ../../src/Simplex/Messaging/Agent.hs#L2013-L2014
 [a2072]: ../../src/Simplex/Messaging/Agent.hs#L2072-L2075
+[a2220]: ../../src/Simplex/Messaging/Agent.hs#L2220-L2223
 [a2295]: ../../src/Simplex/Messaging/Agent.hs#L2295-L2307
 [a2352]: ../../src/Simplex/Messaging/Agent.hs#L2352-L2355
 [a2475]: ../../src/Simplex/Messaging/Agent.hs#L2475
-[a2514]: ../../src/Simplex/Messaging/Agent.hs#L2514-L2580
+[a2514]: ../../src/Simplex/Messaging/Agent.hs#L2514-L2520
 [a2607]: ../../src/Simplex/Messaging/Agent.hs#L2607-L2612
 [a2627]: ../../src/Simplex/Messaging/Agent.hs#L2627-L2800
+[a2662]: ../../src/Simplex/Messaging/Agent.hs#L2662-L2673
 [a2697]: ../../src/Simplex/Messaging/Agent.hs#L2697
+[a2702]: ../../src/Simplex/Messaging/Agent.hs#L2702-L2709
 [a2807]: ../../src/Simplex/Messaging/Agent.hs#L2807-L2816
 [a3576]: ../../src/Simplex/Messaging/Agent.hs#L3576-L3582
 [a3691]: ../../src/Simplex/Messaging/Agent.hs#L3691-L3880
@@ -413,5 +455,9 @@ when it updates simplexmq, that call passes `SRFinal` and one blob.
 [a3983]: ../../src/Simplex/Messaging/Agent.hs#L3983-L4001
 [a4011]: ../../src/Simplex/Messaging/Agent.hs#L4011-L4018
 [a4031]: ../../src/Simplex/Messaging/Agent.hs#L4031-L4033
+[a4410]: ../../src/Simplex/Messaging/Agent.hs#L4410-L4411
+[a4419]: ../../src/Simplex/Messaging/Agent.hs#L4419-L4422
+[a4427]: ../../src/Simplex/Messaging/Agent.hs#L4427-L4431
 [a4445]: ../../src/Simplex/Messaging/Agent.hs#L4445-L4456
+[a4470]: ../../src/Simplex/Messaging/Agent.hs#L4470-L4485
 [t423]: ../../tests/AgentTests/FunctionalAPITests.hs#L423-L434

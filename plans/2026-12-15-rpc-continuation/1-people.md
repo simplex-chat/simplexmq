@@ -40,16 +40,22 @@ the draft [#7939][pr7939] cuts a page to what fits one message, often one entry.
 |---|---|---|
 | U1 | A person searching the directory in the app | Up to 10 results with pictures, shown as they arrive |
 | U2 | A bot author whose response exceeds one message | Sends it in blobs, in one reply or more, without a file |
+| U3 | A person buying a name in the app | Sees each step of the purchase as it completes, without polling |
 | U4 | A person who changes the search text | The old request stops, in the app and at the service |
 | U5 | People on older app versions | Their requests are answered as today |
+
+The directory sends all blobs of a page in one reply (U1).
+A name service sends a reply at each step of a purchase, commit and then reveal (U3).
 
 ## 3. Product surface
 
 - Agent API, service: a call for each reply, with a non-empty list of blobs and a flag that marks it final.
-  The first call names the request; each later call names the reply connection that the first one returns.
+  The first call names the request; each later call names the reply connection that the first one returns,
+  also after a restart of the service.
   The largest blob of the first message and of each later one are exported.
 - Agent API, requester: the call returns the first blob; each later blob is passed to a handler given with the call.
-- Agent API, requester: a cancel call for an exchange that continues after its first blob.
+- Agent API, requester: a cancel call for an exchange that continues after its first blob;
+  the app decides how long it waits for later blobs.
 - Chat core and apps: through the directory search plan; nothing new on screen in this plan.
 - SMP routers: unchanged.
 
@@ -85,13 +91,14 @@ sequenceDiagram
 
 ## 5. Principles and rules
 
-- **R1** (U1, U2; D1, D7). A service answers a request with one reply or more.
+- **R1** (U1-U3; D1, D7, D8). A service answers a request with one reply or more.
   Each reply is a call with a non-empty list of blobs; each blob is one message.
+  The blobs of a call are stored at once, all or none.
   The blobs are delivered in order, on the request's own reply queue.
   The reply marked final ends the exchange, and its last blob is marked final.
 - **R2** (U1, U2; D4, D7). The agent sends and delivers the blobs and does not read them.
   How a response is encoded in blobs, and how the blobs relate, is decided by the service and the requester's app.
-- **R3** (U1; D3). The requester's call returns the first blob, with its mark.
+- **R3** (U1, U3; D3). The requester's call returns the first blob, with its mark.
   Each later blob is passed to the handler given with the call, as soon as it arrives.
 - **R4** (U1, U2; D5, D7). Each blob fits one message:
   the first blob of an exchange is at most 11,103 bytes;
@@ -103,18 +110,24 @@ sequenceDiagram
 - **R6** (U1; [RFC, objective 1][rfc27]; D2). Each request has its own reply queue and ratchet, deleted at the end.
   A blob is one SMP message, padded as every message is; nothing else is padded.
 - **R7** (U4; [RFC, replies][rfc77]). The requester ends an exchange by deleting the reply queue:
-  at the final blob, at the exchange's time limit, or when its app cancels.
+  at the final blob, or when its app cancels.
   The service's agent learns of the end at its next delivery: it drops the blobs not yet delivered,
   and later calls of the service fail.
-- **R8** (U1). The call waits for the first blob up to its timeout, 30 s by default.
-  The exchange ends 180 s after the request: the requester ends it then, and the service's agent accepts
-  no reply after it; a blob that is not delivered 180 s after it was sent is dropped.
+- **R8** (U1, U3; D9). The requester's call waits for the first blob up to its timeout, 30 s by default,
+  and the service makes its first reply within 180 s of the request, as today.
+  After the first blob, the agents set no time limit: the service finalizes the exchange,
+  and the requester's app decides how long it waits.
+  A reply connection that the service leaves unfinished, an error case, is deleted 2 days after its last reply.
 - **R9** (U5; D4). More than one blob is sent only to a request whose protocol states
   that the requester's app reads several blobs. A request from an older app gets one final reply of one blob, as today.
 - **R10** (U2). A service rejects a request only before its first reply.
-- **R11** (U4; [RFC, out of scope][rfc107]). Nothing of an exchange is kept after its end.
-  It ends with an error when the requester's agent is stopped, and at its restart.
+- **R11** (U4; [RFC, out of scope][rfc107]; D10). Nothing of an exchange is kept after its end.
+  At the requester, an exchange is held in memory by the call: it ends with an error when the requester's agent
+  is stopped, and at its restart. Keeping exchanges across restarts of the requester's app is out of scope.
 - **R12** ([RFC, request][rfc73]). A request stays one message.
+- **R13** (U3; D10). At the service, an exchange is stored until its final blob is delivered.
+  After a restart of the service, its stored blobs are delivered in order, and the service continues it
+  with later replies, by the reply connection's ID that its first reply returned.
 
 ## 6. System design
 
@@ -141,7 +154,7 @@ flowchart LR
 | Component | Change |
 |---|---|
 | Requester's agent | keeps the reply queue until the final blob; passes later blobs to the handler; cancel |
-| Service's agent | sends the blobs of each reply; keeps the reply connection until the final reply or the time limit |
+| Service's agent | stores and sends the blobs of each reply; keeps the reply connection until the final reply |
 | Agent messages | the first blob's mark in the confirmation; a new agent message for later blobs |
 | SMP routers | none |
 
@@ -162,7 +175,7 @@ stateDiagram-v2
     q3 --> q3: a later blob with more, to the handler
     q3 --> q4: a later blob, final, to the handler
     q2 --> qx: rejected or timeout
-    q3 --> qx: 180 s, a blob missing or not decrypted, or cancel
+    q3 --> qx: a blob missing or not decrypted, cancel, or the agent stopped
     q4 --> [*]: reply queue deleted
     qx --> [*]: reply queue deleted
   }
@@ -178,7 +191,7 @@ stateDiagram-v2
     s2 --> s3: a later reply, final
     s3 --> sx: the final blob delivered, the connection deleted
     s1 --> sx: rejected, or 180 s passed
-    s2 --> sx: the requester gone, or 180 s passed
+    s2 --> sx: the requester gone, or unfinished 2 days after the last reply
     sx --> [*]
   }
 ```
@@ -196,9 +209,12 @@ Design choices, each with its reason:
 - **A call for each reply (D7).** Each call takes a non-empty list of blobs and a flag that marks it final,
   so a service sends a response that is known at once in one call, and pieces known over time in later calls.
   Each blob is one message, so the agent neither cuts nor joins the service's bytes.
+- **One transaction for each call (D8).** The blobs of a call are stored in one transaction with `storeSentMsg`,
+  as the agent stores a batch of messages ([Agent.hs:2514-2520][a2514]), so a call stores all its blobs or none.
 - **The first call secures the queue.** The first call stores its blobs, then secures the reply queue
   and submits them, as the one reply is today ([Agent.hs:1806-1812][a1806], [Agent.hs:2352-2355][a2352]).
   A later call stores its blobs and leaves their submission to a command processed after the first call's,
+  and at a restart the delivery to a queue not yet secured waits for that command,
   so no blob is delivered before the queue is secured.
 - **Routers unchanged.** Every blob is an ordinary send to the secured reply queue ([Client.hs:2132-2136][c2132]).
 - **The first blob in the confirmation.** The first blob is sent as the reply queue's confirmation,
@@ -217,9 +233,16 @@ Design choices, each with its reason:
   it returns at once; in chat, it adds the blob to a queue of the stream.
 - **Cancel by the reply connection.** The call returns the reply connection's ID with the first blob;
   the cancel call deletes that connection and its queue.
-- **One time limit for the exchange.** The wait for the first blob is bounded by the call's timeout,
-  as the wait is today. The exchange is bounded by 180 s at both ends, as the service's reply window is today;
-  the service's reply connection stays open between its calls until then.
+- **A time limit for the first response only (D9).** The wait for the first blob is bounded by the call's timeout,
+  and the service's first reply by 180 s, as today. Later blobs come when the service has them,
+  as the steps of a purchase complete; the requester's app ends a wait with the cancel call.
+- **Exchanges stored at the service (D10).** The first reply reads the stored invitation, as today
+  ([Agent.hs:1784-1790][a1784], called at [Agent.hs:1800][a1800]); a later reply reads the stored reply connection.
+  The blobs and the commands that submit them are stored and resumed at start ([Agent.hs:2013-2014][a2013]),
+  so a service continues an exchange after its restart with nothing held in memory.
+- **The cleanup of an unfinished exchange.** A reply connection without a final reply is deleted
+  2 days after its last reply: `messageTimeout`, the time the agent tries to deliver a message
+  ([Env/SQLite.hs:237][e237]). The connection only waits for the next blob, so it is kept as long as a blob is.
 - **The delivery event after the final blob.** `SSENT` keeps its meaning, the delivery of the reply.
 
 ## 7. Core types
@@ -280,8 +303,13 @@ sendServiceReplyNext :: AgentClient -> ConnId -> ServiceReplyEnd -> NonEmpty Msg
 [a1798]: ../../src/Simplex/Messaging/Agent.hs#L1798-L1812
 [a1806]: ../../src/Simplex/Messaging/Agent.hs#L1806-L1812
 [a1855]: ../../src/Simplex/Messaging/Agent.hs#L1855-L1871
+[a1784]: ../../src/Simplex/Messaging/Agent.hs#L1784-L1790
+[a1800]: ../../src/Simplex/Messaging/Agent.hs#L1800
+[a2013]: ../../src/Simplex/Messaging/Agent.hs#L2013-L2014
 [a2352]: ../../src/Simplex/Messaging/Agent.hs#L2352-L2355
+[a2514]: ../../src/Simplex/Messaging/Agent.hs#L2514-L2520
 [a2581]: ../../src/Simplex/Messaging/Agent.hs#L2581-L2585
 [c397]: ../../src/Simplex/Messaging/Agent/Client.hs#L397
 [c2132]: ../../src/Simplex/Messaging/Agent/Client.hs#L2132-L2136
+[e237]: ../../src/Simplex/Messaging/Agent/Env/SQLite.hs#L237
 [e238]: ../../src/Simplex/Messaging/Agent/Env/SQLite.hs#L238-L239
