@@ -2,6 +2,7 @@
 
 Part 1 of the plan, for people. Decisions: [2-decisions.md](2-decisions.md). Specification: [3-spec.md](3-spec.md).
 Questions: [questions.md](questions.md).
+The RFC of this change: [2026-12-18-service-rpc-streamed-replies][rfc2].
 In the directory search plan of simplex-chat, `plans/2026-12-15-directory-search/`, search responses are sent
 in these replies.
 
@@ -301,6 +302,7 @@ sendServiceReplyNext :: AgentClient -> ConnId -> ServiceReplyEnd -> NonEmpty Msg
 ```
 
 [rfc]: ../../rfcs/2026-07-11-service-rpc.md
+[rfc2]: ../../rfcs/2026-12-18-service-rpc-streamed-replies.md
 [rfc27]: ../../rfcs/2026-07-11-service-rpc.md#security-objectives
 [rfc73]: ../../rfcs/2026-07-11-service-rpc.md#request
 [rfc77]: ../../rfcs/2026-07-11-service-rpc.md#replies

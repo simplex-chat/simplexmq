@@ -221,7 +221,7 @@ sequenceDiagram
 
 ## 4. Protocol and API
 
-Encodings, in the ABNF of the [RFC][rfc]:
+Encodings, in the ABNF of the [RFC of this change][rfc2]:
 
 ```abnf
 agentServiceResponse = %s"P" blob / %s"Q" blob ; P: the only blob, as today; Q: more blobs follow
@@ -352,8 +352,9 @@ Agent.hs, the requester:
 
 Docs:
 
-- [RFC][rfc], "Replies": the encoding as built; a call for each reply, one blob in each message;
-  later blobs as events of the reply connection, in place of the callback of its sentence on later reply messages.
+- [rfcs/2026-12-18-service-rpc-streamed-replies.md][rfc2], in this pull request: the change to the section "Replies"
+  of the [service RPC RFC][rfc], which stays the record of its own change, as [rfcs/README.md][rfcs] keeps RFCs.
+  The code pull request updates the new RFC to the code as built.
 - [plans/2026-07-11-service-rpc-implementation.md][impl]: its scope and API sections point to this plan;
   its record of `service_request_expires_at` and of the cleanup includes the service's unfinished reply connection.
 
@@ -412,6 +413,8 @@ and `sendServiceRequestAsync` once ([Commands.hs:6573][cm6573]). When it updates
 the first call passes `SRFinal` and one blob, and the second takes the first blob from its result.
 
 [rfc]: ../../rfcs/2026-07-11-service-rpc.md
+[rfc2]: ../../rfcs/2026-12-18-service-rpc-streamed-replies.md
+[rfcs]: ../../rfcs/README.md
 [impl]: ../2026-07-11-service-rpc-implementation.md
 [cm1578]: https://github.com/simplex-chat/simplex-chat/blob/f596a3cac/src/Simplex/Chat/Library/Commands.hs#L1578-L1581
 [cm1580]: https://github.com/simplex-chat/simplex-chat/blob/f596a3cac/src/Simplex/Chat/Library/Commands.hs#L1580
