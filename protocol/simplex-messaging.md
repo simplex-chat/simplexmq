@@ -745,11 +745,11 @@ This command is used to replace the encrypted user data of a short link only whe
 
 ```abnf
 swapShortLink = %s"LSWP " linkDataHash encUserData
-linkDataHash = shortString ; SHA3-256 of the encrypted user data the client expects the router to store
+linkDataHash = shortString ; SHA3-256 of the encrypted user data the client expects the router to store, without its length prefix
 encUserData = largeString ; new encrypted user data
 ```
 
-The router computes the SHA3-256 of its stored encrypted user data and compares it with `linkDataHash`. The comparison and the replacement are one step for the queue.
+The router computes the SHA3-256 of its stored encrypted user data, the bytes without the `largeString` length prefix, and compares it with `linkDataHash`. The comparison and the replacement are one step for the queue.
 
 - When they are equal, the router stores the new user data and responds with `OK`. The link ID and the fixed data are unchanged.
 - When they differ, the router keeps the stored data and responds with `LNK` response containing the sender ID and the stored link data.

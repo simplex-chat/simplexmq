@@ -127,7 +127,7 @@ Other derivations:
 | BBS header | `"SimpleX badges v1"` | `entitlementBBSHeader` | Badge credentials |
 | XRCP hybrid secret | `sha3_256(x25519Dh \|\| kemShared)` | `KEM.kemHybridSecret` | XRCP v1 |
 | Short-link key | `sha3_256(smpEncode FixedLinkData)` | `SL.encodeSignFixedData`, checked in `SL.decryptLinkData` | SMP v15+ |
-| Short-link data hash | `sha3_256(encUserData)` | `linkDataHash` in [Protocol.hs](../src/Simplex/Messaging/Protocol.hs), compared by the router in `LSWP` | SMP v24+ |
+| Short-link data hash | `sha3_256(encUserData)`, the bytes without the length prefix | `linkDataHash` in [Protocol.hs](../src/Simplex/Messaging/Protocol.hs), compared by the router in `LSWP` | SMP v24+ |
 | Sender ID | `take 24 (sha3_384 corrId)` | `prepareConnectionLink'`, `newRcvConnSrv` in Agent.hs; `createQueue` in [Server.hs](../src/Simplex/Messaging/Server.hs) | Client-supplied sender ID with link data, SMP v15+; the server rejects a mismatch to prevent an ID oracle |
 | Ratchet associated data | `pubKeyBytes sk1 \|\| pubKeyBytes rk1` (raw X448, 112) | `CR.pqX3dh` | AD of every ratchet AEAD |
 | Security code | `sha256(rcAD)` | `ratchetVerifyCodes` in [AgentStore.hs](../src/Simplex/Messaging/Agent/Store/AgentStore.hs) | Connection verification |

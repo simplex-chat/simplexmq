@@ -133,7 +133,7 @@ recipientCmd = create / subscribe / subscribeMultiple / rcvSecure / recipientKey
                acknowledge / suspend / delete / getQueueInfo / setShortLink /
                swapShortLink / deleteShortLink
 swapShortLink = %s"LSWP " linkDataHash encUserData
-linkDataHash = shortString ; SHA3-256 of the stored encUserData
+linkDataHash = shortString ; SHA3-256 of the stored encUserData, without its length prefix
 encUserData = largeString
 ```
 
@@ -226,6 +226,8 @@ Reused from simplex-chat/simplexmq#2005:
 | R4 | "refuses swaps of queues without link data and of messaging queues": `ERR AUTH` for each, and for a signature by another key |
 | R8 | in the first test: the applied `LSWP` sent again returns `LNK` with the sent user data |
 | R4 | SMP syntax, `LSWP`: without signature and without queue ID, `CMD NO_AUTH` |
+| R4 | "swaps short link user data of a contact queue without queue mode": a queue created without queue data, `LSET`, then `LSWP` returns `OK` |
+| R7 | the order of concurrent link writes in the store log is checked by review: a test would need a hook between the step and the log write |
 | R5 | "sends swaps only in v24 sessions": a client with versions up to v23 receives `TEVersion`; a v24 client stores the data |
 | R6 | tests of "Short links" and "SMP syntax", unchanged<br>agent tests at the previous version (`smpCfgVPrev`), now v23<br>`testChangedFwdVersion`, with forwarding below v23 |
 | R7 | "restores swapped link data after restart": memory store with store log, and PostgreSQL; three swaps, restart, `LGET` returns the last data, and a swap from it returns `OK`; then `LDEL`, restart, `LGET` returns `ERR AUTH` |
