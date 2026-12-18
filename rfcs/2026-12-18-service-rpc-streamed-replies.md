@@ -11,7 +11,7 @@ Implementation plan: [plans/2026-12-15-rpc-continuation](../plans/2026-12-15-rpc
 ## Problem
 
 A service answers a request with one reply message, at most 11,106 bytes before encryption. The
-[service RPC RFC](./2026-07-11-service-rpc.md) designed several reply messages, delivered through a callback while
+[service RPC RFC](./done/2026-07-11-service-rpc.md) designed several reply messages, delivered through a callback while
 the client runs; its implementation sends one reply message for each request.
 
 Two services need more:
@@ -128,7 +128,7 @@ whose link data is older. So the number of blobs depends on the request's applic
 
 ### Changes to the service RPC RFC
 
-The section "Replies" of the [service RPC RFC](./2026-07-11-service-rpc.md) is changed as follows.
+The section "Replies" of the [service RPC RFC](./done/2026-07-11-service-rpc.md) is changed as follows.
 
 - One blob in each message. A list of application responses in one message, `agentResponse`, is replaced
   by a list of blobs in each call of the service, one blob in each message. The first blob is `agentServiceResponse`
