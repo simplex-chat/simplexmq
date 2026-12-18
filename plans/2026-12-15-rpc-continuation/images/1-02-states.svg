@@ -13,7 +13,7 @@
 <text x="220" y="132" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#1b2330">Waiting</text>
 <rect x="330" y="112" width="430" height="46" rx="8" fill="#e6f0fd" stroke="#0a64d6"/>
 <text x="340" y="132" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#1b2330">Receiving</text>
-<text x="340" y="148" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">blob 1 returned by the call; blobs 2 and 3 to the handler</text>
+<text x="340" y="148" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">blob 1 and the ID returned by the call; blobs 2 and 3 as events</text>
 <rect x="760" y="112" width="120" height="46" rx="8" fill="#e6f0fd" stroke="#0a64d6"/>
 <text x="770" y="132" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#1b2330">Done</text>
 <text x="770" y="148" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">queue deleted</text>
@@ -47,14 +47,14 @@
 <text x="348" y="92" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#0a64d6">blob 1: the call returns</text>
 <line x1="760" y1="112" x2="760.0" y2="92.0" stroke="#0a64d6" stroke-width="1.5"/>
 <path d="M760.0 84.0 L756.0 92.0 L764.0 92.0 z" fill="#0a64d6"/>
-<text x="768" y="92" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#0a64d6">final: the handler</text>
+<text x="768" y="92" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#0a64d6">final: an event</text>
 <rect x="20" y="330" width="425" height="150" rx="8" fill="#fbe9dc" stroke="#a4511a"/>
 <text x="30" y="350" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#1b2330">The requester ends with an error</text>
-<text x="30" y="367" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">rejected, or no first blob before the call&#x27;s timeout</text>
-<text x="30" y="384" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">the app cancelled, or the agent stopped</text>
+<text x="30" y="367" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">rejected, a timeout, or a restart before the first blob</text>
+<text x="30" y="384" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">the app cancelled, or 2 days passed after the last blob</text>
 <text x="30" y="401" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">a blob missing, out of order or not decrypted</text>
 <text x="30" y="418" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#5d6878">→ the reply queue is deleted; the call fails,</text>
-<text x="30" y="435" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">or the handler gets the error</text>
+<text x="30" y="435" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">or the app gets ERR</text>
 <rect x="455" y="330" width="425" height="150" rx="8" fill="#fbe9dc" stroke="#a4511a"/>
 <text x="465" y="350" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#1b2330">The service ends</text>
 <text x="465" y="367" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">it rejects the request, or makes no reply within 180 s</text>

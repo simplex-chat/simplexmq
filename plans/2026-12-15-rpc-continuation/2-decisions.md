@@ -33,12 +33,13 @@ The owner's decisions, each with its date and place.
 
 ## Replies
 
-### D3 (Q2). The first blob returned, the others by a handler
+### D3 (Q2). The first blob returned, the others as events
 
-- Decision: the requester's call returns the first blob of the replies; each later blob is passed to a handler,
-  and in chat it is sent as an event. How the blobs are used is decided by the layer above the RPC.
-- Date: 2026-12-15
-- Place: the SimpleX group of the cc Claude Code session, the owner's message about MCP and service RPC.
+- Decision: the requester's call returns the first blob of the replies, with the reply connection's ID
+  when more blobs follow; each later blob is an agent event of that connection, not a callback.
+  How the blobs are used is decided by the layer above the RPC.
+- Date: 2026-12-18; it replaces the handler of 2026-12-15, and the callback of the RFC's section on replies.
+- Place: the SimpleX group of the cc Claude Code session, the owner's messages on the agent API.
 - Shapes: R3
 
 ### D4. Blobs are opaque
@@ -86,12 +87,13 @@ The owner's decisions, each with its date and place.
 - Place: the SimpleX group of the cc Claude Code session, the owner's messages on time limits.
 - Shapes: R8
 
-### D10. The service's exchanges stored
+### D10. Exchanges stored by the agents
 
 - Decision: the service's agent stores every exchange that is not finalized, and accepts further replies for it,
   also after a restart, by the ID that the service holds. Whether the service's app keeps an exchange
-  or leaves it to the agent's cleanup is its own choice. Only the requester's call is held in memory;
-  keeping exchanges across restarts of the requester's app is out of scope.
+  or leaves it to the agent's cleanup is its own choice. At the requester, only the call for the first reply
+  is held in memory; later blobs arrive as events of the stored reply connection.
+  Keeping the state of an exchange in the requester's app is out of scope.
 - Date: 2026-12-18
 - Place: the SimpleX group of the cc Claude Code session, the owner's messages on restarts.
 - Shapes: R11, R13

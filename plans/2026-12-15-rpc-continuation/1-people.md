@@ -53,7 +53,8 @@ A name service sends a reply at each step of a purchase, commit and then reveal 
   The first call names the request; each later call names the reply connection that the first one returns,
   also after a restart of the service.
   The largest blob of the first message and of each later one are exported.
-- Agent API, requester: the call returns the first blob; each later blob is passed to a handler given with the call.
+- Agent API, requester: the call returns the first blob, with the reply connection's ID when more follow;
+  each later blob is an agent event of that connection, also after a restart of the requester.
 - Agent API, requester: a cancel call for an exchange that continues after its first blob;
   the app decides how long it waits for later blobs.
 - Chat core and apps: through the directory search plan; nothing new on screen in this plan.
@@ -71,7 +72,7 @@ sequenceDiagram
   participant AR as Address router
   participant SG as Service's agent
   participant S as Service
-  RA->>RG: request, with a handler
+  RA->>RG: request
   RG->>RR: NEW: a reply queue
   RG->>AR: request and the reply queue, through a proxy
   AR->>SG: request
@@ -79,12 +80,12 @@ sequenceDiagram
   S->>SG: reply 1: blobs 1 and 2, more
   SG->>RR: SKEY, then blob 1 as the confirmation, through a proxy
   RR->>RG: blob 1
-  RG->>RA: blob 1, the call returns
+  RG->>RA: blob 1 and the reply connection's ID, the call returns
   SG->>RR: blob 2, as an agent message
   S->>SG: reply 2: blob 3, final
   SG->>RR: blob 3, as an agent message
   RR->>RG: each blob after the ACK of the one before
-  RG->>RA: blobs 2 and 3, to the handler
+  RG->>RA: blobs 2 and 3, as events of the reply connection
   RG->>RR: DEL: the reply queue
   Note over SG: the reply connection is deleted once blob 3 is delivered
 ```
@@ -98,8 +99,8 @@ sequenceDiagram
   The reply marked final ends the exchange, and its last blob is marked final.
 - **R2** (U1, U2; D4, D7). The agent sends and delivers the blobs and does not read them.
   How a response is encoded in blobs, and how the blobs relate, is decided by the service and the requester's app.
-- **R3** (U1, U3; D3). The requester's call returns the first blob, with its mark.
-  Each later blob is passed to the handler given with the call, as soon as it arrives.
+- **R3** (U1, U3; D3). The requester's call returns the first blob, with the reply connection's ID when more follow.
+  Each later blob is an agent event of that connection, with its mark, as soon as it arrives.
 - **R4** (U1, U2; D5, D7). Each blob fits one message:
   the first blob of an exchange is at most 11,103 bytes;
   every other blob is at most 13,572.
@@ -117,13 +118,15 @@ sequenceDiagram
   and the service makes its first reply within 180 s of the request, as today.
   After the first blob, the agents set no time limit: the service finalizes the exchange,
   and the requester's app decides how long it waits.
-  A reply connection that the service leaves unfinished, an error case, is deleted 2 days after its last reply.
+  An unfinished exchange is an error case: the service's reply connection is deleted 2 days after its last reply,
+  and the requester's 2 days after its last blob.
 - **R9** (U5; D4). More than one blob is sent only to a request whose protocol states
   that the requester's app reads several blobs. A request from an older app gets one final reply of one blob, as today.
 - **R10** (U2). A service rejects a request only before its first reply.
 - **R11** (U4; [RFC, out of scope][rfc107]; D10). Nothing of an exchange is kept after its end.
-  At the requester, an exchange is held in memory by the call: it ends with an error when the requester's agent
-  is stopped, and at its restart. Keeping exchanges across restarts of the requester's app is out of scope.
+  At the requester, only the wait for the first blob is held in memory, by the call: a restart before the first blob
+  ends the request. After it, the reply connection is stored; later blobs arrive as events, also after a restart.
+  What the app keeps of an exchange is its own concern, out of scope.
 - **R12** ([RFC, request][rfc73]). A request stays one message.
 - **R13** (U3; D10). At the service, an exchange is stored until its final blob is delivered.
   After a restart of the service, its stored blobs are delivered in order, and the service continues it
@@ -136,8 +139,8 @@ The agents of the requester and of the service change; the routers pass ordinary
 ```mermaid
 flowchart LR
   subgraph R["Requester"]
-    RA["App or bot"] -->|"request, handler"| RG["Agent: reply queue"]
-    RG -->|"the first blob returned, later ones to the handler"| RA
+    RA["App or bot"] -->|"request"| RG["Agent: reply connection"]
+    RG -->|"the first blob returned, later ones as events"| RA
   end
   subgraph Routers["SMP routers"]
     AR["Address router: the service's address queue"]
@@ -153,7 +156,7 @@ flowchart LR
 
 | Component | Change |
 |---|---|
-| Requester's agent | keeps the reply queue until the final blob; passes later blobs to the handler; cancel |
+| Requester's agent | stores the reply connection until the final blob or cancel; notifies later blobs as events |
 | Service's agent | stores and sends the blobs of each reply; keeps the reply connection until the final reply |
 | Agent messages | the first blob's mark in the confirmation; a new agent message for later blobs |
 | SMP routers | none |
@@ -171,11 +174,11 @@ stateDiagram-v2
     [*] --> q1: the app's request
     q1 --> q2: sent
     q2 --> q4: the first blob, final
-    q2 --> q3: the first blob with more, returned by the call
-    q3 --> q3: a later blob with more, to the handler
-    q3 --> q4: a later blob, final, to the handler
-    q2 --> qx: rejected or timeout
-    q3 --> qx: a blob missing or not decrypted, cancel, or the agent stopped
+    q2 --> q3: the first blob with more, returned by the call with the connection's ID
+    q3 --> q3: a later blob with more, an event
+    q3 --> q4: a later blob, final, an event
+    q2 --> qx: rejected, timeout, or a restart
+    q3 --> qx: a blob missing or not decrypted, cancel, or 2 days after the last blob
     q4 --> [*]: reply queue deleted
     qx --> [*]: reply queue deleted
   }
@@ -229,20 +232,25 @@ Design choices, each with its reason:
   The range in the link's other data is signed again on each update ([Agent.hs:1278][a1278]), but requesters
   do not read it; reading it would need a fallback for addresses whose link data is older.
   So more than one blob depends on the request's protocol (R9).
-- **A handler for later blobs (D3).** It is called from the agent's processing of received messages:
-  it returns at once; in chat, it adds the blob to a queue of the stream.
-- **Cancel by the reply connection.** The call returns the reply connection's ID with the first blob;
-  the cancel call deletes that connection and its queue.
+- **Events for later blobs (D3).** A later blob is an agent event of the reply connection, as a message is,
+  so it needs no state in memory and arrives also after a restart of the requester.
+  The app matches the events by the connection's ID that the call returned.
+- **Cancel by the reply connection.** The call returns the reply connection's ID with a first blob
+  that more follow; the cancel call deletes that connection and its queue.
 - **A time limit for the first response only (D9).** The wait for the first blob is bounded by the call's timeout,
   and the service's first reply by 180 s, as today. Later blobs come when the service has them,
   as the steps of a purchase complete; the requester's app ends a wait with the cancel call.
-- **Exchanges stored at the service (D10).** The first reply reads the stored invitation, as today
+- **Exchanges stored (D10).** At the service, the first reply reads the stored invitation, as today
   ([Agent.hs:1784-1790][a1784], called at [Agent.hs:1800][a1800]); a later reply reads the stored reply connection.
   The blobs and the commands that submit them are stored and resumed at start ([Agent.hs:2013-2014][a2013]),
   so a service continues an exchange after its restart with nothing held in memory.
-- **The cleanup of an unfinished exchange.** A reply connection without a final reply is deleted
+  At the requester, the reply connection is stored once the first blob is received, and its queue is subscribed
+  at start as any other, so later blobs arrive after a restart too.
+- **The cleanup of an unfinished exchange.** The service's reply connection without a final reply is deleted
   2 days after its last reply: `messageTimeout`, the time the agent tries to deliver a message
   ([Env/SQLite.hs:237][e237]). The connection only waits for the next blob, so it is kept as long as a blob is.
+  The requester's reply connection is deleted 2 days after its last blob: by then the service's connection
+  is deleted, so no later blob can come.
 - **The delivery event after the final blob.** `SSENT` keeps its meaning, the delivery of the reply.
 
 ## 7. Core types
@@ -265,15 +273,16 @@ data AgentServiceError = ... | ASEBadReply -- a blob missing, out of order or no
 firstReplyBlobLength :: Int
 nextReplyBlobLength :: Int
 
--- Agent.hs, the requester
-type ServiceBlobHandler = Either AgentErrorType ServiceBlob -> IO ()
+-- each later blob at the requester, an event of the reply connection
+data AEvent e = ... | SREPLY :: ServiceBlob -> AEvent AEConn
 
+-- Agent.hs, the requester: the first blob, and the reply connection's ID when more follow
 sendServiceRequest ::
   AgentClient -> NetworkRequestMode -> UserId -> ConnectionRequestUri 'CMContact -> Maybe NominalDiffTime ->
-  Maybe C.PrivateKeyEd25519 -> ServiceBlobHandler -> MsgBody -> AE (ConnId, ServiceBlob)
+  Maybe C.PrivateKeyEd25519 -> MsgBody -> AE (MsgBody, Maybe ConnId)
 sendServiceRequestAsync ::
   AgentClient -> UserId -> ConnectionRequestUri 'CMContact -> Maybe NominalDiffTime ->
-  Maybe C.PrivateKeyEd25519 -> ServiceBlobHandler -> MsgBody -> AE (ConnId, ServiceBlob)
+  Maybe C.PrivateKeyEd25519 -> MsgBody -> AE (MsgBody, Maybe ConnId)
 cancelServiceRequest :: AgentClient -> ConnId -> AE ()
 
 -- Agent.hs, the service: the first reply, to the request's invitation; it returns the reply connection
