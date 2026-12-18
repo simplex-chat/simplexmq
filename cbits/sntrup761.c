@@ -76,6 +76,8 @@ static void
 draw_random (void *dst, long long length)
 {
   struct random_buffer *buffer = get_random_buffer ();
+  if (!buffer)
+    abort ();
   if (length <= buffer->left)
     {
       memcpy (dst, buffer->next, length);
@@ -95,6 +97,7 @@ sntrup761_keypair (unsigned char *pk, unsigned char *sk,
   struct random_buffer buffer = { random, SNTRUP761_KEYPAIR_RANDOM_SIZE };
   set_random_buffer (&buffer);
   crypto_kem_keypair (pk, sk);
+  set_random_buffer (NULL);
   return buffer.left == 0 ? 0 : -1;
 }
 
@@ -105,6 +108,7 @@ sntrup761_enc (unsigned char *c, unsigned char *k, const unsigned char *pk,
   struct random_buffer buffer = { random, SNTRUP761_ENC_RANDOM_SIZE };
   set_random_buffer (&buffer);
   crypto_kem_enc (c, k, pk);
+  set_random_buffer (NULL);
 }
 
 void

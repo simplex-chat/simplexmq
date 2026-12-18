@@ -43,7 +43,8 @@ They are called from [Bindings.hs](../src/Simplex/Messaging/Crypto/SNTRUP761/Bin
   in a structure on the stack of the call, referenced by thread-specific data of POSIX threads (`pthread_key_t`),
   or on Windows by thread-local storage (`TlsAlloc`).
   So concurrent calls are served from their own buffers, without a lock.
-  When the key cannot be created or set, the process is aborted.
+  The reference is set for the KEM call of `sntrup761_keypair` and `sntrup761_enc`, and cleared after it.
+  When the key cannot be created or set, or a draw finds no reference, the process is aborted.
 
 ## libntruprime
 
