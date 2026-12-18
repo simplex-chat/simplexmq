@@ -136,7 +136,8 @@ sequenceDiagram
 - **R13** (U3; D10). At the service, an exchange is stored until its final blob is delivered.
   After a restart of the service, its stored blobs are delivered in order, and the service continues it
   with later replies, by the request's ID that it received with the request.
-  A repeated first reply stores nothing again.
+  A repeated first reply is taken as the same reply and stores nothing again;
+  a failed one leaves the stored reply to its repeat.
 - **R14** (U3; Q11). Once a first blob with more arrives, the requester's agent turns notifications on
   for the reply queue, so that later blobs reach an app in the background.
 

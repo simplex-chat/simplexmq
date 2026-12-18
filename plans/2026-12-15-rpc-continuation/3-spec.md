@@ -160,8 +160,9 @@ A reply stores its blobs in one transaction: each blob is stored with `storeSent
 a batch ([Agent.hs:2515-2521][a2514]). `storeSentMsg` returns an error as a value after earlier writes
 ([Agent.hs:2562-2580][a2561]), and a transaction is committed unless an exception is thrown
 ([SQLite/Common.hs:105-109][sq105], [Postgres/Common.hs:101-104][pg101]). So inside the reply's transaction,
-an error of any blob is thrown as an exception, which rolls the whole transaction back,
-and the error is returned outside it.
+an error of any blob is thrown as a dedicated exception that holds it, which rolls the whole transaction back.
+The exception is caught around `withTransaction`, before `handleDBErrors` turns any exception into `SEInternal`
+([Client.hs:2504-2519][c2503]), and the error that it holds is returned.
 
 The first reply stores in its transaction:
 
@@ -173,9 +174,21 @@ The first reply stores in its transaction:
 - for a final reply, the closing of the connection;
 - the deletion of the invitation, which today follows the send ([Agent.hs:1799-1805][a1798]).
 
-A first reply whose connection exists stores nothing and returns: the reply was made,
-and a crash between it and its result leaves nothing to repeat. A synchronous repeat secures the queue
-and submits the blobs, which the interrupted call did not.
+A repeated first reply is taken as the same reply: when the connection with the invitation's ID exists,
+the call stores nothing, neither its blobs nor its mark, and returns without an error.
+A crash between the first reply and its result therefore leaves nothing to repeat twice.
+A synchronous repeat secures the queue and submits the blobs, which the interrupted call did not.
+Of two first replies made at once, the second gets `SEConnDuplicate` from the insert of the connection
+([AgentStore.hs:545-547][as543]), which rolls its transaction back; it is taken as a reply already made,
+and the call returns as a repeat does.
+
+A rejection keeps a random connection ID, as today ([Agent.hs:1779-1783][a1778]), so only a reply's connection
+has the invitation's ID. A reply after a rejection finds neither that connection nor the invitation, which
+the rejection deleted, and fails, as today.
+
+A synchronous reply that fails to secure the queue or to submit its blobs deletes nothing:
+the reply is stored, and its connection is left to its repeat or to the cleanup.
+After a final reply, the connection is deleted with wait for delivery, as today.
 
 A later reply stores in its transaction its blobs and its command,
 with the moved cleanup time or the closing of the connection.
@@ -335,26 +348,27 @@ Agent.hs, the service:
 
 - `replyRequest_` ([Agent.hs:1799-1805][a1798]):
   - checks the length of each blob before anything is stored;
-  - returns at once when the reply connection with the invitation's ID exists; a synchronous call then secures
-    the queue and submits the blobs;
+  - returns at once when the reply connection with the invitation's ID exists, or when the insert of it
+    gets `SEConnDuplicate`; a synchronous call then secures the queue and submits the blobs;
   - otherwise stores the first reply in one transaction, as section 2 lists, and then sends it.
 - `prepareReply` ([Agent.hs:1815-1829][a1814]) and `newConnToAcceptDR` ([Agent.hs:1524-1529][a1523])
   take the connection's ID and its cleanup time; the stores of the connection, the ratchet, the send queue,
   the blobs, the command and the deletion of the invitation run in the transaction of the reply.
+  A rejection passes no ID, so its connection gets a random one, as today ([Agent.hs:1779-1783][a1778]).
 - In that transaction, each blob is stored with `storeSentMsg` without `submitSentMsg`,
-  and an error of any blob is thrown as an exception.
-- `sendReplySync` ([Agent.hs:1807-1813][a1806]) secures the queue and submits the pending blobs;
-  it deletes the connection with wait for delivery after a final reply, and after a failure with either mark.
-  The rejection passes the final mark ([Agent.hs:1779-1783][a1778]).
+  and an error of any blob is thrown as a dedicated exception, which is caught before `handleDBErrors`.
+- A synchronous reply secures the queue and submits the pending blobs, as `sendReplySync` does
+  ([Agent.hs:1807-1813][a1806]); it deletes the connection with wait for delivery after a final reply,
+  and nothing after a failure. `sendReplySync` stays as today for rejections, which delete after a failure too.
 - `sendReplyAsync` stores `ICReplyDel` for a final reply and `ICReply` for a reply that more follow,
-  with the reply queue's server; each command calls `sendReplySync` with the mark of its reply
-  ([Agent.hs:2353-2356][a2352]).
+  with the reply queue's server ([Agent.hs:2353-2356][a2352]). `ICReplyDel` runs `sendReplySync`, as today,
+  for rejections and final replies; `ICReply` secures and submits, and deletes nothing.
 - `sendServiceReplyNext`, under the connection lock:
   - gets the connection, a `SndConnection` with `serviceRequestExpiresAt`;
   - checks the length of each blob;
   - in one transaction, stores the blobs with `storeSentMsg` and the command, `ICReply`,
     or `ICReplyDel` for a final reply, with the reply queue's server; it moves the cleanup time,
-    or for a final reply closes the connection; an error of any blob is thrown as an exception;
+    or for a final reply closes the connection; an error of any blob is thrown as the dedicated exception;
   - starts the command worker of the connection and that server.
 - `resumeMsgDelivery` ([Agent.hs:2608-2613][a2607]) also skips a queue with status `New` that its sender secures.
 - The delivery worker ([Agent.hs:2628-2801][a2627]):
@@ -425,6 +439,10 @@ In tests/AgentTests/FunctionalAPITests.hs, beside the tests of today ([Functiona
 | R8 | the requester's reply connection without a final blob is deleted by the cleanup at its cleanup time |
 | R8 | a later blob not delivered within `messageTimeout`, short in the test: `MERR`; the reply connection deleted |
 | R1 | a repeated first reply, sync and async: nothing stored again, and the blobs are delivered once |
+| R1 | two first replies made at once: one is stored; both calls succeed; the blobs are delivered once |
+| R1 | a synchronous first reply with more, with the reply router down: it fails; its repeat delivers the blobs |
+| R1 | a reply after a rejection fails, as today |
+| R1 | a blob that fails to store returns its own error, not `SEInternal` |
 | R9 | an agent of today receiving `P`: one reply, as today |
 | R10 | rejection before the first reply: the call fails with `ASERejected`, as today |
 | R11 | the requester's agent restarted after the first blob: a later blob is `SREPLY` after the restart |
@@ -494,6 +512,7 @@ and `sendServiceRequestAsync` once ([Commands.hs:6573][cm6573]). When it updates
 [as2814]: ../../src/Simplex/Messaging/Agent/Store/AgentStore.hs#L2816-L2818
 [e237]: ../../src/Simplex/Messaging/Agent/Env/SQLite.hs#L237
 [c397]: ../../src/Simplex/Messaging/Agent/Client.hs#L401
+[c2503]: ../../src/Simplex/Messaging/Agent/Client.hs#L2504-L2519
 [a1523]: ../../src/Simplex/Messaging/Agent.hs#L1524-L1529
 [a1778]: ../../src/Simplex/Messaging/Agent.hs#L1779-L1783
 [a1798]: ../../src/Simplex/Messaging/Agent.hs#L1799-L1805
