@@ -40,12 +40,14 @@ the draft [#7939][pr7939] cuts a page to what fits one message, often one entry.
 |---|---|---|
 | U1 | A person searching the directory in the app | Up to 10 results with pictures, shown as they arrive |
 | U2 | A bot author whose response exceeds one message | Sends it in blobs, in one reply or more, without a file |
-| U3 | A person buying a name in the app | Sees each step of the purchase as it completes, without polling |
+| U3 | A person buying a name in the app | Sees each step of a purchase, which can take hours, without polling |
 | U4 | A person who changes the search text | The old request stops, in the app and at the service |
 | U5 | People on older app versions | Their requests are answered as today |
 
 The directory sends all blobs of a page in one reply (U1).
 A name service sends a reply at each step of a purchase, commit and then reveal (U3).
+A purchase can take several hours in the worst case; the app waits for its replies, also in the background,
+and it can still send a new request later.
 
 ## 3. Product surface
 
@@ -234,7 +236,10 @@ Design choices, each with its reason:
   So more than one blob depends on the request's protocol (R9).
 - **Events for later blobs (D3).** A later blob is an agent event of the reply connection, as a message is,
   so it needs no state in memory and arrives also after a restart of the requester.
-  The app matches the events by the connection's ID that the call returned.
+  The app matches the events by the connection's ID that the call returned; an app that routes them to callbacks
+  keeps its own map from IDs to callbacks, as for directory search.
+  For a name purchase that takes hours, the open reply queue costs only messages, without a new connection;
+  the app waits in the background instead of polling.
 - **Cancel by the reply connection.** The call returns the reply connection's ID with a first blob
   that more follow; the cancel call deletes that connection and its queue.
 - **A time limit for the first response only (D9).** The wait for the first blob is bounded by the call's timeout,
@@ -249,7 +254,7 @@ Design choices, each with its reason:
 - **The cleanup of an unfinished exchange.** The service's reply connection without a final reply is deleted
   2 days after its last reply: `messageTimeout`, the time the agent tries to deliver a message
   ([Env/SQLite.hs:237][e237]). The connection only waits for the next blob, so it is kept as long as a blob is.
-  The requester's reply connection is deleted 2 days after its last blob: by then the service's connection
+  The requester's reply connection has the same bound, 2 days after its last blob: by then the service's connection
   is deleted, so no later blob can come.
 - **The delivery event after the final blob.** `SSENT` keeps its meaning, the delivery of the reply.
 
