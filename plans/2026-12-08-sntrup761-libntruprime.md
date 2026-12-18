@@ -43,7 +43,7 @@ Reviewable:
 - Unchanged: the tests, the fixture files, `Bindings/FFI.hs` and build.yml.
 - `scripts/ci/sntrup761-c.sh`: the C sources of simplexmq.cabal in the submodule are compiled.
 - Removed: the previous C code of `cbits/sntrup761.c`.
-- Docs: cbits/README.md, the crypto registry and the CI guide.
+- Docs: cbits/README.md, the crypto registry, the CI guide and the plan of the known-answer tests.
 
 ```mermaid
 flowchart LR
