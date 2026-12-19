@@ -20,8 +20,8 @@ describe("pages in Chrome", {skip: chromePath ? false : "Chrome is not found; se
   })
 
   after(async () => {
-    await browser?.close()
     server?.close()
+    await browser?.close()
   })
 
   const reportUrl = (link) => `${base}/report#${new URLSearchParams({link})}`

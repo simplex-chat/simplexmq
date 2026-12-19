@@ -98,9 +98,9 @@ export async function launchBrowser(chromePath) {
       }
     },
     async close() {
-      socket.close()
-      chrome.kill()
-      await new Promise((resolve) => chrome.once("exit", resolve))
+      const exited = new Promise((resolve) => chrome.once("exit", resolve))
+      send("Browser.close")
+      await exited
       rmSync(profile, {recursive: true, force: true})
     },
   }

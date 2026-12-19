@@ -76,6 +76,6 @@ try {
   await panelServers("1-07-panel-servers", await panel("1-05-panel-login", "1-06-panel-links", "light"))
   await panel(null, "1-08-panel-links-dark", "dark")
 } finally {
-  await browser.close()
   server.close()
+  await browser.close()
 }
