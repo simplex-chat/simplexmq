@@ -583,9 +583,6 @@ jobs:
 #        Web pages test job
 # =============================
 
-# The report page and the moderation panel are tested with Node.js against their mock server,
-# and in the runner's Chrome.
-
   web-test:
     name: "web pages (node)"
     runs-on: ubuntu-latest
