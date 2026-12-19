@@ -76,7 +76,7 @@ import Simplex.Messaging.Agent.Store.SQLite.Util
 import Simplex.Messaging.Agent.Store.Shared (Migration (..), MigrationConfig (..), MigrationError (..))
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Util (ifM, safeDecodeUtf8, tshow, whenM)
-import System.Directory (copyFile, createDirectoryIfMissing, doesFileExist)
+import System.Directory (copyFileWithMetadata, createDirectoryIfMissing, doesFileExist)
 import System.Environment (lookupEnv, setEnv)
 import System.FilePath (takeDirectory, takeFileName, (</>))
 
@@ -102,7 +102,7 @@ migrateDBSchema st DBOpts {dbFilePath, vacuum} migrationsTable migrations Migrat
       backup = mkBackup <$> backupPath
       mkBackup bp =
         let f = if null bp then dbFilePath else bp </> takeFileName dbFilePath
-          in copyFile dbFilePath $ f <> ".bak"
+          in copyFileWithMetadata dbFilePath $ f <> ".bak"
       dbm = DBMigrate {initialize, getCurrent, run, backup}
    in sharedMigrateSchema dbm (dbNew st) migrations confirm
 
