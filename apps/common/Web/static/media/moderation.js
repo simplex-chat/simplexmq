@@ -1,4 +1,4 @@
-import {ApiError, BLOCK_REASONS, LINK_TYPE_LABELS, REPORT_REASONS, avatar, el, formatAge, formatDate, formatRetry, getJson, linkProfile, postJson} from "./reports.js"
+import {ApiError, BLOCK_REASONS, LINK_TYPE_LABELS, REPORT_REASONS, avatar, el, formatAge, formatDate, formatRetry, getJson, linkProfile, postJson, themeSwitch} from "./reports.js"
 
 const LISTS = [
   {value: "open", label: "Open"},
@@ -42,7 +42,7 @@ function showLogin(error) {
   const form = el(
     "form",
     {class: "stack login", onsubmit: (e) => (e.preventDefault(), login())},
-    el("span", {class: "brand", role: "img", "aria-label": "SimpleX"}),
+    el("div", {class: "login-head"}, el("span", {class: "brand", role: "img", "aria-label": "SimpleX"}), themeSwitch()),
     el("h1", {}, "Moderation"),
     el("p", {class: "muted"}, location.host),
     el("label", {class: "label", for: "login-name"}, "Name"),
@@ -90,6 +90,7 @@ function topBar() {
     el("span", {class: "quota"}, quota),
     el("span", {class: "muted"}, name),
     el("button", {class: "button secondary small", type: "button", onclick: logout}, "Log out"),
+    themeSwitch(),
   )
 }
 

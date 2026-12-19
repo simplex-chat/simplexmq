@@ -10,7 +10,7 @@ Node.js 22.2 or later is needed; the folder has no dependencies.
 npm run mock --prefix apps/common/Web
 ```
 
-It prints the address of the report page with an example link, and of the panel. The panel logins are `alice` with `alice-password` and `bob` with `bob-password`. `PORT` sets the port, 8080 by default. The data is kept in memory and reset on restart.
+It prints the address of the report page with an example link, and of the panel. The panel logins are `alice` with `alice-password` and `bob` with `bob-password`. `PORT` sets the port, 8080 by default. The data is kept in memory and reset on restart. The theme switch in the header stores its choice in `localStorage` under `theme`, the key of the server information page.
 
 ## Tests
 

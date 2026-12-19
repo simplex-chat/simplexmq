@@ -57,7 +57,7 @@ async function panel(loginName, linksName, colorScheme) {
   await page.goto(`${base}/moderation`)
   await page.waitFor(`document.getElementById("login-name")`)
   if (loginName) await save(page, loginName)
-  await page.evaluate(`document.getElementById("login-name").value = "alice"; document.getElementById("login-password").value = "alice-password"; document.querySelector(".login button").click()`)
+  await page.evaluate(`document.getElementById("login-name").value = "alice"; document.getElementById("login-password").value = "alice-password"; document.querySelector(".login button[type=submit]").click()`)
   await page.waitFor(`document.querySelector(".links tbody tr")`)
   await save(page, linksName)
   return page

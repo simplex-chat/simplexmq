@@ -78,6 +78,7 @@ extra-source-files:
     apps/common/Web/static/media/swiper-bundle.min.js
     apps/common/Web/static/media/tailwind.css
     apps/common/Web/static/media/testflight.png
+    apps/common/Web/static/media/theme.js
     apps/common/Web/static/media/wordmark-dark.svg
     apps/common/Web/static/media/wordmark-light.svg
     apps/xftp-server/static/media/xftp-protocol.svg

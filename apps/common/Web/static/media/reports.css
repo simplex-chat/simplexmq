@@ -29,6 +29,7 @@
   --disabled: rgba(13, 27, 58, .07);
   --on-disabled: rgba(13, 27, 58, .50);
   --wordmark: url("wordmark-light.svg");
+  --theme-icon: url("moon.svg");
 
   --ok-fg: #1c7c3f;     --ok-bg: #e8f5ec;     --ok-line: #bfe3cc;
   --warn-fg: #8a6100;   --warn-bg: #fff8e6;   --warn-line: #f0dcae;
@@ -38,34 +39,33 @@
   --r-pill: 9999px;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --bg: #000832;
-    --page: radial-gradient(50% 50% at 50% 50%, rgba(112, 240, 249, .05) 0%, rgba(0, 8, 50, 0) 100%);
-    --surface: #0B2A59;
-    --ink: #EAF2FF;
-    --ink-soft: rgba(234, 242, 255, .735);
-    --line: rgba(112, 240, 249, .18);
-    --line-strong: rgba(112, 240, 249, .4);
-    --tint: rgba(255, 255, 255, .06);
-    --chip: rgba(112, 240, 249, .08);
-    --accent: #70F0F9;
-    --accent-hover: #66D9E2;
-    --accent-pressed: #5CD3DC;
-    --on-accent: #000832;
-    --focus: #02C0FF;
-    --title: linear-gradient(to bottom, #70F0F9 0%, #70F0F9 33%, #50D8F1 100%);
-    --sheen: linear-gradient(to bottom, rgba(255, 255, 255, .30), rgba(255, 255, 255, 0) 50%, rgba(0, 8, 50, .16) 100%);
-    --shadow-button: 0 6px 16px rgba(112, 240, 249, .16);
-    --disabled: rgba(255, 255, 255, .09);
-    --on-disabled: rgba(255, 255, 255, .45);
-    --wordmark: url("wordmark-dark.svg");
+:root.dark {
+  color-scheme: dark;
+  --bg: #000832;
+  --page: radial-gradient(50% 50% at 50% 50%, rgba(112, 240, 249, .05) 0%, rgba(0, 8, 50, 0) 100%);
+  --surface: #0B2A59;
+  --ink: #EAF2FF;
+  --ink-soft: rgba(234, 242, 255, .735);
+  --line: rgba(112, 240, 249, .18);
+  --line-strong: rgba(112, 240, 249, .4);
+  --tint: rgba(255, 255, 255, .06);
+  --chip: rgba(112, 240, 249, .08);
+  --accent: #70F0F9;
+  --accent-hover: #66D9E2;
+  --accent-pressed: #5CD3DC;
+  --on-accent: #000832;
+  --focus: #02C0FF;
+  --title: linear-gradient(to bottom, #70F0F9 0%, #70F0F9 33%, #50D8F1 100%);
+  --sheen: linear-gradient(to bottom, rgba(255, 255, 255, .30), rgba(255, 255, 255, 0) 50%, rgba(0, 8, 50, .16) 100%);
+  --shadow-button: 0 6px 16px rgba(112, 240, 249, .16);
+  --disabled: rgba(255, 255, 255, .09);
+  --on-disabled: rgba(255, 255, 255, .45);
+  --wordmark: url("wordmark-dark.svg");
+  --theme-icon: url("sun.svg");
 
-    --ok-fg: #7FE3A6;     --ok-bg: rgba(127, 227, 166, .12);     --ok-line: rgba(127, 227, 166, .28);
-    --warn-fg: #F5C86A;   --warn-bg: rgba(245, 200, 106, .12);   --warn-line: rgba(245, 200, 106, .28);
-    --danger-fg: #FF9F98; --danger-bg: rgba(255, 159, 152, .12); --danger-line: rgba(255, 159, 152, .28);
-  }
+  --ok-fg: #7FE3A6;     --ok-bg: rgba(127, 227, 166, .12);     --ok-line: rgba(127, 227, 166, .28);
+  --warn-fg: #F5C86A;   --warn-bg: rgba(245, 200, 106, .12);   --warn-line: rgba(245, 200, 106, .28);
+  --danger-fg: #FF9F98; --danger-bg: rgba(255, 159, 152, .12); --danger-line: rgba(255, 159, 152, .28);
 }
 
 * { box-sizing: border-box; }
@@ -94,9 +94,15 @@ a { color: var(--accent); font-weight: 600; text-decoration: none; }
 a:hover { text-decoration: underline; text-underline-offset: 3px; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
-.site { display: flex; align-items: center; justify-content: space-between; gap: 16px; max-width: 1120px; margin: 0 auto; padding: 12px 20px; }
+.site { display: flex; align-items: center; gap: 16px; max-width: 1120px; margin: 0 auto; padding: 12px 20px; }
 .brand { display: block; width: 132px; aspect-ratio: 161 / 40; background: var(--wordmark) left center / contain no-repeat; text-indent: -9999px; overflow: hidden; flex: none; }
+.site .brand { margin-right: auto; }
 .site a:not(.brand) { font-size: .875rem; }
+
+.theme-switch { position: relative; flex: none; width: 36px; height: 36px; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--surface); cursor: pointer; }
+.theme-switch::before { content: ""; position: absolute; inset: 9px; background: var(--accent); -webkit-mask: var(--theme-icon) center / contain no-repeat; mask: var(--theme-icon) center / contain no-repeat; }
+.theme-switch:hover { border-color: var(--accent); }
+.login-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 
 .page { margin: 0 auto; padding: 24px 20px 64px; display: flex; flex-direction: column; gap: 18px; }
 .page.narrow { max-width: 600px; }

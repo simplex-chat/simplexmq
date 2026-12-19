@@ -72,13 +72,29 @@ describe("pages in Chrome", {skip: chromePath ? false : "Chrome is not found; se
     assert.deepEqual(page.problems, [])
   })
 
+  it("follows the system theme until the user switches it, and keeps the choice on other pages", async () => {
+    const page = await browser.newPage({colorScheme: "dark"})
+    const theme = `({dark: document.documentElement.classList.contains("dark"), background: getComputedStyle(document.body).backgroundColor, stored: localStorage.getItem("theme")})`
+    await page.goto(`${base}/report`)
+    await page.waitFor(`document.getElementById("link-input")`)
+    assert.deepEqual(await page.evaluate(theme), {dark: true, background: "rgb(0, 8, 50)", stored: null})
+    await page.evaluate(`document.querySelector(".site .theme-switch").click()`)
+    assert.deepEqual(await page.evaluate(theme), {dark: false, background: "rgb(243, 250, 255)", stored: "light"})
+    await page.goto(`${base}/moderation`)
+    await page.waitFor(`document.getElementById("login-name")`)
+    assert.deepEqual(await page.evaluate(theme), {dark: false, background: "rgb(243, 250, 255)", stored: "light"})
+    await page.evaluate(`document.querySelector(".login .theme-switch").click()`)
+    assert.deepEqual(await page.evaluate(theme), {dark: true, background: "rgb(0, 8, 50)", stored: "dark"})
+    assert.deepEqual(page.problems, [])
+  })
+
   it("logs in, blocks a link and adds a server that is not forwarded to", async () => {
     const page = await browser.newPage({width: 1440})
     await page.goto(`${base}/moderation`)
     await page.waitFor(`document.getElementById("login-name")`)
-    await page.evaluate(`document.getElementById("login-name").value = "alice"; document.getElementById("login-password").value = "wrong"; document.querySelector(".login button").click()`)
+    await page.evaluate(`document.getElementById("login-name").value = "alice"; document.getElementById("login-password").value = "wrong"; document.querySelector(".login button[type=submit]").click()`)
     await page.waitFor(`!document.querySelector(".login .error").hidden`)
-    await page.evaluate(`document.getElementById("login-password").value = "alice-password"; document.querySelector(".login button").click()`)
+    await page.evaluate(`document.getElementById("login-password").value = "alice-password"; document.querySelector(".login button[type=submit]").click()`)
     await page.waitFor(`document.querySelector(".links tbody tr")`)
     assert.equal(await page.evaluate(`document.querySelectorAll(".links tbody tr").length`), 4)
     assert.equal(await page.evaluate(`[...document.querySelectorAll(".links img.avatar")].every((img) => img.classList.contains("blur") && img.src.startsWith("data:image/png;base64,"))`), true)

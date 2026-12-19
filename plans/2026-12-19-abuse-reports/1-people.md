@@ -17,7 +17,7 @@ People who find spam, scams or illegal content behind a SimpleX link have no way
 
 ## 3. Product surface
 
-The report page is `https://<server host>/report`, and the panel is `https://<server host>/moderation`. Both use the SimpleX design of the badges and domains web apps and of simplex.chat: GT Walsheim headings with the blue gradient, Manrope text, the light and dark grounds, and pill buttons.
+The report page is `https://<server host>/report`, and the panel is `https://<server host>/moderation`. Both use the SimpleX design of the badges and domains web apps and of simplex.chat: GT Walsheim headings with the blue gradient, Manrope text, the light and dark grounds, and pill buttons. The theme of the system is used until the theme switch in the header is pressed; the choice is kept in the browser for all pages of the server, the server information page included.
 
 | Report page | Dark theme | Sent |
 |---|---|---|

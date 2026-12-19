@@ -178,7 +178,7 @@ The memory store keeps the same three relations in STM and appends each change t
 
 | Module | Change |
 |---|---|
-| `apps/common/Web/static/report.html`, `moderation.html`, `media/report.js`, `media/moderation.js`, `media/reports.js`, `media/reports.css` | the pages (done) |
+| `apps/common/Web/static/report.html`, `moderation.html`, `media/report.js`, `media/moderation.js`, `media/reports.js`, `media/reports.css`, `media/theme.js` | the pages (done) |
 | `apps/common/Web/mock/`, `apps/common/Web/test/` | mock server, screenshots, tests (done) |
 | `apps/common/Web/Embedded.hs`, `Server/Web.hs` | embed both pages; `generateSite` writes `report/index.html` and `moderation/index.html`; security headers on static responses |
 | `Server/Web/Reports.hs` (new) | WAI middleware for `/report/api` and `/moderation/api` in front of `staticFiles` |

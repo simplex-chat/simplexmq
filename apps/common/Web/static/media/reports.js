@@ -116,6 +116,10 @@ export function el(tag, attrs = {}, ...children) {
   return node
 }
 
+export function themeSwitch() {
+  return el("button", {class: "theme-switch", type: "button", title: "Switch theme", "aria-label": "Switch theme"})
+}
+
 export function avatar(profile, className) {
   if (profile?.image) return el("img", {class: className, src: profile.image, alt: ""})
   const initial = profile?.name?.trim()?.[0]?.toUpperCase() ?? "?"
