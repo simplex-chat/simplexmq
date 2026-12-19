@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import {describe, it} from "node:test"
-import {parseDestination, parseShortLink} from "../mock/links.mjs"
+import {linkTypeChar, parseDestination, parseShortLink, shortLink} from "../mock/links.mjs"
 
 describe("parseShortLink", () => {
   it("parses server-scheme links of each contact link type", () => {
@@ -26,16 +26,30 @@ describe("parseShortLink", () => {
   })
 })
 
+describe("shortLink", () => {
+  it("builds the server address of a link that parseShortLink reads back", () => {
+    const link = shortLink("smp8.simplex.im", linkTypeChar("channel"), "Qe7Z")
+    assert.equal(link, "https://smp8.simplex.im/c#Qe7Z")
+    assert.deepEqual(parseShortLink(link), {linkType: "channel", hosts: ["smp8.simplex.im"], linkKey: "Qe7Z"})
+  })
+})
+
 describe("parseDestination", () => {
   it("accepts host names, wildcard domains, IPv4 addresses and ranges", () => {
     assert.equal(parseDestination("SMP.Example.net "), "smp.example.net")
     assert.equal(parseDestination("*.example.net"), "*.example.net")
-    assert.equal(parseDestination("203.0.113.7"), "203.0.113.7")
+    assert.equal(parseDestination("abcdef.onion"), "abcdef.onion")
     assert.equal(parseDestination("203.0.113.0/24"), "203.0.113.0/24")
   })
 
+  it("writes an IPv4 address and its range of one address in one form", () => {
+    assert.equal(parseDestination("203.0.113.7"), "203.0.113.7")
+    assert.equal(parseDestination("203.0.113.7/32"), "203.0.113.7")
+    assert.equal(parseDestination("203.000.113.007"), "203.0.113.7")
+  })
+
   it("rejects other values", () => {
-    for (const value of ["example", "*.net", "256.1.1.1", "10.0.0.0/33", "a b.net", "http://example.net", "*"]) {
+    for (const value of ["example", "*.net", "256.1.1.1", "10.0.0.0/33", "1.2.3", "example.123", "2001:db8::1", "a b.net", "http://example.net", "*"]) {
       assert.equal(parseDestination(value), null, `accepted ${value}`)
     }
   })

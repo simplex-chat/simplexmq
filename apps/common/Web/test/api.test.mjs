@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import {get} from "node:http"
 import {after, before, describe, it} from "node:test"
 import {fixtures, shortLink} from "../mock/fixtures.mjs"
 import {CONTENT_SECURITY_POLICY, createMockServer} from "../mock/server.mjs"
@@ -14,6 +15,11 @@ before(async () => {
 })
 
 after(() => server.close())
+
+function rawStatus(path) {
+  const {port} = server.address()
+  return new Promise((resolve, reject) => get({host: "127.0.0.1", port, path}, (response) => (response.resume(), resolve(response.statusCode))).on("error", reject))
+}
 
 function post(path, body, headers = {}) {
   return fetch(base + path, {method: "POST", headers: {"Content-Type": "application/json", ...headers}, body: JSON.stringify(body)})
@@ -44,8 +50,18 @@ describe("pages", () => {
   })
 
   it("serves no files outside the static folder", async () => {
-    assert.equal((await fetch(`${base}/media/../../mock/store.mjs`)).status, 404)
-    assert.equal((await fetch(`${base}/media/%2e%2e/%2e%2e/package.json`)).status, 404)
+    for (const path of ["/../package.json", "/media/../../mock/store.mjs", "/%2e%2e/package.json"]) {
+      assert.equal(await rawStatus(path), 404, path)
+    }
+  })
+
+  it("sends the content security policy with API responses, and not with other pages of the site", async () => {
+    const api = await post("/report/api/link", {link: shortLink("g", "Hn4LpX0aT9wq")})
+    assert.equal(api.headers.get("content-security-policy"), CONTENT_SECURITY_POLICY)
+    assert.equal(api.headers.get("referrer-policy"), "no-referrer")
+    const info = await fetch(`${base}/index.html`)
+    assert.equal(info.status, 200)
+    assert.equal(info.headers.get("content-security-policy"), null)
   })
 })
 
@@ -68,9 +84,17 @@ describe("report API", () => {
     assert.equal((await fetch(`${base}/report/api/link`, {method: "POST", headers: {"Content-Type": "application/json"}, body: "{"})).status, 400)
   })
 
-  it("rejects requests from other origins", async () => {
-    const response = await post("/report/api/link", {link: shortLink("g", "Hn4LpX0aT9wq")}, {Origin: "https://attacker.example"})
-    assert.equal(response.status, 403)
+  it("rejects requests from other origins and from opaque origins", async () => {
+    for (const origin of ["https://attacker.example", "null"]) {
+      const response = await post("/report/api/link", {link: shortLink("g", "Hn4LpX0aT9wq")}, {Origin: origin})
+      assert.equal(response.status, 403, origin)
+    }
+  })
+
+  it("answers unknown report paths with notFound, without asking for a login", async () => {
+    const response = await fetch(`${base}/report/api/unknown`)
+    assert.equal(response.status, 404)
+    assert.deepEqual(await response.json(), {type: "notFound"})
   })
 })
 
@@ -99,7 +123,7 @@ describe("panel API", () => {
     const detail = await (await fetch(`${base}/moderation/api/links/${linkId}`, {headers})).json()
     assert.equal(detail.type, "link")
     const decided = await (await post(`/moderation/api/links/${linkId}/decision`, {type: "block", reason: "spam", notice: {ttl: null}}, headers)).json()
-    assert.equal(decided.blocked, true)
+    assert.equal(decided.blockReason, "spam")
     assert.equal(decided.decision.decidedBy, "alice")
     const session = await (await fetch(`${base}/moderation/api/session`, {headers})).json()
     assert.equal(session.blocksToday, 1)

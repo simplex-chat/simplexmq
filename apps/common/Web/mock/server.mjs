@@ -1,6 +1,6 @@
 import {readFile} from "node:fs/promises"
 import {createServer} from "node:http"
-import {extname, join, normalize} from "node:path"
+import {extname, join} from "node:path"
 import {fileURLToPath} from "node:url"
 import {fixtures} from "./fixtures.mjs"
 import {MockStore, RequestError} from "./store.mjs"
@@ -10,6 +10,9 @@ const SESSION_COOKIE = "smp_moderation"
 const MAX_BODY = 64 * 1024
 
 export const CONTENT_SECURITY_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
+
+const SECURITY_HEADERS = {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}
+const POLICY_HEADERS = {...SECURITY_HEADERS, "Content-Security-Policy": CONTENT_SECURITY_POLICY}
 
 const PAGES = {"/report": "report.html", "/moderation": "moderation.html"}
 
@@ -32,8 +35,10 @@ export function createMockServer(store = new MockStore(fixtures())) {
         if (req.method === "POST") checkOrigin(req)
         const body = req.method === "POST" ? await readJson(req) : null
         sendJson(res, 200, await handleApi(store, req, res, path, url, body))
+      } else if (PAGES[path]) {
+        await serveStatic(res, PAGES[path], POLICY_HEADERS)
       } else {
-        await serveStatic(res, PAGES[path] ?? path)
+        await serveStatic(res, path, SECURITY_HEADERS)
       }
     } catch (e) {
       if (e instanceof RequestError) sendJson(res, e.status, e.body)
@@ -50,13 +55,13 @@ async function handleApi(store, req, res, path, url, body) {
   const address = req.socket.remoteAddress
   switch (route) {
     case "POST /report/api/link":
-      return store.checkLink(body.link)
+      return store.checkLink(body.link, address)
     case "POST /report/api/reports":
       return store.addReport(body, address)
     case "POST /report/api/status":
       return store.reportStatus(body)
     case "POST /moderation/api/login": {
-      const {token, session} = store.login(body)
+      const {token, session} = store.login(body, address)
       res.setHeader("Set-Cookie", `${SESSION_COOKIE}=${token}; Path=/moderation; HttpOnly; SameSite=Strict; Secure`)
       return session
     }
@@ -64,6 +69,7 @@ async function handleApi(store, req, res, path, url, body) {
       res.setHeader("Set-Cookie", `${SESSION_COOKIE}=; Path=/moderation; HttpOnly; SameSite=Strict; Secure; Max-Age=0`)
       return store.logout(sessionToken(req))
   }
+  if (path.startsWith("/report/api/")) throw new RequestError(404, {type: "notFound"})
   const user = store.sessionUser(sessionToken(req))
   const decisionPath = /^\/moderation\/api\/links\/([^/]+)\/decision$/.exec(path)
   const linkPath = /^\/moderation\/api\/links\/([^/]+)$/.exec(path)
@@ -103,20 +109,19 @@ async function readJson(req) {
 
 function checkOrigin(req) {
   const origin = req.headers.origin
-  if (origin && new URL(origin).host !== req.headers.host) throw new RequestError(403, {type: "badRequest"})
+  if (origin !== undefined && (!URL.canParse(origin) || new URL(origin).host !== req.headers.host)) throw new RequestError(403, {type: "badRequest"})
 }
 
 function sendJson(res, status, body) {
-  res.writeHead(status, {"Content-Type": "application/json", "Cache-Control": "no-store", "Content-Security-Policy": CONTENT_SECURITY_POLICY})
+  res.writeHead(status, {"Content-Type": "application/json", "Cache-Control": "no-store", ...POLICY_HEADERS})
   res.end(JSON.stringify(body))
 }
 
-async function serveStatic(res, path) {
-  const file = normalize(join(STATIC_ROOT, path))
-  if (!file.startsWith(STATIC_ROOT)) throw new RequestError(404, {type: "notFound"})
+async function serveStatic(res, path, headers) {
+  const file = join(STATIC_ROOT, path)
   const content = await readFile(file).catch(() => null)
   if (!content) throw new RequestError(404, {type: "notFound"})
-  res.writeHead(200, {"Content-Type": MIME_TYPES[extname(file)] ?? "application/octet-stream", "Content-Security-Policy": CONTENT_SECURITY_POLICY, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"})
+  res.writeHead(200, {"Content-Type": MIME_TYPES[extname(file)] ?? "application/octet-stream", ...headers})
   res.end(content)
 }
 

@@ -4,8 +4,9 @@ import {fixtures, shortLink} from "../mock/fixtures.mjs"
 import {MockStore} from "../mock/store.mjs"
 
 const SPAM_GROUP = shortLink("g", "Sv2QmRk8BvF4")
-const HIKING_ID = "id-Pd1GhW6uYe8r"
+const FOLLOWERS_ID = "id-Pd1GhW6uYe8r"
 const NEWS_ID = "id-Qe7ZyB3mNc1d"
+const HOUR = 3600 * 1000
 
 function testStore(options = {}) {
   let time = Date.parse("2026-12-19T12:00:00Z")
@@ -45,6 +46,16 @@ describe("link check", () => {
     rejects(() => store.checkLink(shortLink("r", "Relay")), 400, "notReportable")
     rejects(() => store.checkLink("https://smp8.simplex.im/i#Id/Key"), 400, "notReportable")
   })
+
+  it("limits link checks per address per hour", () => {
+    const {store, clock} = testStore({linkCheckRateLimit: 2})
+    store.checkLink(SPAM_GROUP, "198.51.100.1")
+    store.checkLink(SPAM_GROUP, "198.51.100.1")
+    rejects(() => store.checkLink(SPAM_GROUP, "198.51.100.1"), 429, "rateLimited")
+    store.checkLink(SPAM_GROUP, "198.51.100.2")
+    clock.advance(HOUR)
+    store.checkLink(SPAM_GROUP, "198.51.100.1")
+  })
 })
 
 describe("reports", () => {
@@ -61,9 +72,7 @@ describe("reports", () => {
     assert.deepEqual(store.reportStatus({statusToken}).decision, {type: "open"})
     clock.advance(60000)
     store.decide("id-Sv2QmRk8BvF4", {type: "block", reason: "spam", notice: null}, "alice")
-    const status = store.reportStatus({statusToken})
-    assert.equal(status.decision.type, "block")
-    assert.equal(status.decision.decidedAt, "2026-12-19T12:01:00.000Z")
+    assert.deepEqual(store.reportStatus({statusToken}).decision, {type: "decided", action: "block", decidedAt: "2026-12-19T12:01:00.000Z"})
   })
 
   it("rejects unknown status tokens", () => {
@@ -88,6 +97,13 @@ describe("reports", () => {
     const {store} = testStore({openLinksLimit: 4})
     rejects(() => store.addReport({link: shortLink("c", "Qe7ZyB3mNc1d"), reason: "spam"}, "198.51.100.1"), 503, "busy")
     store.addReport({link: SPAM_GROUP, reason: "spam"}, "198.51.100.1")
+  })
+
+  it("refuses reports about a link that has the most reports kept", () => {
+    const {store} = testStore({linkReportsLimit: 5})
+    store.addReport({link: SPAM_GROUP, reason: "spam"}, "198.51.100.1")
+    rejects(() => store.addReport({link: SPAM_GROUP, reason: "spam"}, "198.51.100.2"), 503, "busy")
+    assert.equal(store.linkReports("id-Sv2QmRk8BvF4").length, 5)
   })
 
   it("validates the reason and the comment", () => {
@@ -125,22 +141,41 @@ describe("panel", () => {
     store.decide("id-Sv2QmRk8BvF4", {type: "block", reason: "spam", notice: {ttl: 604800}}, "alice")
     store.decide("id-Sv2QmRk8BvF4", {type: "block", reason: "content", notice: null}, "alice")
     assert.equal(store.blocksToday, 1)
-    assert.equal(store.linkById("id-Sv2QmRk8BvF4").blockingInfo.reason, "spam")
+    assert.deepEqual(store.linkById("id-Sv2QmRk8BvF4").blockingInfo, {reason: "spam", notice: {ttl: 604800}})
     assert.throws(
       () => store.decide("id-Hn4LpX0aT9wq", {type: "block", reason: "content", notice: null}, "alice"),
       (e) => e.status === 409 && e.body.type === "quotaReached" && e.body.quota === 1,
     )
-    assert.equal(store.linkById("id-Hn4LpX0aT9wq").blocked, false)
+    assert.equal(store.linkById("id-Hn4LpX0aT9wq").blockingInfo, null)
   })
 
   it("moves links between lists by decisions", () => {
     const {store} = testStore()
     const blocked = store.decide("id-Hn4LpX0aT9wq", {type: "block", reason: "content", notice: null}, "bob")
     assert.equal(blocked.list, "blocked")
+    assert.equal(blocked.blockReason, "content")
     assert.equal(blocked.decision.decidedBy, "bob")
-    assert.equal(store.decide(HIKING_ID, {type: "unblock"}, "alice").list, "dismissed")
-    assert.equal(store.linkById(HIKING_ID).blocked, false)
+    const unblocked = store.decide(FOLLOWERS_ID, {type: "unblock"}, "alice")
+    assert.equal(unblocked.list, "dismissed")
+    assert.equal(unblocked.blockReason, null)
     assert.equal(store.decide("id-Kj8VtR5sWp2x", {type: "dismiss"}, "alice").list, "dismissed")
+  })
+
+  it("keeps a reported blocked link blocked, and tells its reporters it is blocked", () => {
+    const {store, clock} = testStore()
+    const {statusToken} = store.addReport({link: shortLink("g", "Pd1GhW6uYe8r"), reason: "spam"}, "198.51.100.1")
+    assert.equal(store.linkList(FOLLOWERS_ID), "open")
+    rejects(() => store.decide(FOLLOWERS_ID, {type: "dismiss"}, "alice"), 400, "badRequest")
+    clock.advance(60000)
+    const kept = store.decide(FOLLOWERS_ID, {type: "block", reason: "content", notice: null}, "alice")
+    assert.equal(kept.list, "blocked")
+    assert.equal(kept.blockReason, "spam")
+    assert.equal(store.blocksToday, 0)
+    assert.equal(store.reportStatus({statusToken}).decision.action, "block")
+  })
+
+  it("shows the link of a reported link with this server's host", () => {
+    assert.equal(testStore().store.linkDetail("id-Qe7ZyB3mNc1d").link, "https://smp8.simplex.im/c#Qe7ZyB3mNc1d")
   })
 
   it("rejects invalid decisions", () => {
@@ -153,9 +188,9 @@ describe("panel", () => {
 
   it("logs in with a name and password and ends the session on logout", () => {
     const {store} = testStore()
-    rejects(() => store.login({name: "alice", password: "wrong"}), 401, "invalidLogin")
-    rejects(() => store.login({name: "mallory", password: "alice-password"}), 401, "invalidLogin")
-    const {token, session} = store.login({name: "alice", password: "alice-password"})
+    rejects(() => store.login({name: "alice", password: "wrong"}, "198.51.100.1"), 401, "invalidLogin")
+    rejects(() => store.login({name: "mallory", password: "alice-password"}, "198.51.100.1"), 401, "invalidLogin")
+    const {token, session} = store.login({name: "alice", password: "alice-password"}, "198.51.100.1")
     assert.deepEqual(session, {type: "session", name: "alice", blocksToday: 0, blockQuota: 20})
     assert.equal(store.sessionUser(token), "alice")
     store.logout(token)
@@ -163,16 +198,36 @@ describe("panel", () => {
     rejects(() => store.sessionUser(null), 401, "loginRequired")
   })
 
+  it("ends a session after 12 hours", () => {
+    const {store, clock} = testStore()
+    const {token} = store.login({name: "bob", password: "bob-password"}, "198.51.100.1")
+    clock.advance(12 * HOUR - 1)
+    assert.equal(store.sessionUser(token), "bob")
+    clock.advance(1)
+    rejects(() => store.sessionUser(token), 401, "loginRequired")
+  })
+
+  it("refuses logins from an address after 10 failures in an hour", () => {
+    const {store, clock} = testStore()
+    for (let i = 0; i < 10; i++) rejects(() => store.login({name: "alice", password: "wrong"}, "198.51.100.1"), 401, "invalidLogin")
+    rejects(() => store.login({name: "alice", password: "alice-password"}, "198.51.100.1"), 429, "rateLimited")
+    store.login({name: "alice", password: "alice-password"}, "198.51.100.2")
+    clock.advance(HOUR)
+    store.login({name: "alice", password: "alice-password"}, "198.51.100.1")
+  })
+
   it("adds and removes servers that are not forwarded to", () => {
     const {store} = testStore()
     const added = store.addDestination({destination: " SMP.Bad.Example ", reason: "spam"}, "alice")
     assert.equal(added.destination, "smp.bad.example")
     rejects(() => store.addDestination({destination: "smp.bad.example", reason: "spam"}, "bob"), 409, "duplicate")
+    store.addDestination({destination: "203.0.113.7", reason: "spam"}, "alice")
+    rejects(() => store.addDestination({destination: "203.0.113.7/32", reason: "spam"}, "bob"), 409, "duplicate")
     rejects(() => store.addDestination({destination: "bad", reason: "spam"}, "bob"), 400, "invalidDestination")
     rejects(() => store.addDestination({destination: "ok.example", reason: "other"}, "bob"), 400, "badRequest")
     assert.deepEqual(
       store.listDestinations().destinations.map((d) => d.destination),
-      ["*.abuse-host.example", "smp.bad.example"],
+      ["*.abuse-host.example", "203.0.113.7", "smp.bad.example"],
     )
     store.deleteDestination({destination: "smp.bad.example"})
     rejects(() => store.deleteDestination({destination: "smp.bad.example"}), 404, "notFound")

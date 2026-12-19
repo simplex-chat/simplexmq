@@ -1,4 +1,5 @@
 import {crc32, deflateSync} from "node:zlib"
+import {shortLink as linkAddress} from "./links.mjs"
 
 const HOST = "smp8.simplex.im"
 const DAY = 86400 * 1000
@@ -8,7 +9,7 @@ export const serverHosts = [HOST]
 export const users = {alice: "alice-password", bob: "bob-password"}
 
 export function shortLink(typeChar, linkKey, host = HOST) {
-  return `https://${host}/${typeChar}#${linkKey}`
+  return linkAddress(host, typeChar, linkKey)
 }
 
 const links = [
@@ -21,7 +22,7 @@ const links = [
 ]
 
 function group(linkKey, displayName, shortDescr, publicMemberCount, color) {
-  return {linkKey, linkId: linkIdOf(linkKey), linkType: "group", blocked: false, linkData: {groupProfile: {displayName, fullName: "", shortDescr, image: color && avatarImage(color)}, publicGroupData: {publicMemberCount}}}
+  return {linkKey, linkId: linkIdOf(linkKey), linkType: "group", blockingInfo: null, linkData: {groupProfile: {displayName, fullName: "", shortDescr, image: color && avatarImage(color)}, publicGroupData: {publicMemberCount}}}
 }
 
 function channel(linkKey, displayName, shortDescr, publicMemberCount, color) {
@@ -29,7 +30,7 @@ function channel(linkKey, displayName, shortDescr, publicMemberCount, color) {
 }
 
 function contact(linkKey, displayName, shortDescr, color) {
-  return {linkKey, linkId: linkIdOf(linkKey), linkType: "contact", blocked: false, linkData: {profile: {displayName, fullName: "", shortDescr, image: avatarImage(color)}, message: {type: "text", text: "Hello! Write your question."}, business: false}}
+  return {linkKey, linkId: linkIdOf(linkKey), linkType: "contact", blockingInfo: null, linkData: {profile: {displayName, fullName: "", shortDescr, image: avatarImage(color)}, message: {type: "text", text: "Hello! Write your question."}, business: false}}
 }
 
 function linkIdOf(linkKey) {
@@ -39,11 +40,11 @@ function linkIdOf(linkKey) {
 export function fixtures(now = new Date()) {
   const at = (daysAgo) => new Date(now.getTime() - daysAgo * DAY).toISOString()
   const report = (linkKey, reason, daysAgo, comment = null) => ({linkId: linkIdOf(linkKey), reason, comment, createdAt: at(daysAgo), statusToken: `token-${linkKey}-${daysAgo}`})
-  const blockedLinkIds = new Set([linkIdOf("Pd1GhW6uYe8r")])
+  const blockedLinks = new Map([[linkIdOf("Pd1GhW6uYe8r"), {reason: "spam", notice: null}]])
   return {
     serverHosts,
     users,
-    links: links.map((l) => ({...l, blocked: blockedLinkIds.has(l.linkId)})),
+    links: links.map((l) => ({...l, blockingInfo: blockedLinks.get(l.linkId) ?? null})),
     reports: [
       report("Sv2QmRk8BvF4", "spam", 0.02, "They took my money and blocked me."),
       report("Sv2QmRk8BvF4", "spam", 0.3),

@@ -1,10 +1,6 @@
-import {ApiError, BLOCK_REASONS, LINK_TYPE_LABELS, REPORT_REASONS, avatar, el, formatAge, formatDate, formatRetry, getJson, linkProfile, postJson, themeSwitch} from "./reports.js"
+import {ApiError, BLOCK_REASONS, LINK_LISTS, LINK_TYPE_LABELS, REPORT_REASONS, avatar, el, formatAge, formatDate, formatRetry, getJson, linkMeta, linkProfile, postJson, themeSwitch} from "./reports.js"
 
-const LISTS = [
-  {value: "open", label: "Open"},
-  {value: "blocked", label: "Blocked"},
-  {value: "dismissed", label: "Dismissed"},
-]
+const SESSION_ENDED = "Your session ended. Log in again."
 
 const NOTICE_TTLS = [
   {value: "none", label: "No", ttl: undefined},
@@ -24,13 +20,13 @@ async function start() {
   if (await load(refreshSession, null)) await showLinks()
 }
 
-async function load(action, sessionEndedText = "Your session ended. Log in again.") {
+async function load(action, sessionEndedText = SESSION_ENDED) {
   try {
     await action()
     return true
   } catch (e) {
     if (e instanceof ApiError && e.body.type === "loginRequired") showLogin(sessionEndedText)
-    else root.replaceChildren(el("p", {class: "error", role: "alert"}, "The server cannot be reached. Reload the page to try again."))
+    else root.replaceChildren(el("p", {class: "error", role: "alert"}, e instanceof ApiError ? "The server refused the request. Reload the page to try again." : "The server cannot be reached. Reload the page to try again."))
     return false
   }
 }
@@ -118,7 +114,7 @@ function renderLinks() {
     el(
       "div",
       {class: "tabs", role: "tablist"},
-      LISTS.map((l) => el("button", {class: l.value === state.list ? "tab on" : "tab", type: "button", role: "tab", "aria-selected": String(l.value === state.list), onclick: () => selectList(l.value)}, `${l.label} `, el("span", {class: "count"}, state.counts[l.value] ?? 0))),
+      LINK_LISTS.map((l) => el("button", {class: l.value === state.list ? "tab on" : "tab", type: "button", role: "tab", "aria-selected": String(l.value === state.list), onclick: () => selectList(l.value)}, `${l.label} `, el("span", {class: "count"}, state.counts[l.value] ?? 0))),
     ),
     el("button", {class: "button secondary small refresh", type: "button", onclick: showLinks}, "Refresh"),
   )
@@ -185,7 +181,7 @@ function linkDetail(link) {
   return el(
     "aside",
     {class: "detail"},
-    el("div", {class: "link-cell"}, image, el("div", {}, el("b", {class: "detail-name"}, profile?.name ?? "Unnamed"), el("small", {}, [LINK_TYPE_LABELS[link.linkType], profile?.memberCount !== null && profile?.memberCount !== undefined && `${profile.memberCount} members`].filter(Boolean).join(" · ")))),
+    el("div", {class: "link-cell"}, image, el("div", {}, el("b", {class: "detail-name"}, profile?.name ?? "Unnamed"), el("small", {}, linkMeta(link.linkType, profile)))),
     profile?.fullName && profile.fullName !== profile.name && el("p", {}, profile.fullName),
     profile?.description && el("p", {class: "pre"}, profile.description),
     profile?.welcome && profile.welcome !== profile.description && el("p", {class: "pre muted"}, profile.welcome),
@@ -193,6 +189,8 @@ function linkDetail(link) {
     el(
       "dl",
       {class: "facts"},
+      el("dt", {}, "Link"),
+      el("dd", {class: "mono"}, link.link),
       el("dt", {}, "Link ID"),
       el("dd", {class: "mono"}, link.linkId),
       el("dt", {}, "First report"),
@@ -214,10 +212,17 @@ function decisionLabel(action) {
 
 function decisionForm(link) {
   const errorLine = el("p", {class: "error", role: "alert", hidden: true})
-  const dismiss = link.list === "open" && el("button", {class: "button secondary", type: "button", onclick: () => decide({type: "dismiss"})}, link.blocked ? "Keep blocked" : "Dismiss")
-  if (link.blocked) {
-    return el("div", {class: "decision"}, el("p", {class: "muted"}, "The link is blocked."), errorLine, el("div", {class: "row"}, el("button", {class: "button secondary", type: "button", onclick: () => decide({type: "unblock"})}, "Unblock link"), dismiss))
+  if (link.blockReason) {
+    const keep = link.list === "open" && el("button", {class: "button secondary", type: "button", onclick: () => decide({type: "block", reason: link.blockReason, notice: null})}, "Keep blocked")
+    return el(
+      "div",
+      {class: "decision"},
+      el("p", {class: "muted"}, `Blocked: ${blockReasonLabel(link.blockReason)}`),
+      errorLine,
+      el("div", {class: "row"}, el("button", {class: "button secondary", type: "button", onclick: () => decide({type: "unblock"})}, "Unblock link"), keep),
+    )
   }
+  const dismiss = link.list === "open" && el("button", {class: "button secondary", type: "button", onclick: () => decide({type: "dismiss"})}, "Dismiss")
   const reason = el("select", {id: "block-reason", class: "field"}, BLOCK_REASONS.map((r) => el("option", {value: r.value}, r.label)))
   const notice = el("select", {id: "block-notice", class: "field"}, NOTICE_TTLS.map((n) => el("option", {value: n.value}, n.label)))
   return el(
@@ -241,7 +246,7 @@ function decisionForm(link) {
     try {
       await postJson(`/moderation/api/links/${link.linkId}/decision`, decision)
     } catch (e) {
-      if (e instanceof ApiError && e.body.type === "loginRequired") return showLogin("Your session ended. Log in again.")
+      if (e instanceof ApiError && e.body.type === "loginRequired") return showLogin(SESSION_ENDED)
       errorLine.textContent = e instanceof ApiError && e.body.type === "quotaReached" ? `The daily limit of ${e.body.quota} blocks is reached. Raise daily_block_queue_quota in the ini file or try tomorrow.` : "The decision was not saved. Try again."
       errorLine.hidden = false
       return
@@ -281,15 +286,23 @@ function renderServers(error) {
     try {
       await postJson("/moderation/api/destinations", {destination: destination.value.trim(), reason: reason.value})
     } catch (e) {
-      if (e instanceof ApiError && e.body.type === "loginRequired") return showLogin("Your session ended. Log in again.")
+      if (e instanceof ApiError && e.body.type === "loginRequired") return showLogin(SESSION_ENDED)
       return renderServers(e instanceof ApiError && e.body.type === "invalidDestination" ? "Enter a host name, *.domain, an IP address or an IP range." : e instanceof ApiError && e.body.type === "duplicate" ? "This server is already in the list." : "The server was not added. Try again.")
     }
     await showServers()
   }
 
   async function removeDestination(value) {
-    if (await load(() => postJson("/moderation/api/destinations/delete", {destination: value}))) await showServers()
+    if (await load(() => postJson("/moderation/api/destinations/delete", {destination: value}).catch(ignoreNotFound))) await showServers()
   }
+}
+
+function blockReasonLabel(reason) {
+  return BLOCK_REASONS.find((r) => r.value === reason)?.label
+}
+
+function ignoreNotFound(e) {
+  if (!(e instanceof ApiError && e.body.type === "notFound")) throw e
 }
 
 function destinationTable(remove) {
@@ -305,7 +318,7 @@ function destinationTable(remove) {
           "tr",
           {},
           el("td", {class: "mono"}, d.destination),
-          el("td", {}, BLOCK_REASONS.find((r) => r.value === d.reason)?.label),
+          el("td", {}, blockReasonLabel(d.reason)),
           el("td", {class: "muted"}, `${d.createdBy}, ${formatDate(d.createdAt)}`),
           el("td", {class: "n"}, d.refused),
           el("td", {}, el("button", {class: "button secondary small", type: "button", onclick: () => remove(d.destination)}, "Remove")),

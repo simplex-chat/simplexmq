@@ -72,6 +72,20 @@ describe("pages in Chrome", {skip: chromePath ? false : "Chrome is not found; se
     assert.deepEqual(page.problems, [])
   })
 
+  it("returns to the link form from a link that is not found, each time", async () => {
+    const page = await browser.newPage()
+    await page.goto(`${base}/report`)
+    for (const linkKey of ["Unknown1", "Unknown2"]) {
+      await page.waitFor(`document.getElementById("link-input")`)
+      await page.evaluate(`document.getElementById("link-input").value = ${JSON.stringify(shortLink("g", linkKey))}; document.querySelector("#report button[type=submit]").click()`)
+      await page.waitFor(`document.querySelector("#report button.secondary")`)
+      await page.evaluate(`document.querySelector("#report button.secondary").click()`)
+    }
+    await page.waitFor(`document.getElementById("link-input")`)
+    assert.equal(await page.evaluate(`location.hash`), "")
+    assert.deepEqual(page.problems, [])
+  })
+
   it("follows the system theme until the user switches it, and keeps the choice on other pages", async () => {
     const page = await browser.newPage({colorScheme: "dark"})
     const theme = `({dark: document.documentElement.classList.contains("dark"), background: getComputedStyle(document.body).backgroundColor, stored: localStorage.getItem("theme")})`

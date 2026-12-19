@@ -64,6 +64,7 @@ extra-source-files:
     apps/common/Web/static/media/logo-symbol-light.svg
     apps/common/Web/static/media/Manrope-Bold.woff2
     apps/common/Web/static/media/Manrope-Medium.woff2
+    apps/common/Web/static/media/Manrope-OFL.txt
     apps/common/Web/static/media/Manrope-SemiBold.woff2
     apps/common/Web/static/media/moderation.js
     apps/common/Web/static/media/moon.svg

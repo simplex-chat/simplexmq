@@ -1,12 +1,12 @@
 import {
   ApiError,
   COMMENT_MAX_LENGTH,
-  LINK_TYPE_LABELS,
   REPORT_REASONS,
   avatar,
   el,
   formatDate,
   formatRetry,
+  linkMeta,
   linkProfile,
   postJson,
   readFragment,
@@ -68,12 +68,11 @@ async function checkLink(link) {
 
 function linkCard(result) {
   const profile = linkProfile(result.linkType, result.linkData)
-  const meta = [LINK_TYPE_LABELS[result.linkType], profile?.memberCount !== null && profile?.memberCount !== undefined && `${profile.memberCount} members`].filter(Boolean).join(" · ")
   return el(
     "div",
     {class: "link-card"},
     avatar(profile, "avatar"),
-    el("div", {class: "link-card-text"}, el("b", {}, profile?.name ?? "Unnamed"), el("small", {}, meta), profile?.description && el("p", {class: "link-description"}, profile.description)),
+    el("div", {class: "link-card-text"}, el("b", {}, profile?.name ?? "Unnamed"), el("small", {}, linkMeta(result.linkType, profile)), profile?.description && el("p", {class: "link-description"}, profile.description)),
   )
 }
 
@@ -97,7 +96,7 @@ function showReportForm(link, result) {
     counter,
     errorLine,
     submit,
-    el("p", {class: "fine"}, "The operator of this server sees the link, its profile, the reason and your details. Your IP address is used only to limit the number of reports and is not stored."),
+    el("p", {class: "fine"}, "The operator of this server sees the link, its profile, the reason and your details. Your IP address is kept in memory for one hour to limit the number of reports, and is not saved with the report."),
   )
   render(el("h1", {}, "Report a link"), linkCard(result), el("p", {class: "ok"}, "✓ Hosted on this server"), form)
 
@@ -140,9 +139,8 @@ async function showStatus(statusToken) {
 }
 
 function decisionText(decision) {
-  switch (decision.type) {
-    case "open":
-      return "Waiting for review"
+  if (decision.type === "open") return "Waiting for review"
+  switch (decision.action) {
     case "block":
       return `Link blocked on ${formatDate(decision.decidedAt)}`
     case "unblock":
@@ -165,7 +163,12 @@ function showOtherServer(link, host) {
 }
 
 function showNotFound() {
-  render(el("h1", {}, "Report a link"), el("p", {class: "lead"}, "This link was not found on this server. It may have been deleted."), el("a", {class: "button secondary", href: "#"}, "Report another link"))
+  render(el("h1", {}, "Report a link"), el("p", {class: "lead"}, "This link was not found on this server. It may have been deleted."), el("button", {class: "button secondary", type: "button", onclick: reportAnother}, "Report another link"))
+}
+
+function reportAnother() {
+  history.replaceState(null, "", location.pathname)
+  showLinkInput()
 }
 
 function errorText(e) {

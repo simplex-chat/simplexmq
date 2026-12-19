@@ -1,12 +1,15 @@
 import {randomBytes} from "node:crypto"
-import {parseDestination, parseShortLink} from "./links.mjs"
+import {BLOCK_REASONS, COMMENT_MAX_LENGTH, LINK_LISTS, LINK_TYPE_LABELS, REPORT_REASONS} from "../static/media/reports.js"
+import {linkTypeChar, parseDestination, parseShortLink, shortLink} from "./links.mjs"
 
-const REPORT_REASONS = new Set(["spam", "content", "other"])
-const BLOCK_REASONS = new Set(["spam", "content"])
-const REPORTABLE_LINK_TYPES = new Set(["contact", "channel", "group"])
-const COMMENT_MAX_LENGTH = 500
+const REPORT_REASON_VALUES = new Set(REPORT_REASONS.map((r) => r.value))
+const BLOCK_REASON_VALUES = new Set(BLOCK_REASONS.map((r) => r.value))
+const LINK_LIST_VALUES = LINK_LISTS.map((l) => l.value)
+const REPORTABLE_LINK_TYPES = new Set(Object.keys(LINK_TYPE_LABELS))
 const COMMENTS_SHOWN = 50
+const LOGIN_FAILURE_LIMIT = 10
 const HOUR = 3600 * 1000
+const SESSION_TTL = 12 * HOUR
 
 export class RequestError extends Error {
   constructor(status, body) {
@@ -20,8 +23,21 @@ const invalidLink = () => new RequestError(400, {type: "invalidLink"})
 const notFound = () => new RequestError(404, {type: "notFound"})
 
 export class MockStore {
-  constructor({serverHosts, users, links, reports = [], decisions = [], destinations = [], blockQuota = 20, reportRateLimit = 10, openLinksLimit = 10000, now = () => new Date()}) {
-    this.serverHosts = new Set(serverHosts)
+  constructor({
+    serverHosts,
+    users,
+    links,
+    reports = [],
+    decisions = [],
+    destinations = [],
+    blockQuota = 20,
+    reportRateLimit = 10,
+    linkCheckRateLimit = 60,
+    openLinksLimit = 10000,
+    linkReportsLimit = 1000,
+    now = () => new Date(),
+  }) {
+    this.serverHosts = serverHosts
     this.users = new Map(Object.entries(users))
     this.links = new Map(links.map((l) => [l.linkKey, {...l}]))
     this.reports = reports.map((r) => ({...r}))
@@ -30,28 +46,35 @@ export class MockStore {
     this.blockQuota = blockQuota
     this.blocksToday = 0
     this.reportRateLimit = reportRateLimit
+    this.linkCheckRateLimit = linkCheckRateLimit
     this.openLinksLimit = openLinksLimit
+    this.linkReportsLimit = linkReportsLimit
     this.sessions = new Map()
     this.reportsByAddress = new Map()
+    this.linkChecksByAddress = new Map()
+    this.loginFailuresByAddress = new Map()
     this.now = now
   }
 
-  checkLink(link) {
+  checkLink(link, address) {
+    this.rateLimit(this.linkChecksByAddress, address, this.linkCheckRateLimit).push(this.now().getTime())
     const hosted = this.hostedLink(link)
     if (hosted.type !== "hosted") return hosted
-    const {linkType, linkData, blocked} = hosted.link
-    return {type: "hosted", linkType, linkData, blocked}
+    const {linkType, linkData, blockingInfo} = hosted.link
+    return {type: "hosted", linkType, linkData, blocked: blockingInfo !== null}
   }
 
   addReport({link, reason, comment}, address) {
-    if (!REPORT_REASONS.has(reason)) throw new RequestError(400, {type: "badRequest"})
+    if (!REPORT_REASON_VALUES.has(reason)) throw new RequestError(400, {type: "badRequest"})
     if (comment !== null && comment !== undefined && (typeof comment !== "string" || comment.length > COMMENT_MAX_LENGTH)) throw new RequestError(400, {type: "badRequest"})
     const hosted = this.hostedLink(link)
     if (hosted.type === "otherServer") throw new RequestError(400, hosted)
     if (hosted.type === "notFound") throw notFound()
-    this.checkReportRate(address)
+    const recent = this.rateLimit(this.reportsByAddress, address, this.reportRateLimit)
     const {linkId} = hosted.link
     if (this.linkList(linkId) !== "open" && this.openLinkCount() >= this.openLinksLimit) throw new RequestError(503, {type: "busy"})
+    if (this.linkReports(linkId).length >= this.linkReportsLimit) throw new RequestError(503, {type: "busy"})
+    recent.push(this.now().getTime())
     const statusToken = randomBytes(16).toString("base64url")
     this.reports.push({linkId, reason, comment: comment || null, createdAt: this.now().toISOString(), statusToken})
     return {type: "accepted", statusToken}
@@ -64,14 +87,18 @@ export class MockStore {
     return {
       type: "status",
       reportedAt: report.createdAt,
-      decision: decision && decision.decidedAt >= report.createdAt ? {type: decision.action, decidedAt: decision.decidedAt} : {type: "open"},
+      decision: decision && decision.decidedAt >= report.createdAt ? {type: "decided", action: decision.action, decidedAt: decision.decidedAt} : {type: "open"},
     }
   }
 
-  login({name, password}) {
-    if (typeof name !== "string" || this.users.get(name) !== password) throw new RequestError(401, {type: "invalidLogin"})
+  login({name, password}, address) {
+    const failures = this.rateLimit(this.loginFailuresByAddress, address, LOGIN_FAILURE_LIMIT)
+    if (typeof name !== "string" || this.users.get(name) !== password) {
+      failures.push(this.now().getTime())
+      throw new RequestError(401, {type: "invalidLogin"})
+    }
     const token = randomBytes(24).toString("base64url")
-    this.sessions.set(token, name)
+    this.sessions.set(token, {name, expiresAt: this.now().getTime() + SESSION_TTL})
     return {token, session: this.sessionInfo(name)}
   }
 
@@ -81,9 +108,13 @@ export class MockStore {
   }
 
   sessionUser(token) {
-    const name = token && this.sessions.get(token)
-    if (!name) throw new RequestError(401, {type: "loginRequired"})
-    return name
+    const session = token && this.sessions.get(token)
+    if (!session) throw new RequestError(401, {type: "loginRequired"})
+    if (session.expiresAt <= this.now().getTime()) {
+      this.sessions.delete(token)
+      throw new RequestError(401, {type: "loginRequired"})
+    }
+    return session.name
   }
 
   sessionInfo(name) {
@@ -91,8 +122,8 @@ export class MockStore {
   }
 
   listLinks(list) {
-    if (!["open", "blocked", "dismissed"].includes(list)) throw new RequestError(400, {type: "badRequest"})
-    const counts = {open: 0, blocked: 0, dismissed: 0}
+    if (!LINK_LIST_VALUES.includes(list)) throw new RequestError(400, {type: "badRequest"})
+    const counts = Object.fromEntries(LINK_LIST_VALUES.map((value) => [value, 0]))
     const links = []
     for (const linkId of this.reportedLinkIds()) {
       const linkList = this.linkList(linkId)
@@ -118,19 +149,18 @@ export class MockStore {
     if (!link || !this.reportedLinkIds().has(linkId)) throw notFound()
     switch (decision?.type) {
       case "block":
-        if (!BLOCK_REASONS.has(decision.reason) || !validNotice(decision.notice)) throw new RequestError(400, {type: "badRequest"})
-        if (!link.blocked) {
+        if (!BLOCK_REASON_VALUES.has(decision.reason) || !validNotice(decision.notice)) throw new RequestError(400, {type: "badRequest"})
+        if (link.blockingInfo === null) {
           if (this.blockQuota !== 0 && this.blocksToday >= this.blockQuota) throw new RequestError(409, {type: "quotaReached", quota: this.blockQuota})
           this.blocksToday++
-          link.blocked = true
           link.blockingInfo = {reason: decision.reason, notice: decision.notice}
         }
         break
       case "unblock":
-        link.blocked = false
         link.blockingInfo = null
         break
       case "dismiss":
+        if (link.blockingInfo !== null) throw new RequestError(400, {type: "badRequest"})
         break
       default:
         throw new RequestError(400, {type: "badRequest"})
@@ -146,7 +176,7 @@ export class MockStore {
   addDestination({destination, reason}, createdBy) {
     const parsed = typeof destination === "string" ? parseDestination(destination) : null
     if (!parsed) throw new RequestError(400, {type: "invalidDestination"})
-    if (!BLOCK_REASONS.has(reason)) throw new RequestError(400, {type: "badRequest"})
+    if (!BLOCK_REASON_VALUES.has(reason)) throw new RequestError(400, {type: "badRequest"})
     if (this.destinations.has(parsed)) throw new RequestError(409, {type: "duplicate"})
     const entry = {destination: parsed, reason, createdBy, createdAt: this.now().toISOString(), refused: 0}
     this.destinations.set(parsed, entry)
@@ -162,17 +192,17 @@ export class MockStore {
     const parsed = typeof link === "string" ? parseShortLink(link) : null
     if (!parsed) throw invalidLink()
     if (!REPORTABLE_LINK_TYPES.has(parsed.linkType)) throw new RequestError(400, {type: "notReportable"})
-    if (!parsed.hosts.some((h) => this.serverHosts.has(h))) return {type: "otherServer", host: parsed.hosts[0]}
+    if (!parsed.hosts.some((h) => this.serverHosts.includes(h))) return {type: "otherServer", host: parsed.hosts[0]}
     const stored = this.links.get(parsed.linkKey)
     return stored && stored.linkType === parsed.linkType ? {type: "hosted", link: stored} : {type: "notFound"}
   }
 
-  checkReportRate(address) {
-    const since = this.now().getTime() - HOUR
-    const recent = (this.reportsByAddress.get(address) ?? []).filter((t) => t > since)
-    if (recent.length >= this.reportRateLimit) throw new RequestError(429, {type: "rateLimited", retryAfter: Math.ceil((recent[0] + HOUR - this.now().getTime()) / 1000)})
-    recent.push(this.now().getTime())
-    this.reportsByAddress.set(address, recent)
+  rateLimit(timesByAddress, address, limit) {
+    const now = this.now().getTime()
+    const recent = (timesByAddress.get(address) ?? []).filter((t) => t > now - HOUR)
+    timesByAddress.set(address, recent)
+    if (recent.length >= limit) throw new RequestError(429, {type: "rateLimited", retryAfter: Math.ceil((recent[0] + HOUR - now) / 1000)})
+    return recent
   }
 
   linkById(linkId) {
@@ -201,14 +231,15 @@ export class MockStore {
   linkSummary(linkId) {
     const link = this.linkById(linkId)
     const reports = this.linkReports(linkId)
-    const counts = {spam: 0, content: 0, other: 0}
+    const counts = Object.fromEntries([...REPORT_REASON_VALUES].map((value) => [value, 0]))
     for (const r of reports) counts[r.reason]++
     const times = reports.map((r) => r.createdAt).sort()
     return {
       linkId,
+      link: shortLink(this.serverHosts[0], linkTypeChar(link.linkType), link.linkKey),
       linkType: link.linkType,
       linkData: link.linkData,
-      blocked: link.blocked,
+      blockReason: link.blockingInfo?.reason ?? null,
       list: this.linkList(linkId),
       reports: counts,
       firstReportAt: times[0],

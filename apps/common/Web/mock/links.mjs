@@ -1,4 +1,5 @@
 const CONTACT_LINK_TYPES = {a: "contact", c: "channel", g: "group", r: "relay"}
+const IPV4_MAX_PREFIX = 32
 
 export function parseShortLink(link) {
   const match = /^(?:simplex:\/|https:\/\/([^/?#]+)\/)([acgri])\/?#([^?]+)(?:\?(.*))?$/.exec(link)
@@ -14,16 +15,25 @@ export function parseShortLink(link) {
   return {linkType: CONTACT_LINK_TYPES[typeChar], hosts, linkKey: fragment}
 }
 
-const DOMAIN = /^(\*\.)?([a-z0-9-]+\.)+[a-z0-9-]+$/
-const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(\/(\d{1,2}))?$/
+export function shortLink(host, typeChar, linkKey) {
+  return `https://${host}/${typeChar}#${linkKey}`
+}
+
+export function linkTypeChar(linkType) {
+  return Object.keys(CONTACT_LINK_TYPES).find((c) => CONTACT_LINK_TYPES[c] === linkType)
+}
+
+const DOMAIN = /^(\*\.)?([a-z0-9-]+\.)+[a-z][a-z0-9-]*$/
+const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/
 
 export function parseDestination(value) {
   const destination = value.trim().toLowerCase()
   const ip = IPV4.exec(destination)
   if (ip) {
-    const octetsValid = ip.slice(1, 5).every((o) => Number(o) <= 255)
-    const prefixValid = ip[6] === undefined || Number(ip[6]) <= 32
-    return octetsValid && prefixValid ? destination : null
+    const address = ip.slice(1, 5).map(Number)
+    const prefix = ip[5] === undefined ? IPV4_MAX_PREFIX : Number(ip[5])
+    if (address.some((octet) => octet > 255) || prefix > IPV4_MAX_PREFIX) return null
+    return prefix === IPV4_MAX_PREFIX ? address.join(".") : `${address.join(".")}/${prefix}`
   }
   return DOMAIN.test(destination) ? destination : null
 }

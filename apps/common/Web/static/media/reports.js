@@ -15,6 +15,12 @@ export const LINK_TYPE_LABELS = {
   contact: "Contact address",
 }
 
+export const LINK_LISTS = [
+  {value: "open", label: "Open"},
+  {value: "blocked", label: "Blocked"},
+  {value: "dismissed", label: "Dismissed"},
+]
+
 export const COMMENT_MAX_LENGTH = 500
 
 const IMAGE_PREFIXES = ["data:image/png;base64,", "data:image/jpeg;base64,", "data:image/jpg;base64,"]
@@ -61,6 +67,11 @@ export function linkProfile(linkType, linkData) {
     image: safeImage(profile.image),
     memberCount: Number.isInteger(linkData.publicGroupData?.publicMemberCount) ? linkData.publicGroupData.publicMemberCount : null,
   }
+}
+
+export function linkMeta(linkType, profile) {
+  const members = Number.isInteger(profile?.memberCount) ? `${profile.memberCount} members` : null
+  return [LINK_TYPE_LABELS[linkType], members].filter(Boolean).join(" · ")
 }
 
 function textOrNull(value) {
