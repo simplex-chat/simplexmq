@@ -596,6 +596,7 @@ jobs:
           node-version: 22
 
       - name: Test
+        timeout-minutes: 10
         working-directory: apps/common/Web
         run: npm test
 
