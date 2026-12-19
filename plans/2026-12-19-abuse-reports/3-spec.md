@@ -1,6 +1,6 @@
 # Specification
 
-The web part, `apps/common/Web/`, is implemented with its mock server. The server part is the specification for the next pull requests.
+The feature is one pull request. The web part, `apps/common/Web/`, is implemented with its mock server; the server part is the specification of its next steps.
 
 ## 1. Types
 
@@ -210,7 +210,9 @@ The memory store keeps the same three relations in STM and appends each change t
 
 ## 8. Order of work
 
-1. Web pages, mock server and tests, CI job `web-test` (this pull request).
+The steps are commits of one pull request, each with its tests.
+
+1. Web pages, mock server and tests, CI job `web-test` (done).
 2. Report store, web API in smp-server, moderators file and sessions.
 3. Panel decisions: block and unblock through the queue store, the shared quota.
 4. Blocked destinations: store, `PRXY` check, session closing, resolved address check.
