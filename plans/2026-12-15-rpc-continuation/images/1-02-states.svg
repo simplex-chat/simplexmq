@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="540" viewBox="0 0 900 540">
+<rect width="900" height="540" fill="#ffffff"/>
+<text x="20" y="28" font-size="15" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#0a64d6">The state of one request with two replies, three blobs, at both ends</text>
+<text x="20" y="47" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#5d6878">Blob 1 in the confirmation; blobs 2 and 3 as agent messages</text>
+<text x="20" y="128" font-size="13" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#0a64d6">Requester&#x27;s</text>
+<text x="20" y="145" font-size="13" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#0a64d6">agent</text>
+<text x="20" y="268" font-size="13" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#2f7d4f">Service&#x27;s</text>
+<text x="20" y="285" font-size="13" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#2f7d4f">agent</text>
+<rect x="130" y="112" width="80" height="46" rx="8" fill="#e6f0fd" stroke="#0a64d6"/>
+<text x="140" y="132" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#1b2330">Sending</text>
+<text x="140" y="148" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">request</text>
+<rect x="210" y="112" width="120" height="46" rx="8" fill="#e6f0fd" stroke="#0a64d6"/>
+<text x="220" y="132" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#1b2330">Waiting</text>
+<rect x="330" y="112" width="430" height="46" rx="8" fill="#e6f0fd" stroke="#0a64d6"/>
+<text x="340" y="132" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#1b2330">Receiving</text>
+<text x="340" y="148" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">blob 1 and the ID returned by the call; blobs 2 and 3 as events</text>
+<rect x="760" y="112" width="120" height="46" rx="8" fill="#e6f0fd" stroke="#0a64d6"/>
+<text x="770" y="132" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#1b2330">Done</text>
+<text x="770" y="148" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">queue deleted</text>
+<rect x="210" y="252" width="80" height="46" rx="8" fill="#e5f4eb" stroke="#2f7d4f"/>
+<text x="220" y="272" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#1b2330">Received</text>
+<text x="220" y="288" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">SREQ</text>
+<rect x="290" y="252" width="310" height="46" rx="8" fill="#e5f4eb" stroke="#2f7d4f"/>
+<text x="300" y="272" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#1b2330">Sending</text>
+<text x="300" y="288" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">reply 1: blobs 1, 2; the queue secured</text>
+<rect x="600" y="252" width="140" height="46" rx="8" fill="#e5f4eb" stroke="#2f7d4f"/>
+<text x="610" y="272" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#1b2330">Closing</text>
+<text x="610" y="288" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">final reply: blob 3</text>
+<rect x="740" y="252" width="140" height="46" rx="8" fill="#e5f4eb" stroke="#2f7d4f"/>
+<text x="750" y="272" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#1b2330">Ended</text>
+<text x="750" y="288" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">blob 3 delivered</text>
+<line x1="205" y1="158" x2="218.7" y2="244.1" stroke="#0a64d6" stroke-width="1.5"/>
+<path d="M220.0 252.0 L222.7 243.5 L214.8 244.7 z" fill="#0a64d6"/>
+<text x="160" y="210" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#0a64d6">request</text>
+<line x1="300" y1="252" x2="332.2" y2="165.5" stroke="#2f7d4f" stroke-width="1.5"/>
+<path d="M335.0 158.0 L328.5 164.1 L336.0 166.9 z" fill="#2f7d4f"/>
+<text x="318" y="222" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#2f7d4f">blob 1</text>
+<line x1="500" y1="252" x2="518.3" y2="165.8" stroke="#2f7d4f" stroke-width="1.5"/>
+<path d="M520.0 158.0 L514.4 165.0 L522.2 166.7 z" fill="#2f7d4f"/>
+<line x1="660" y1="252" x2="687.6" y2="165.6" stroke="#2f7d4f" stroke-width="1.5"/>
+<path d="M690.0 158.0 L683.8 164.4 L691.4 166.8 z" fill="#2f7d4f"/>
+<text x="528" y="205" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#2f7d4f">blob 2</text>
+<text x="698" y="205" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#2f7d4f">blob 3, after</text>
+<text x="698" y="220" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#2f7d4f">an ACK each</text>
+<line x1="340" y1="112" x2="340.0" y2="92.0" stroke="#0a64d6" stroke-width="1.5"/>
+<path d="M340.0 84.0 L336.0 92.0 L344.0 92.0 z" fill="#0a64d6"/>
+<text x="348" y="92" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#0a64d6">blob 1: the call returns</text>
+<line x1="760" y1="112" x2="760.0" y2="92.0" stroke="#0a64d6" stroke-width="1.5"/>
+<path d="M760.0 84.0 L756.0 92.0 L764.0 92.0 z" fill="#0a64d6"/>
+<text x="768" y="92" font-size="11.5" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#0a64d6">final: an event</text>
+<rect x="20" y="330" width="425" height="150" rx="8" fill="#fbe9dc" stroke="#a4511a"/>
+<text x="30" y="350" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#1b2330">The requester ends with an error</text>
+<text x="30" y="367" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">rejected, a timeout, or a restart before the first blob</text>
+<text x="30" y="384" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">the app cancelled, or 23 days passed after the last blob</text>
+<text x="30" y="401" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">a blob missing, out of order or not decrypted</text>
+<text x="30" y="418" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#5d6878">→ the reply queue is deleted; the call fails,</text>
+<text x="30" y="435" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">or the app gets ERR</text>
+<rect x="455" y="330" width="425" height="150" rx="8" fill="#fbe9dc" stroke="#a4511a"/>
+<text x="465" y="350" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" font-weight="600" fill="#1b2330">The service ends</text>
+<text x="465" y="367" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">it rejects the request, or makes no reply within 180 s</text>
+<text x="465" y="384" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">the requester deleted the queue (AUTH), or a blob expired</text>
+<text x="465" y="401" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">unfinished 2 days after its last reply, an error case</text>
+<text x="465" y="418" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#5d6878">→ the pending blobs and the reply connection are deleted,</text>
+<text x="465" y="435" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#1b2330">and a later reply fails</text>
+<text x="20" y="510" font-size="12" font-family="'IBM Plex Sans', 'Liberation Sans', Arial, sans-serif" fill="#5d6878">The time limits apply to the first blob; later blobs come when the service sends them, also after its restart.</text>
+</svg>
