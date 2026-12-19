@@ -885,8 +885,6 @@ def lookup_reads(name: str):
     if registry:
         node = node_of(name)
         reads += [eth_call_read(*resolver_call(registry, node)), eth_call_read(*owner_call(registry, node))]
-        if len(labels) > 2:
-            reads.append(eth_call_read(*owner_call(registry, namehash(".".join(labels[-2:])))))
     return reads
 
 
@@ -1162,11 +1160,8 @@ def record_owner(name: str) -> str | None:
     owner = decode_address(eth_call(*owner_call(registry, node)))
     if len(labels) == 2:
         return owner
-    holder = decode_address(eth_call(*owner_call(registry, namehash(".".join(labels[-2:])))))
     if owner == ZERO_ADDR:
         return None
-    if owner == holder:
-        return owner
     if not registrar:
         return None
     try:
