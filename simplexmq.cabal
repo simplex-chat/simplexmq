@@ -57,12 +57,21 @@ extra-source-files:
     apps/common/Web/static/media/GilroyRegular.woff2
     apps/common/Web/static/media/GilroyRegularItalic.woff2
     apps/common/Web/static/media/google_play.svg
+    apps/common/Web/static/media/GT-Walsheim-LC-Bold.woff2
     apps/common/Web/static/media/logo-dark.png
     apps/common/Web/static/media/logo-light.png
     apps/common/Web/static/media/logo-symbol-dark.svg
     apps/common/Web/static/media/logo-symbol-light.svg
+    apps/common/Web/static/media/Manrope-Bold.woff2
+    apps/common/Web/static/media/Manrope-Medium.woff2
+    apps/common/Web/static/media/Manrope-OFL.txt
+    apps/common/Web/static/media/Manrope-SemiBold.woff2
+    apps/common/Web/static/media/moderation.js
     apps/common/Web/static/media/moon.svg
     apps/common/Web/static/media/qrcode.js
+    apps/common/Web/static/media/report.js
+    apps/common/Web/static/media/reports.css
+    apps/common/Web/static/media/reports.js
     apps/common/Web/static/media/script.js
     apps/common/Web/static/media/style.css
     apps/common/Web/static/media/sun.svg
@@ -70,6 +79,9 @@ extra-source-files:
     apps/common/Web/static/media/swiper-bundle.min.js
     apps/common/Web/static/media/tailwind.css
     apps/common/Web/static/media/testflight.png
+    apps/common/Web/static/media/theme.js
+    apps/common/Web/static/media/wordmark-dark.svg
+    apps/common/Web/static/media/wordmark-light.svg
     apps/xftp-server/static/media/xftp-protocol.svg
     apps/xftp-server/static/media/xftp-protocol-dark.svg
     apps/xftp-server/static/xftp-web-bundle/crypto.worker.js

@@ -1,0 +1,14 @@
+{
+  "name": "@simplex-chat/server-web",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=22.2"
+  },
+  "scripts": {
+    "mock": "node mock/server.mjs",
+    "screenshots": "node mock/screenshots.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}

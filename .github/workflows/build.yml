@@ -579,8 +579,29 @@ jobs:
         working-directory: scripts/resolver/service
         run: uv run --frozen pytest -v
 
+# =============================
+#        Web pages test job
+# =============================
+
+  web-test:
+    name: "web pages (node)"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone project
+        uses: actions/checkout@v3
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Test
+        timeout-minutes: 10
+        working-directory: apps/common/Web
+        run: npm test
+
   all-ok:
-    needs: [maybe-release, build, build-reduced, resolver-test]
+    needs: [maybe-release, build, build-reduced, resolver-test, web-test]
     if: always()
     runs-on: ubuntu-latest
     steps:
