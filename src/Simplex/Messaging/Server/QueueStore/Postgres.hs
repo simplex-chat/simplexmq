@@ -221,6 +221,25 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
       -- the sender key condition is checked in SQL because without cache each command reads its own copy of the queue record
       qry = "UPDATE msg_queues SET fixed_data = ?, user_data = ?, link_id = ? WHERE recipient_id = ? AND deleted_at IS NULL AND (sender_key IS NULL OR queue_mode = ?)"
 
+  swapQueueLinkData :: PostgresQueueStore q -> q -> LinkDataHash -> EncUserDataBytes -> IO (Either ErrorType (Maybe QueueLinkData))
+  swapQueueLinkData st sq h ud =
+    withQueueRec sq $ \q ->
+      withDB "swapQueueLinkData" st swap >>= \case
+        Right (lnkId, d) -> do
+          atomically $ writeTVar (queueRec sq) $ Just q {queueData = Just (lnkId, d)}
+          withLog "swapQueueLinkData" st $ \s -> logCreateLink s rId lnkId d
+          pure Nothing
+        Left d -> pure $ Just d
+    where
+      rId = recipientId sq
+      swap db =
+        firstRow id AUTH (DB.query db "SELECT link_id, fixed_data, user_data FROM msg_queues WHERE recipient_id = ? AND deleted_at IS NULL FOR UPDATE" (Only rId))
+          $>>= \case
+            (Just lnkId, Just fd, Just ud')
+              | linkDataHash ud' == h -> Right (Right (lnkId, (fd, ud))) <$ DB.execute db "UPDATE msg_queues SET user_data = ? WHERE recipient_id = ?" (ud, rId)
+              | otherwise -> pure $ Right $ Left (fd, ud')
+            _ -> pure $ Left AUTH
+
   deleteQueueLinkData :: PostgresQueueStore q -> q -> IO (Either ErrorType ())
   deleteQueueLinkData st sq =
     withQueueRec sq $ \q -> case queueData q of

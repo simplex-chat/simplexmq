@@ -59,6 +59,7 @@ module Simplex.Messaging.Client
     secureSndSMPQueue,
     proxySecureSndSMPQueue,
     addSMPQueueLink,
+    swapSMPQueueLink,
     deleteSMPQueueLink,
     secureGetSMPQueueLink,
     proxySecureGetSMPQueueLink,
@@ -990,6 +991,15 @@ proxySecureSndSMPQueue c nm proxiedRelay spKey sId = proxyOKSMPCommand c nm prox
 addSMPQueueLink :: SMPClient -> NetworkRequestMode -> RcvPrivateAuthKey -> RecipientId -> LinkId -> QueueLinkData -> ExceptT SMPClientError IO ()
 addSMPQueueLink c nm rpKey rId lnkId d = okSMPCommand (LSET lnkId d) c nm rpKey rId
 {-# INLINE addSMPQueueLink #-}
+
+swapSMPQueueLink :: SMPClient -> NetworkRequestMode -> RcvPrivateAuthKey -> RecipientId -> LinkDataHash -> EncUserDataBytes -> ExceptT SMPClientError IO (Maybe QueueLinkData)
+swapSMPQueueLink c nm rpKey rId h ud
+  | thVersion (thParams c) >= linkSwapSMPVersion =
+      sendSMPCommand c nm (Just rpKey) rId (LSWP h ud) >>= \case
+        OK -> pure Nothing
+        LNK _ d -> pure $ Just d
+        r -> throwE $ unexpectedResponse r
+  | otherwise = throwE $ PCETransportError TEVersion
 
 -- | Delete queue link
 deleteSMPQueueLink :: SMPClient -> NetworkRequestMode -> RcvPrivateAuthKey -> RecipientId -> ExceptT SMPClientError IO ()
