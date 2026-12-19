@@ -13,11 +13,23 @@
 - Q3. What members of a group whose link was blocked see. This question is open on the decision page.
   - Apps show the block and offer to leave (recommended): channel relays also stop serving the channel. Needs app and relay changes outside this plan.
   - Only new joins stop: the group keeps working for its members.
+- Q6. Whether the server keeps the link of each reported link and the panel shows it (R14).
+  - Around it: the link data on the server is encrypted with a key derived from the link, so the panel needs the link key to show the profile. The reporter sends the whole link with the report.
+  - Keep the link and show it (recommended, built): the operator can open the group or channel to check its content.
+  - Keep the link key only for the profile, and do not show the link.
+- Q7. How long a blocked link stays in the panel.
+  - Around it: reports are deleted 30 days after the decision that follows them, and the link leaves the panel with its last report.
+  - Keep a blocked link with its reports until 30 days after it is unblocked (recommended): an operator can unblock a mistake in the panel at any time, and the status links work as long.
+  - Delete as now: a blocked link leaves the panel after 30 days and is unblocked from the control port.
+- Q8. The heading font of the pages.
+  - Around it: the GT Walsheim folder of simplex-chat has a README: "these fonts are not free open-source and cannot be re-used in other projects". The server binary embeds the pages, and every operator distributes them. Manrope is under the SIL Open Font License; its licence is added beside the files.
+  - Manrope for headings too (recommended): the gradient and sizes stay; the heading face changes.
+  - GT Walsheim, once you confirm that its licence covers the server binary.
 
 ## Details
 
 - Q4. Which servers a client notice of a block applies to.
-  - Around it: R8 and the panel option "Prevent the owner's app from creating new links". The agent keeps one notice for all preset servers (`Agent.hs:1190-1200`), so a notice from one preset server stops link creation on every preset server, including those of other operators.
+  - Around it: R8 and the panel option "Prevent the owner's app from creating new links". The agent keeps one notice for all preset servers (`Agent.hs:1190-1200`): a notice from a preset server applies to link creation on all preset servers.
   - Keep the option for every server (recommended): the panel says where it applies, as the mockup shows.
   - Hide the option on preset servers: the notice stays a command-line choice there.
 - Q5. When the daily block quota is reset.

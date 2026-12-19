@@ -59,7 +59,7 @@ Decision (U4, U5, U6):
 ```mermaid
 stateDiagram-v2
   [*] --> Open: first report
-  Open --> Blocked: Block link
+  Open --> Blocked: Block link, or Keep blocked
   Open --> Dismissed: Dismiss
   Blocked --> Open: new report
   Dismissed --> Open: new report
@@ -67,9 +67,9 @@ stateDiagram-v2
   Unblocked --> Open: new report
 ```
 
-The panel lists Unblocked links under Dismissed.
+The panel lists Unblocked links under Dismissed. An open link that is blocked has "Keep blocked" in place of "Dismiss".
 
-Forwarding (U7):
+Forwarding (U7), with the recommended answers of Q1 and Q2:
 
 ```mermaid
 sequenceDiagram
@@ -78,7 +78,7 @@ sequenceDiagram
   participant Dest as Listed server
   App->>Proxy: PRXY to the listed server
   Proxy-->>App: ERR PROXY PROTOCOL BLOCKED reason
-  Note over App: no direct fallback, the app shows the reason
+  Note over App: no direct fallback; the reason is shown after a simplex-chat change
   App->>Proxy: PFWD in an open session
   Proxy-->>App: ERR PROXY NO_SESSION after the session closes
 ```
@@ -88,16 +88,17 @@ sequenceDiagram
 - R1 (U1, U3). A report goes only to the server that hosts the link. No operator collects reports for other operators' servers.
 - R2 (U1). Group, channel and contact links can be reported. Invitation links and relay links cannot.
 - R3 (U1). The report holds the link, a reason (spam, illegal content or other) and an optional comment of up to 500 characters.
-- R4 (U1). The reporter's IP address is used only to limit reports per hour, and is not stored.
+- R4 (U1). The reporter's IP address is kept in memory for one hour to limit reports and link checks, and is not saved with the report.
 - R5 (U2). The status link shows the report time and the decision taken after it, and nothing else. It works until 30 days after the decision.
 - R6 (U4). The panel shows the profile from the link data as text. Images are shown blurred until the operator opens them.
 - R7 (U4). Each operator logs in with a name and password, and the panel records who decided.
 - R8 (U5). A block uses the existing block of the queue, with its reason and client notice, and counts against the daily block quota of the ini file.
 - R9 (U6). A new report about a dismissed, blocked or unblocked link returns it to Open.
-- R10 (U7). Each operator decides which servers its own servers do not forward to. An entry is a host name, `*.domain`, an IP address or an IPv4 range.
-- R11 (U7). Apps do not fall back to a direct connection when the proxy refuses a listed server.
+- R10 (U7). Each operator decides which servers its own servers do not forward to. An entry is a host name, `*.domain`, an IPv4 address or an IPv4 range.
+- R11 (U7), pending Q2. Apps do not fall back to a direct connection when the proxy refuses a listed server.
 - R12 (U1, U4). The pages run no inline scripts and load nothing from other hosts. Panel requests from other origins are refused.
 - R13 (U8). The mock server implements the same API as smp-server, and the tests run the pages in Chrome against it.
+- R14 (U4), pending Q6. The server keeps the link of each reported link, and the panel shows it.
 
 ## 6. System design
 
@@ -142,7 +143,22 @@ type Decision =
   | {type: "unblock"}
   | {type: "dismiss"}
 
-type ReportStatus = {type: "status"; reportedAt: string; decision: {type: "open"} | {type: "block" | "unblock" | "dismiss"; decidedAt: string}}
+type LinkAction = "block" | "unblock" | "dismiss"
+
+type ReportStatus = {type: "status"; reportedAt: string; decision: {type: "open"} | {type: "decided"; action: LinkAction; decidedAt: string}}
+
+type LinkSummary = {
+  linkId: string
+  link: string
+  linkType: LinkType
+  linkData: unknown
+  blockReason: BlockReason | null
+  list: "open" | "blocked" | "dismissed"
+  reports: Record<ReportReason, number>
+  firstReportAt: string
+  lastReportAt: string
+  decision: {action: LinkAction; decidedBy: string; decidedAt: string} | null
+}
 
 type Destination = {destination: string; reason: BlockReason; createdBy: string; createdAt: string; refused: number}
 ```
