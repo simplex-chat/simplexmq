@@ -1,0 +1,155 @@
+<html>
+<head>
+<meta http-equiv="content-type" content="text/html; charset=utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style type="text/css">
+html{overflow-y:scroll;background-color:#004591}
+body{font-family:"Noto Sans","Droid Sans","DejaVu Sans","Arial",sans-serif;line-height:1.5}
+tt,code{background-color:#f0f0f0;font-family:Consolas,Monaco,"Noto Sans Mono","DejaVu Sans Mono",monospace,sans-serif;font-size:1em;}
+pre{margin-left:3em}
+p,ul,ol,blockquote,pre{font-size:1.0em;line-height:1.6}
+li p{font-size:1.0em}
+blockquote p{font-size:1.0em}
+h1{font-size:1.5em}
+h2{font-size:1.3em}
+h3{font-size:1.0em}
+h1 a{text-decoration:none}
+table{border-collapse:collapse}
+th,td{border:1px solid black}
+table a{text-decoration:none}
+table tr{font-size:1.0em;line-height:1.6em}
+table tr{font-size:1.0em;line-height:1.5}
+tbody tr:nth-child(12n+1){background-color:#f0ffff}
+tbody tr:nth-child(12n+2){background-color:#f0ffff}
+tbody tr:nth-child(12n+3){background-color:#f0ffff}
+tbody tr:nth-child(12n+4){background-color:#f0ffff}
+tbody tr:nth-child(12n+5){background-color:#f0ffff}
+tbody tr:nth-child(12n+6){background-color:#f0ffff}
+tbody tr:nth-child(12n+7){background-color:#fffff0}
+tbody tr:nth-child(12n+8){background-color:#fffff0}
+tbody tr:nth-child(12n+9){background-color:#fffff0}
+tbody tr:nth-child(12n+10){background-color:#fffff0}
+tbody tr:nth-child(12n+11){background-color:#fffff0}
+tbody tr:nth-child(12n+12){background-color:#fffff0}
+
+#headline{display:block;margin:0;padding:0;color:#ffffff;background-color:#004591}
+#headline .text{font-weight:bold;font-size:1.0em}
+#headline input{display:none}
+#nav ul{margin:0;padding:0}
+#nav li{list-style-type:none;margin:0;padding:0}
+.navtop{padding-bottom:0.5em;font-weight:bold;font-size:1.0em}
+.navtop{background-color:#004591;color:#ffffff}
+#nav .here{background-color:#004591;color:#ffffff}
+#nav .away{background-color:#004591;color:#ffffff}
+#nav .away a{text-decoration:none;display:block;color:#ffffff}
+#nav .away a:hover,.away a:active{text-decoration:underline}
+#hidemenu{visibility:hidden;display:none;overflow:hidden;position:fixed;top:0;left:0;height:100%;width:100%}
+
+.main{padding:5px}
+.main{background-color:#ffffff}
+.pagetitle{font-size:1.4em;font-weight:bold}
+@media only screen and (min-width:512px) {
+  .navtop{padding-top:5px}
+  #headline{top:0;margin:0;width:160px;height:100%;position:fixed;overflow:auto}
+  #headline .noselect{display:none}
+  #headline #nav{visibility:visible;display:block;width:auto;height:auto}
+  .main{margin-left:170px}
+  #headline #hidemenu{visibility:hidden}
+}
+@media not screen and (min-width:512px) {
+  #headline .noselect{-webkit-user-select:none;-ms-user-select:none;user-select:none;}
+  #headline #nav #navbot{visibility:hidden;position:fixed;top:0;left:-70%;z-index:2;transition:0.2s;margin:0;padding:0}
+  #headline input:checked ~ #nav #navbot{height:100%;position:fixed;top:0;left:0;visibility:visible;display:block;box-sizing:border-box;-moz-box-sizing:border-box;-webkit-box-sizing:border-box;vertical-align:center;font-size:1.0em;width:70%;overflow:auto}
+  #headline input:checked ~ #hidemenu{visibility:visible;display:block;background:black;opacity:0.3;z-index:1}
+}
+</style>
+<title>
+libntruprime: Install</title>
+</head>
+<body>
+<label id=headline>
+<input type=checkbox />
+<nav id=nav>
+<div class=navtop>
+<span class=noselect>≡</span>
+libntruprime</div>
+<ul id=navbot>
+<li class=away><a href=index.html>Intro</a>
+</li><li class=away><a href=download.html>Download</a>
+</li><li class=here>Install
+</li><li class=away><a href=test.html>Test</a>
+</li><li class=away><a href=api.html>API</a>
+</li><li class=away><a href=cli.html>CLI</a>
+</li><li class=away><a href=security.html>Security</a>
+</li><li class=away><a href=verification.html>Verification</a>
+</li><li class=away><a href=speed.html>Speed</a>
+</li><li class=away><a href=internals.html>Internals</a>
+</li><li class=away><a href=people.html>People</a>
+</li><li class=away><a href=license.html>License</a>
+</li></ul></nav>
+<div id=hidemenu></div>
+</label>
+<div class=main>
+<div class=pagetitle>libntruprime: Install</div>
+<p>Prerequisites:</p>
+<ul>
+<li><code>python3</code> (for: build, test)</li>
+<li>recommended <code>python3-capstone</code> (for: build)</li>
+<li><code>gcc</code> and/or <code>clang</code> (for: build)</li>
+<li><code>valgrind</code> (for: build, test)</li>
+<li><a href="https://cpucycles.cr.yp.to"><code>libcpucycles</code></a> (for: build, bench)</li>
+<li><a href="https://randombytes.cr.yp.to"><code>librandombytes</code></a> (for: build, test, bench, run)</li>
+</ul>
+<p>Make sure to <a href="test.html">test</a> the compiled library.
+The tests check for subtle security problems that can be created by compilers.
+A compiled version of libntruprime is <strong>not supported</strong> unless it passes the full test suite.</p>
+<h3>For sysadmins</h3>
+<p>To install in <code>/usr/local/{include,lib,bin,man}</code>:</p>
+<pre><code>./configure &amp;&amp; make -j8 install
+</code></pre>
+<h3>For developers with an unprivileged account</h3>
+<p>Typically you'll already have</p>
+<pre><code>export LD_LIBRARY_PATH="$HOME/lib"
+export LIBRARY_PATH="$HOME/lib"
+export CPATH="$HOME/include"
+export MANPATH="$HOME/man"
+export PATH="$HOME/bin:$PATH"
+</code></pre>
+<p>in <code>$HOME/.profile</code>. To install in <code>$HOME/{include,lib,bin,man}</code>:</p>
+<pre><code>./configure --prefix=$HOME &amp;&amp; make -j8 install
+</code></pre>
+<h3>For distributors creating a package</h3>
+<p>Run</p>
+<pre><code>./configure --prefix=/usr &amp;&amp; make -j8
+</code></pre>
+<p>and then follow your usual packaging procedures for the
+<code>build/0/package</code> files:</p>
+<pre><code>build/0/package/include/ntruprime.h
+build/0/package/lib/libntruprime*
+build/0/package/bin/*ntrup*
+build/0/package/man/man3/*.3
+build/0/package/man/man1/*.1
+</code></pre>
+<h3>More options, part 1: architectures</h3>
+<p>You can run</p>
+<pre><code>./configure --host=amd64
+</code></pre>
+<p>to override <code>./configure</code>'s guess of the architecture that it should
+compile for.</p>
+<p>Inside the <code>build</code> directory, <code>0</code> is symlinked to <code>amd64</code> for
+<code>--host=amd64</code>. Running <code>make clean</code> removes <code>build/amd64</code>. Re-running
+<code>./configure</code> automatically starts with <code>make clean</code>.</p>
+<p>A subsequent <code>./configure --host=arm64</code> will create <code>build/arm64</code> and
+symlink <code>0 -&gt; arm64</code>, without touching an existing <code>build/amd64</code>. However,
+cross-compilers aren't yet selected automatically.</p>
+<h3>More options, part 2</h3>
+<p>One further <code>./configure</code> option is supported for
+<a href="internals.html">developers</a>:
+<code>--no-trim</code>.</p>
+<p>All <code>./configure</code> options not listed above are experimental and <strong>not supported</strong>.
+Use them at your own risk.</p><hr><font size=1><b>Version:</b>
+This is version 2024.10.19 of the "Install" web page.
+</font>
+</div>
+</body>
+</html>

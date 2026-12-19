@@ -1,0 +1,10 @@
+/*
+
+All of the stable libntruprime API functions have names beginning
+
+    sntrup{653,761,857,953,1013,1277}
+
+whereas functions beginning ntruprime_ (e.g., functions used for internal
+tests and benchmarks) may change.
+
+*/
