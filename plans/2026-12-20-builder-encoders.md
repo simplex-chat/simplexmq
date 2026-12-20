@@ -7,7 +7,8 @@ Q1. TLS records.
   - TLS takes 8 large pinned objects per 16 KB block sent (T01, 82,128 B) and 4 per block received (T02).
   - That is 8 of 37 large objects per sent message and 24 of 46 per NSE message; this plan removes 12 and 7.
   - The allocations are in the record layer of `tls` 2.6.4, which encrypts all transport: each lazy chunk becomes a record (Network/TLS/Core.hs:404), the AEAD ciphertext and tag are concatenated (Record/Encrypt.hs:125-126), and the header and record are concatenated (Record/Send.hs:25).
-  - Estimate of 18 Dec: about 2 objects per block sent after the change, 3 days of work.
+  - Estimate of 18 Dec, for blocks sent only: 8 → about 2 large objects per block, 3 days of work.
+  - Options A and B remove 6 per sent message (8 → 2) and 12 per NSE message (16 → 4 of its 24; the 8 of receives stay), and take at most 0.043 MiB off the NSE's peak.
 - A, recommended: an upstream pull request to `tls` only, used once released.
   Our code holds no patch to TLS; the saving arrives with an upstream release, at a time we do not control.
 - B: our patched `tls` in cabal.project until upstream releases the change.
@@ -87,12 +88,13 @@ The census measured direct sends only. Counts by code reading, per message, afte
 
 The `GET` block has no micro entry; its count is taken from the `ACK` block entry S19 (harness line 367).
 Per NSE message: 46 → 39 large objects.
-Of the other 19 objects, 8 are TLS receive of two blocks (T02), 2 block decryption (R01), 1 ratchet decryption (R09), 1 the ratchet state's JSON (R10), 1 the second decryption of the fetched message (R03, section "Out of this plan"); 6 are not attributed by the micro entries.
+Of the other 19 objects, 8 are TLS receive of two blocks (T02), 2 block decryption (R01), 2 decryption of the server layer, in `getQueueMessage` and in `processSMP` (R03, section "Out of this plan"), 1 decryption of the end-to-end layer (R05), 1 ratchet decryption (R09) and 1 the ratchet state's JSON (R10); 4 are not attributed by the micro entries.
 
 ## Server
 
-The SMP server sends `MSG` and responses through `tPut` (Protocol.hs:2356-2371), `batchTransmissions'` (Server.hs:2181), `encodeProtocol` of `BrokerMsg` (Protocol.hs:2033) and `tPutBlock`, and encrypts each delivered message with `cbEncryptMaxLenBS` (Server.hs:2249).
-Pull requests 1–3 apply to these paths: per delivered message, the block is padded in place, the transmission and batch are written into it, and the crypto_box outputs carry their tags in place.
+The SMP server delivers `MSG` and responses by `tPut` of `encodeTransmission` (Server.hs:1242; Protocol.hs:2356-2371, 2428-2433), with `encodeProtocol` of `BrokerMsg` (Protocol.hs:2033), and encrypts each delivered message body with `cbEncryptMaxLenBS`, which pads with `padMaxLenBS` (Server.hs:2249; Crypto.hs:1153-1157, 1345-1346).
+The relay's forwarded responses use `batchTransmissions` of `encodeTransmission` (Server.hs:2181); the notification server uses `tPut` of `encodeTransmission` (Notifications/Server.hs:796).
+Pull requests 1–3 apply to these paths: per delivered message, the message body is padded in place with its tag in place, and the transmission and batch are written into the padded block.
 The census does not measure the server.
 ServerTests, SMPProxyTests and BatchingTests check the server's blocks against the client's parser.
 
@@ -158,6 +160,7 @@ class Encoding a where
 - `encodeProtocol :: Version v -> msg -> SizedBuilder` in class `ProtocolEncoding` (Protocol.hs:1878); the local `e = smpEncode` of each instance becomes `e = smpBuild`.
 - Instances: SMP commands and broker messages (Protocol.hs:1885, 2033), NTF (Notifications/Protocol.hs:228, 334), XFTP (FileTransfer/Protocol.hs:217, 327).
 - `TransmissionForAuth {tForAuth :: ~ByteString, tToSend :: SizedBuilder}`: `tForAuth` is built once, only when a key authorizes the command.
+- `encodeTransmission` returns a `SizedBuilder`, and `SentRawTransmission = (Maybe TAuthorizations, SizedBuilder)` (Protocol.hs:575, 2428-2433): the server's transmissions are written into the padded block, as the client's.
 - `tEncode`, `tEncodeForBatch`, `tEncodeBatch1`, `batchTransmissions_` return builders; the length check of a batch reads `builderLength`.
 - `sndQ` of `PClient` holds `(Maybe (Request err msg), SizedBuilder)`; `tPutBlock` takes a `SizedBuilder`.
 - A proxied command's batch is written into the padded buffer of `cbEncrypt` (Client.hs:1247-1255).
@@ -180,6 +183,7 @@ pad msg paddedLen
 
 The message argument of `pad`, `encryptAEAD`, `sbEncrypt_`, `cbEncrypt`, `sbEncrypt` and `rcEncryptMsg` becomes a `SizedBuilder`.
 A caller that holds a ByteString passes `bytes s`.
+`padMaxLenBS` (Crypto.hs:1153-1157) writes its length, message and fill into one buffer of `2 + len + max 0 padLen` bytes, the bytes of master for every input, `unsafeMaxLenBS` values longer than `maxLength` included.
 
 ### crypto_box output with the tag in place
 
@@ -199,8 +203,10 @@ instance ByteArray Headroom where
 ```
 
 - `xSalsa20` is generalised to `ByteArray ba`; `cryptoBox` passes `Headroom 0 s`, computes the Poly1305 tag over the ciphertext, writes it into the 16 reserved bytes and returns the whole buffer.
-- An output without 16 bytes of headroom is concatenated with its tag, as now.
-- Risk: the layout relies on crypton's `combine` allocating its output by `alloc`; simplexmq.cabal bounds crypton to 2.3.* (line 428) and ram to 0.22.* (line 446), and the crypto_box fixtures fail on another layout.
+- The reserved bytes are not initialised (`mallocByteString`, ram Types.hs:51-55): the tag is written in the same IO action that returns the buffer.
+- `allocRet` is the only method of `ByteArray` (ram Types.hs:39-45), and every allocation of ram goes through it (Methods.hs:60-63, 85-86, 220-231, 316-317), so every `Headroom` that crypton allocates has 16 bytes of headroom.
+- Risk: crypton returns its input in place of a new output; that output has no headroom, and the tag is then concatenated, as now, with the same bytes.
+- A unit test checks that `XSalsa.combine` on `Headroom 0 s` returns 16 bytes of headroom, so a change of crypton within 2.3.* (simplexmq.cabal:428) that loses the saving fails the test.
 - `Eq`, `Ord` and `Monoid` instances, superclasses of `ByteArray`, compare and join the data without headroom.
 
 ### Buffers that stay
@@ -237,7 +243,8 @@ Fixtures of master's bytes, in tests/CoreTests/EncodingTests.hs, added by pull r
 - One value per constructor of each type converted in pull requests 1–4: the base instances, `AgentMessage`, `AMessage`, `APrivHeader`, `AgentMsgEnvelope`, `EncRatchetMessage`, `EncMessageHeader`, `ClientMessage`, `PrivHeader`, `ClientMsgEnvelope`, `PubHeader`, every SMP command and broker message, the NTF and XFTP commands and responses.
 - Transmissions and batches: `encodeTransmissionForAuth`, `tEncodeBatch1`, `batchTransmissions'` of 1, 2 and 255 transmissions.
 - Padding: `pad` at lengths 0, `paddedLen - 2`, `paddedLen - 1` (error) and `maxMsgLen`, with the fill.
-- crypto_box and secret_box with a fixed key and nonce (`cbEncrypt`, `sbEncrypt`, `cbEncryptMaxLenBS`, `cbAuthenticate`), and `tPutBlock` of one block.
+- crypto_box and secret_box with a fixed key and nonce (`cbEncrypt`, `sbEncrypt`, `cbEncryptMaxLenBS`, `cbAuthenticate`); the block of `tPutBlock` is taken at `sbEncrypt` with a fixed block key and nonce and a batch of one transmission, so the fixture needs no transport.
+- `padMaxLenBS` at message lengths 0 and `maxLength`.
 - Values with keys and nonces use fixed constants.
 - The fixture file is written by the test with an environment variable, as the sntrup761 fixtures (scripts/ci/README.md), from master's code, and compared in every later run.
 - Cost: hand-written values, one per constructor, about 1 day; generators are not written.
@@ -258,9 +265,9 @@ flowchart LR
 
 | # | Change | Large objects removed per message (estimate from the census) |
 |---|---|---|
-| 1 | `SizedBuilder`, `smpBuild`, base instances; `pad` and the padded encryptions take builders; fixtures; the CODE.md rule | send: 4 (S07 2, S11 1, S17 1); NSE: 4 (two command blocks) |
-| 2 | `Headroom`; `cryptoBox` writes the tag into the output | send: 2 (S12, S18); NSE: 2 (two command blocks) |
-| 3 | `encodeProtocol`, transmissions, batches, `sndQ` and `tPutBlock` on builders | send: 5 (S14 2, S16 3) |
+| 1 | `SizedBuilder`, `smpBuild`, base instances; `pad` and the padded encryptions take builders; `padMaxLenBS` in one buffer; fixtures; the CODE.md rule | send: 4 (S07 2, S11 1, S17 1); NSE: 4 (two command blocks) |
+| 2 | `Headroom`; `cryptoBox` writes the tag into the output; the unit test of the headroom | send: 2 (S12, S18); NSE: 2 (two command blocks) |
+| 3 | `encodeProtocol`, `encodeTransmissionForAuth`, `encodeTransmission`, batches, `sndQ` and `tPutBlock` on builders | send: 5 (S14 2, S16 3) |
 | 4 | agent instances define `smpBuild`; `agentCbEncrypt` and `rcEncryptMsg` take builders; delivery passes the `AgentMessage` builder | send: 1 at 150 B (S10); 4 at 12,000 B (S10, S01 3) |
 | 5 | `RawTransmission.authorized` built only by the server's decoder (Protocol.hs:1836, 2475-2477); `tDecodeClient` reads no `authorized` (Protocol.hs:2489-2495) | NSE: 1; subscription receive: 1 |
 
