@@ -47,7 +47,7 @@ Per sent message: 37 → 27 large objects at 150 B, 44 → 31 at 12,000 B (estim
 | `ACK` command block (R13, S19) | Client.hs:1112-1116 | 5 | 3 |
 | TLS send of the two blocks (T01) | | 16 | 16 |
 | copy of each received transmission with the session ID (R02) | Protocol.hs:1836 | 1 | 0 (pull request 4) |
-| second decryption of the fetched message (R03) | Agent/Client.hs:1980; Agent.hs:3703 | 1 | 0 (pull request 4) |
+| second decryption of the fetched message (R03) | Client.hs:726; Agent/Client.hs:1980; Agent.hs:3703 | 1 | 0 (pull request 4) |
 
 Per NSE message: 46 → 40 large objects.
 Of the other 18 objects, 8 are TLS receive of two blocks (T02), 2 block decryption (R01), 1 ratchet decryption (R09) and 1 the ratchet state's JSON (R10); 6 are not attributed by the micro entries.
@@ -189,7 +189,7 @@ flowchart LR
 | 1 | `SizedBuilder`, `smpBuild`, base instances; `pad` and the padded encryptions take builders; reference tests | send: 4 (S07 2, S11 1, S17 1); NSE: 4 (two command blocks) |
 | 2 | `encodeProtocol`, transmissions, batches, `sndQ` and `tPutBlock` on builders | send: 5 (S14 2, S16 3) |
 | 3 | agent instances on the send path define `smpBuild`; `agentCbEncrypt` and `rcEncryptMsg` take builders; delivery passes the `AgentMessage` builder | send: 1 at 150 B (S10); 4 at 12,000 B (S10, S01 3) |
-| 4 | `RawTransmission.authorized` built only by the server's decoder (Protocol.hs:1836, 2475-2477); the fetched message decrypted once (Agent/Client.hs:1980, Agent.hs:3703) | NSE: 2; subscription receive: 1 |
+| 4 | `RawTransmission.authorized` built only by the server's decoder (Protocol.hs:1836, 2475-2477); the fetched message decrypted once: a `MSG` response to `GET` is an event (Protocol.hs:1871-1873), passed both to the request and to `msgQ` (Client.hs:726), and decrypted by `getQueueMessage` (Agent/Client.hs:1980) and by `processSMP` (Agent.hs:3703) | NSE: 2; subscription receive: 1 |
 
 Measured after each pull request:
 
