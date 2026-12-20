@@ -184,6 +184,7 @@ pad msg paddedLen
 The message argument of `pad`, `encryptAEAD`, `sbEncrypt_`, `cbEncrypt`, `sbEncrypt` and `rcEncryptMsg` becomes a `SizedBuilder`.
 A caller that holds a ByteString passes `bytes s`.
 `padMaxLenBS` (Crypto.hs:1153-1157) writes its length, message and fill into one buffer of `2 + len + max 0 padLen` bytes, the bytes of master for every input, `unsafeMaxLenBS` values longer than `maxLength` included.
+Its length prefix is `word16 (fromIntegral len)`, as master's `encodeWord16 (fromIntegral len)`.
 
 ### crypto_box output with the tag in place
 
@@ -244,7 +245,7 @@ Fixtures of master's bytes, in tests/CoreTests/EncodingTests.hs, added by pull r
 - Transmissions and batches: `encodeTransmissionForAuth`, `tEncodeBatch1`, `batchTransmissions'` of 1, 2 and 255 transmissions.
 - Padding: `pad` at lengths 0, `paddedLen - 2`, `paddedLen - 1` (error) and `maxMsgLen`, with the fill.
 - crypto_box and secret_box with a fixed key and nonce (`cbEncrypt`, `sbEncrypt`, `cbEncryptMaxLenBS`, `cbAuthenticate`); the block of `tPutBlock` is taken at `sbEncrypt` with a fixed block key and nonce and a batch of one transmission, so the fixture needs no transport.
-- `padMaxLenBS` at message lengths 0 and `maxLength`.
+- `padMaxLenBS` at message lengths 0, `maxLength` and `maxLength + 1`, the last built with `unsafeMaxLenBS`, as the server's message store builds bodies (Server/MsgStore/Postgres.hs:260, read by Server.hs:2249).
 - Values with keys and nonces use fixed constants.
 - The fixture file is written by the test with an environment variable, as the sntrup761 fixtures (scripts/ci/README.md), from master's code, and compared in every later run.
 - Cost: hand-written values, one per constructor, about 1 day; generators are not written.
