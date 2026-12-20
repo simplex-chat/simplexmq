@@ -36,7 +36,7 @@ import qualified Simplex.Messaging.Transport.HTTP2.Client as HC
 import Simplex.Messaging.Transport.Server (CredentialError (..), ServerCredentials (..), loadFileFingerprint, loadServerCredential)
 import Simplex.Messaging.Util (catchAll_)
 import qualified SMPWeb
-import Simplex.Messaging.Server.Web (WebHttpsParams (..), serveStaticFiles, attachStaticFiles, runHTTPSServer)
+import Simplex.Messaging.Server.Web (EmbeddedContent (..), WebHttpsParams (..), serveStaticFiles, attachStaticFiles, runHTTPSServer)
 import System.Directory (doesFileExist)
 import System.Environment (withArgs)
 import System.Exit (ExitCode (..))
@@ -50,6 +50,7 @@ import UnliftIO.Async (async, cancel, race_)
 import UnliftIO.Concurrent (threadDelay)
 import UnliftIO.Exception (bracket)
 import Util
+import Web.Embedded (embeddedContent)
 
 #if defined(dbServerPostgres)
 import qualified Database.PostgreSQL.Simple as PSQL
@@ -158,14 +159,14 @@ smpServerTestStatic = do
   Right ini <- readIniFile iniFile
   lookupValue "WEB" "static_path" ini `shouldBe` Right (T.pack webPath)
   let transport = [("host", "localhost"), ("port", "5223"), ("log_tls_errors", "off"), ("websockets", "off")]
-      web = [("http", "8000"), ("https", "5223"), ("cert", "tests/fixtures/web.crt"), ("key", "tests/fixtures/web.key"), ("static_path", T.pack webPath)]
+      web = [("http", "8000"), ("https", "5223"), ("cert", "tests/fixtures/web.crt"), ("key", "tests/fixtures/web.key"), ("static_path", T.pack webPath), ("admin_password", "test admin password")]
       ini' = ini {iniSections = HM.insert "TRANSPORT" transport $ HM.insert "WEB" web (iniSections ini)}
   writeIniFile iniFile ini'
 
   Right ini_ <- readIniFile iniFile
   lookupValue "WEB" "https" ini_ `shouldBe` Right "5223"
 
-  let smpServerCLI' = smpServerCLI_ SMPWeb.smpGenerateSite serveStaticFiles attachStaticFiles
+  let smpServerCLI' = smpServerCLI_ SMPWeb.smpGenerateSite serveStaticFiles attachStaticFiles (Just $ reportsHtml embeddedContent)
   let server = capture_ (withArgs ["start"] $ smpServerCLI' cfgPath logPath `catchAny` print)
   bracket (async server) cancel $ \_t -> do
     threadDelay 1000000
@@ -176,6 +177,14 @@ smpServerTestStatic = do
     manager <- H1.newManager H1.defaultManagerSettings
     H1.responseBody <$> H1.httpLbs "http://127.0.0.1:8000" manager `shouldReturn` html
     logDebug "Plain HTTP works"
+    reportPage <- H1.httpLbs "http://127.0.0.1:8000/report" manager
+    H1.responseStatus reportPage `shouldBe` N.ok200
+    BL.toStrict (H1.responseBody reportPage) `shouldSatisfy` (">Report a link</h1>" `B.isInfixOf`)
+    adminPage <- H1.httpLbs "http://127.0.0.1:8000/admin" manager
+    H1.responseStatus adminPage `shouldBe` N.ok200
+    BL.toStrict (H1.responseBody adminPage) `shouldSatisfy` ("name=\"password\"" `B.isInfixOf`)
+    doesFileExist (logPath <> "/smp-server-reports.log") `shouldReturn` True
+    logDebug "Report pages work"
 
     threadDelay 2000000
 

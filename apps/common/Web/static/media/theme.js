@@ -24,6 +24,6 @@
   if (stored === DARK || (stored === null && matchMedia("(prefers-color-scheme: dark)").matches)) root.classList.add(DARK)
 
   document.addEventListener("click", (e) => {
-    if (e.target.closest(".theme-switch")) saveTheme(root.classList.toggle(DARK) ? DARK : LIGHT)
+    if (e.target.closest(".theme-switch-btn")) saveTheme(root.classList.toggle(DARK) ? DARK : LIGHT)
   })
 }

@@ -33,6 +33,8 @@
     mobileConnURIanchor.href = appURI
     console.log("app URI: ", appURI)
     connURIel.innerText = "/c " + connURI
+    const reportLink = document.getElementById("report_link")
+    if (reportLink && action.length == 1) reportLink.href = "/report?link=" + encodeURIComponent(connURI)
     for (const connQRCode of connQRCodes) {
       try {
         await QRCode.toCanvas(connQRCode, connURI, {

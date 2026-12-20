@@ -39,7 +39,7 @@ module Simplex.Messaging.Server.Main
   ) where
 
 import Control.Concurrent.STM
-import Control.Exception (finally)
+import Control.Exception (bracket, finally)
 import Control.Logger.Simple
 import Control.Monad
 import qualified Data.Attoparsec.ByteString.Char8 as A
@@ -66,14 +66,17 @@ import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (parseAll)
 import Network.URI (URI (..), URIAuth (..), parseAbsoluteURI)
 import Simplex.Messaging.Protocol (BasicAuth (..), ProtoServerWithAuth (ProtoServerWithAuth), data SMPServer)
-import Simplex.Messaging.Server (AttachHTTP, runSMPServer)
+import Network.Wai (Middleware)
+import Simplex.Messaging.Server (AttachHTTP, runSMPServerEnv)
 import Simplex.Messaging.Server.CLI
 import Simplex.Messaging.Server.Env.STM
 import Simplex.Messaging.Server.Expiration
 import Simplex.Messaging.Server.Information
 import Simplex.Messaging.Server.Main.Init
 import Simplex.Messaging.Server.Web (EmbeddedWebParams (..), WebHttpsParams (..))
-import Simplex.Messaging.Server.MsgStore.Types (SQSType (..), SMSType (..))
+import Simplex.Messaging.Server.Web.Reports (newReportsWeb, reportsMiddleware)
+import Simplex.Messaging.Server.Reports (closeReportStore, newReportStore)
+import Simplex.Messaging.Server.MsgStore.Types (MsgStoreClass, SQSType (..), SMSType (..))
 import Simplex.Messaging.Server.Names (NamesConfig (..), RpcAuth (..))
 import Simplex.Messaging.Transport (supportedProxyClientSMPRelayVRange, alpnSupportedSMPHandshakes, supportedServerSMPRelayVRange)
 import Simplex.Messaging.Transport.Client (TransportHost (..), defaultSocksProxy)
@@ -107,16 +110,17 @@ import System.IO (IOMode (..), withFile)
 #endif
 
 smpServerCLI :: FilePath -> FilePath -> IO ()
-smpServerCLI = smpServerCLI_ (\_ _ _ -> pure ()) (\_ -> pure ()) (\_ -> error "attachStaticFiles not available")
+smpServerCLI = smpServerCLI_ (\_ _ _ -> pure ()) (\_ -> pure ()) (\_ _ -> error "attachStaticFiles not available") Nothing
 
 smpServerCLI_ ::
   (ServerInformation -> Maybe TransportHost -> FilePath -> IO ()) ->
   (EmbeddedWebParams -> IO ()) ->
-  (FilePath -> (AttachHTTP -> IO ()) -> IO ()) ->
+  (FilePath -> Middleware -> (AttachHTTP -> IO ()) -> IO ()) ->
+  Maybe ByteString ->
   FilePath ->
   FilePath ->
   IO ()
-smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
+smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPath logPath =
   getCliCommand' (cliCommandP cfgPath logPath iniFile) serverVersion >>= \case
     Init opts ->
       doesFileExist iniFile >>= \case
@@ -284,6 +288,8 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
     storeMsgsFilePath = combine logPath "smp-server-messages.log"
     storeMsgsJournalDir = storeMsgsJournalDir' logPath
     storeNtfsFilePath = combine logPath "smp-server-ntfs.log"
+    reportsLogFilePath = combine logPath "smp-server-reports.log"
+    minAdminPasswordLength = 16
     readStoreType :: Ini -> Either String AStoreType
     readStoreType ini = case (iniStoreQueues, iniStoreMessage) of
       ("memory", "memory") -> Right $ ASType SQSMemory SMSMemory
@@ -417,19 +423,34 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
                     newQueuesAllowed = allowNewQueues cfg,
                     basicAuthEnabled = isJust newQueueBasicAuth
                   }
+          env <- newEnv cfg
+          let runSMP attachHTTP_ = newEmptyTMVarIO >>= \started -> runSMPServerEnv started env attachHTTP_
           case webStaticPath' of
-            Just path | sharedHTTP -> do
-              runWebServer path Nothing ServerInformation {config, information}
-              attachStaticFiles path $ \attachHTTP -> do
-                logDebug "Allocated web server resources"
-                runSMPServer cfg (Just attachHTTP) `finally` logDebug "Releasing web server resources..."
-            Just path -> do
-              runWebServer path webHttpsParams' ServerInformation {config, information}
-              runSMPServer cfg Nothing
+            Just path -> withWebRoutes env $ \routes ->
+              if sharedHTTP
+                then do
+                  runWebServer path Nothing routes ServerInformation {config, information}
+                  attachStaticFiles path routes $ \attachHTTP -> do
+                    logDebug "Allocated web server resources"
+                    runSMP (Just attachHTTP) `finally` logDebug "Releasing web server resources..."
+                else do
+                  runWebServer path webHttpsParams' routes ServerInformation {config, information}
+                  runSMP Nothing
             Nothing -> do
               logWarn "No server static path set"
-              runSMPServer cfg Nothing
+              runSMP Nothing
           logDebug "Bye"
+        withWebRoutes :: MsgStoreClass s => Env s -> (Middleware -> IO ()) -> IO ()
+        withWebRoutes env runWeb = case reportsHtml_ of
+          Nothing -> runWeb id
+          Just pageHtml -> do
+            adminPassword <- forM (eitherToMaybe $ lookupValue "WEB" "admin_password" ini) $ \p ->
+              if T.length p < minAdminPasswordLength
+                then exitError $ "Error: [WEB] admin_password must have " <> show minAdminPasswordLength <> " characters or more"
+                else pure $ encodeUtf8 p
+            bracket (newReportStore reportsLogFilePath) closeReportStore $ \rs -> do
+              w <- newReportsWeb pageHtml adminPassword rs
+              runWeb $ reportsMiddleware w env
         logStats = settingIsOn "STORE_LOG" "log_stats" ini
         c = combine cfgPath . ($ defaultX509Config)
         restoreMessagesFile path = case iniOnOff "STORE_LOG" "restore_messages" ini of
@@ -539,14 +560,14 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
             }
         textToOwnServers :: Text -> [ByteString]
         textToOwnServers = map encodeUtf8 . T.words
-        runWebServer webStaticPath webHttpsParams si = do
+        runWebServer webStaticPath webHttpsParams webRoutes si = do
           let onionHost =
                 either (const Nothing) (find isOnion) $
                   strDecode @(L.NonEmpty TransportHost) . encodeUtf8 =<< lookupValue "TRANSPORT" "host" ini
               webHttpPort = eitherToMaybe (lookupValue "WEB" "http" ini) >>= readMaybe . T.unpack
           generateSite si onionHost webStaticPath
           when (isJust webHttpPort || isJust webHttpsParams) $
-            serveStaticFiles EmbeddedWebParams {webStaticPath, webHttpPort, webHttpsParams}
+            serveStaticFiles EmbeddedWebParams {webStaticPath, webRoutes, webHttpPort, webHttpsParams}
           where
             isOnion = \case THOnionHost _ -> True; _ -> False
         webHttpsParams' = do

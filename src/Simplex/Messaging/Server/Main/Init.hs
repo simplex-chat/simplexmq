@@ -194,7 +194,10 @@ iniFileContent cfgPath logPath opts host basicAuth controlPortPwds =
         \# Not required for running relay on onion address.\n"
     <> (webDisabled <> "https = 443\n")
     <> (webDisabled <> "cert = " <> T.pack httpsCertFile <> "\n")
-    <> (webDisabled <> "key = " <> T.pack httpsKeyFile <> "\n")
+    <> (webDisabled <> "key = " <> T.pack httpsKeyFile <> "\n\n")
+    <> "# Password of the page /admin to review reports about links (16 characters or more).\n\
+        \# Reports are accepted on the page /report also without it.\n\
+        \# admin_password =\n"
   where
     InitOptions {enableStoreLog, dbOptions, socksProxy, ownDomains, controlPort, webStaticPath, disableWeb, logStats} = opts
     defaultServerPorts = "5223,443"
