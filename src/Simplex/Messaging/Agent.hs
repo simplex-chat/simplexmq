@@ -2129,35 +2129,32 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
           tryAtomicCommand $ ackStep "ICAck" srv rId srvMsgId Nothing
         ICAllowSecure _rId (Just _) -> cmdError $ AGENT A_VERSION
         ICAllowSecure _rId Nothing -> withServer' . tryMoveableCommand $ do
-          clientVRange <- asks $ smpClientVRange . config
-          e2eVersion <- asks $ maxVersion . e2eEncryptVRange . config
           env <- ask
-          prepareStep c connId cmdId "ICAllowSecure" (storeConnConfirmation clientVRange e2eVersion env) >>= \case
+          r_ <- prepareStep c connId cmdId "ICAllowSecure" $ \db -> runExceptT $ do
+            (SomeConn _ conn, AcceptedConfirmation {senderConf, ownConnInfo}) <-
+              (,) <$> ExceptT (getConn db connId) <*> ExceptT (getAcceptedConfirmation db connId)
+            let connectReplyQueues_ cData sq_ = case L.nonEmpty $ smpReplyQueues senderConf of
+                  Just qs -> Right <$> connectReplyQueues db env cData ownConnInfo sq_ qs
+                  Nothing -> Left (pure ()) <$ liftIO (deleteCommand db cmdId)
+            case conn of
+              RcvConnection cData _ -> connectReplyQueues_ cData Nothing
+              -- duplex connection is matched to handle SKEY retries
+              DuplexConnection cData _ (sq :| _) -> connectReplyQueues_ cData (Just sq)
+              _ -> throwE $ SEAgentError $ INTERNAL $ "incorrect connection type " <> show (internalCmdTag cmd)
+          case r_ of
             Nothing -> pure CCDeleted
             Just (sq@SndQueue {status}, confMsgId) ->
               tryAllErrors (when (status == New) $ secureSndQueue c NRMBackground sq) >>= \case
                 Left e
-                  | temporaryOrHostError e -> if Just (qServer sq) == server_ then throwE e else moveCommand (qServer sq)
+                  | temporaryOrHostError e && Just server /= server_ -> do
+                      -- In case the server is different we update server to remove command from this (connId, srv) queue
+                      moved <- withConnLock c connId "ICAllowSecure" . withStore c $ \db -> ifM (checkCommandExists db cmdId) (True <$$ updateCommandServer db cmdId server) (pure $ Right False)
+                      if moved then CCMoved <$ lift (getAsyncCmdWorker True c connId (Just server)) else pure CCDeleted
+                  | temporaryOrHostError e -> throwE e
                 r -> CCDeleted <$ commitStep c connId cmdId "ICAllowSecure" (secureConnConfirmation sq confMsgId r)
+              where
+                server = qServer sq
           where
-            storeConnConfirmation clientVRange e2eVersion env db = runExceptT $ do
-              SomeConn _ conn <- ExceptT $ getConn db connId
-              AcceptedConfirmation {senderConf, ownConnInfo} <- ExceptT $ getAcceptedConfirmation db connId
-              (cData, sq_) <- case conn of
-                RcvConnection cData _ -> pure (cData, Nothing)
-                DuplexConnection cData _ (sq :| _) -> pure (cData, Just sq)
-                _ -> throwE $ SEAgentError $ INTERNAL $ "incorrect connection type " <> show (internalCmdTag cmd)
-              case smpReplyQueues senderConf of
-                [] -> Left (pure ()) <$ liftIO (deleteCommand db cmdId)
-                qInfo@(SMPQueueInfo _ SMPQueueAddress {queueMode}) : _ -> do
-                  qInfo' <- maybe (throwE $ SEAgentError $ AGENT A_VERSION) pure $ qInfo `proveCompatible` clientVRange <* guard (senderCanSecure queueMode)
-                  let storeConf sq = storeConfirmation db e2eVersion cData sq Nothing $ AgentConnInfo ownConnInfo
-                  Right <$> case sq_ of
-                    Nothing -> do
-                      (sq, _) <- liftIO $ runReaderT (newSndQueue userId connId qInfo' Nothing) env
-                      sq' <- ExceptT $ upgradeRcvConnToDuplex db connId sq
-                      (sq',) <$> storeConf sq'
-                    Just sq -> (sq,) <$> (liftIO (getConnInfoDelivery db sq) >>= maybe (storeConf sq) pure)
             secureConnConfirmation sq confMsgId r db = case r of
                   Left e -> Right (notify $ ERR e, pure ()) <$ deleteMsg db connId confMsgId
                   Right () ->
@@ -2171,9 +2168,6 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
                       Right (SomeConn _ SndConnection {}) -> pure $ Right (pure (), pure ())
                       Left e -> pure $ Left e
                       Right _ -> pure $ Left $ SEAgentError $ INTERNAL "ICAllowSecure: send queue not found"
-            moveCommand srv = do
-              moved <- withConnLock c connId "ICAllowSecure" . withStore c $ \db -> ifM (checkCommandExists db cmdId) (True <$$ updateCommandServer db cmdId srv) (pure $ Right False)
-              if moved then CCMoved <$ lift (getAsyncCmdWorker True c connId (Just srv)) else pure CCDeleted
         ICDuplexSecure {} -> cmdError $ AGENT A_VERSION
         ICReplyDel -> withServer' . tryAtomicCommand $ secureReply c cmdId connId
         -- ICDeleteConn is no longer used, but it can be present in old client databases
@@ -4364,7 +4358,22 @@ switchStatusError q expected actual =
       <> (", expected=" <> show expected)
       <> (", actual=" <> show actual)
 
-secureConfirmQueueAsync :: AgentClient -> AsyncCmdId -> Maybe InvitationId -> ConnData -> Maybe RcvQueue -> SndQueue -> SMPServerWithAuth -> ConnInfo -> Maybe (CR.SndE2ERatchetParams 'C.X448) -> SubscriptionMode -> AM SndQueueSecured
+connectReplyQueues :: DB.Connection -> Env -> ConnData -> ConnInfo -> Maybe SndQueue -> NonEmpty SMPQueueInfo -> ExceptT StoreError IO (SndQueue, InternalId)
+connectReplyQueues db env cData@ConnData {userId, connId} ownConnInfo sq_ (qInfo@(SMPQueueInfo _ SMPQueueAddress {queueMode}) :| _) = do
+  let AgentConfig {smpClientVRange = clientVRange, e2eEncryptVRange} = config env
+  case qInfo `proveCompatible` clientVRange <* guard (senderCanSecure queueMode) of
+    Nothing -> throwE $ SEAgentError $ AGENT A_VERSION
+    Just qInfo' -> case sq_ of
+      Nothing -> upgradeConn >>= \sq' -> (sq',) <$> storeConf sq'
+      -- in case of SKEY retry the connection is already duplex
+      Just sq -> (sq,) <$> (liftIO (getConnInfoDelivery db sq) >>= maybe (storeConf sq) pure)
+      where
+        storeConf sq = storeConfirmation db (maxVersion e2eEncryptVRange) cData sq Nothing $ AgentConnInfo ownConnInfo
+        upgradeConn = do
+          (sq, _) <- liftIO $ runReaderT (newSndQueue userId connId qInfo' Nothing) env
+          ExceptT $ upgradeRcvConnToDuplex db connId sq
+
+secureConfirmQueueAsync :: AgentClient ->AsyncCmdId -> Maybe InvitationId -> ConnData -> Maybe RcvQueue -> SndQueue -> SMPServerWithAuth -> ConnInfo -> Maybe (CR.SndE2ERatchetParams 'C.X448) -> SubscriptionMode -> AM SndQueueSecured
 secureConfirmQueueAsync c cmdId invId_ cData rq_ sq srv connInfo e2eEncryption_ subMode = do
   (sqSecured, sq') <- agentSecureSndQueue c NRMBackground cData sq
   qInfo <- mkAgentConfirmation c NRMBackground cData rq_ sq srv connInfo subMode
