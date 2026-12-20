@@ -1,6 +1,7 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE StandaloneDeriving #-}
@@ -20,6 +21,7 @@ import qualified Data.Map.Strict as M
 import qualified Data.X509 as X
 import qualified Data.X509.Validation as XV
 import SMPClient
+import Simplex.Messaging.Agent.Protocol (AConnShortLink)
 import Simplex.FileTransfer.Protocol (FileInfo (..))
 import Simplex.FileTransfer.Server.Store (FileRec (..), FileRecipient (..), FileStoreClass (..), RoundedFileTime, STMFileStore (..))
 import Simplex.FileTransfer.Server.StoreLog (FileStoreLogRecord (..), readWriteFileStore, serverFileName)
@@ -74,6 +76,10 @@ storeLogTests =
     let pubKey = fst <$> atomically (C.generateAuthKeyPair C.SEd25519 g)
         rcvSr = sr {serviceRole = SRMessaging}
         blockedWithNotice = BlockingInfo {reason = BRContent, notice = Just ClientNotice {ttl = Just 86400}}
+        report reason comment t = QueueReport {reason, comment, reportedAt = RoundedSystemTime t}
+        r1 = report (Just BRSpam) "first" 1000
+        r2 = report Nothing "" 1001
+        r3 = report (Just BRContent) "after review" 1003
     newKeys <- runIO $ L.fromList <$> sequence [pubKey, pubKey]
     testSMPStoreLog
       ("SMP server store log, queueMode = " <> show qm)
@@ -132,6 +138,24 @@ storeLogTests =
             state = M.fromList [(rId, qr {rcvServiceId = Just serviceId, status = EntityBlocked blockedWithNotice})]
           },
         SLTC
+          { name = "add reports, dismiss and report again",
+            saved = [CreateQueue rId qr, AddReport rId testShortLink r1, AddReport rId testShortLink r2, SetReportStatus rId RSDismissed (RoundedSystemTime 1002) 2 0, AddReport rId testShortLink r3],
+            compacted = [CreateQueue rId qr, AddReport rId testShortLink r1, AddReport rId testShortLink r2, AddReport rId testShortLink r3, SetReportStatus rId RSDismissed (RoundedSystemTime 1002) 3 1],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
+          { name = "keep reports of deleted queue",
+            saved = [CreateQueue rId qr, AddReport rId testShortLink r1, DeleteQueue rId],
+            compacted = [AddReport rId testShortLink r1, SetReportStatus rId RSNew (RoundedSystemTime 1000) 1 1],
+            state = M.fromList []
+          },
+        SLTC
+          { name = "delete reports",
+            saved = [CreateQueue rId qr, AddReport rId testShortLink r1, SetReportStatus rId (RSBlocked BRSpam) (RoundedSystemTime 1002) 1 0, DeleteReports rId],
+            compacted = [CreateQueue rId qr],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
           { name = "delete notifier",
             saved = [CreateQueue rId qr, AddNotifier rId ntfCreds, DeleteNotifier rId],
             compacted = [CreateQueue rId qr],
@@ -165,6 +189,9 @@ newTestServiceRec g = do
         serviceCreatedAt
       }
 
+testShortLink :: AConnShortLink
+testShortLink = either error id $ strDecode "https://localhost/a#zWiqx2UsTDuBWagYHRvy-70xoKKkUUcOD3jxvZANGj8?p=10001&c=LcJUMfVhwD8yxjAiSaDzzGF3-kLG4Uh0Fl_ZIjrRwjI"
+
 testSMPStoreLog :: String -> [SMPStoreLogTestCase] -> Spec
 testSMPStoreLog testSuite tests =
   describe testSuite $ forM_ tests $ \t@SLTC {name, saved} -> it name $ do
@@ -174,7 +201,7 @@ testSMPStoreLog testSuite tests =
     replicateM_ 3 $ testReadWrite t
 #if defined(dbServerPostgres)
     (sCnt, qCnt) <- importStoreLogToDatabase testStoreLogFile testStoreDBOpts
-    fromIntegral (sCnt + qCnt) `shouldBe` length (compacted t)
+    fromIntegral (sCnt + qCnt) `shouldBe` length (filter isEntity $ compacted t)
     imported <- B.readFile $ testStoreLogFile <> ".bak"
     (sCnt', qCnt') <- exportDatabaseToStoreLog testStoreDBOpts testStoreLogFile
     sCnt' `shouldBe` fromIntegral sCnt
@@ -183,6 +210,12 @@ testSMPStoreLog testSuite tests =
     imported `shouldBe` exported
 #endif
   where
+#if defined(dbServerPostgres)
+    isEntity = \case
+      NewService _ -> True
+      CreateQueue {} -> True
+      _ -> False
+#endif
     testReadWrite SLTC {compacted, state} = do
       st <- newMsgStore testSMTStoreConfig
       l <- readWriteQueueStore True (mkQueue st) testStoreLogFile $ queueStore st

@@ -183,7 +183,6 @@ smpServerTestStatic = do
     adminPage <- H1.httpLbs "http://127.0.0.1:8000/admin" manager
     H1.responseStatus adminPage `shouldBe` N.ok200
     BL.toStrict (H1.responseBody adminPage) `shouldSatisfy` ("name=\"password\"" `B.isInfixOf`)
-    doesFileExist (logPath <> "/smp-server-reports.log") `shouldReturn` True
     logDebug "Report pages work"
 
     threadDelay 2000000

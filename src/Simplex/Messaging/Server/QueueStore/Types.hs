@@ -14,6 +14,7 @@ import Control.Concurrent.STM
 import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty)
 import Data.Map.Strict (Map)
+import Simplex.Messaging.Agent.Protocol (AConnShortLink)
 import Simplex.Messaging.Protocol
 import Simplex.Messaging.Server.QueueStore
 import Simplex.Messaging.SystemTime
@@ -49,6 +50,13 @@ class StoreQueueClass q => QueueStoreClass q s where
   setQueueServices :: (PartyI p, ServiceParty p) => s -> SParty p -> Maybe ServiceId -> [q] -> IO (Either ErrorType (Map RecipientId (Either ErrorType ())))
   getQueueNtfServices :: s -> [(NotifierId, a)] -> IO (Either ErrorType ([(Maybe ServiceId, [(NotifierId, a)])], [(NotifierId, a)]))
   getServiceQueueCountHash :: (PartyI p, ServiceParty p) => s -> SParty p -> ServiceId -> IO (Either ErrorType (Int64, IdsHash))
+  addQueueReport :: s -> q -> AConnShortLink -> QueueReport -> IO (Either ErrorType ())
+  setReportStatus :: s -> RecipientId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType ())
+  getReportedQueues :: s -> ReportList -> Int -> IO (Either ErrorType [ReportedQueue])
+  getReportedQueue :: s -> RecipientId -> IO (Either ErrorType (Maybe ReportedQueue))
+  getQueueReports :: s -> RecipientId -> IO (Either ErrorType [QueueReport])
+  getReportCounts :: s -> IO (Either ErrorType (Map ReportList Int))
+  deleteQueueReports :: s -> RecipientId -> IO (Either ErrorType ())
 
 data EntityCounts = EntityCounts
   { queueCount :: Int,

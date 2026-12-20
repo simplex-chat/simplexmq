@@ -31,6 +31,9 @@ module Simplex.Messaging.Server.StoreLog
     logUpdateQueueTime,
     logNewService,
     logQueueService,
+    logAddReport,
+    logReportStatus,
+    logDeleteReports,
     readWriteStoreLog,
     readLogLines,
     foldLogLines,
@@ -52,6 +55,7 @@ import qualified Data.Text as T
 import Data.Time.Clock (UTCTime, addUTCTime, getCurrentTime, nominalDay)
 import Data.Time.Format.ISO8601 (iso8601Show, iso8601ParseM)
 import GHC.IO (catchAny)
+import Simplex.Messaging.Agent.Protocol (AConnShortLink)
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Protocol
@@ -78,6 +82,9 @@ data StoreLogRecord
   | UpdateTime QueueId SystemDate
   | NewService ServiceRec
   | QueueService RecipientId ASubscriberParty (Maybe ServiceId)
+  | AddReport RecipientId AConnShortLink QueueReport
+  | SetReportStatus RecipientId ReportStatus SystemSeconds Int Int
+  | DeleteReports RecipientId
   deriving (Show)
 
 data SLRTag
@@ -95,6 +102,9 @@ data SLRTag
   | UpdateTime_
   | NewService_
   | QueueService_
+  | AddReport_
+  | SetReportStatus_
+  | DeleteReports_
 
 instance StrEncoding QueueRec where
   strEncode QueueRec {recipientKeys, rcvDhSecret, rcvServiceId, senderId, senderKey, queueMode, queueData, notifier, status, updatedAt} =
@@ -166,6 +176,9 @@ instance StrEncoding SLRTag where
     UpdateTime_ -> "TIME"
     NewService_ -> "NEW_SERVICE"
     QueueService_ -> "QUEUE_SERVICE"
+    AddReport_ -> "REPORT"
+    SetReportStatus_ -> "RSTATUS"
+    DeleteReports_ -> "RDELETE"
 
   strP =
     A.choice
@@ -182,7 +195,10 @@ instance StrEncoding SLRTag where
         "NDELETE" $> DeleteNotifier_,
         "TIME" $> UpdateTime_,
         "NEW_SERVICE" $> NewService_,
-        "QUEUE_SERVICE" $> QueueService_
+        "QUEUE_SERVICE" $> QueueService_,
+        "REPORT" $> AddReport_,
+        "RSTATUS" $> SetReportStatus_,
+        "RDELETE" $> DeleteReports_
       ]
 
 instance StrEncoding StoreLogRecord where
@@ -201,6 +217,9 @@ instance StrEncoding StoreLogRecord where
     UpdateTime rId t ->  strEncode (UpdateTime_, rId, t)
     NewService sr -> strEncode (NewService_, sr)
     QueueService rId party serviceId -> strEncode (QueueService_, rId, party, serviceId)
+    AddReport rId link r -> strEncode (AddReport_, rId, link, r)
+    SetReportStatus rId status ts n n' -> strEncode (SetReportStatus_, rId, status, ts, n, n')
+    DeleteReports rId -> strEncode (DeleteReports_, rId)
 
   strP =
     strP_ >>= \case
@@ -218,6 +237,9 @@ instance StrEncoding StoreLogRecord where
       UpdateTime_ -> UpdateTime <$> strP_ <*> strP
       NewService_ -> NewService <$> strP
       QueueService_ -> QueueService <$> strP_ <*> strP_ <*> strP
+      AddReport_ -> AddReport <$> strP_ <*> strP_ <*> strP
+      SetReportStatus_ -> SetReportStatus <$> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP
+      DeleteReports_ -> DeleteReports <$> strP
 
 openWriteStoreLog :: Bool -> FilePath -> IO (StoreLog 'WriteMode)
 openWriteStoreLog append f = do
@@ -288,6 +310,15 @@ logNewService s  = writeStoreLogRecord s . NewService
 
 logQueueService :: (PartyI p, ServiceParty p) => StoreLog 'WriteMode -> RecipientId -> SParty p -> Maybe ServiceId -> IO ()
 logQueueService s rId party = writeStoreLogRecord s . QueueService rId (ASP party)
+
+logAddReport :: StoreLog 'WriteMode -> RecipientId -> AConnShortLink -> QueueReport -> IO ()
+logAddReport s rId link r = writeStoreLogRecord s $ AddReport rId link r
+
+logReportStatus :: StoreLog 'WriteMode -> RecipientId -> ReportStatus -> SystemSeconds -> Int -> Int -> IO ()
+logReportStatus s rId status ts n n' = writeStoreLogRecord s $ SetReportStatus rId status ts n n'
+
+logDeleteReports :: StoreLog 'WriteMode -> RecipientId -> IO ()
+logDeleteReports s = writeStoreLogRecord s . DeleteReports
 
 readWriteStoreLog :: (FilePath -> s -> IO ()) -> (StoreLog 'WriteMode -> s -> IO ()) -> FilePath -> s -> IO (StoreLog 'WriteMode)
 readWriteStoreLog readStore writeStore f st =

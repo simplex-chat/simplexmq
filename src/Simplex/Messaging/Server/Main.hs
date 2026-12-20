@@ -39,7 +39,7 @@ module Simplex.Messaging.Server.Main
   ) where
 
 import Control.Concurrent.STM
-import Control.Exception (bracket, finally)
+import Control.Exception (finally)
 import Control.Logger.Simple
 import Control.Monad
 import qualified Data.Attoparsec.ByteString.Char8 as A
@@ -75,7 +75,6 @@ import Simplex.Messaging.Server.Information
 import Simplex.Messaging.Server.Main.Init
 import Simplex.Messaging.Server.Web (EmbeddedWebParams (..), WebHttpsParams (..))
 import Simplex.Messaging.Server.Web.Reports (newReportsWeb, reportsMiddleware)
-import Simplex.Messaging.Server.Reports (closeReportStore, newReportStore)
 import Simplex.Messaging.Server.MsgStore.Types (MsgStoreClass, SQSType (..), SMSType (..))
 import Simplex.Messaging.Server.Names (NamesConfig (..), RpcAuth (..))
 import Simplex.Messaging.Transport (supportedProxyClientSMPRelayVRange, alpnSupportedSMPHandshakes, supportedServerSMPRelayVRange)
@@ -100,10 +99,11 @@ import Simplex.Messaging.Server.MsgStore.Postgres
 import Simplex.Messaging.Server.MsgStore.STM (STMStoreConfig (..))
 import Simplex.Messaging.Server.MsgStore.Types (MsgStoreClass (..), newMsgStore)
 import Simplex.Messaging.Server.QueueStore.Postgres.Config
-import Simplex.Messaging.Server.QueueStore.Postgres (PostgresQueueStore, batchInsertQueues, batchInsertServices, foldQueueRecs, foldServiceRecs)
+import Simplex.Messaging.Server.QueueStore.Postgres (PostgresQueueStore, batchInsertQueues, batchInsertReports, batchInsertServices, foldQueueRecs, foldServiceRecs, getAllQueueReports)
 import Simplex.Messaging.Server.QueueStore.STM (STMQueueStore (..))
 import Simplex.Messaging.Server.QueueStore.Types
 import Simplex.Messaging.Server.StoreLog (closeStoreLog, logNewService, logCreateQueue, openWriteStoreLog)
+import Simplex.Messaging.Server.StoreLog.ReadWrite (writeQueueReports)
 import Simplex.Messaging.Util (ifM)
 import System.Directory (renameFile)
 import System.IO (IOMode (..), withFile)
@@ -288,7 +288,6 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
     storeMsgsFilePath = combine logPath "smp-server-messages.log"
     storeMsgsJournalDir = storeMsgsJournalDir' logPath
     storeNtfsFilePath = combine logPath "smp-server-ntfs.log"
-    reportsLogFilePath = combine logPath "smp-server-reports.log"
     minAdminPasswordLength = 16
     readStoreType :: Ini -> Either String AStoreType
     readStoreType ini = case (iniStoreQueues, iniStoreMessage) of
@@ -448,9 +447,8 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
               if T.length p < minAdminPasswordLength
                 then exitError $ "Error: [WEB] admin_password must have " <> show minAdminPasswordLength <> " characters or more"
                 else pure $ encodeUtf8 p
-            bracket (newReportStore reportsLogFilePath) closeReportStore $ \rs -> do
-              w <- newReportsWeb pageHtml adminPassword rs
-              runWeb $ reportsMiddleware w env
+            w <- newReportsWeb pageHtml adminPassword
+            runWeb $ reportsMiddleware w env
         logStats = settingIsOn "STORE_LOG" "log_stats" ini
         c = combine cfgPath . ($ defaultX509Config)
         restoreMessagesFile path = case iniOnOff "STORE_LOG" "restore_messages" ini of
@@ -647,6 +645,7 @@ importStoreLogToDatabase storeLogFile dbOpts = do
   ps :: PostgresQueueStore PostgresQueue <- newQueueStore @PostgresQueue storeCfg
   sCnt <- batchInsertServices services' ps
   qCnt <- batchInsertQueues True qs ps
+  void . (`batchInsertReports` ps) =<< readTVarIO (reports st)
   closeQueueStore @PostgresQueue ps
   renameFile storeLogFile $ storeLogFile <> ".bak"
   pure (sCnt, qCnt)
@@ -673,6 +672,7 @@ exportDatabaseToStoreLog dbOpts storeLogFilePath = do
   sl <- openWriteStoreLog False storeLogFilePath
   Sum sCnt <- foldServiceRecs ps $ \sr -> logNewService sl sr $> Sum (1 :: Int)
   Sum qCnt <- foldQueueRecs True True ps $ \(rId, qr) -> logCreateQueue sl rId qr $> Sum (1 :: Int)
+  mapM_ (writeQueueReports sl) =<< getAllQueueReports ps
   closeStoreLog sl
   closeQueueStore @PostgresQueue ps
   pure (sCnt, qCnt)

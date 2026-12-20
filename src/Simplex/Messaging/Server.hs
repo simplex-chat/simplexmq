@@ -36,7 +36,9 @@ module Simplex.Messaging.Server
     controlPortAuth,
     BlockQueueError (..),
     blockSenderQueue,
+    blockStoreQueue,
     unblockSenderQueue,
+    unblockStoreQueue,
     disconnectTransport,
     verifyCmdAuthorization,
     dummyVerifyCmd,
@@ -1065,6 +1067,11 @@ getSenderQueue st qId =
 
 blockSenderQueue :: MsgStoreClass s => QueueId -> BlockingInfo -> M s (Either BlockQueueError ServerEntityStatus)
 blockSenderQueue qId info = do
+  st <- asks msgStore
+  liftIO (getSenderQueue st qId) >>= either (pure . Left . BQEStore) (blockStoreQueue info)
+
+blockStoreQueue :: MsgStoreClass s => BlockingInfo -> (StoreQueue s, QueueRec) -> M s (Either BlockQueueError ServerEntityStatus)
+blockStoreQueue info@BlockingInfo {reason} (q, QueueRec {status}) = do
   quota <- asks $ dailyBlockQueueQuota . config
   stats <- asks serverStats
   blocked <- liftIO $ readIORef $ qBlocked stats
@@ -1074,7 +1081,6 @@ blockSenderQueue qId info = do
       st <- asks msgStore
       Server {subscribers} <- asks server
       r <- liftIO $ runExceptT $ do
-        (q, QueueRec {status}) <- ExceptT $ getSenderQueue st qId
         let rId = recipientId q
         when (status /= EntityBlocked info) $ do
           ExceptT $ blockQueue (queueStore st) q info
@@ -1082,6 +1088,7 @@ blockSenderQueue qId info = do
             getSubscribedClient rId (queueSubscribers subscribers)
               $>>= readTVarIO
               >>= mapM_ (\c -> atomically (writeTBQueue (sndQ c) ([(NoCorrId, rId, ERR $ BLOCKED info)], [])))
+        ExceptT $ setQueueReportStatus st rId $ RSBlocked reason
         pure status
       case r of
         Right EntityActive -> incStat $ qBlocked stats
@@ -1091,12 +1098,22 @@ blockSenderQueue qId info = do
 unblockSenderQueue :: MsgStoreClass s => QueueId -> M s (Either ErrorType (Either Bool BlockingInfo))
 unblockSenderQueue qId = do
   st <- asks msgStore
-  liftIO $ runExceptT $ do
-    (q, QueueRec {status}) <- ExceptT $ getSenderQueue st qId
-    case status of
-      EntityBlocked info -> Right info <$ ExceptT (unblockQueue (queueStore st) q)
-      EntityActive -> pure $ Left True
-      EntityOff -> pure $ Left False
+  liftIO $ getSenderQueue st qId $>>= unblockStoreQueue st
+
+unblockStoreQueue :: MsgStoreClass s => s -> (StoreQueue s, QueueRec) -> IO (Either ErrorType (Either Bool BlockingInfo))
+unblockStoreQueue st (q, QueueRec {status}) = case status of
+  EntityBlocked info -> runExceptT $ do
+    ExceptT $ unblockQueue (queueStore st) q
+    ExceptT $ setQueueReportStatus st (recipientId q) RSUnblocked
+    pure $ Right info
+  EntityActive -> pure $ Right $ Left True
+  EntityOff -> pure $ Right $ Left False
+
+setQueueReportStatus :: forall s. MsgStoreClass s => s -> RecipientId -> ReportStatus -> IO (Either ErrorType ())
+setQueueReportStatus st rId status =
+  getSystemSeconds >>= setReportStatus @(StoreQueue s) (queueStore st) rId status >>= \case
+    Left AUTH -> pure $ Right ()
+    r -> pure r
 
 clientDisconnected :: forall s. Client s -> M s ()
 clientDisconnected c@Client {clientId, subscriptions, ntfSubscriptions, serviceSubsCount, ntfServiceSubsCount, connected, clientTHParams = THandleParams {sessionId, thAuth}, endThreads} = do

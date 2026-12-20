@@ -23,6 +23,8 @@ module Simplex.Messaging.Server.QueueStore.STM
     withLog',
     readQueueRecIO,
     setStatus,
+    restoreReport,
+    restoreReportStatus,
   )
 where
 
@@ -33,13 +35,15 @@ import Data.Bifunctor (first)
 import Data.Bitraversable (bimapM)
 import Data.Functor (($>))
 import Data.Int (Int64)
-import Data.List (partition)
+import Data.List (partition, sortOn)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map.Strict as M
+import Data.Ord (Down (..))
 import Data.Set (Set)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.X509.Validation as XV
+import Simplex.Messaging.Agent.Protocol (AConnShortLink)
 import Simplex.Messaging.Protocol
 import Simplex.Messaging.Server.QueueStore
 import Simplex.Messaging.Server.QueueStore.Types
@@ -59,6 +63,7 @@ data STMQueueStore q = STMQueueStore
     services :: TMap ServiceId STMService,
     serviceCerts :: TMap CertFingerprint ServiceId,
     links :: TMap LinkId RecipientId,
+    reports :: TMap RecipientId (ReportedQueue, [QueueReport]),
     storeLog :: TVar (Maybe (StoreLog 'WriteMode))
   }
 
@@ -82,8 +87,9 @@ instance StoreQueueClass q => QueueStoreClass q (STMQueueStore q) where
     services <- TM.emptyIO
     serviceCerts <- TM.emptyIO
     links <- TM.emptyIO
+    reports <- TM.emptyIO
     storeLog <- newTVarIO Nothing
-    pure STMQueueStore {queues, senders, notifiers, links, services, serviceCerts, storeLog}
+    pure STMQueueStore {queues, senders, notifiers, links, services, serviceCerts, reports, storeLog}
 
   closeQueueStore :: STMQueueStore q -> IO ()
   closeQueueStore STMQueueStore {queues, senders, notifiers, storeLog} = do
@@ -372,6 +378,62 @@ instance StoreQueueClass q => QueueStoreClass q (STMQueueStore q) where
       serviceSel = case party of
         SRecipientService -> serviceRcvQueues
         SNotifierService -> serviceNtfQueues
+
+  addQueueReport :: STMQueueStore q -> q -> AConnShortLink -> QueueReport -> IO (Either ErrorType ())
+  addQueueReport st sq link r =
+    atomically add
+      $>> withLog "addQueueReport" st (\s -> logAddReport s rId link r)
+    where
+      rId = recipientId sq
+      add =
+        ifM
+          (TM.member rId $ reports st)
+          (Right <$> restoreReport st rId link r)
+          (readTVar (reports st) >>= addNew . M.size . M.filter (isPending . fst))
+      addNew pending
+        | pending >= maxPendingQueues = pure $ Left QUOTA
+        | otherwise = Right <$> restoreReport st rId link r
+      isPending rq = reportList rq `elem` [RLNew, RLReview]
+
+  setReportStatus :: STMQueueStore q -> RecipientId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType ())
+  setReportStatus st rId status ts =
+    atomically (TM.lookup rId (reports st) >>= mapM update) >>= \case
+      Nothing -> pure $ Left AUTH
+      Just n -> withLog "setReportStatus" st $ \s -> logReportStatus s rId status ts n 0
+    where
+      update (rq@ReportedQueue {reportCount}, rs) = do
+        TM.insert rId (rq {reportStatus = status, statusAt = ts, newReportCount = 0}, rs) $ reports st
+        pure reportCount
+
+  getReportedQueues :: STMQueueStore q -> ReportList -> Int -> IO (Either ErrorType [ReportedQueue])
+  getReportedQueues st list n = Right . select <$> readTVarIO (reports st)
+    where
+      select = take n . sortOn (Down . statusAt) . filter ((list ==) . reportList) . map fst . M.elems
+
+  getReportedQueue :: STMQueueStore q -> RecipientId -> IO (Either ErrorType (Maybe ReportedQueue))
+  getReportedQueue st rId = Right . fmap fst <$> TM.lookupIO rId (reports st)
+
+  getQueueReports :: STMQueueStore q -> RecipientId -> IO (Either ErrorType [QueueReport])
+  getQueueReports st rId = Right . maybe [] snd <$> TM.lookupIO rId (reports st)
+
+  getReportCounts :: STMQueueStore q -> IO (Either ErrorType (M.Map ReportList Int))
+  getReportCounts st = Right . M.fromListWith (+) . map ((,1) . reportList . fst) . M.elems <$> readTVarIO (reports st)
+
+  deleteQueueReports :: STMQueueStore q -> RecipientId -> IO (Either ErrorType ())
+  deleteQueueReports st rId =
+    atomically (TM.lookupDelete rId $ reports st) >>= \case
+      Nothing -> pure $ Left AUTH
+      Just _ -> withLog "deleteQueueReports" st (`logDeleteReports` rId)
+
+restoreReport :: STMQueueStore q -> RecipientId -> AConnShortLink -> QueueReport -> STM ()
+restoreReport st rId link r@QueueReport {reportedAt} = TM.alter (Just . maybe new add) rId $ reports st
+  where
+    new = (ReportedQueue {reportedQueueId = rId, link, reportStatus = RSNew, statusAt = reportedAt, reportCount = 1, newReportCount = 1}, [r])
+    add (rq@ReportedQueue {reportCount, newReportCount}, rs) =
+      (rq {reportCount = reportCount + 1, newReportCount = newReportCount + 1}, take maxQueueReports (r : rs))
+
+restoreReportStatus :: STMQueueStore q -> RecipientId -> ReportStatus -> SystemSeconds -> Int -> Int -> STM ()
+restoreReportStatus st rId status ts n n' = TM.adjust (first $ \rq -> rq {reportStatus = status, statusAt = ts, reportCount = n, newReportCount = n'}) rId $ reports st
 
 foldRcvServiceQueues :: StoreQueueClass q => STMQueueStore q -> ServiceId -> (a -> (q, QueueRec)  -> IO a) -> a -> IO a
 foldRcvServiceQueues st serviceId f acc =

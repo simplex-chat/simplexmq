@@ -2,7 +2,9 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TupleSections #-}
+{-# LANGUAGE TypeApplications #-}
 
 module Simplex.Messaging.Server.Web.Reports
   ( ReportsWeb (..),
@@ -33,11 +35,12 @@ import qualified Data.ByteArray as BA
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
+import Data.Either (isRight)
 import Data.Functor (($>))
 import Data.Int (Int64)
 import Data.List (find)
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
@@ -47,12 +50,12 @@ import Network.Wai (Middleware, Request (..), Response, getRequestBodyChunk, res
 import Simplex.Messaging.Agent.Protocol (AConnShortLink (..))
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding.String
-import Simplex.Messaging.Protocol (BlockingInfo (..), BlockingReason (..), ErrorType (..), LinkId, SParty (..))
-import Simplex.Messaging.Server (BlockQueueError (..), blockSenderQueue, unblockSenderQueue)
+import Simplex.Messaging.Protocol (BlockingInfo (..), BlockingReason (..), ErrorType (..), RecipientId, SParty (..))
+import Simplex.Messaging.Server (BlockQueueError (..), blockStoreQueue, unblockStoreQueue)
 import Simplex.Messaging.Server.Env.STM (Env (..), msgStore)
 import Simplex.Messaging.Server.MsgStore.Types (MsgStoreClass (..), getQueueRec)
-import Simplex.Messaging.Server.QueueStore (QueueRec (..), ServerEntityStatus (..))
-import Simplex.Messaging.Server.QueueStore.Types (QueueStoreClass (..))
+import Simplex.Messaging.Server.QueueStore
+import Simplex.Messaging.Server.QueueStore.Types (QueueStoreClass (..), StoreQueueClass (..))
 import Simplex.Messaging.Server.Reports
 import Simplex.Messaging.Server.Web (render)
 import Simplex.Messaging.SystemTime
@@ -63,24 +66,23 @@ import Simplex.Messaging.Util (safeDecodeUtf8, tshow)
 data ReportsWeb = ReportsWeb
   { pageHtml :: ByteString,
     adminPassword :: Maybe ByteString,
-    reportStore :: ReportStore,
     sessions :: TMap ByteString SystemSeconds
   }
 
 data AdminCommand
   = ACLogin ByteString
   | ACLogout
-  | ACReview AConnShortLink
-  | ACBlock AConnShortLink BlockingReason
-  | ACUnblock AConnShortLink
-  | ACDismiss AConnShortLink
-  | ACDelete AConnShortLink
+  | ACReview RecipientId
+  | ACBlock RecipientId BlockingReason
+  | ACUnblock RecipientId
+  | ACDismiss RecipientId
+  | ACDelete RecipientId
 
 data AdminResponse
   = ARLoggedIn ByteString
   | ARLoggedOut
-  | ARLinkStatus LinkStatus
-  | ARLinkDeleted
+  | ARReportStatus ReportStatus
+  | ARReportsDeleted
   | ARError AdminError
   deriving (Eq, Show)
 
@@ -88,7 +90,7 @@ data AdminError
   = AELogin
   | AESession
   | AENotFound
-  | AEStatus (Maybe LinkStatus)
+  | AEList ReportList
   | AEQuota Int
   | AEStore ErrorType
   deriving (Eq, Show)
@@ -107,23 +109,24 @@ data ReportResponse
   deriving (Eq, Show)
 
 data LinkState = LinkState
-  { queueStatus :: ServerEntityStatus,
+  { queueId :: RecipientId,
+    queueStatus :: ServerEntityStatus,
     content :: Either String LinkContent
   }
   deriving (Show)
 
-data AdminView = AVList LinkList | AVLink
+data AdminView = AVList ReportList | AVQueue | AVLink
 
-newReportsWeb :: ByteString -> Maybe ByteString -> ReportStore -> IO ReportsWeb
-newReportsWeb pageHtml adminPassword reportStore = do
+newReportsWeb :: ByteString -> Maybe ByteString -> IO ReportsWeb
+newReportsWeb pageHtml adminPassword = do
   sessions <- TM.emptyIO
-  pure ReportsWeb {pageHtml, adminPassword, reportStore, sessions}
+  pure ReportsWeb {pageHtml, adminPassword, sessions}
 
 sessionTTL :: Int64
 sessionTTL = 43200
 
-maxShownLinks :: Int
-maxShownLinks = 100
+maxShownQueues :: Int
+maxShownQueues = 100
 
 sessionCookie :: ByteString
 sessionCookie = "smp_admin"
@@ -143,7 +146,7 @@ reportsMiddleware w env app req respond = case pathInfo req of
   ["admin"] -> respond =<< adminRoute w env req
   _ -> app req respond
 
-reportRoute :: MsgStoreClass s => ReportsWeb -> Env s -> Request -> IO Response
+reportRoute :: forall s. MsgStoreClass s => ReportsWeb -> Env s -> Request -> IO Response
 reportRoute w env req = case requestMethod req of
   "GET" -> do
     admin <- hasSession w req
@@ -155,35 +158,36 @@ reportRoute w env req = case requestMethod req of
   "POST" -> withForm req $ \form -> case reportRequest form of
     Left err -> pure $ page w N.badRequest400 "Report a link" $ reportForm (Just err) (formLink form)
     Right r@ReportRequest {link} ->
-      processReport (reportStore w) (msgStore env) r >>= \case
+      processReport st r >>= \case
         RRAccepted -> pure $ page w N.ok200 "Report sent" $ par "Thank you for your report, we will review it and act as appropriate."
         RRBlocked reason -> pure $ page w N.ok200 "Connection blocked" $ blockedText reason
         RRNotHosted -> pure $ page w N.notFound404 "Report a link" $ par notHostedText
         RRBusy -> pure $ page w N.serviceUnavailable503 "Report a link" $ reportForm (Just "Reports are not accepted now, please try again later.") (Just link)
   _ -> pure methodNotAllowed
   where
+    st = msgStore env
     linkPage admin l = do
-      state_ <- getLinkState (msgStore env) l
-      rl_ <- if admin then getReportedLink (reportStore w) (shortLinkId l) else pure Nothing
-      let operator = if admin then operatorView l state_ rl_ else ""
+      state_ <- getLinkState st l
+      operator <- if admin then operatorView l state_ <$> operatorQueue state_ else pure ""
       pure $ case state_ of
         Left _ -> page w N.notFound404 "Report a link" $ par notHostedText <> operator
         Right LinkState {queueStatus = EntityBlocked BlockingInfo {reason}} -> page w N.ok200 "Connection blocked" $ blockedText reason <> operator
         Right LinkState {queueStatus = EntityOff} -> page w N.notFound404 "Report a link" $ par notHostedText <> operator
         Right LinkState {queueStatus = EntityActive} -> page w N.ok200 "Report a link" $ reportForm Nothing (Just l) <> operator
+    operatorQueue = \case
+      Right LinkState {queueId} -> either (const Nothing) id <$> getReportedQueue @(StoreQueue s) (queueStore st) queueId
+      Left _ -> pure Nothing
 
-adminRoute :: MsgStoreClass s => ReportsWeb -> Env s -> Request -> IO Response
+adminRoute :: forall s. MsgStoreClass s => ReportsWeb -> Env s -> Request -> IO Response
 adminRoute w env req = case adminPassword w of
   Nothing -> pure $ page w N.notFound404 "Administration" $ par "Administration is not configured on this server."
   Just _ -> case requestMethod req of
     "GET" ->
       hasSession w req >>= \case
         False -> pure $ page w N.ok200 "Log in" $ loginForm Nothing
-        True -> do
-          let list = fromMaybe LLNew $ listParam =<< queryParam "list" req
-          groups <- getReportedLinks (reportStore w)
-          entries <- mapM withState $ take maxShownLinks $ M.findWithDefault [] list groups
-          pure $ page w N.ok200 "Reports" $ adminPage list groups entries
+        True -> case queryParam "queue" req of
+          Just s -> either (const $ pure noReportsPage) queuePage $ strDecode s
+          Nothing -> listPage $ fromMaybe RLNew $ listParam =<< queryParam "list" req
     "POST" -> withForm req $ \form -> case adminCommand form of
       Left err -> pure $ page w N.badRequest400 "Reports" $ errorText err
       Right cmd -> do
@@ -191,16 +195,31 @@ adminRoute w env req = case adminPassword w of
         pure $ case r of
           ARLoggedIn token -> redirect "/admin" [("Set-Cookie", sessionCookie <> "=" <> token <> "; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=" <> B.pack (show sessionTTL))]
           ARLoggedOut -> redirect "/admin" [("Set-Cookie", sessionCookie <> "=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0")]
-          ARLinkStatus _ -> redirect (returnPath form) []
-          ARLinkDeleted -> redirect (returnPath form) []
+          ARReportStatus _ -> redirect (returnPath form) []
+          ARReportsDeleted -> redirect (listPath RLNew) []
           ARError AELogin -> page w N.forbidden403 "Log in" $ loginForm (Just "Wrong password.")
           ARError AESession -> redirect "/admin" []
           ARError e -> page w N.conflict409 "Reports" $ errorText (adminErrorText e) <> par (anchor (safeDecodeUtf8 $ returnPath form) "Back")
     _ -> pure methodNotAllowed
   where
-    withState (_, rl@ReportedLink {link}) = (rl,) <$> getLinkState (msgStore env) link
+    st = msgStore env
+    qs = queueStore st
+    listPage list = withStoreError $ do
+      counts <- ExceptT $ getReportCounts @(StoreQueue s) qs
+      rqs <- ExceptT $ getReportedQueues @(StoreQueue s) qs list maxShownQueues
+      entries <- liftIO $ mapM (\rq -> (rq,) <$> getQueueState st rq) rqs
+      pure $ page w N.ok200 "Reports" $ adminPage list counts entries
+    queuePage rId = withStoreError $ do
+      ExceptT (getReportedQueue @(StoreQueue s) qs rId) >>= \case
+        Nothing -> pure noReportsPage
+        Just rq -> do
+          reports <- ExceptT $ getQueueReports @(StoreQueue s) qs rId
+          state_ <- liftIO $ getQueueState st rq
+          pure $ page w N.ok200 "Reports" $ queueReportsPage rq state_ reports
+    noReportsPage = page w N.notFound404 "Reports" $ par "This queue has no reports." <> par (anchor (safeDecodeUtf8 $ listPath RLNew) "Back")
+    withStoreError = fmap (either (page w N.internalServerError500 "Reports" . errorText . adminErrorText . AEStore) id) . runExceptT
 
-processAdminCommand :: MsgStoreClass s => ReportsWeb -> Env s -> Maybe ByteString -> AdminCommand -> IO AdminResponse
+processAdminCommand :: forall s. MsgStoreClass s => ReportsWeb -> Env s -> Maybe ByteString -> AdminCommand -> IO AdminResponse
 processAdminCommand w env token_ = \case
   ACLogin password
     | maybe False (samePassword password) (adminPassword w) -> do
@@ -215,68 +234,72 @@ processAdminCommand w env token_ = \case
   cmd ->
     validSession w token_ >>= \case
       False -> pure $ ARError AESession
-      True -> either ARError id <$> runExceptT (linkCommand cmd)
+      True -> either ARError id <$> runExceptT (queueCommand cmd)
   where
-    rs = reportStore w
+    st = msgStore env
+    qs = queueStore st
     samePassword p p' = BA.constEq (C.sha256Hash p) (C.sha256Hash p')
-    linkCommand = \case
-      ACReview l -> transition l [LSNew] LSReview
-      ACDismiss l -> transition l [LSNew, LSReview] LSDismissed
-      ACBlock l reason -> do
-        status_ <- currentStatus l
-        case status_ of
-          Just (LSBlocked _) -> throwE $ AEStatus status_
-          _ -> do
-            r <- liftIO $ runReaderT (blockSenderQueue (shortLinkId l) BlockingInfo {reason, notice = Nothing}) env
-            case r of
-              Left (BQEQuota n) -> throwE $ AEQuota n
-              Left (BQEStore AUTH) -> throwE AENotFound
-              Left (BQEStore e) -> throwE $ AEStore e
-              Right _ -> setStatus l $ LSBlocked reason
-      ACUnblock l -> do
-        status_ <- currentStatus l
-        case status_ of
-          Just (LSBlocked _) ->
-            liftIO (runReaderT (unblockSenderQueue $ shortLinkId l) env) >>= \case
-              Left AUTH -> throwE AENotFound
-              Left e -> throwE $ AEStore e
-              Right _ -> setStatus l LSUnblocked
-          _ -> throwE $ AEStatus status_
-      ACDelete l -> do
-        status_ <- currentStatus l
-        case status_ of
-          Just (LSBlocked _) -> throwE $ AEStatus status_
-          Just _ -> liftIO (deleteReportedLink rs $ shortLinkId l) $> ARLinkDeleted
+    queueCommand = \case
+      ACReview rId -> transition rId [RLNew] RSReview
+      ACDismiss rId -> transition rId [RLNew, RLReview, RLReported] RSDismissed
+      ACBlock rId reason -> do
+        list_ <- currentList rId
+        when (list_ == Just RLBlocked) $ throwE $ AEList RLBlocked
+        qr <- liftIO (getQueueRec st SRecipient rId) >>= either (throwE . queueError) pure
+        liftIO (runReaderT (blockStoreQueue BlockingInfo {reason, notice = Nothing} qr) env) >>= \case
+          Left (BQEQuota n) -> throwE $ AEQuota n
+          Left (BQEStore e) -> throwE $ queueError e
+          Right _ -> pure $ ARReportStatus $ RSBlocked reason
+      ACUnblock rId -> do
+        list_ <- currentList rId
+        forM_ list_ $ \l -> unless (l == RLBlocked) $ throwE $ AEList l
+        unblocked <-
+          liftIO (getQueueRec st SRecipient rId) >>= \case
+            Right qr -> liftIO (unblockStoreQueue st qr) >>= either (throwE . queueError) (pure . isRight)
+            Left AUTH | isJust list_ -> pure False
+            Left e -> throwE $ queueError e
+        if unblocked then pure $ ARReportStatus RSUnblocked else setStatus rId list_ RSUnblocked
+      ACDelete rId ->
+        currentList rId >>= \case
+          Just RLBlocked -> throwE $ AEList RLBlocked
+          Just _ -> liftIO (deleteQueueReports @(StoreQueue s) qs rId) >>= either (throwE . AEStore) (const $ pure ARReportsDeleted)
           Nothing -> throwE AENotFound
       ACLogin _ -> throwE AESession
       ACLogout -> throwE AESession
-    currentStatus l = liftIO $ fmap linkStatus <$> getReportedLink rs (shortLinkId l)
-    transition l from to = do
-      status_ <- currentStatus l
-      case status_ of
-        Just s | s `elem` from -> setStatus l to
+    currentList rId = liftIO (getReportedQueue @(StoreQueue s) qs rId) >>= either (throwE . AEStore) (pure . fmap reportList)
+    transition rId from status =
+      currentList rId >>= \case
+        Just l | l `elem` from -> setStatus rId (Just l) status
+        Just l -> throwE $ AEList l
         Nothing -> throwE AENotFound
-        _ -> throwE $ AEStatus status_
-    setStatus l s = liftIO $ do
-      setLinkStatus rs l s =<< getSystemSeconds
-      pure $ ARLinkStatus s
+    setStatus rId list_ status = case list_ of
+      Nothing -> pure $ ARReportStatus status
+      Just _ -> do
+        ts <- liftIO getSystemSeconds
+        liftIO (setReportStatus @(StoreQueue s) qs rId status ts) >>= either (throwE . AEStore) (const $ pure $ ARReportStatus status)
+    queueError = \case
+      AUTH -> AENotFound
+      e -> AEStore e
 
-processReport :: MsgStoreClass s => ReportStore -> s -> ReportRequest -> IO ReportResponse
-processReport rs st ReportRequest {link, reason, comment} =
+processReport :: MsgStoreClass s => s -> ReportRequest -> IO ReportResponse
+processReport st ReportRequest {link, reason, comment} =
   getQueueRec st SSenderLink (shortLinkId link) >>= \case
-    Right (_, QueueRec {status = EntityActive}) -> do
+    Right (q, QueueRec {status = EntityActive}) -> do
       reportedAt <- getSystemSeconds
-      added <- addReport rs link LinkReport {reason, comment, reportedAt}
-      pure $ if added then RRAccepted else RRBusy
+      either (const RRBusy) (const RRAccepted) <$> addQueueReport (queueStore st) q link QueueReport {reason, comment, reportedAt}
     Right (_, QueueRec {status = EntityBlocked BlockingInfo {reason = r}}) -> pure $ RRBlocked r
     _ -> pure RRNotHosted
 
 getLinkState :: MsgStoreClass s => s -> AConnShortLink -> IO (Either ErrorType LinkState)
-getLinkState st l = runExceptT $ do
-  let lnkId = shortLinkId l
-  (q, QueueRec {status}) <- ExceptT $ getQueueRec st SSenderLink lnkId
-  d <- liftIO $ getQueueLinkData (queueStore st) q lnkId
-  pure LinkState {queueStatus = status, content = linkContent l =<< first show d}
+getLinkState st l = getQueueRec st SSenderLink (shortLinkId l) >>= mapM (linkState st l)
+
+getQueueState :: MsgStoreClass s => s -> ReportedQueue -> IO (Either ErrorType LinkState)
+getQueueState st ReportedQueue {reportedQueueId, link} = getQueueRec st SRecipient reportedQueueId >>= mapM (linkState st link)
+
+linkState :: MsgStoreClass s => s -> AConnShortLink -> (StoreQueue s, QueueRec) -> IO LinkState
+linkState st l (q, QueueRec {status}) = do
+  d <- getQueueLinkData (queueStore st) q $ shortLinkId l
+  pure LinkState {queueId = recipientId q, queueStatus = status, content = linkContent l =<< first show d}
 
 validSession :: ReportsWeb -> Maybe ByteString -> IO Bool
 validSession w = \case
@@ -300,15 +323,22 @@ cookieToken req = lookup "Cookie" (requestHeaders req) >>= lookup sessionCookie 
 queryParam :: ByteString -> Request -> Maybe ByteString
 queryParam name req = join $ lookup name $ queryString req
 
-listParam :: ByteString -> Maybe LinkList
+listParam :: ByteString -> Maybe ReportList
 listParam s = find ((== s) . listName) [minBound .. maxBound]
 
-listName :: LinkList -> ByteString
+listName :: ReportList -> ByteString
 listName = \case
-  LLNew -> "new"
-  LLReview -> "review"
-  LLBlocked -> "blocked"
-  LLProcessed -> "processed"
+  RLNew -> "new"
+  RLReview -> "review"
+  RLReported -> "reported"
+  RLBlocked -> "blocked"
+  RLProcessed -> "processed"
+
+listPath :: ReportList -> ByteString
+listPath l = "/admin?list=" <> listName l
+
+queuePath :: RecipientId -> ByteString
+queuePath rId = "/admin?queue=" <> N.urlEncode True (strEncode rId)
 
 withForm :: Request -> ([(ByteString, ByteString)] -> IO Response) -> IO Response
 withForm req action
@@ -350,25 +380,21 @@ adminCommand :: [(ByteString, ByteString)] -> Either Text AdminCommand
 adminCommand form = case lookup "command" form of
   Just "login" -> Right $ ACLogin $ fromMaybe "" $ lookup "password" form
   Just "logout" -> Right ACLogout
-  Just "review" -> ACReview <$> link
-  Just "block" -> ACBlock <$> link <*> (first (const "Choose a reason.") . strDecode =<< field "reason")
-  Just "unblock" -> ACUnblock <$> link
-  Just "dismiss" -> ACDismiss <$> link
-  Just "delete" -> ACDelete <$> link
+  Just "review" -> ACReview <$> queue
+  Just "block" -> ACBlock <$> queue <*> (first (const "Choose a reason.") . strDecode =<< field "reason")
+  Just "unblock" -> ACUnblock <$> queue
+  Just "dismiss" -> ACDismiss <$> queue
+  Just "delete" -> ACDelete <$> queue
   _ -> Left "Unknown command."
   where
     field name = maybe (Left $ "Missing " <> safeDecodeUtf8 name <> ".") Right $ lookup name form
-    link = first (const invalidLinkText) . strDecode =<< field "link"
-
-returnView :: [(ByteString, ByteString)] -> AdminView
-returnView form = case lookup "return" form of
-  Just "link" -> AVLink
-  r -> AVList $ fromMaybe LLNew $ listParam =<< r
+    queue = first (const "Invalid queue.") . strDecode =<< field "queue"
 
 returnPath :: [(ByteString, ByteString)] -> ByteString
-returnPath form = case returnView form of
-  AVLink -> "/report?link=" <> N.urlEncode True (fromMaybe "" $ lookup "link" form)
-  AVList l -> "/admin?list=" <> listName l
+returnPath form = case lookup "return" form of
+  Just "link" -> "/report?link=" <> N.urlEncode True (fromMaybe "" $ lookup "link" form)
+  Just "queue" -> "/admin?queue=" <> N.urlEncode True (fromMaybe "" $ lookup "queue" form)
+  r -> listPath $ fromMaybe RLNew $ listParam =<< r
 
 redirect :: ByteString -> [N.Header] -> Response
 redirect path headers = responseLBS N.seeOther303 (("Location", path) : headers <> securityHeaders) ""
@@ -463,55 +489,64 @@ loginForm err_ =
   maybe "" errorText err_
     <> postForm "/admin" ("<label class=\"reports-label\" for=\"password\">Password</label><input class=\"reports-input\" id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\" required>" <> el "div" "" (button "reports-button" "login" "Log in"))
 
-operatorView :: AConnShortLink -> Either ErrorType LinkState -> Maybe ReportedLink -> Text
-operatorView l state_ rl_ =
-  el "section" "reports-operator" $
-    el "h2" "reports-heading" "Operator"
-      <> linkEntry AVLink l state_ rl_
+operatorView :: AConnShortLink -> Either ErrorType LinkState -> Maybe ReportedQueue -> Text
+operatorView l state_ rq_ = case state_ of
+  Right LinkState {queueId} ->
+    el "section" "reports-operator" $
+      el "h2" "reports-heading" "Operator"
+        <> queueEntry AVLink queueId l state_ rq_ Nothing
+  Left _ -> ""
 
-adminPage :: LinkList -> M.Map LinkList [(LinkId, ReportedLink)] -> [(ReportedLink, Either ErrorType LinkState)] -> Text
-adminPage list groups entries =
+adminPage :: ReportList -> M.Map ReportList Int -> [(ReportedQueue, Either ErrorType LinkState)] -> Text
+adminPage list counts entries =
   el "nav" "reports-tabs" (T.concat $ map tab [minBound .. maxBound])
     <> postForm "/admin" (button "reports-button" "logout" "Log out")
-    <> if null entries then par "No links in this list." else T.concat (map entry entries)
+    <> if null entries then par "No queues in this list." else T.concat (map entry entries)
   where
     tab l
       | l == list = el "span" "reports-tab reports-tab-current" (tabText l)
-      | otherwise = "<a class=\"reports-tab\" href=\"/admin?list=" <> safeDecodeUtf8 (listName l) <> "\">" <> tabText l <> "</a>"
-    tabText l = listTitle l <> " (" <> tshow (length $ M.findWithDefault [] l groups) <> ")"
-    entry (rl@ReportedLink {link}, state_) = linkEntry (AVList list) link state_ (Just rl)
+      | otherwise = "<a class=\"reports-tab\" href=\"" <> safeDecodeUtf8 (listPath l) <> "\">" <> tabText l <> "</a>"
+    tabText l = listTitle l <> " (" <> tshow (M.findWithDefault 0 l counts) <> ")"
+    entry (rq@ReportedQueue {reportedQueueId, link}, state_) = queueEntry (AVList list) reportedQueueId link state_ (Just rq) Nothing
 
-listTitle :: LinkList -> Text
+queueReportsPage :: ReportedQueue -> Either ErrorType LinkState -> [QueueReport] -> Text
+queueReportsPage rq@ReportedQueue {reportedQueueId, link} state_ reports =
+  el "p" "reports-text" (anchor (safeDecodeUtf8 $ listPath $ reportList rq) "Back to the list")
+    <> queueEntry AVQueue reportedQueueId link state_ (Just rq) (Just reports)
+
+listTitle :: ReportList -> Text
 listTitle = \case
-  LLNew -> "New"
-  LLReview -> "In review"
-  LLBlocked -> "Blocked"
-  LLProcessed -> "Processed"
+  RLNew -> "New"
+  RLReview -> "In review"
+  RLReported -> "Reported again"
+  RLBlocked -> "Blocked"
+  RLProcessed -> "Processed"
 
 adminErrorText :: AdminError -> Text
 adminErrorText = \case
   AELogin -> "Wrong password."
   AESession -> "Log in again."
-  AENotFound -> "This link is not hosted on this server."
-  AEStatus s -> "This action is not available for a link " <> maybe "without reports" statusText s <> "."
-  AEQuota n -> "The daily limit of " <> tshow n <> " blocked links is reached."
+  AENotFound -> "This queue is not on this server."
+  AEList l -> "This action is not available for a queue in the list " <> listTitle l <> "."
+  AEQuota n -> "The daily limit of " <> tshow n <> " blocked queues is reached."
   AEStore e -> "Server error: " <> tshow e <> "."
 
-statusText :: LinkStatus -> Text
+statusText :: ReportStatus -> Text
 statusText = \case
-  LSNew -> "new"
-  LSReview -> "in review"
-  LSBlocked r -> "blocked (" <> reasonText (Just r) <> ")"
-  LSDismissed -> "dismissed"
-  LSUnblocked -> "unblocked"
+  RSNew -> "new"
+  RSReview -> "in review"
+  RSBlocked r -> "blocked (" <> reasonText (Just r) <> ")"
+  RSDismissed -> "dismissed"
+  RSUnblocked -> "unblocked"
 
-linkEntry :: AdminView -> AConnShortLink -> Either ErrorType LinkState -> Maybe ReportedLink -> Text
-linkEntry view l state_ rl_ =
+queueEntry :: AdminView -> RecipientId -> AConnShortLink -> Either ErrorType LinkState -> Maybe ReportedQueue -> Maybe [QueueReport] -> Text
+queueEntry view rId l state_ rq_ reports_ =
   el "article" "reports-entry" $
     contentView
       <> el "p" "reports-link" (escapeHtml $ linkText l)
-      <> el "p" "reports-meta" (escapeHtml $ queueText <> maybe "" (\rl -> " · " <> statusText (linkStatus rl) <> " " <> timeText (statusAt rl)) rl_)
-      <> maybe "" reportsView rl_
+      <> el "p" "reports-meta" (escapeHtml $ queueText <> maybe "" (\ReportedQueue {reportStatus, statusAt} -> " · " <> statusText reportStatus <> " " <> timeText statusAt) rq_)
+      <> maybe "" countsView rq_
+      <> maybe "" reportsView reports_
       <> actions
   where
     contentView = case state_ of
@@ -526,24 +561,31 @@ linkEntry view l state_ rl_ =
       Right LinkState {queueStatus = EntityBlocked BlockingInfo {reason}} -> "Blocked: " <> reasonText (Just reason)
       Right LinkState {queueStatus = EntityOff} -> "Off"
       Left _ -> "Deleted"
-    reportsView ReportedLink {reportCount, reports} =
-      el "p" "reports-meta" (tshow reportCount <> (if reportCount == 1 then " report" else " reports"))
-        <> el "ul" "reports-list" (T.concat $ map reportItem reports)
-    reportItem LinkReport {reason, comment, reportedAt} =
+    countsView rq@ReportedQueue {reportCount, newReportCount} =
+      el "p" "reports-meta" $
+        reportsText reportCount
+          <> (if reportList rq == RLReported then ", " <> tshow newReportCount <> " since the review" else "")
+          <> (if isJust reports_ then "" else " · " <> anchor (safeDecodeUtf8 $ queuePath rId) "Open reports")
+    reportsText n = tshow n <> (if n == 1 then " report" else " reports")
+    reportsView reports = el "ul" "reports-list" (T.concat $ map reportItem reports)
+    reportItem QueueReport {reason, comment, reportedAt} =
       el "li" "" $ el "span" "reports-meta" (escapeHtml $ reasonText reason <> " · " <> timeText reportedAt) <> (if T.null comment then "" else el "span" "reports-comment" (escapeHtml comment))
-    actions = postForm "/admin" (hidden "link" (linkText l) <> hidden "return" returnValue <> T.concat buttons)
+    actions = postForm "/admin" (hidden "queue" (safeDecodeUtf8 $ strEncode rId) <> hidden "link" (linkText l) <> hidden "return" returnValue <> T.concat buttons)
     returnValue = case view of
       AVLink -> "link"
+      AVQueue -> "queue"
       AVList list -> safeDecodeUtf8 $ listName list
-    status_ = linkStatus <$> rl_
     blockButtons = [reasonSelect, button "reports-button reports-danger" "block" "Block"]
-    buttons = case status_ of
-      Nothing -> blockButtons
-      Just LSNew -> [button "reports-button" "review" "Review"] <> blockButtons <> [button "reports-button" "dismiss" "Dismiss", button "reports-button" "delete" "Delete"]
-      Just LSReview -> blockButtons <> [button "reports-button" "dismiss" "Dismiss", button "reports-button" "delete" "Delete"]
-      Just (LSBlocked _) -> [button "reports-button" "unblock" "Unblock"]
-      Just LSDismissed -> blockButtons <> [button "reports-button" "delete" "Delete"]
-      Just LSUnblocked -> blockButtons <> [button "reports-button" "delete" "Delete"]
+    dismissDelete = [button "reports-button" "dismiss" "Dismiss", button "reports-button" "delete" "Delete"]
+    buttons = case reportList <$> rq_ of
+      Nothing -> case state_ of
+        Right LinkState {queueStatus = EntityBlocked _} -> [button "reports-button" "unblock" "Unblock"]
+        _ -> blockButtons
+      Just RLNew -> [button "reports-button" "review" "Review"] <> blockButtons <> dismissDelete
+      Just RLReview -> blockButtons <> dismissDelete
+      Just RLReported -> blockButtons <> dismissDelete
+      Just RLBlocked -> [button "reports-button" "unblock" "Unblock"]
+      Just RLProcessed -> blockButtons <> [button "reports-button" "delete" "Delete"]
     reasonSelect = "<select class=\"reports-select\" name=\"reason\" aria-label=\"Reason\">" <> T.concat (map reasonOption [BRSpam, BRContent]) <> "</select>"
     reasonOption r = "<option value=\"" <> reasonValue (Just r) <> "\">" <> escapeHtml (reasonText $ Just r) <> "</option>"
 

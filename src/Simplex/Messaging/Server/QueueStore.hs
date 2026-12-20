@@ -13,21 +13,37 @@ module Simplex.Messaging.Server.QueueStore
     ServiceRec (..),
     CertFingerprint,
     ServerEntityStatus (..),
+    QueueReport (..),
+    ReportStatus (..),
+    ReportedQueue (..),
+    ReportList (..),
     isSecuredMsgQueue,
+    reportList,
+    statusReportList,
+    maxPendingQueues,
+    maxQueueReports,
   ) where
 
 import Control.Applicative (optional, (<|>))
+import qualified Data.Aeson as J
+import qualified Data.Aeson.Parser as J
+import qualified Data.Aeson.Types as JT
+import qualified Data.Attoparsec.ByteString.Char8 as A
 import qualified Data.ByteString.Char8 as B
+import qualified Data.ByteString.Lazy.Char8 as LB
 import Data.Functor (($>))
 import Data.List.NonEmpty (NonEmpty)
 import Data.Maybe (isJust)
+import Data.Text (Text)
 import qualified Data.X509 as X
 import qualified Data.X509.Validation as XV
+import Simplex.Messaging.Agent.Protocol (AConnShortLink)
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Protocol
 import Simplex.Messaging.SystemTime
 import Simplex.Messaging.Transport (SMPServiceRole)
+import Simplex.Messaging.Util ((<$?>))
 #if defined(dbServerPostgres)
 import Data.Text.Encoding (decodeLatin1, encodeUtf8)
 import Database.PostgreSQL.Simple.FromField (FromField (..))
@@ -117,7 +133,83 @@ instance StrEncoding ServerEntityStatus where
       <|> "blocked," *> (EntityBlocked <$> strP)
       <|> "off" $> EntityOff
 
+data QueueReport = QueueReport
+  { reason :: Maybe BlockingReason,
+    comment :: Text,
+    reportedAt :: SystemSeconds
+  }
+  deriving (Eq, Show)
+
+data ReportStatus
+  = RSNew
+  | RSReview
+  | RSBlocked BlockingReason
+  | RSDismissed
+  | RSUnblocked
+  deriving (Eq, Show)
+
+data ReportedQueue = ReportedQueue
+  { reportedQueueId :: RecipientId,
+    link :: AConnShortLink,
+    reportStatus :: ReportStatus,
+    statusAt :: SystemSeconds,
+    reportCount :: Int,
+    newReportCount :: Int
+  }
+  deriving (Eq, Show)
+
+data ReportList = RLNew | RLReview | RLReported | RLBlocked | RLProcessed
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+reportList :: ReportedQueue -> ReportList
+reportList ReportedQueue {reportStatus, newReportCount} = statusReportList reportStatus newReportCount
+
+statusReportList :: ReportStatus -> Int -> ReportList
+statusReportList status newReportCount = case status of
+  RSNew -> RLNew
+  RSReview -> RLReview
+  RSBlocked _ -> RLBlocked
+  RSDismissed -> reviewed
+  RSUnblocked -> reviewed
+  where
+    reviewed = if newReportCount > 0 then RLReported else RLProcessed
+
+maxPendingQueues :: Int
+maxPendingQueues = 1000
+
+maxQueueReports :: Int
+maxQueueReports = 200
+
+instance StrEncoding QueueReport where
+  strEncode QueueReport {reason, comment, reportedAt} =
+    B.unwords [maybe "other" strEncode reason, strEncode reportedAt, LB.toStrict $ J.encode comment]
+  strP = do
+    reason <- ("other" $> Nothing <|> Just <$> strP) <* A.space
+    reportedAt <- strP <* A.space
+    comment <- JT.parseEither J.parseJSON <$?> J.json'
+    pure QueueReport {reason, comment, reportedAt}
+
+instance StrEncoding ReportStatus where
+  strEncode = \case
+    RSNew -> "new"
+    RSReview -> "review"
+    RSBlocked r -> "blocked=" <> strEncode r
+    RSDismissed -> "dismissed"
+    RSUnblocked -> "unblocked"
+  strP =
+    A.takeTill (\c -> c == ' ' || c == '=') >>= \case
+      "new" -> pure RSNew
+      "review" -> pure RSReview
+      "blocked" -> RSBlocked <$> (A.char '=' *> strP)
+      "dismissed" -> pure RSDismissed
+      "unblocked" -> pure RSUnblocked
+      _ -> fail "bad ReportStatus"
+
 #if defined(dbServerPostgres)
+instance FromField ReportStatus where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
+
+instance ToField ReportStatus where toField = toField . decodeLatin1 . strEncode
+
 instance FromField ServerEntityStatus where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
 instance ToField ServerEntityStatus where toField = toField . decodeLatin1 . strEncode
