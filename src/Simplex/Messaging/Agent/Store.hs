@@ -19,7 +19,6 @@ module Simplex.Messaging.Agent.Store
     NewRcvQueue,
     StoredRcvQueue (..),
     RcvQueueSub (..),
-    RcvQueueCreation (..),
     RcvQueueCreationId,
     ClientNtfCreds (..),
     InvShortLink (..),
@@ -125,7 +124,6 @@ import Simplex.Messaging.Protocol
     RcvDhSecret,
     RcvNtfDhSecret,
     RcvPrivateAuthKey,
-    RcvPublicAuthKey,
     SndPrivateAuthKey,
     VersionSMPC,
   )
@@ -205,13 +203,6 @@ rcvQueueSub RcvQueue {userId, connId, server, rcvId, rcvPrivateKey, status, enab
   RcvQueueSub {userId, connId, server, rcvId, rcvPrivateKey, status, enableNtfs, clientNoticeId, dbQueueId, primary, dbReplaceQueueId}
 
 type ServiceAssoc = Bool
-
-data RcvQueueCreation = RcvQueueCreation
-  { server :: SMPServer,
-    rcvPublicKey :: RcvPublicAuthKey,
-    rcvPrivateKey :: RcvPrivateAuthKey,
-    createdAt :: UTCTime
-  }
 
 type RcvQueueCreationId = Int64
 

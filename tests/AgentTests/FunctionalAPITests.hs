@@ -1228,7 +1228,7 @@ testJoinConnectionDeletedWhileReplyQueue ps@(t, _) =
               get b =##> \case ("", "", DEL_CONNS [c]) -> c == aId; _ -> False
               atomically $ putTMVar resume ()
               timeout 5_000000 (wait joined) `shouldReturn` Just (Left $ CONN NOT_FOUND "")
-              waitStoreLogQueues testStoreLogFile2 (1, 1)
+              waitResult (storeLogQueues testStoreLogFile2) (1, 1)
   where
     bServers = initAgentServersLongConnect {smp = userServers [testSMPServer2]}
 
@@ -1248,7 +1248,7 @@ testJoinConnectionDeletedWaitingDeliveryWhileReplyQueue ps@(t, _) =
           runRight_ $ deleteConnectionsAsync b True [aId]
           atomically $ putTMVar resume ()
           timeout 5_000000 (wait joined) `shouldReturn` Just (Left $ CONN NOT_FOUND "")
-          waitStoreLogQueues testStoreLogFile2 (1, 1)
+          waitResult (storeLogQueues testStoreLogFile2) (1, 1)
   where
     bServers = initAgentServersLongConnect {smp = userServers [testSMPServer2]}
 
@@ -1266,7 +1266,7 @@ testCreateConnectionDeletedWhileNewQueue (t, _) =
           get a =##> \case ("", "", DEL_CONNS [c]) -> c == connId; _ -> False
         atomically $ putTMVar resume ()
         get a =##> \case ("1", c, ERR (CONN NOT_FOUND _)) -> c == connId; _ -> False
-        waitStoreLogQueues testStoreLogFile2 (1, 1)
+        waitResult (storeLogQueues testStoreLogFile2) (1, 1)
   where
     aServers = initAgentServersLongConnect {smp = userServers [testSMPServer2]}
 
@@ -1852,14 +1852,6 @@ storeLogQueues storeLogFile = do
 storeLogSecured :: FilePath -> IO Int
 storeLogSecured storeLogFile = length . filter ("SECURE " `B.isPrefixOf`) . B.lines . B.pack <$> readProcess "cat" [storeLogFile] ""
 
-waitStoreLogQueues :: HasCallStack => FilePath -> (Int, Int) -> Expectation
-waitStoreLogQueues storeLogFile expected = go (50 :: Int)
-  where
-    go n = do
-      qs <- storeLogQueues storeLogFile
-      unless (qs == expected) $
-        if n > 0 then threadDelay 100000 >> go (n - 1) else qs `shouldBe` expected
-
 testRejectContactRequest :: (HasCallStack, HasTestEnv) => IO ()
 testRejectContactRequest =
   withAgentClients2 $ \alice bob -> runRight_ $ do
@@ -1977,7 +1969,7 @@ testServiceRequestEndedWhileReplyQueue ps@(t, _) =
               get client =##> \case ("", "", DEL_CONNS [_]) -> True; _ -> False
               withTransaction (store $ agentEnv client) getConnIds `shouldReturn` []
               atomically $ putTMVar resume ()
-              waitStoreLogQueues testStoreLogFile2 (1, 1)
+              waitResult (storeLogQueues testStoreLogFile2) (1, 1)
   where
     clientServers = initAgentServersLongConnect {smp = userServers [testSMPServer2]}
 
@@ -3978,16 +3970,16 @@ testLateNewResponses (t, _) =
     withHoldingProxyOn testPort2 testPort3 $ \_ holdResponses ->
       withAgent 1 aCfg servers testDB $ \a -> do
         _ <- runRight $ createConnection a 1 True SCMInvitation Nothing SMSubscribe
-        waitStoreLogQueues testStoreLogFile2 (1, 0)
+        waitResult (storeLogQueues testStoreLogFile2) (1, 0)
         atomically $ writeTVar holdResponses True
         Left (BROKER _ TIMEOUT) <- runExceptT $ createConnection a 1 True SCMInvitation Nothing SMSubscribe
         runRight_ $ do
           connId <- prepareConnectionToCreate a 1 True SCMInvitation PQSupportOn
           createConnectionAsync a "1" connId True SCMInvitation IKPQOn False SMSubscribe
-        waitStoreLogQueues testStoreLogFile2 (3, 0)
+        waitResult (storeLogQueues testStoreLogFile2) (3, 0)
         threadDelay 3000000
         atomically $ writeTVar holdResponses False
-        waitStoreLogQueues testStoreLogFile2 (3, 2)
+        waitResult (storeLogQueues testStoreLogFile2) (3, 2)
         waitResult (getRcvQueueCreations a) []
   where
     servers = initAgentServers {smp = userServers [testSMPServer2]}
@@ -4933,7 +4925,7 @@ testSwitchRatchetSyncWhileNewQueue ps@(t, _) =
           atomically $ putTMVar resume ()
           get b =##> \case ("", c, ERR (A.CMD PROHIBITED "switchConnection: send prohibited")) -> c == aId; _ -> False
           runRight (getConnectionServers b aId) >>= (`shouldMatchList` [Nothing]) . rcvSwchStatuses'
-          waitStoreLogQueues testStoreLogFile2 (1, 1)
+          waitResult (storeLogQueues testStoreLogFile2) (1, 1)
 
 testSwitchConnectionDeletedWaitingDeliveryWhileNewQueue :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
 testSwitchConnectionDeletedWaitingDeliveryWhileNewQueue ps@(t, _) =
@@ -4948,7 +4940,7 @@ testSwitchConnectionDeletedWaitingDeliveryWhileNewQueue ps@(t, _) =
           withLock' (deleteLock b) "test" $ do
             runRight_ $ deleteConnectionAsync b True aId
             atomically $ putTMVar resume ()
-            waitStoreLogQueues testStoreLogFile2 (1, 1)
+            waitResult (storeLogQueues testStoreLogFile2) (1, 1)
           get b =##> \case ("", "", DEL_RCVQS [(c, _, _, Nothing)]) -> c == aId; _ -> False
           get b =##> \case ("", "", DEL_CONNS [c]) -> c == aId; _ -> False
           noMessages b "nothing else should be delivered to bob"
@@ -5172,12 +5164,12 @@ testDeleteAbortedQueueWithConnection ps@(t, _) =
         phaseRcv a bId SPStarted [Just RSSendingQADD, Nothing]
       setUserNetworkInfo a $ UserNetworkInfo UNNone False
       void . runRight $ abortConnectionSwitch a bId
-      waitStoreLogQueues testStoreLogFile2 (1, 0)
+      waitResult (storeLogQueues testStoreLogFile2) (1, 0)
       runRight_ $ do
         deleteConnectionAsync a False bId
         get a =##> \case ("", "", DEL_RCVQS [(c, _, _, Nothing), (c', _, _, Nothing)]) -> c == bId && c' == bId; _ -> False
         get a =##> \case ("", "", DEL_CONNS [c]) -> c == bId; _ -> False
-      waitStoreLogQueues testStoreLogFile2 (1, 1)
+      waitResult (storeLogQueues testStoreLogFile2) (1, 1)
 
 testDeleteRemovedQueueStep :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
 testDeleteRemovedQueueStep ps@(t, _) =

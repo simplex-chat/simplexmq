@@ -102,7 +102,7 @@ A connection is deleted when connections.deleted = 1. A connection deleted with 
 
 Rules:
 1. A permanent error ends the row with ERR as on master (A:2471, 2479), when C's DELETE finds the row; a step whose row is gone ends without an event.
-2. The end of a service request deletes its JOIN row in its own transaction.
+2. The end of a service request removes its waiter and deletes its connection waiting for delivery, under the connection lock; a reply queue created after it is not recorded and is deleted from its server (rule 3).
 3. Undo of an IDS: the queue is recorded with deleted = 1 and a DELETE_RCV_QUEUE row while the connection exists and is not deleted; otherwise one DEL is sent from a forked thread with the queue's recipient key, which the step has from newRcvQueue_ (AC:1494), because the deletion of a connection removes its queues and commands without reading them again (AS:614-627).
 4. SKEY with the same key, DEL (AUTH) and ACK (NO_MSG) are repeatable. The first C that deletes the row writes the outcome, also across the app and the iOS extension.
 5. C reads queues by address where the row names them, because the ids of a connection's queues are reused (AS:2370-2375, insertRcvQueue_).
@@ -258,14 +258,13 @@ sequenceDiagram
   participant W as Command worker
   participant S as Servers
   Caller->>Caller: connection, waiter, JOIN row
-  W->>W: P1: row and waiter exist
+  W->>W: P1: waiter exists
   W->>S: NEW
-  W->>W: P2: row exists, reply queue recorded
+  W->>W: P2: connection not deleted, reply queue recorded
   W->>S: SEND
   W->>W: C: row deleted
   S-->>Caller: reply, or the timeout
-  Caller->>Caller: with lock: waiter and JOIN row deleted
-  Caller->>Caller: connection deleted asynchronously
+  Caller->>Caller: with lock: waiter deleted, connection deleted waiting for delivery
 ```
 
 An attempt whose P2 committed before the end of the call sends its request after it, once; on master an attempt also ran after the timeout until the cleanup took the lock (A:1866-1870, 2298).
@@ -398,7 +397,7 @@ On PostgreSQL clients each transaction costs round trips to the server, so the c
 | ICReplyDel (A:2352-2355) | SKEY | row; SndConnection | Secured; deliveries counted and resumed; the connection deleted with waitDelivery (A:1809) in the same transaction; the permanent-error exit deletes it in its transaction | |
 | ICDeleteRcvQueue (A:2358-2365) | DEL | row; deleted queue (AS:793-796); missing, as after connection deletion: the row ends without ERR | temporary error below the limit: delete_errors + 1, row kept; otherwise the record removed (A:2362-2365) | |
 | LSET command (A:2268-2271) | LSET | row; credentials created when absent (A:1272-1293); data prepared | LINK | |
-| JOIN service request (A:2295-2307) | NEW, SEND | P1: row and waiter (A:2299); P2: reply queue recorded (AS:551-559) | row deleted | waiter gone: IDS undone, or no SEND |
+| JOIN service request (A:2295-2307) | NEW, SEND | P1: waiter, as on master (A:2299); P2: reply queue recorded while the connection is not deleted (AS:551-559) | row deleted | waiter gone: IDS undone, or no SEND |
 
 Rotation steps: section 2.2.
 

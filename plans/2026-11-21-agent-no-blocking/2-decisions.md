@@ -213,3 +213,8 @@ D42. A contact link whose queue has SMP client versions below 3, or no version, 
 - Place: decision page, E50, option 1; conversation
 - Words: "so effectively we just up the version in parser to 3, as before, right? when was v3 released?" … "ok, so it's 3 since forever, we of course can assume everybody runs it now"
 
+D43. The change is reduced where its behaviour stays: the JOIN step of a service request keeps master's check of the waiting call, and a reply queue created after the call is refused by the connection deletion; step commits run only for a found row; the queue creation record type, a duplicate test helper and two one-use functions are removed. An ICAllowSecure step whose connection is deleted waiting for delivery during SKEY ends without an error, and an AUTH response to the DEL of ICQDelete is not reported, as the queue is gone. Rules R2, R3, R6.
+- Date: 2026-12-20
+- Place: conversation
+- Words: "if it can be made simpler, it should be made simpler - this is a criticially important and dangerous change … But no cutting corners please - it should do what it does" … "apply 1-6, fix f1" … "this makes sense, and is worth doing I think, why not? any downside?"
+

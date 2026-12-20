@@ -182,7 +182,6 @@ module Simplex.Messaging.Agent.Store.AgentStore
     updateRatchet,
     -- Async commands
     createCommand,
-    createCommand_,
     getSecureQueueCommandServers,
     getAllPendingCommandConns,
     getPendingServerCommand,
@@ -816,8 +815,9 @@ deleteDeletedConnRcvQueue db (SMPServer host port _) rcvId =
     |]
     (host, port, rcvId)
 
-createRcvQueueCreation :: DB.Connection -> RcvQueueCreation -> IO RcvQueueCreationId
-createRcvQueueCreation db RcvQueueCreation {server = SMPServer host port _, rcvPublicKey, rcvPrivateKey, createdAt} =
+createRcvQueueCreation :: DB.Connection -> SMPServer -> RcvPublicAuthKey -> RcvPrivateAuthKey -> IO RcvQueueCreationId
+createRcvQueueCreation db (SMPServer host port _) rcvPublicKey rcvPrivateKey = do
+  createdAt <- getCurrentTime
   fromOnly . head
     <$> DB.query
       db
@@ -1712,35 +1712,31 @@ updateRatchet db connId rc skipped = do
         forM_ (M.assocs mks) $ \(msgN, mk) ->
           DB.execute db "INSERT INTO skipped_messages (conn_id, header_key, msg_n, msg_key) VALUES (?, ?, ?, ?)" (connId, hk, msgN, mk)
 
-createCommand_ :: DB.Connection -> ACorrId -> ConnId -> Maybe SMPServer -> AgentCommand -> IO (Either StoreError AsyncCmdId)
-createCommand_ db corrId connId srv_ cmd = runExceptT $ do
+createCommand :: DB.Connection -> ACorrId -> ConnId -> Maybe SMPServer -> AgentCommand -> IO (Either StoreError ())
+createCommand db corrId connId srv_ cmd = runExceptT $ do
   (host_, port_, serverKeyHash_) <- serverFields
   createdAt <- liftIO getCurrentTime
-  liftIO $
-    fromOnly . head
-      <$> DB.query
-        db
-        "INSERT INTO commands (host, port, corr_id, conn_id, command_tag, command, server_key_hash, created_at) VALUES (?,?,?,?,?,?,?,?) RETURNING command_id"
-        (host_, port_, Binary corrId, connId, agentCommandTag cmd, cmd, serverKeyHash_, createdAt)
+  liftIO . E.handle handleErr $
+    DB.execute
+      db
+      "INSERT INTO commands (host, port, corr_id, conn_id, command_tag, command, server_key_hash, created_at) VALUES (?,?,?,?,?,?,?,?)"
+      (host_, port_, Binary corrId, connId, cmdTag, cmd, serverKeyHash_, createdAt)
   where
+    cmdTag = agentCommandTag cmd
+#if defined(dbPostgres)
+    handleErr e = case constraintViolation e of
+      Just _ -> logError $ "tried to create command " <> tshow cmdTag <> " for deleted connection"
+      Nothing -> E.throwIO e
+#else
+    handleErr e
+      | SQL.sqlError e == SQL.ErrorConstraint = logError $ "tried to create command " <> tshow cmdTag <> " for deleted connection"
+      | otherwise = E.throwIO e
+#endif
     serverFields :: ExceptT StoreError IO (Maybe (NonEmpty TransportHost), Maybe ServiceName, Maybe C.KeyHash)
     serverFields = case srv_ of
       Just srv@(SMPServer host port _) ->
         (Just host,Just port,) <$> ExceptT (getServerKeyHash_ db srv)
       Nothing -> pure (Nothing, Nothing, Nothing)
-
-createCommand :: DB.Connection -> ACorrId -> ConnId -> Maybe SMPServer -> AgentCommand -> IO (Either StoreError ())
-createCommand db corrId connId srv_ cmd = E.handle handleErr $ void <$> createCommand_ db corrId connId srv_ cmd
-  where
-#if defined(dbPostgres)
-    handleErr e = case constraintViolation e of
-      Just _ -> Right () <$ logError ("tried to create command " <> tshow (agentCommandTag cmd) <> " for deleted connection")
-      Nothing -> E.throwIO e
-#else
-    handleErr e
-      | SQL.sqlError e == SQL.ErrorConstraint = Right () <$ logError ("tried to create command " <> tshow (agentCommandTag cmd) <> " for deleted connection")
-      | otherwise = E.throwIO e
-#endif
 
 insertedRowId :: DB.Connection -> IO Int64
 insertedRowId db = do

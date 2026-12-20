@@ -1569,8 +1569,7 @@ newRcvQueue_ c nm userId connId (ProtoServerWithAuth srv auth) vRange cqrd enabl
   (thParams', ntfKeys, creationId, qik@QIK {rcvId, sndId, rcvPublicDhKey, queueMode, serviceId, serverNtfCreds}) <-
     withClient_ c nm tSess $ \(SMPConnectedClient smp _) -> do
       (ntfKeys, ntfCreds) <- liftIO $ mkNtfCreds a g smp
-      createdAt <- liftIO getCurrentTime
-      creationId <- withStore' c $ \db -> createRcvQueueCreation db RcvQueueCreation {server = srv, rcvPublicKey, rcvPrivateKey, createdAt}
+      creationId <- withStore' c $ \db -> createRcvQueueCreation db srv rcvPublicKey rcvPrivateKey
       (thParams smp,ntfKeys,creationId,) <$> liftClient SMP (clientServer smp) (createSMPQueue smp nm nonce_ rKeys dhKey auth subMode (queueReqData cqrd) ntfCreds)
         `catchAllErrors` \e -> do
           let noResponse = case e of SMP {} -> False; _ -> temporaryOrHostError e
