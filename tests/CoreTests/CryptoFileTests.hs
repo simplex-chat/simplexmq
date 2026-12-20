@@ -2,11 +2,14 @@
 
 module CoreTests.CryptoFileTests (cryptoFileTests) where
 
-import AgentTests.FunctionalAPITests (runRight_)
+import AgentTests.FunctionalAPITests (runRight, runRight_)
 import Control.Concurrent.STM
+import Control.Monad
 import Control.Monad.Except
 import Control.Monad.IO.Class
 import Crypto.Random (ChaChaDRG)
+import Data.Bits (complement)
+import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as LB
 import GHC.IO.IOMode (IOMode (..))
 import qualified Simplex.Messaging.Crypto as C
@@ -23,6 +26,9 @@ cryptoFileTests = do
   it "should write/get file" testWriteGetFile
   it "should put/read file" testPutReadFile
   it "should fail reading empty or small file" testSmallFile
+  it "should read file again from saved positions" testFilePositions
+  it "should fail auth tag after altered byte from every position before it" testAlteredFilePositions
+  it "should return to positions in file without encryption" testPlainFilePositions
 
 testFilePath :: HasTestEnv => FilePath
 testFilePath = testPath "testcryptofile"
@@ -100,6 +106,68 @@ testSmallFile = do
   runExceptT (CF.readFile file) `shouldReturn` Left FTCEInvalidFileSize
   LB.writeFile testFilePath "123"
   runExceptT (CF.readFile file) `shouldReturn` Left FTCEInvalidFileSize
+
+testFilePositions :: HasTestEnv => IO ()
+testFilePositions = do
+  g <- C.newRandom
+  s <- atomically $ C.randomBytes 100000 g
+  file <- atomically $ mkCryptoFile g
+  runRight_ $ CF.writeFile file $ LB.fromStrict s
+  h <- runRight $ CF.openFile file ReadMode
+  start <- CF.hGetPosn h
+  CF.hGet h 30000 `shouldReturn` B.take 30000 s
+  p1 <- CF.hGetPosn h
+  CF.hGet h 40000 `shouldReturn` B.take 40000 (B.drop 30000 s)
+  p2 <- CF.hGetPosn h
+  CF.hGet h 30000 `shouldReturn` B.drop 70000 s
+  runRight_ $ CF.hGetTag h
+  CF.hSetPosn p2
+  CF.hGet h 30000 `shouldReturn` B.drop 70000 s
+  runRight_ $ CF.hGetTag h
+  CF.hSetPosn p1
+  CF.hGet h 10000 `shouldReturn` B.take 10000 (B.drop 30000 s)
+  CF.hSetPosn p1
+  CF.hGet h 70000 `shouldReturn` B.drop 30000 s
+  runRight_ $ CF.hGetTag h
+  CF.hSetPosn start
+  CF.hGet h 100000 `shouldReturn` s
+  runRight_ $ CF.hGetTag h
+  CF.hSetPosn p1
+  CF.hGet h 40000 `shouldReturn` B.take 40000 (B.drop 30000 s)
+  runExceptT (CF.hGetTag h) `shouldReturn` Left FTCEInvalidAuthTag
+  CF.closeFile h
+  CF.hSetPosn p1 `shouldThrow` anyIOException
+
+testAlteredFilePositions :: HasTestEnv => IO ()
+testAlteredFilePositions = do
+  g <- C.newRandom
+  s <- atomically $ C.randomBytes 100000 g
+  file <- atomically $ mkCryptoFile g
+  runRight_ $ CF.writeFile file $ LB.fromStrict s
+  encrypted <- B.readFile testFilePath
+  B.writeFile testFilePath $ B.take 50000 encrypted <> B.singleton (complement $ B.index encrypted 50000) <> B.drop 50001 encrypted
+  h <- runRight $ CF.openFile file ReadMode
+  start <- CF.hGetPosn h
+  _ <- CF.hGet h 20000
+  p1 <- CF.hGetPosn h
+  forM_ [(start, 100000), (p1, 80000)] $ \(p, n) -> do
+    CF.hSetPosn p
+    _ <- CF.hGet h n
+    runExceptT (CF.hGetTag h) `shouldReturn` Left FTCEInvalidAuthTag
+  CF.closeFile h
+
+testPlainFilePositions :: HasTestEnv => IO ()
+testPlainFilePositions = do
+  g <- C.newRandom
+  s <- atomically $ C.randomBytes 100000 g
+  B.writeFile testFilePath s
+  h <- runRight $ CF.openFile (CF.plain testFilePath) ReadMode
+  _ <- CF.hGet h 30000
+  p <- CF.hGetPosn h
+  CF.hGet h 70000 `shouldReturn` B.drop 30000 s
+  CF.hSetPosn p
+  CF.hGet h 70000 `shouldReturn` B.drop 30000 s
+  CF.closeFile h
 
 mkCryptoFile :: HasTestEnv => TVar ChaChaDRG -> STM CryptoFile
 mkCryptoFile g = CryptoFile testFilePath . Just <$> CF.randomArgs g
