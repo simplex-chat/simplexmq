@@ -32,7 +32,11 @@
 module Simplex.Messaging.Server
   ( runSMPServer,
     runSMPServerBlocking,
+    runSMPServerEnv,
     controlPortAuth,
+    BlockQueueError (..),
+    blockSenderQueue,
+    unblockSenderQueue,
     disconnectTransport,
     verifyCmdAuthorization,
     dummyVerifyCmd,
@@ -157,7 +161,10 @@ runSMPServer cfg attachHTTP_ = do
 -- This function uses passed TMVar to signal when the server is ready to accept TCP requests (True)
 -- and when it is disconnected from the TCP socket once the server thread is killed (False).
 runSMPServerBlocking :: MsgStoreClass s => TMVar Bool -> ServerConfig s -> Maybe AttachHTTP -> IO ()
-runSMPServerBlocking started cfg attachHTTP_ = newEnv cfg >>= runReaderT (smpServer started cfg attachHTTP_)
+runSMPServerBlocking started cfg attachHTTP_ = newEnv cfg >>= \env -> runSMPServerEnv started env attachHTTP_
+
+runSMPServerEnv :: MsgStoreClass s => TMVar Bool -> Env s -> Maybe AttachHTTP -> IO ()
+runSMPServerEnv started env attachHTTP_ = runReaderT (smpServer started (config env) attachHTTP_) env
 
 type AttachHTTP = Socket -> TLS.Context -> IO ()
 
@@ -973,39 +980,16 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
                   Left e -> "error: " <> show e
                   Right (_, QueueRec {queueMode, status, updatedAt}) ->
                     "status: " <> show status <> ", updatedAt: " <> show updatedAt <> ", queueMode: " <> show queueMode
-              CPBlock qId info -> withUserRole $ unliftIO u $ do
-                st <- asks msgStore
-                stats <- asks serverStats
-                blocked <- liftIO $ readIORef $ qBlocked stats
-                let quota = dailyBlockQueueQuota cfg
-                if blocked >= quota && quota /= 0
-                  then liftIO $ hPutStrLn h $ "error: reached limit of " <> show quota <> " queues blocked daily"
-                  else do
-                    r <- liftIO $ runExceptT $ do
-                      (q, QueueRec {status}) <- ExceptT $ getSenderQueue st qId
-                      let rId = recipientId q
-                      when (status /= EntityBlocked info) $ do
-                        ExceptT $ blockQueue (queueStore st) q info
-                        liftIO $
-                          getSubscribedClient rId (queueSubscribers $ subscribers srv)
-                            $>>= readTVarIO
-                            >>= mapM_ (\c -> atomically (writeTBQueue (sndQ c) ([(NoCorrId, rId, ERR $ BLOCKED info)] , [])))
-                      pure (status, EntityBlocked info)
-                    case r of
-                      Left e -> liftIO $ hPutStrLn h $ "error: " <> show e
-                      Right (EntityActive, status') -> do
-                        incStat $ qBlocked stats
-                        liftIO $ hPutStrLn h $ "ok, queue blocked: " <> show status'
-                      Right (_, status') -> liftIO $ hPutStrLn h $ "ok, already inactive: " <> show status'
-              CPUnblock qId -> withUserRole $ unliftIO u $ do
-                st <- asks msgStore
-                r <- liftIO $ runExceptT $ do
-                  (q, QueueRec {status}) <- ExceptT $ getSenderQueue st qId
-                  case status of
-                    EntityBlocked info -> Right info <$ ExceptT (unblockQueue (queueStore st) q)
-                    EntityActive -> pure $ Left True
-                    EntityOff -> pure $ Left False
-                liftIO $ hPutStrLn h $ case r of
+              CPBlock qId info -> withUserRole $ do
+                r <- unliftIO u $ blockSenderQueue qId info
+                hPutStrLn h $ case r of
+                  Left (BQEQuota quota) -> "error: reached limit of " <> show quota <> " queues blocked daily"
+                  Left (BQEStore e) -> "error: " <> show e
+                  Right EntityActive -> "ok, queue blocked: " <> show (EntityBlocked info)
+                  Right _ -> "ok, already inactive: " <> show (EntityBlocked info)
+              CPUnblock qId -> withUserRole $ do
+                r <- unliftIO u $ unblockSenderQueue qId
+                hPutStrLn h $ case r of
                   Left e -> "error: " <> show e
                   Right (Right info) -> "ok, queue unblocked, reason to block was: " <> show info
                   Right (Left unblocked) -> if unblocked then "ok, queue was active" else "error, queue is inactive"
@@ -1017,11 +1001,6 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
               CPQuit -> pure ()
               CPSkip -> pure ()
               where
-                getSenderQueue st qId =
-                  getQueueRec st SSender qId >>= \case
-                    Right r -> pure $ Right r
-                    Left AUTH -> getQueueRec st SSenderLink qId
-                    Left e ->  pure $ Left e
                 withUserRole action = readTVarIO role >>= \case
                   CPRAdmin -> action
                   CPRUser -> action
@@ -1074,6 +1053,50 @@ controlPortAuth h user admin role auth = do
       | Just auth == admin = CPRAdmin
       | Just auth == user = CPRUser
       | otherwise = CPRNone
+
+data BlockQueueError = BQEQuota Int | BQEStore ErrorType
+
+getSenderQueue :: MsgStoreClass s => s -> QueueId -> IO (Either ErrorType (StoreQueue s, QueueRec))
+getSenderQueue st qId =
+  getQueueRec st SSender qId >>= \case
+    Right r -> pure $ Right r
+    Left AUTH -> getQueueRec st SSenderLink qId
+    Left e -> pure $ Left e
+
+blockSenderQueue :: MsgStoreClass s => QueueId -> BlockingInfo -> M s (Either BlockQueueError ServerEntityStatus)
+blockSenderQueue qId info = do
+  quota <- asks $ dailyBlockQueueQuota . config
+  stats <- asks serverStats
+  blocked <- liftIO $ readIORef $ qBlocked stats
+  if blocked >= quota && quota /= 0
+    then pure $ Left $ BQEQuota quota
+    else do
+      st <- asks msgStore
+      Server {subscribers} <- asks server
+      r <- liftIO $ runExceptT $ do
+        (q, QueueRec {status}) <- ExceptT $ getSenderQueue st qId
+        let rId = recipientId q
+        when (status /= EntityBlocked info) $ do
+          ExceptT $ blockQueue (queueStore st) q info
+          liftIO $
+            getSubscribedClient rId (queueSubscribers subscribers)
+              $>>= readTVarIO
+              >>= mapM_ (\c -> atomically (writeTBQueue (sndQ c) ([(NoCorrId, rId, ERR $ BLOCKED info)], [])))
+        pure status
+      case r of
+        Right EntityActive -> incStat $ qBlocked stats
+        _ -> pure ()
+      pure $ first BQEStore r
+
+unblockSenderQueue :: MsgStoreClass s => QueueId -> M s (Either ErrorType (Either Bool BlockingInfo))
+unblockSenderQueue qId = do
+  st <- asks msgStore
+  liftIO $ runExceptT $ do
+    (q, QueueRec {status}) <- ExceptT $ getSenderQueue st qId
+    case status of
+      EntityBlocked info -> Right info <$ ExceptT (unblockQueue (queueStore st) q)
+      EntityActive -> pure $ Left True
+      EntityOff -> pure $ Left False
 
 clientDisconnected :: forall s. Client s -> M s ()
 clientDisconnected c@Client {clientId, subscriptions, ntfSubscriptions, serviceSubsCount, ntfServiceSubsCount, connected, clientTHParams = THandleParams {sessionId, thAuth}, endThreads} = do
