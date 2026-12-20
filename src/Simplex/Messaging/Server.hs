@@ -54,11 +54,13 @@ import Control.Monad.STM (retry)
 import Crypto.Random (ChaChaDRG)
 import Data.Bifunctor (first, second)
 import qualified Data.Aeson as J
-import Data.ByteString.Base64 (encode)
+import qualified Data.ByteString.Base64 as B64
 import qualified Data.ByteString.Builder as BLD
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Constraint (Dict (..))
 import Data.Dynamic (toDyn)
 import Data.Either (fromRight, isRight, partitionEithers)
@@ -731,7 +733,7 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
 
     getClientService :: s -> TVar ChaChaDRG -> Int -> SMPServiceRole -> X.CertificateChain -> XV.Fingerprint -> ExceptT TransportError IO ServiceId
     getClientService ms g idSize role cert fp = do
-      newServiceId <- EntityId <$> atomically (C.randomBytes idSize g)
+      newServiceId <- EntityId <$> atomically (C.randomShortBytes idSize g)
       ts <- liftIO getSystemDate
       let sr = ServiceRec {serviceId = newServiceId, serviceRole = role, serviceCert = cert, serviceCertHash = fp, serviceCreatedAt = ts}
       withExceptT (const $ TEHandshake BAD_SERVICE) $ ExceptT $
@@ -1697,9 +1699,9 @@ client
               ntfKeys_ <- forM ntfCreds $ \(NewNtfCreds notifierKey dhKey) -> do
                 (ntfPubDhKey, ntfPrivDhKey) <- atomically $ C.generateKeyPair g
                 pure (notifierKey, C.dh' dhKey ntfPrivDhKey, ntfPubDhKey)
-              let randId = EntityId <$> atomically (C.randomBytes idSize g)
+              let randId = EntityId <$> atomically (C.randomShortBytes idSize g)
                   -- the remaining 24 bytes are reserved, possibly for notifier ID in the new notifications protocol
-                  sndId' = B.take 24 $ C.sha3_384 (bs corrId)
+                  sndId' = senderIdFromCorrId (bs corrId)
                   tryCreate 0 = pure $ ERR INTERNAL
                   tryCreate n = do
                     (sndId, clntIds, queueData) <- case queueReqData of
@@ -1709,7 +1711,7 @@ client
                     -- The condition that client-provided sender ID must match hash of correlation ID
                     -- prevents "ID oracle" attack, when creating queue with supplied ID can be used to check
                     -- if queue with this ID still exists.
-                    if clntIds && unEntityId sndId /= sndId'
+                    if clntIds && sndId /= sndId'
                       then pure $ ERR $ CMD PROHIBITED
                       else do
                         rcvId <- randId
@@ -2325,12 +2327,15 @@ incStat :: MonadIO m => IORef Int -> m ()
 incStat r = liftIO $ atomicModifyIORef'_ r (+ 1)
 {-# INLINE incStat #-}
 
-randomId' :: Int -> M s ByteString
-randomId' n = atomically . C.randomBytes n =<< asks random
+randomId' :: Int -> M s ShortByteString
+randomId' n = atomically . C.randomShortBytes n =<< asks random
 
 randomId :: Int -> M s EntityId
 randomId = fmap EntityId . randomId'
 {-# INLINE randomId #-}
+
+encode :: ShortByteString -> ByteString
+encode = B64.encode . SB.fromShort
 
 saveServerMessages :: Bool -> MsgStore s -> IO ()
 saveServerMessages drainMsgs ms = case ms of

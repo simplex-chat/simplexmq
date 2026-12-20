@@ -82,6 +82,7 @@ import Data.Bifunctor (first)
 import qualified Data.ByteString.Base64 as B64
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
+import qualified Data.ByteString.Short as SB
 import Data.Either (partitionEithers)
 import Data.Int (Int64)
 import Data.List (find, isInfixOf, isPrefixOf, isSuffixOf)
@@ -89,6 +90,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map as M
 import Data.Maybe (isJust, isNothing)
 import qualified Data.Set as S
+import Data.String (fromString)
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeLatin1)
 import qualified Data.Text.IO as T
@@ -4741,14 +4743,14 @@ testSwitchConnection servers =
     testFullSwitch a bId b aId 8
     testFullSwitch a bId b aId 14
 
-testFullSwitch :: AgentClient -> ByteString -> AgentClient -> ByteString -> Int64 -> ExceptT AgentErrorType IO ()
+testFullSwitch :: AgentClient -> ConnId -> AgentClient -> ConnId -> Int64 -> ExceptT AgentErrorType IO ()
 testFullSwitch a bId b aId msgId = do
   stats <- switchConnectionAsync a "" bId
   liftIO $ rcvSwchStatuses' stats `shouldMatchList` [Just RSSwitchStarted]
   switchComplete a bId b aId
   exchangeGreetingsMsgId msgId a bId b aId
 
-switchComplete :: AgentClient -> ByteString -> AgentClient -> ByteString -> ExceptT AgentErrorType IO ()
+switchComplete :: AgentClient -> ConnId -> AgentClient -> ConnId -> ExceptT AgentErrorType IO ()
 switchComplete a bId b aId = do
   phaseRcv a bId SPStarted [Just RSSendingQADD, Nothing]
   phaseSnd b aId SPStarted [Just SSSendingQKEY, Nothing]
@@ -4769,7 +4771,7 @@ testFastSwitchConnection servers =
     fastSwitchComplete a bId b aId
     exchangeGreetingsMsgId 6 a bId b aId
 
-fastSwitchComplete :: AgentClient -> ByteString -> AgentClient -> ByteString -> ExceptT AgentErrorType IO ()
+fastSwitchComplete :: AgentClient -> ConnId -> AgentClient -> ConnId -> ExceptT AgentErrorType IO ()
 fastSwitchComplete a bId b aId = do
   phaseRcv a bId SPStarted [Just RSSendingQADD, Nothing]
   phaseSnd b aId SPStarted [Just SSSecuringQueue, Nothing]
@@ -4814,14 +4816,14 @@ testFastSwitchDeadOldServer ps@(t, ASType qsType _) = do
 
 -- drains switch and network events until the connection reports SPCompleted in the given direction,
 -- tolerating DOWN/UP and intermediate phases (the old server is stopped mid-rotation)
-drainSwitchCompleted :: AgentClient -> ByteString -> QueueDirection -> ExceptT AgentErrorType IO ()
+drainSwitchCompleted :: AgentClient -> ConnId -> QueueDirection -> ExceptT AgentErrorType IO ()
 drainSwitchCompleted c connId d =
   pGet c >>= \case
     (_, connId', AEvt SAEConn (SWITCH d' SPCompleted _)) | connId' == connId && d' == d -> pure ()
     _ -> drainSwitchCompleted c connId d
 
 -- like drainSwitchCompleted for QDRcv, additionally acking and reporting a message matching the body seen while draining
-drainSwitchCompletedRcvMsg :: AgentClient -> ByteString -> MsgBody -> ExceptT AgentErrorType IO Bool
+drainSwitchCompletedRcvMsg :: AgentClient -> ConnId -> MsgBody -> ExceptT AgentErrorType IO Bool
 drainSwitchCompletedRcvMsg c connId body = go False False False
   where
     go completed seen acking
@@ -5193,19 +5195,19 @@ testDeleteRemovedQueueStep ps@(t, _) =
       waitNoCommands a
       noMessages a "nothing else should be delivered to alice"
 
-phaseRcv :: AgentClient -> ByteString -> SwitchPhase -> [Maybe RcvSwitchStatus] -> ExceptT AgentErrorType IO ()
+phaseRcv :: AgentClient -> ConnId -> SwitchPhase -> [Maybe RcvSwitchStatus] -> ExceptT AgentErrorType IO ()
 phaseRcv c connId p swchStatuses = phase c connId QDRcv p (\stats -> rcvSwchStatuses' stats `shouldMatchList` swchStatuses)
 
 rcvSwchStatuses' :: ConnectionStats -> [Maybe RcvSwitchStatus]
 rcvSwchStatuses' ConnectionStats {rcvQueuesInfo} = map (\RcvQueueInfo {rcvSwitchStatus} -> rcvSwitchStatus) rcvQueuesInfo
 
-phaseSnd :: AgentClient -> ByteString -> SwitchPhase -> [Maybe SndSwitchStatus] -> ExceptT AgentErrorType IO ()
+phaseSnd :: AgentClient -> ConnId -> SwitchPhase -> [Maybe SndSwitchStatus] -> ExceptT AgentErrorType IO ()
 phaseSnd c connId p swchStatuses = phase c connId QDSnd p (\stats -> sndSwchStatuses' stats `shouldMatchList` swchStatuses)
 
 sndSwchStatuses' :: ConnectionStats -> [Maybe SndSwitchStatus]
 sndSwchStatuses' ConnectionStats {sndQueuesInfo} = map (\SndQueueInfo {sndSwitchStatus} -> sndSwitchStatus) sndQueuesInfo
 
-phase :: AgentClient -> ByteString -> QueueDirection -> SwitchPhase -> (ConnectionStats -> Expectation) -> ExceptT AgentErrorType IO ()
+phase :: AgentClient -> ConnId -> QueueDirection -> SwitchPhase -> (ConnectionStats -> Expectation) -> ExceptT AgentErrorType IO ()
 phase c connId d p statsExpectation =
   get c >>= \(_, connId', msg) -> do
     liftIO $ connId `shouldBe` connId'
@@ -6001,10 +6003,10 @@ testDeliveryReceiptsConcurrent (t, msType) =
               pure ()
             (_, _, MSG MsgMeta {recipient = (msgId, _), integrity = MsgOk} _ _) -> do
               -- liftIO $ print $ cName <> ": MSG " <> show msgId
-              ackMessageAsync client (B.pack . show $ n) connId msgId (Just "")
+              ackMessageAsync client (fromString . show $ n) connId msgId (Just "")
             (_, _, RCVD MsgMeta {recipient = (msgId, _), integrity = MsgOk} _) -> do
               -- liftIO $ print $ cName <> ": RCVD " <> show msgId
-              ackMessageAsync client (B.pack . show $ n) connId msgId Nothing
+              ackMessageAsync client (fromString . show $ n) connId msgId Nothing
             (_, _, OK) -> do
               -- liftIO $ print $ cName <> ": OK"
               pure ()
@@ -7024,7 +7026,7 @@ testServerQueueInfo = do
     Just srvMsgId <- checkMsgQ bob aliceId 1
     get bob =##> \case
       ("", c, MSG MsgMeta {integrity = MsgOk, broker = (smId, _), recipient = (mId, _), pqEncryption = PQEncOn} _ "hello") ->
-        c == aliceId && decodeLatin1 (B64.encode $ SMP.unMsgId smId) == srvMsgId && mId == msgId
+        c == aliceId && decodeLatin1 (B64.encode $ SB.fromShort $ SMP.unMsgId smId) == srvMsgId && mId == msgId
       _ -> False
     ackMessage bob aliceId msgId Nothing
     liftIO $ threadDelay 200000

@@ -1,4 +1,4 @@
-Version 21, 2026-07-05
+Version 23, 2026-10-02
 
 # Simplex Messaging Protocol (SMP)
 
@@ -86,14 +86,14 @@ It's designed with the focus on communication security and integrity, under the 
 
 It is designed as a low level protocol for other application protocols to solve the problem of secure and private message transmission, making [MITM attack][1] very difficult at any part of the message transmission system.
 
-This document describes SMP protocol version 23. Versions 1-5 are discontinued. The version history:
+This document describes SMP protocol version 23. Versions before 15 are discontinued. The version history:
 
 - v1: binary protocol encoding
 - v2: message flags (used to control notifications)
 - v3: encrypt message timestamp and flags together with the body when delivered to recipient
 - v4: support command batching
 - v5: basic auth for SMP routers
-- v6: allow creating queues without subscribing (current minimum version)
+- v6: allow creating queues without subscribing
 - v7: support authenticated encryption to verify senders' commands
 - v8: SMP proxy for sender commands (PRXY, PFWD, RFWD, PKEY, PRES, RRES)
 - v9: faster handshake with SKEY command for sender to secure queue
@@ -101,7 +101,7 @@ This document describes SMP protocol version 23. Versions 1-5 are discontinued. 
 - v11: additional encryption of transport blocks with forward secrecy
 - v12: BLOCKED error for blocked queues
 - v14: proxyRouter handshake property to disable transport encryption between router and proxy
-- v15: short links with associated data passed in NEW or LSET command
+- v15: short links with associated data passed in NEW or LSET command (current minimum version)
 - v16: service certificates
 - v17: create notification credentials with NEW command
 - v18: support client notices in BLOCKED error
@@ -173,21 +173,33 @@ The protocol uses different IDs for sender and recipient in order to provide an 
 
 ## SMP queue URI
 
-The SMP queue URIs MUST include router identity, queue hostname, an optional port, sender queue ID, and the recipient's public key to agree shared secret for e2e encryption, and an optional query string parameter `k=s` to indicate that the queue can be secured by the sender using `SKEY` command (see [Fast SMP procedure](#fast-smp-procedure) and [Secure queue by sender](#secure-queue-by-sender)). Router identity is used to establish secure connection protected from MITM attack with SMP router (see [Transport connection](#transport-connection-with-the-smp-router) for SMP transport protocol).
+The SMP queue URIs MUST include router identity, queue hostname, an optional port, sender queue ID,
+and the recipient's public key to agree shared secret for e2e encryption.
+The optional query string parameter `q` contains the queue mode: `m` for a messaging queue
+that can be secured by the sender using `SKEY` command, and `c` for a contact address queue
+(see [Fast SMP procedure](#fast-smp-procedure) and [Secure queue by sender](#secure-queue-by-sender)).
+For clients with SMP client version below 4, the parameter `k=s` indicates that the queue can be secured by the sender;
+it is included for such a queue when the minimum version in `versionParam` is below 4.
+When the minimum version in `versionParam` is 1, only the first router host is included before the queue ID,
+and the other hosts are included in the parameter `srv`.
+Router identity is used to establish secure connection protected from MITM attack with SMP router
+(see [Transport connection](#transport-connection-with-the-smp-router) for SMP transport protocol).
 
 The [ABNF][8] syntax of the queue URI is:
 
 ```abnf
-queueURI = %s"smp://" smpRouter "/" queueId "#/?" versionParam keyParam [sndSecureParam]
+queueURI = %s"smp://" smpRouter "/" queueId "#/?" versionParam keyParam [queueModeParam] [sndSecureParam] [srvParam]
 smpRouter = routerIdentity "@" srvHosts [":" port]
 srvHosts = <hostname> ["," srvHosts] ; RFC1123, RFC5891
 port = 1*DIGIT
 routerIdentity = base64url
 queueId = base64url
-versionParam = %s"v=" versionRange
+versionParam = %s"v=" versionRange ; SMP client version range
 versionRange = 1*DIGIT / 1*DIGIT "-" 1*DIGIT
 keyParam = %s"&dh=" recipientDhPublicKey
+queueModeParam = %s"&q=" (%s"m" / %s"c") ; m - messaging queue, c - contact address queue
 sndSecureParam = %s"&k=s"
+srvParam = %s"&srv=" srvHosts ; the hosts after the first one, when the minimum client version is 1
 base64url = <base64url encoded binary> ; RFC4648, section 5
 recipientDhPublicKey = x509UrlEncoded
 ; the recipient's Curve25519 key for DH exchange to derive the secret
@@ -323,7 +335,8 @@ This protocol also can be used for off-the-record messaging, as Alice and Bob ca
 
 V9 of SMP protocol added support for creating messaging queue in fewer steps, with the sender being able to send the messages without waiting for the recipient to be online to secure the key.
 
-In step 1.5 of [SMP procedure](#smp-procedure) the client must use sndSecure parameter set to `T` (true) to allow sender securing the queue.
+In step 1.5 of [SMP procedure](#smp-procedure) the client must create a messaging queue
+(`queueReqMessaging` in `NEW` command) to allow sender securing the queue.
 
 In step 2, the [SMP queue URI](#smp-queue-uri) should include parameter indicating that the sender can secure the queue.
 
@@ -1141,7 +1154,15 @@ commandKey = length x509encoded
 
 The proxy router will forward the encrypted transmission in `RFWD` command (see below).
 
-Having received the `RRES` response from the destination router, proxy router will forward `PRES` response to the client. `PRES` response should use the same correlation ID as `PFWD` command. The destination router will use this correlation ID increased by 1 as a nonce for encryption of the response. When `smpVersion` in `PFWD` is 23 or higher, the destination router uses a random nonce instead, and sends it before the encrypted response.
+Having received the `RRES` response from the destination router,
+proxy router will forward `PRES` response to the client.
+`PRES` response should use the same correlation ID as `PFWD` command.
+The destination router will use this correlation ID with its bytes in reverse order
+as a nonce for encryption of the response.
+When `smpVersion` in `PFWD` is 23 or higher, the destination router uses a random nonce instead,
+and sends it as `responseNonce` before the encrypted response.
+`responseNonce` is present in `PRES` and `RRES` when the version of the session that carries them is 23 or higher,
+and it is `0` when `smpVersion` in `PFWD` is below 23.
 
 ```abnf
 proxyResponse = %s"PRES" SP [responseNonce] <encrypted padded(forwardedResponse, 16226)>
@@ -1153,14 +1174,19 @@ forwardedResponse = *OCTET ; client-encrypted SMP response, decrypted by client 
 
 Having received `PFWD` command from the client, the router should additionally encrypt it (without padding, as the received transmission is already encrypted by the client and padded to a fixed size) together with the correlation ID, sender command key, and protocol version, and forward it to the destination router as `RFWD` command:
 
-Transmission forwarded to destination router uses empty entity ID and its unique random correlation ID is used as a nonce to encrypt forwarded transmission. Correlation ID increased by 1 is used by the destination router as a nonce to encrypt responses.
+Transmission forwarded to destination router uses empty entity ID,
+and its unique random correlation ID is used as a nonce to encrypt forwarded transmission.
+This correlation ID with its bytes in reverse order is used by the destination router
+as a nonce to encrypt `RRES` response, in all versions.
 
 ```abnf
 relayForward = %s"RFWD" SP <encrypted(forwardedTransmission)>
 forwardedTransmission = fwdCorrId fwdSmpVersion fwdCommandKey transmission
 fwdCorrId = length 24*24 OCTET
   ; `fwdCorrId` - correlation ID used in `PFWD` command transmission - it is used as a nonce for client encryption,
-  ; and `fwdCorrId + 1` is used as a nonce for the destination router response encryption.
+  ; with its first 2 bytes XOR-ed with `fwdSmpVersion` when `fwdSmpVersion` is 23 or higher.
+  ; Below v23, `fwdCorrId` with its bytes in reverse order is used as a nonce
+  ; for the destination router response encryption; from v23, `responseNonce` is used.
 fwdSmpVersion = 2*2 OCTET
 fwdCommandKey = length x509encoded
 transmission = *OCTET ; note that it is not prefixed with the length
@@ -1173,6 +1199,7 @@ The shared secret for encrypting transmission bodies between proxy router and de
 
 ```abnf
 relayResponse = %s"RRES" SP [responseNonce] <encrypted(responseTransmission)>
+  ; responseNonce (from v23) is the nonce of forwardedResponse encryption, sent unchanged in PRES
 responseTransmission = fwdCorrId forwardedResponse
   ; fwdCorrId and forwardedResponse defined above in RFWD section
 ```
@@ -1294,13 +1321,16 @@ encryptedRcvMsgBody = <encrypt padded(rcvMsgBody, maxMessageLength + 2)>
   ; maxMessageLength = 16048 (v11+)
 rcvMsgBody = timestamp msgFlags SP sentMsgBody / msgQuotaExceeded
 msgQuotaExceeded = %s"QUOTA" SP timestamp
-msgId = length 24*24OCTET
+msgId = length 24*255OCTET ; at least 24 bytes, 24 bytes in the reference implementation
 timestamp = 8*8OCTET
 ```
 
 If the sender exceeded queue capacity the recipient will receive a special message indicating the quota was exceeded. This can be used in the higher level protocol to notify sender client that it can continue sending messages.
 
-`msgId` - unique message ID generated by the router based on cryptographically strong random bytes. It should be used by the clients to detect messages that were delivered more than once (in case the transport connection was interrupted and the router did not receive the message delivery acknowledgement). Message ID is used as a nonce for router/recipient encryption of message bodies.
+`msgId` - unique message ID generated by the router based on cryptographically strong random bytes.
+It should be used by the clients to detect messages that were delivered more than once
+(in case the transport connection was interrupted and the router did not receive the message delivery acknowledgement).
+The first 24 bytes of message ID are used as a nonce for router/recipient encryption of message bodies.
 
 `timestamp` - system time when the router received the message from the sender as **a number of seconds** since Unix epoch (1970-01-01) encoded as 64-bit integer in network byte order. If a client system/language does not support 64-bit integers, until 2106 it is safe to simply skip the first 4 zero bytes and decode 32-bit unsigned integer (or as signed integer until 2038).
 
@@ -1397,6 +1427,10 @@ deleted = %s"DELD"
 - no message (`NO_MSG`) - no message available or message ID mismatch.
 - sent message is too large (> maxMessageLength) to be delivered (`LARGE_MSG`).
 - internal router error (`INTERNAL`).
+- name resolution error (`NAME`, added in v20), see [Resolve name command](#resolve-name-command):
+  - `NO_RESOLVER` - the router has no resolver.
+  - `NOT_FOUND` - the name does not resolve; sent only in sessions below v22.
+  - `RESOLVER` - the router cannot state an answer completely, with the detail.
 - duplicate error (`DUPLICATE_`) - internal duplicate detection error (not returned by router).
 
 The syntax for error responses:
@@ -1406,7 +1440,7 @@ error = %s"ERR " errorType
 errorType = %s"BLOCK" / %s"SESSION" / %s"CMD" SP cmdError / %s"PROXY" SP proxyError /
             %s"AUTH" / %s"BLOCKED" SP blockingInfo / %s"SERVICE" / %s"CRYPTO" /
             %s"QUOTA" / %s"STORE" SP storeError / %s"EXPIRED" / %s"NO_MSG" /
-            %s"LARGE_MSG" / %s"INTERNAL" / %s"DUPLICATE_"
+            %s"LARGE_MSG" / %s"INTERNAL" / %s"NAME" SP nameError / %s"DUPLICATE_"
 cmdError = %s"UNKNOWN" / %s"SYNTAX" / %s"PROHIBITED" / %s"NO_AUTH" / %s"HAS_AUTH" / %s"NO_ENTITY"
 proxyError = %s"PROTOCOL" SP errorType / %s"BROKER" SP brokerError /
              %s"BASIC_AUTH" / %s"NO_SESSION"
@@ -1422,6 +1456,8 @@ blockingInfo = %s"reason=" blockingReason ["," %s"notice=" jsonNotice]
 blockingReason = %s"spam" / %s"content"
 jsonNotice = <JSON-encoded client notice>
 storeError = *OCTET
+nameError = %s"NO_RESOLVER" / %s"NOT_FOUND" / %s"RESOLVER" SP resolverError
+resolverError = *OCTET ; UTF-8 text
 ```
 
 Router implementations must aim to respond within the same time for each command in all cases when `"ERR AUTH"` response is required to prevent timing attacks (e.g., the router should verify authorization even when the queue does not exist on the router or the authorization of different type is sent, using any dummy key compatible with the used authorization).
@@ -1562,6 +1598,7 @@ MUST NOT treat an answer as current without checking it.
 | `reservedReason_` | `registered` | string | a reason word, present only when the name is held back as well |
 | `nameRecord` | `registered` | object | the record, schema below |
 | `pricing` | `available` | object | `registrationPrices`, `basePrice` and `minLabelLength`, below |
+| `nameTerms` | `available` | object | optional, from v22; the terms a buyer of the name accepts, below |
 | `reservedReason` | `reserved` | string | a reason word |
 
 | `pricing` field | JSON type | Constraints |
@@ -1569,6 +1606,18 @@ MUST NOT treat an answer as current without checking it.
 | `registrationPrices` | object | label length, as a decimal string, to US cents per year, for the lengths the registry prices specially |
 | `basePrice` | number | US cents per year for every other length |
 | `minLabelLength` | number | characters; the registry refuses shorter labels |
+
+| `nameTerms` field | JSON type | Constraints |
+|---|---|---|
+| `type` | string | `general` - the general terms; `community` - the community terms of a community name, which include the general terms |
+| `termsDoc` | object | `termsLink` and `termsZstd`, below |
+
+| `termsDoc` field | JSON type | Constraints |
+|---|---|---|
+| `termsLink` | string | link to the terms file at one commit, ending in `#sha256=` and the hex SHA-256 hash of the file |
+| `termsZstd` | string | optional; the file in one zstd frame, base64url-encoded, when it fits the answer |
+
+A router passes `nameTerms` from its backing resolver.
 
 A reason word is `internal`, `trademark`, `community`, or a word a later version
 reserves under, at most 32 printable ASCII characters. A router truncates an
@@ -1691,9 +1740,13 @@ Clients SHOULD support the chains of 2, 3 and 4 router certificates:
 
 Client and router use [ALPN extension][18] of TLS to agree handshake version.
 
-Router SHOULD send `smp/1` protocol name and the client should confirm this name in order to use the current protocol version. This is added to allow support of older clients without breaking backward compatibility and to extend or modify handshake syntax.
+The client offers `smp/1` protocol name, and the router selects it.
+This is added to allow support of older clients without breaking backward compatibility,
+and to extend or modify handshake syntax.
+A client configured to connect to routers via the web port offers `http/1.1` instead,
+also to a router whose address has a port; it connects to port 443 only when the address has no port.
 
-If the client does not confirm this protocol name, the router would fall back to v6 of SMP protocol.
+The router sends the same version range in `routerHello` whether or not `smp/1` is agreed.
 
 ### Transport handshake
 
@@ -1703,7 +1756,7 @@ The first block sent by the router should be `paddedRouterHello` and the client 
 
 ```abnf
 paddedRouterHello = <padded(routerHello, 16384)>
-routerHello = smpVersionRange sessionIdentifier [routerCertKey] ignoredPart
+routerHello = smpVersionRange sessionIdentifier routerCertKey [routerInfo] ignoredPart
 smpVersionRange = minSmpVersion maxSmpVersion
 minSmpVersion = smpVersion
 maxSmpVersion = smpVersion
@@ -1715,6 +1768,8 @@ routerCertKey = certChain signedRouterKey
 certChain = count 1*cert ; 2-4 certificates
 cert = originalLength x509encoded
 signedRouterKey = originalLength x509encoded ; X25519 key signed by router certificate
+routerInfo = %s"0" / (%s"1" originalLength routerInfoJson) ; v21, present when maxSmpVersion is 21 or higher
+routerInfoJson = *OCTET ; JSON-encoded public information of the router, length given by originalLength
 
 paddedClientHello = <padded(clientHello, 16384)>
 clientHello = smpVersion keyHash [clientKey] proxyRouter optClientService ignoredPart
@@ -1737,6 +1792,9 @@ pad = *OCTET
 ```
 
 `signedRouterKey` is used to compute a shared secret to authorize client transmissions - it is combined with the per-queue key that was used when the queue was created.
+
+`routerInfo` (v21+) contains the public information of the router that its operator configured,
+such as the source code link, the operator, the usage conditions and the contacts; it is `0` when none is configured.
 
 `clientKey` is used only by SMP proxy router when it connects to the destination router to agree shared secret for the additional encryption layer, end user clients do not use this key.
 

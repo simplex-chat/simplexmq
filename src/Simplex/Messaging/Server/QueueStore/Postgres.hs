@@ -95,6 +95,7 @@ import System.IO (IOMode (..), hFlush, stdout)
 import UnliftIO.STM
 
 #if !defined(dbPostgres)
+import qualified Data.ByteString.Short as SB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (parseAll)
 #endif
@@ -707,7 +708,7 @@ deriving newtype instance FromField EncDataBytes
 
 instance ToField MsgId where toField = toField . Binary . unMsgId
 
-instance FromField MsgId where fromField = blobFieldDecoder mkMsgId
+instance FromField MsgId where fromField = blobFieldDecoder $ mkMsgId . SB.toShort
 
 deriving newtype instance ToField (RoundedSystemTime t)
 

@@ -61,7 +61,8 @@ import Control.Monad.IO.Class
 import Control.Monad.Trans.Except
 import Data.Bitraversable (bimapM)
 import qualified Data.ByteArray.Encoding as BAE
-import Data.ByteString.Char8 (ByteString)
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Either (fromRight)
 import Data.Functor (($>))
 import Data.Int (Int64)
@@ -198,7 +199,7 @@ updateTokenDate db NtfTknRec {ntfTknId, tknUpdatedAt} = do
   when (maybe True (ts /=) tknUpdatedAt) $ do
     void $ DB.execute db "UPDATE tokens SET updated_at = ? WHERE token_id = ?" (ts, ntfTknId)
 
-type NtfTknRow = (NtfTokenId, PushProvider, Binary ByteString, NtfTknStatus, NtfPublicAuthKey, C.PrivateKeyX25519, C.DhSecretX25519, Binary ByteString, Word16, Maybe SystemDate)
+type NtfTknRow = (NtfTokenId, PushProvider, Binary ShortByteString, NtfTknStatus, NtfPublicAuthKey, C.PrivateKeyX25519, C.DhSecretX25519, Binary ShortByteString, Word16, Maybe SystemDate)
 
 ntfTknQuery :: Query
 ntfTknQuery =
@@ -239,7 +240,7 @@ deleteNtfToken st tknId =
     toServerSubs :: SMPServerRow :. Only Text -> (SMPServer, [NotifierId])
     toServerSubs (srv :. Only nIdsStr) = (rowToSrv srv, parseByteaString nIdsStr)
     parseByteaString :: Text -> [NotifierId]
-    parseByteaString s = mapMaybe (fmap EntityId . eitherToMaybe . BAE.convertFromBase BAE.Base16 . encodeUtf8 . T.drop 2) $ T.splitOn "," s  -- drop 2 to remove "\\x"
+    parseByteaString s = mapMaybe (fmap (EntityId . SB.toShort) . eitherToMaybe . BAE.convertFromBase BAE.Base16 . encodeUtf8 . T.drop 2) $ T.splitOn "," s  -- drop 2 to remove "\\x"
 
 type SMPServerRow = (NonEmpty TransportHost, ServiceName, C.KeyHash)
 

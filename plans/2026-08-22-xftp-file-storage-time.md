@@ -1,6 +1,6 @@
 # Implementation plan: XFTP variable file storage time
 
-Proposal: `../rfcs/2026-08-22-xftp-file-storage-time.md`.
+Proposal: `../rfcs/done/2026-08-22-xftp-file-storage-time.md`.
 
 ## simplexmq: entitlement crypto
 
