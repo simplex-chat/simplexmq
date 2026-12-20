@@ -1675,6 +1675,7 @@ client
               _ | isSecuredMsgQueue qr -> pure $ err AUTH
               Just (lnkId', _) | lnkId' /= lnkId -> pure $ err AUTH -- can't change link ID
               _ -> liftIO $ either err (const ok) <$> addQueueLinkData (queueStore ms) q lnkId d
+          LSWP h ud -> withQueue $ \q qr -> checkContact qr $ maybe OK (LNK (senderId qr)) <$$> liftIO (swapQueueLinkData (queueStore ms) q h ud)
           LDEL ->
             withQueue $ \q qr -> case queueData qr of
               Just _ -> liftIO $ either err (const ok) <$> deleteQueueLinkData (queueStore ms) q

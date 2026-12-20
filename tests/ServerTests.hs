@@ -1,6 +1,7 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE GADTs #-}
@@ -19,12 +20,14 @@
 module ServerTests where
 
 import Control.Concurrent (ThreadId, killThread, threadDelay)
-import Control.Concurrent.Async (concurrently_)
+import Control.Concurrent.Async (concurrently, concurrently_)
 import Control.Concurrent.STM
 import Control.Exception (SomeException, finally, throwIO, try)
 import Control.Monad
 import Control.Monad.IO.Class
+import Control.Monad.Trans.Except (runExceptT)
 import qualified Crypto.PubKey.ECC.Types as ECC
+import Crypto.Random (ChaChaDRG)
 import Data.Bifunctor (first)
 import qualified Data.ByteString.Base64 as B64
 import Data.ByteString.Char8 (ByteString)
@@ -47,7 +50,7 @@ import qualified Data.X509.Validation as XV
 import GHC.Stack (withFrozenCallStack)
 import qualified Network.TLS as T
 import SMPClient
-import Simplex.Messaging.Client (authTransmission)
+import Simplex.Messaging.Client (ProtocolClientConfig (..), data NRMInteractive, ProtocolClientError (..), addSMPQueueLink, authTransmission, createSMPQueue, defaultSMPClientConfig, getProtocolClient, getSMPQueueLink, swapSMPQueueLink)
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
@@ -136,6 +139,12 @@ serverTests = do
     testInvQueueLinkData
     testContactQueueLinkData
     testDuplicateQueueLinkData
+    testSwapQueueLink
+    testSwapQueueLinkRefused
+    testSwapLegacyQueueLink
+    testConcurrentSwapQueueLink
+    testSwapQueueLinkClient
+    testSwapQueueLinkRestore
 
 pattern Resp :: CorrId -> QueueId -> BrokerMsg -> Transmission (Either ErrorType BrokerMsg)
 pattern Resp corrId queueId command <- (corrId, queueId, Right command)
@@ -2461,6 +2470,154 @@ testDuplicateQueueLinkData =
       victimSId2 `shouldBe` victimSId
       victimLD2 `shouldBe` victimLD
 
+testSwapQueueLink :: SpecWith (ASrvTransport, AStoreType)
+testSwapQueueLink =
+  it "swaps short link user data when the stored data hash matches" $ \(ATransport t, msType) ->
+    smpTest2 t msType $ \r s -> do
+      g <- C.newRandom
+      lnkId <- EntityId <$> atomically (C.randomShortBytes 24 g)
+      let ld = (EncDataBytes "fixed data", EncDataBytes "user data")
+          ud1 = EncDataBytes "user data 1"
+      (rId, rKey, _) <- createLinkQueue g r $ \sId -> QRContact $ Just (lnkId, (sId, ld))
+
+      Resp "1" _ (LNK _ ld1) <- signSendRecv r rKey ("1", rId, LSWP (linkDataHash ud1) ud1)
+      (ld1, ld) #== "returns stored data when the hash differs"
+      Resp "2" _ (LNK _ ld2) <- sendRecv s ("", "2", lnkId, LGET)
+      (ld2, ld) #== "keeps stored data when the hash differs"
+
+      Resp "3" rId' OK <- signSendRecv r rKey ("3", rId, LSWP (linkDataHash $ snd ld) ud1)
+      rId' `shouldBe` rId
+      Resp "4" _ (LNK _ ld3) <- sendRecv s ("", "4", lnkId, LGET)
+      (ld3, (fst ld, ud1)) #== "replaces user data and keeps fixed data"
+
+      Resp "5" _ (LNK _ ld4) <- signSendRecv r rKey ("5", rId, LSWP (linkDataHash $ snd ld) ud1)
+      (ld4, (fst ld, ud1)) #== "returns sent data to a repeated swap"
+
+testSwapQueueLinkRefused :: SpecWith (ASrvTransport, AStoreType)
+testSwapQueueLinkRefused =
+  it "refuses swaps of queues without link data, of messaging queues and with other keys" $ \(ATransport t, msType) ->
+    smpTest t msType $ \r -> do
+      g <- C.newRandom
+      lnkId <- EntityId <$> atomically (C.randomShortBytes 24 g)
+      (_, otherKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+      let ld = (EncDataBytes "fixed data", EncDataBytes "user data")
+          ud1 = EncDataBytes "user data 1"
+          h = linkDataHash $ snd ld
+
+      (noLinkRId, noLinkKey, Nothing) <- createLinkQueue g r $ \_ -> QRContact Nothing
+      Resp "1" _ err1 <- signSendRecv r noLinkKey ("1", noLinkRId, LSWP h ud1)
+      (err1, ERR AUTH) #== "refuses queue without link data"
+
+      (msgRId, msgKey, Just _) <- createLinkQueue g r $ \sId -> QRMessaging $ Just (sId, ld)
+      Resp "2" _ err2 <- signSendRecv r msgKey ("2", msgRId, LSWP h ud1)
+      (err2, ERR AUTH) #== "refuses messaging queue"
+
+      (rId, _, _) <- createLinkQueue g r $ \sId -> QRContact $ Just (lnkId, (sId, ld))
+      Resp "3" _ err3 <- signSendRecv r otherKey ("3", rId, LSWP h ud1)
+      (err3, ERR AUTH) #== "refuses another key"
+
+testSwapLegacyQueueLink :: SpecWith (ASrvTransport, AStoreType)
+testSwapLegacyQueueLink =
+  it "swaps short link user data of a contact queue without queue mode" $ \(ATransport t, msType) ->
+    smpTest2 t msType $ \r s -> do
+      g <- C.newRandom
+      (rPub, rKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+      (dhPub, _dhPriv :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
+      lnkId <- EntityId <$> atomically (C.randomShortBytes 24 g)
+      let ld = (EncDataBytes "fixed data", EncDataBytes "user data")
+          ud1 = EncDataBytes "user data 1"
+      Resp "1" NoEntity (IDS QIK {rcvId = rId, queueMode = Nothing}) <-
+        signSendRecv r rKey ("1", NoEntity, NEW (NewQueueReq rPub dhPub Nothing SMSubscribe Nothing Nothing))
+      Resp "2" _ OK <- signSendRecv r rKey ("2", rId, LSET lnkId ld)
+      Resp "3" _ OK <- signSendRecv r rKey ("3", rId, LSWP (linkDataHash $ snd ld) ud1)
+      Resp "4" _ (LNK _ ld') <- sendRecv s ("", "4", lnkId, LGET)
+      (ld', (fst ld, ud1)) #== "replaces user data and keeps fixed data"
+
+testConcurrentSwapQueueLink :: SpecWith (ASrvTransport, AStoreType)
+testConcurrentSwapQueueLink =
+  it "stores one of concurrent swaps from the same data" $ \(ATransport t, msType) ->
+    smpTest2 t msType $ \r1 r2 -> do
+      g <- C.newRandom
+      lnkId <- EntityId <$> atomically (C.randomShortBytes 24 g)
+      let ld = (EncDataBytes "fixed data", EncDataBytes "user data")
+          ud1 = EncDataBytes "user data 1"
+          ud2 = EncDataBytes "user data 2"
+          ud3 = EncDataBytes "user data 3"
+          h = linkDataHash $ snd ld
+      (rId, rKey, _) <- createLinkQueue g r1 $ \sId -> QRContact $ Just (lnkId, (sId, ld))
+
+      rs <-
+        concurrently
+          (signSendRecv r1 rKey ("1", rId, LSWP h ud1))
+          (signSendRecv r2 rKey ("2", rId, LSWP h ud2))
+      stored <- case rs of
+        (Resp "1" _ OK, Resp "2" _ (LNK _ d)) -> ud1 <$ (d `shouldBe` (fst ld, ud1))
+        (Resp "1" _ (LNK _ d), Resp "2" _ OK) -> ud2 <$ (d `shouldBe` (fst ld, ud2))
+        _ -> error $ "expected OK and LNK, got " <> show rs
+
+      Resp "3" _ OK <- signSendRecv r2 rKey ("3", rId, LSWP (linkDataHash stored) ud3)
+      Resp "4" _ (LNK _ ld') <- sendRecv r1 ("", "4", lnkId, LGET)
+      (ld', (fst ld, ud3)) #== "stores data swapped from the stored data"
+
+testSwapQueueLinkClient :: SpecWith (ASrvTransport, AStoreType)
+testSwapQueueLinkClient =
+  it "sends swaps only in v24 sessions" $ \(at, msType) ->
+    withSmpServer (at, msType) $ do
+      g <- C.newRandom
+      ts <- getCurrentTime
+      let connect vr =
+            getProtocolClient g NRMInteractive (1, SMPServer testHost testPort testKeyHash, Nothing) defaultSMPClientConfig {serverVRange = vr} [] Nothing ts (\_ -> pure ())
+              >>= either (fail . show) pure
+      c <- connect supportedClientSMPRelayVRange
+      cPrev <- connect $ prevRange supportedClientSMPRelayVRange
+      (rPub, rKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+      (dhPub, _dhPriv :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
+      lnkId <- EntityId <$> atomically (C.randomShortBytes 24 g)
+      let ld = (EncDataBytes "fixed data", EncDataBytes "user data")
+          ud1 = EncDataBytes "user data 1"
+      Right QIK {rcvId = rId} <- runExceptT $ createSMPQueue c NRMInteractive Nothing (rPub, rKey) dhPub Nothing SMSubscribe (QRContact Nothing) Nothing
+      Right () <- runExceptT $ addSMPQueueLink c NRMInteractive rKey rId lnkId ld
+      let swap c' = runExceptT $ swapSMPQueueLink c' NRMInteractive rKey rId (linkDataHash $ snd ld) ud1
+      swap cPrev `shouldReturn` Left (PCETransportError TEVersion)
+      swap c `shouldReturn` Right Nothing
+      (fmap snd <$> runExceptT (getSMPQueueLink c NRMInteractive lnkId)) `shouldReturn` Right (fst ld, ud1)
+
+testSwapQueueLinkRestore :: SpecWith (ASrvTransport, AStoreType)
+testSwapQueueLinkRestore =
+  it "restores swapped short link data after restart" $ \(at@(ATransport t), msType) -> do
+    g <- C.newRandom
+    lnkId <- EntityId <$> atomically (C.randomShortBytes 24 g)
+    let (cfg', _) = serverStoreLogCfg msType
+        ld = (EncDataBytes "fixed data", EncDataBytes "user data")
+        ud1 = EncDataBytes "user data 1"
+        ud2 = EncDataBytes "user data 2"
+        ud3 = EncDataBytes "user data 3"
+    (rId, rKey) <- withSmpServerConfigOn at cfg' testPort $ \_ -> runSMPClient t $ \r -> do
+      (rId, rKey, _) <- createLinkQueue g r $ \sId -> QRContact $ Just (lnkId, (sId, ld))
+      Resp "1" _ OK <- signSendRecv r rKey ("1", rId, LSWP (linkDataHash $ snd ld) ud1)
+      Resp "2" _ OK <- signSendRecv r rKey ("2", rId, LSWP (linkDataHash ud1) ud2)
+      Resp "3" _ OK <- signSendRecv r rKey ("3", rId, LSWP (linkDataHash ud2) ud3)
+      pure (rId, rKey)
+    withSmpServerConfigOn at cfg' testPort $ \_ -> runSMPClient t $ \r -> do
+      Resp "4" _ (LNK _ ld') <- sendRecv r ("", "4", lnkId, LGET)
+      (ld', (fst ld, ud3)) #== "restores data of the last swap"
+      Resp "5" _ OK <- signSendRecv r rKey ("5", rId, LSWP (linkDataHash ud3) ud1)
+      Resp "6" _ OK <- signSendRecv r rKey ("6", rId, LDEL)
+      pure ()
+    withSmpServerConfigOn at cfg' testPort $ \_ -> runSMPClient t $ \r -> do
+      Resp "7" _ err1 <- sendRecv r ("", "7", lnkId, LGET)
+      (err1, ERR AUTH) #== "restores deleted link as deleted"
+
+createLinkQueue :: Transport c => TVar ChaChaDRG -> THandleSMP c 'TClient -> (SenderId -> QueueReqData) -> IO (RecipientId, C.APrivateAuthKey, Maybe LinkId)
+createLinkQueue g r queueReqData = do
+  (rPub, rKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+  (dhPub, _dhPriv :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
+  C.CbNonce corrId <- atomically $ C.randomCbNonce g
+  let sId = senderIdFromCorrId corrId
+  Resp _ NoEntity (IDS QIK {rcvId, linkId}) <-
+    signSendRecv r rKey (corrId, NoEntity, NEW (NewQueueReq rPub dhPub Nothing SMSubscribe (Just $ queueReqData sId) Nothing))
+  pure (rcvId, rKey, linkId)
+
 samplePubKey :: C.APublicVerifyKey
 samplePubKey = C.APublicVerifyKey C.SEd25519 "MCowBQYDK2VwAyEAfAOflyvbJv1fszgzkQ6buiZJVgSpQWsucXq7U6zjMgY="
 
@@ -2497,6 +2654,12 @@ serverSyntaxTests (ATransport t) = do
     it "many parameters" $ (sampleSig, "dabc", "12345678", (KEY_, ' ', ('\x01', 'A'), samplePubKey)) >#> ("", "dabc", "12345678", ERR $ CMD SYNTAX)
     it "no signature" $ ("", "abcd", "12345678", (KEY_, ' ', samplePubKey)) >#> ("", "abcd", "12345678", ERR $ CMD NO_AUTH)
     it "no queue ID" $ (sampleSig, "bcda", "", (KEY_, ' ', samplePubKey)) >#> ("", "bcda", "", ERR $ CMD NO_AUTH)
+  describe "LSWP" $ do
+    let ud = EncDataBytes "user data"
+    it "valid syntax" $ (sampleSig, "bcda", "12345678", (LSWP_, ' ', linkDataHash ud, ud)) >#> ("", "bcda", "12345678", ERR AUTH)
+    it "no parameters" $ (sampleSig, "cdab", "12345678", LSWP_) >#> ("", "cdab", "12345678", ERR $ CMD SYNTAX)
+    it "no signature" $ ("", "dabc", "12345678", (LSWP_, ' ', linkDataHash ud, ud)) >#> ("", "dabc", "12345678", ERR $ CMD NO_AUTH)
+    it "no queue ID" $ (sampleSig, "abcd", "", (LSWP_, ' ', linkDataHash ud, ud)) >#> ("", "abcd", "", ERR $ CMD NO_AUTH)
   noParamsSyntaxTest "SUB" SUB_
   noParamsSyntaxTest "OFF" OFF_
   noParamsSyntaxTest "DEL" DEL_

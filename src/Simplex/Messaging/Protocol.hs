@@ -64,6 +64,8 @@ module Simplex.Messaging.Protocol
     EncFixedDataBytes,
     EncUserDataBytes,
     EncDataBytes (..),
+    LinkDataHash (..),
+    linkDataHash,
     NewNtfCreds (..),
     ServerNtfCreds (..),
     Party (..),
@@ -603,6 +605,7 @@ data Command (p :: Party) where
   KEY :: SndPublicAuthKey -> Command Recipient
   RKEY :: NonEmpty RcvPublicAuthKey -> Command Recipient
   LSET :: LinkId -> QueueLinkData -> Command Recipient
+  LSWP :: LinkDataHash -> EncUserDataBytes -> Command Recipient
   LDEL :: Command Recipient
   NKEY :: NtfPublicAuthKey -> RcvNtfPublicDhKey -> Command Recipient
   NDEL :: Command Recipient
@@ -689,6 +692,13 @@ instance Encoding EncDataBytes where
 instance ToField EncDataBytes where
   toField (EncDataBytes s) = toField (Binary s)
   {-# INLINE toField #-}
+
+newtype LinkDataHash = LinkDataHash ByteString
+  deriving (Eq, Show)
+  deriving newtype (Encoding)
+
+linkDataHash :: EncUserDataBytes -> LinkDataHash
+linkDataHash (EncDataBytes s) = LinkDataHash $ C.sha3_256 s
 
 data NewNtfCreds = NewNtfCreds NtfPublicAuthKey RcvNtfPublicDhKey deriving (Show)
 
@@ -971,6 +981,7 @@ data CommandTag (p :: Party) where
   KEY_ :: CommandTag Recipient
   RKEY_ :: CommandTag Recipient
   LSET_ :: CommandTag Recipient
+  LSWP_ :: CommandTag Recipient
   LDEL_ :: CommandTag Recipient
   NKEY_ :: CommandTag Recipient
   NDEL_ :: CommandTag Recipient
@@ -1035,6 +1046,7 @@ instance PartyI p => Encoding (CommandTag p) where
     KEY_ -> "KEY"
     RKEY_ -> "RKEY"
     LSET_ -> "LSET"
+    LSWP_ -> "LSWP"
     LDEL_ -> "LDEL"
     NKEY_ -> "NKEY"
     NDEL_ -> "NDEL"
@@ -1064,6 +1076,7 @@ instance ProtocolMsgTag CmdTag where
     "KEY" -> Just $ CT SRecipient KEY_
     "RKEY" -> Just $ CT SRecipient RKEY_
     "LSET" -> Just $ CT SRecipient LSET_
+    "LSWP" -> Just $ CT SRecipient LSWP_
     "LDEL" -> Just $ CT SRecipient LDEL_
     "NKEY" -> Just $ CT SRecipient NKEY_
     "NDEL" -> Just $ CT SRecipient NDEL_
@@ -1895,6 +1908,7 @@ instance PartyI p => ProtocolEncoding SMPVersion ErrorType (Command p) where
     KEY k -> e (KEY_, ' ', k)
     RKEY ks -> e (RKEY_, ' ', ks)
     LSET lnkId d -> e (LSET_, ' ', lnkId, d)
+    LSWP h ud -> e (LSWP_, ' ', h, ud)
     LDEL -> e LDEL_
     NKEY k dhKey -> e (NKEY_, ' ', k, dhKey)
     NDEL -> e NDEL_
@@ -1990,6 +2004,7 @@ instance ProtocolEncoding SMPVersion ErrorType Cmd where
         KEY_ -> KEY <$> _smpP
         RKEY_ -> RKEY <$> _smpP
         LSET_ -> LSET <$> _smpP <*> smpP
+        LSWP_ -> LSWP <$> _smpP <*> smpP
         LDEL_ -> pure LDEL
         NKEY_ -> NKEY <$> _smpP <*> smpP
         NDEL_ -> pure NDEL
