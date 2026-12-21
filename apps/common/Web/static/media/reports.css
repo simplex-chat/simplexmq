@@ -23,6 +23,12 @@ html:not(.dark) .sun {
   display: none;
 }
 
+@media (max-width: 1024px) {
+  header nav {
+    display: none;
+  }
+}
+
 .reports {
   max-width: 760px;
   display: flex;
