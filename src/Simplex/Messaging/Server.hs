@@ -1076,7 +1076,11 @@ blockStoreQueue :: MsgStoreClass s => BlockingInfo -> (StoreQueue s, QueueRec) -
 blockStoreQueue info@BlockingInfo {reason} (q, QueueRec {status}) = do
   quota <- asks $ dailyBlockQueueQuota . config
   stats <- asks serverStats
-  blocked <- liftIO $ readIORef $ qBlocked stats
+  blocked <- liftIO $ do
+    today <- utctDay <$> getCurrentTime
+    blockedDay <- atomicSwapIORef (qBlockedDay stats) today
+    when (blockedDay /= today) $ atomicWriteIORef (qBlocked stats) 0
+    readIORef $ qBlocked stats
   if blocked >= quota && quota /= 0
     then pure $ Left $ BQEQuota quota
     else do
