@@ -46,7 +46,7 @@ import Network.Socket (SockAddr (..), tupleToHostAddress, tupleToHostAddress6)
 import Network.Wai (responseLBS)
 import Network.Wai.Handler.Warp (testWithApplication)
 import SMPAgentClient (agentCfg, initAgentServers, testDB, testSMPServer)
-import SMPClient (AServerConfig (..), cfgMS, serverBracket, testPort)
+import SMPClient (AServerConfig (..), cfgMS, serverBracket, testPort, testPrometheusMetricsFile)
 import Simplex.Messaging.Agent (AgentClient, createConnection)
 import Simplex.Messaging.Agent.Protocol (ConnReqUriData (..), ConnShortLink (..), ConnectionLink (..), ConnectionMode (..), ConnectionRequestUri (..), ContactConnType (..), CreatedConnLink (..), LinkKey (..), SConnectionMode (..), SMPQueueAddress (..), SMPQueueUri (..), ShortLinkScheme (..), UserConnLinkData (..), UserContactData (..), UserLinkData (..))
 import Simplex.Messaging.Client (data NRMInteractive)
@@ -116,6 +116,7 @@ reportsTests = do
       it "should serve report page" $ testReportPage msType
       it "should serve admin page and commands" $ testAdminPage msType
       it "should apply control port blocks to reports and keep reports of deleted queues" $ testControlPort msType
+      it "should save the number of reported queues in each list as a metric" $ testReportMetric msType
 
 testAdminPassword :: Text
 testAdminPassword = "test admin password"
@@ -556,7 +557,7 @@ testStoreLogFailure = withStoreLog $ \st -> do
 withReportsServer :: HasTestEnv => AStoreType -> (forall s. MsgStoreClass s => Env s -> ReportsWeb -> IO a) -> IO a
 withReportsServer msType test = case cfgMS msType of
   ASrvCfg _ _ cfg' -> do
-    env <- newEnv cfg' {transports = [(testPort, transport @TLS, False)], dailyBlockQueueQuota = 3}
+    env <- newEnv cfg' {transports = [(testPort, transport @TLS, False)], dailyBlockQueueQuota = 3, prometheusInterval = Just 1}
     w <- newReportsWeb (reportsHtml embeddedContent) (Just testContacts) (Just $ encodeUtf8 testAdminPassword) (Just testPageToken)
     serverBracket (\started -> runSMPServerEnv started env Nothing) (threadDelay 10000) $ \_ -> test env w
 
@@ -916,6 +917,33 @@ testControlPort msType = withReportsServer msType $ \env w -> withLinkAgent $ \a
     blockResult = first $ \case
       BQEQuota n -> "quota " <> show n
       BQEStore e -> show e
+
+testReportMetric :: HasTestEnv => AStoreType -> IO ()
+testReportMetric msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do
+  cmd <- adminLogin w env
+  contact <- createContactLink a contactData
+  let st = msgStore env
+      sendReport = sendReports st (Just BRSpam) [CLShort contact] `shouldReturn` [RRAccepted]
+      metricValues = do
+        ms <- map B.words . B.lines <$> B.readFile testPrometheusMetricsFile
+        pure [(list, value) | [metric, value, _] <- ms, Just list <- [B.stripPrefix "simplex_smp_reported_queues" metric]]
+      savedCounts :: [Int] -> IO ()
+      savedCounts counts = do
+        threadDelay 2500000
+        metricValues `shouldReturn` zip (map (\l -> "{list=\"" <> l <> "\"}") ["new", "review", "reported", "blocked", "processed"]) (map (B.pack . show) counts)
+  savedCounts [0, 0, 0, 0, 0]
+  sendReport
+  contactId <- queueIdOf st contact
+  rqId <- reportedQueueIdOf st contactId
+  savedCounts [1, 0, 0, 0, 0]
+  cmd (ACReview rqId) `shouldReturn` AROk
+  savedCounts [0, 1, 0, 0, 0]
+  cmd (ACDismiss rqId) `shouldReturn` AROk
+  savedCounts [0, 0, 0, 0, 1]
+  sendReport
+  savedCounts [0, 0, 1, 0, 0]
+  cmd (ACBlock contactId $ withoutNotice BRSpam) `shouldReturn` AROk
+  savedCounts [0, 0, 0, 1, 0]
 
 type HTTPRequest = ByteString -> [N.Header] -> (H1.Request -> H1.Request) -> IO (H1.Response LB.ByteString)
 

@@ -14,6 +14,8 @@ module Simplex.Messaging.Server.Prometheus
 import Data.Int (Int64)
 import qualified Data.IntMap.Strict as IM
 import Data.List (mapAccumL)
+import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Time.Clock (UTCTime (..), diffUTCTime)
@@ -22,6 +24,7 @@ import Data.Time.Format.ISO8601 (iso8601Show)
 import Network.Socket (ServiceName)
 import Numeric.Natural (Natural)
 import Simplex.Messaging.Server.MsgStore.Types (LoadedQueueCounts (..))
+import Simplex.Messaging.Server.QueueStore (ReportList (..))
 import Simplex.Messaging.Server.QueueStore.Types (EntityCounts (..))
 import Simplex.Messaging.Server.Stats
 import Simplex.Messaging.Transport (simplexMQVersion)
@@ -33,6 +36,7 @@ data ServerMetrics = ServerMetrics
     activeQueueCounts :: PeriodStatCounts,
     activeNtfCounts :: PeriodStatCounts,
     entityCounts :: EntityCounts,
+    reportListCounts :: Maybe (Map ReportList Int),
     rtsOptions :: Text
   }
 
@@ -61,9 +65,9 @@ data RTSubscriberMetrics = RTSubscriberMetrics
 {-# FOURMOLU_DISABLE\n#-}
 prometheusMetrics :: ServerMetrics -> RealTimeMetrics -> UTCTime -> Text
 prometheusMetrics sm rtm ts =
-  time <> queues <> subscriptions <> messages <> ntfMessages <> ntfs <> relays <> services <> names <> info
+  time <> queues <> maybe "" reports reportListCounts <> subscriptions <> messages <> ntfMessages <> ntfs <> relays <> services <> names <> info
   where
-    ServerMetrics {statsData, activeQueueCounts = ps, activeNtfCounts = psNtf, entityCounts, rtsOptions} = sm
+    ServerMetrics {statsData, activeQueueCounts = ps, activeNtfCounts = psNtf, entityCounts, reportListCounts, rtsOptions} = sm
     RealTimeMetrics
       { socketStats,
         threadsCount,
@@ -221,6 +225,19 @@ prometheusMetrics sm rtm ts =
       \# TYPE simplex_smp_cmd_slot_wait_timeouts counter\n\
       \simplex_smp_cmd_slot_wait_timeouts " <> mshow _cmdSlotWaitTimeouts <> "\n# cmdSlotWaitTimeouts\n\
       \\n"
+    reports counts =
+      let count l = mshow $ M.findWithDefault 0 l counts
+       in "# Reports\n\
+          \# -------\n\
+          \\n\
+          \# HELP simplex_smp_reported_queues Reported queues in each list of the admin page.\n\
+          \# TYPE simplex_smp_reported_queues gauge\n\
+          \simplex_smp_reported_queues{list=\"new\"} " <> count RLNew <> "\n\
+          \simplex_smp_reported_queues{list=\"review\"} " <> count RLReview <> "\n\
+          \simplex_smp_reported_queues{list=\"reported\"} " <> count RLReported <> "\n\
+          \simplex_smp_reported_queues{list=\"blocked\"} " <> count RLBlocked <> "\n\
+          \simplex_smp_reported_queues{list=\"processed\"} " <> count RLProcessed <> "\n\
+          \\n"
     subscriptions =
       "# Subscriptions\n\
       \# -------------\n\
