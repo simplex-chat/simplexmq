@@ -160,7 +160,7 @@
     (await confirmStep({heading, text, label: "Continue"})) &&
     (await confirmStep({heading: "Delete permanently?", text: permanent, label, danger: true}))
 
-  const shownEntries = () => [...admin.querySelectorAll(".reports-entry")]
+  const shownEntries = () => [...admin.querySelectorAll(".reports-entry, .reports-entry li")]
 
   const focusView = (entryIndex) => {
     const entries = shownEntries()
@@ -174,7 +174,7 @@
   }
 
   const run = async (command) => {
-    const entryIndex = shownEntries().findIndex((e) => e.contains(document.activeElement))
+    const entryIndex = shownEntries().findLastIndex((e) => e.contains(document.activeElement))
     const startedAt = performance.now()
     admin.inert = true
     try {
@@ -279,7 +279,7 @@
 
   const reportView = (reported, [reportId, {reason, comment, reportedAt}], isLast) => {
     const isNew = reported.reportStatus.type === "new" || reportedAt > reported.statusAt
-    return h("li", {},
+    return h("li", {tabindex: "-1"},
       h("div", {class: "reports-item"},
         h("span", {class: "reports-meta"}, isNew ? h("strong", {class: "reports-new"}, "New") : null, `${isNew ? " · " : ""}${reasonText(reason)} · ${timeText(reportedAt)}`),
         action("Delete", () => deleteReport(reported, reportId, isLast), true)),
