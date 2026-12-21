@@ -210,7 +210,7 @@ The limit of 10 links is passed to `report.js` in the attribute `data-max-links`
 `POST /admin`:
 
 - `Authorization: Bearer <session token>`, for `ACLogout` and `ACSession`
-- HTTP status: 200 with `AdminResponse`, 400 for invalid JSON
+- HTTP status: 200 with `AdminResponse`, 400 for invalid JSON or a text of more than 4096 characters
 
 ```mermaid
 sequenceDiagram
@@ -327,6 +327,7 @@ RDELETE <reported queue ID>
 | comment | 1000 characters |
 | links per report | 10 |
 | links in Add links, checked by `admin.js` | 10 |
+| link in a report or in a command | 4096 bytes |
 | request body | 65536 bytes |
 | queues shown in a list | 100 |
 | profile image | 2048 pixels a side |

@@ -28,6 +28,7 @@ module Simplex.Messaging.Server.Web.Reports
     processReport,
     allowReport,
     maxReportLinks,
+    maxLinkLength,
     maxCommentLength,
     maxFailedLogins,
     maxAddressReports,
@@ -47,6 +48,7 @@ import Control.Monad.Trans.Except
 import Data.Aeson (FromJSON (..), ToJSON (..))
 import qualified Data.Aeson as J
 import qualified Data.Aeson.TH as JQ
+import qualified Data.Aeson.Types as JT
 import Data.Bifunctor (first, second)
 import qualified Data.ByteArray as BA
 import Data.ByteString.Char8 (ByteString)
@@ -212,6 +214,9 @@ maxShownQueues = 100
 maxReportLinks :: Int
 maxReportLinks = 10
 
+maxLinkLength :: Int
+maxLinkLength = 4096
+
 maxCommentLength :: Int
 maxCommentLength = 1000
 
@@ -249,7 +254,7 @@ reportRoute w env req = case routeMethod req of
     Nothing -> pure $ formPage N.ok200 Nothing []
     Just s ->
       let form = [("links", s)]
-       in case strDecode s of
+       in case decodeContactLink s of
             Left _ -> pure $ formPage N.badRequest400 (Just $ contactLinksOnlyText <> ".") form
             Right l -> either (responsePage form) (const $ formPage N.ok200 Nothing form) . activeQueue <$> getContactQueue (serverIdentity env) st l
   "POST" -> withBody formContentType req $ \body -> do
@@ -299,7 +304,7 @@ adminAllowed ReportsWeb {adminPassword, adminPageToken} req =
 adminRoute :: MsgStoreClass s => ReportsWeb -> Env s -> Request -> IO Response
 adminRoute w env req = case routeMethod req of
   "GET" -> pure $ page w N.ok200 "Reports" $ "<div id=\"admin\" class=\"reports\" data-max-links=\"" <> tshow maxReportLinks <> "\"><noscript>This page requires JavaScript.</noscript></div><script src=\"/media/report.js\"></script><script src=\"/media/admin.js\"></script>"
-  "POST" -> withBody jsonContentType req $ \body -> case J.eitherDecodeStrict body of
+  "POST" -> withBody jsonContentType req $ \body -> case decodeAdminCommand body of
     Left _ -> pure $ responseLBS N.badRequest400 textHeaders "Bad command"
     Right cmd -> responseLBS N.ok200 (("Content-Type", jsonContentType) : securityHeaders) . J.encode <$> processAdminCommand w env (remoteHost req) sessionToken cmd
   _ -> pure methodNotAllowed
@@ -567,13 +572,30 @@ reportRequest form = do
     linkLines = nubOrd $ filter (not . T.null) $ map T.strip $ T.lines $ formField "links" form
     parseLinks ls
       | L.length ls > maxReportLinks = Left $ "Up to " <> tshow maxReportLinks <> " links can be sent at once, there are " <> tshow (L.length ls) <> "."
-      | otherwise = case partitionEithers $ map (\l -> first (const l) $ strDecode $ encodeUtf8 l) $ L.toList ls of
+      | otherwise = case partitionEithers $ map (\l -> first (const l) $ decodeContactLink $ encodeUtf8 l) $ L.toList ls of
           ([], l : ls') -> Right $ l :| ls'
           (invalid, _) -> Left $ contactLinksOnlyText <> ": " <> T.intercalate ", " invalid
     comment = T.copy $ T.strip $ T.replace "\r\n" "\n" $ T.filter (/= '\0') $ formField "comment" form
     reasonP = \case
       "other" -> Right Nothing
       s -> first (const "Choose a reason.") $ Just <$> strDecode s
+
+decodeContactLink :: ByteString -> Either String ContactLink
+decodeContactLink s
+  | B.length s > maxLinkLength = Left "link is too long"
+  | otherwise = strDecode s
+
+decodeAdminCommand :: ByteString -> Either String AdminCommand
+decodeAdminCommand s = do
+  command <- J.eitherDecodeStrict s
+  unless (shortTexts command) $ Left "text is too long"
+  JT.parseEither parseJSON command
+  where
+    shortTexts = \case
+      J.String t -> T.length t <= maxLinkLength
+      J.Array vs -> all shortTexts vs
+      J.Object o -> all shortTexts o
+      _ -> True
 
 formField :: ByteString -> [(ByteString, ByteString)] -> Text
 formField name = fromRight "" . decodeUtf8' . fromMaybe "" . lookup name

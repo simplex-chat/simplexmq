@@ -40,6 +40,7 @@ import qualified Data.Map.Strict as M
 import Data.Maybe (isJust)
 import qualified Data.Set as S
 import Data.Text (Text)
+import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
 import Data.Time.Clock (UTCTime (..), getCurrentTime)
 import Data.Time.Clock.System (getSystemTime)
@@ -617,6 +618,9 @@ createContactLinks a d = do
   (_, CCLink (CRContactUri crData _) (Just sl)) <- runRight $ createConnection a NRMInteractive 1 True True SCMContact (Just linkData) Nothing CR.IKPQOn False SMSubscribe
   pure (crData, sl)
 
+longLinkOf :: ConnReqUriData -> ContactLink
+longLinkOf crData = CLFull $ CRContactUri crData {crClientData = Just $ T.replicate maxLinkLength "a"} Nothing
+
 createContactLink :: AgentClient -> ByteString -> IO (ConnShortLink 'CMContact)
 createContactLink a d = snd <$> createContactLinks a d
 
@@ -1145,6 +1149,7 @@ testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
       linkStr = strEncode contact
       groupStr = strEncode group
       fullStr = strEncode (CLFull $ CRContactUri crData Nothing :: ContactLink)
+      longStr = strEncode $ longLinkOf crData
       missingStr = strEncode $ testLink 1
       html = encodeUtf8 . escapeHtml . safeDecodeUtf8
       linkQuery l = "/report?link=" <> N.urlEncode True l
@@ -1217,6 +1222,11 @@ testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
     commentNotText <- post [("links", linkStr), ("reason", "spam"), ("comment", "\255")]
     H1.responseStatus commentNotText `shouldBe` N.badRequest400
     commentNotText `bodyContains` (html linkStr <> "</textarea>")
+    longLinkForm <- get $ linkQuery longStr
+    H1.responseStatus longLinkForm `shouldBe` N.badRequest400
+    longLink <- post $ reportParams [longStr]
+    H1.responseStatus longLink `shouldBe` N.badRequest400
+    longLink `bodyContains` "Only links of SimpleX addresses, groups and channels are accepted"
     longComment <- post [("links", linkStr), ("reason", "spam"), ("comment", B.replicate (maxCommentLength + 1) 'a')]
     H1.responseStatus longComment `shouldBe` N.badRequest400
     recipientReportedQueue st contactId `shouldReturn` Nothing
@@ -1289,6 +1299,8 @@ testAdminPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -
       responseText withBody `shouldNotBe` ""
     badCommand <- request adminPath [jsonHeader] $ \req -> req {H1.method = "POST", H1.requestBody = H1.RequestBodyBS "{\"type\":\"unknown\"}"}
     H1.responseStatus badCommand `shouldBe` N.badRequest400
+    longLinkCommand <- request adminPath [jsonHeader] $ jsonBody $ ACSession $ ACGetLinks [longLinkOf connReqData]
+    H1.responseStatus longLinkCommand `shouldBe` N.badRequest400
     formCommand <- request adminPath [] $ H1.urlEncodedBody [("command", "login")]
     H1.responseStatus formCommand `shouldBe` N.unsupportedMediaType415
     forbidden <- request adminPath [jsonHeader, ("Origin", "https://example.com")] $ jsonBody $ ACLogin testAdminPassword
