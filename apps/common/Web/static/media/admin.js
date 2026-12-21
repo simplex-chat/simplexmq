@@ -350,6 +350,7 @@
     const form = h("form", {class: "reports-form", submit: (e) => {
       e.preventDefault()
       addedLinks = splitLinks(field.value)
+      field.readOnly = true
       showAndFocus(0)
     }},
       h("label", {class: "reports-label", for: "links"}, "Link(s)"),
