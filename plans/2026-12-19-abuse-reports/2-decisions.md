@@ -22,7 +22,7 @@ Admin page:
 
 - D3. `POST /admin` takes one command type and returns one response type. 2026-12-20.
 - D27. `/admin` is a single-page application at one address; only the part after `#` changes. It uses no cookies. 2026-12-21.
-- D28. An optional page token in the ini file is required to open the page and in every admin request. The password is still required. The page keeps the token in the session and removes it from the address when it is opened. 2026-12-21.
+- D28. An optional page token in the ini file is required to open the page and in every admin request. The password is still required. The page keeps the token in the session and removes it from the address after login. 2026-12-21.
 - D34. Password attempts are limited to 3 an hour per address and per network. 2026-12-21.
 - D6. Lists: New, In review, Blocked and Processed; Processed holds dismissed and unblocked queues. 2026-12-20.
 - D17. The operator sees reported queues with report counts and opens all reports of a queue. 2026-12-20.

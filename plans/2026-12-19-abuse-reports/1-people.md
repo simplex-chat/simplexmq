@@ -36,7 +36,7 @@ Rules:
 
 - R1 (U1, U2). The link page and `/report` are the same for the operator and for everyone else.
 - R2 (U3). `/admin` with a wrong or missing token is answered as an address that does not exist.
-- R10 (U3). The token is removed from the address when the page is opened. After a reload, the page is opened again from the full address, and the login is kept in the tab.
+- R10 (U3). The token is removed from the address after login. After a later reload, the page is opened again from the full address, and the login is kept in the tab.
 - R3 (U9). One link per line. With more than 10 links, a warning is shown and "Send report" is disabled.
 - R4 (U10). The contacts are the complaints contacts of the server information, else the administrative contacts; without either, the section is left out.
 - R5 (U6). Block is confirmed once, with the reason chosen in the confirmation. Delete is confirmed twice.

@@ -287,7 +287,7 @@ RDELETE <reported queue ID>
 - The page token and the password are compared as SHA-256 hashes in constant time.
 - Login limit: 3 wrong passwords an hour per network, IPv4 /24 or IPv6 /48 of the peer address of the connection; the limit of a network includes each of its addresses. Over it, every login is answered with `AELoginLimit`.
 - An attempt is counted before the password is compared, and a right password is not counted. The counts are kept in memory, for at most 32768 networks, in windows of one hour.
-- Session token: 32 random bytes, kept in server memory for 12 hours; the admin page keeps it in `sessionStorage`, with the page token. The page token is removed from the address with `history.replaceState` when the page is opened. Log out and a restart of the server end the session.
+- Session token: 32 random bytes, kept in server memory for 12 hours; the admin page keeps it in `sessionStorage`, with the page token. The page token is removed from the address with `history.replaceState` after login; `GET /admin` without it is then answered with 404, also on reload. Log out and a restart of the server end the session.
 - `POST /report`: the Origin header, when sent, must match the Host header; the body must be a URL-encoded form.
 - `POST /admin`: the body must be JSON.
 - Headers of every response: `Content-Security-Policy` without inline scripts and styles, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`.
