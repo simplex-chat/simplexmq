@@ -28,6 +28,8 @@ Admin page:
 - D17. The operator sees reported queues with report counts and opens all reports of a queue. 2026-12-20.
 - D29. The operator adds links received elsewhere on a page of `/admin`, up to 10 at once, and sees their content before acting. 2026-12-21.
 - D30. All actions look like links; images are 48 px wide. 2026-12-21.
+- D35. Pictures of links are blurred until pointed to. 2026-12-21.
+- D36. The short description and the description are both shown. 2026-12-21.
 - D31. Block is confirmed once, Delete twice. 2026-12-21.
 - D32. Each report can be deleted, and new reports are marked. 2026-12-21.
 - D33. Reports of blocked links can be deleted. 2026-12-21.

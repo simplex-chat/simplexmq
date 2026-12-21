@@ -5,7 +5,7 @@
 - U1. A person opens a link page on the server, follows "Report this link to the server operator", confirms that the link is sent to the server, picks a reason, adds a comment and sends the report.
 - U2. A person who reports a blocked link is told that it is already blocked, and why.
 - U3. An operator logs in at `/admin` and sees the reported links with their report counts in five lists: New, In review, Reported again, Blocked and Processed.
-- U4. An operator sees the profile of a reported link: name, description, image and welcome message.
+- U4. An operator sees the profile of a reported link: name, full name, short description, description, picture and welcome message; those that are not set are left out.
 - U5. An operator opens all stored reports of a link: reason, comment and time. New reports are marked.
 - U6. An operator blocks a link, puts it in review, dismisses it, unblocks it, or deletes its reports, one or all.
 - U7. An operator adds links received through another channel, sees what they are, and reviews or blocks them.
@@ -41,6 +41,7 @@ Rules:
 - R4 (U10). The contacts are the complaints contacts of the server information, else the administrative contacts; without either, the section is left out.
 - R5 (U6). Block is confirmed once, with the reason chosen in the confirmation. Delete is confirmed twice.
 - R6 (U6). All actions of `/admin` look like links.
+- R11 (U4). Pictures are blurred. A picture is shown when the operator points to it, taps it or moves the keyboard focus to it.
 - R7 (U5). A report is new when it was received after the operator's last decision about the link.
 - R8 (U6). A blocked link stays in Blocked when its reports are deleted.
 - R9 (U3). After 3 wrong passwords in an hour from one network, login from it is refused until the hour ends.
