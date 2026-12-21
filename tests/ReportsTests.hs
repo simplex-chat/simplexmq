@@ -647,7 +647,13 @@ png :: Word32 -> Word32 -> ByteString
 png width height = "\137PNG\r\n\26\n" <> smpEncode (13 :: Word32) <> "IHDR" <> smpEncode (width, height)
 
 jpeg :: Word16 -> Word16 -> ByteString
-jpeg width height = "\255\216" <> jpegSegment '\224' "JFIF" <> jpegSegment '\219' "table" <> jpegSegment '\194' ("\8" <> smpEncode (height, width))
+jpeg = jpegWithFrame '\192'
+
+progressiveJpeg :: ByteString
+progressiveJpeg = jpegWithFrame '\194' 1 1
+
+jpegWithFrame :: Char -> Word16 -> Word16 -> ByteString
+jpegWithFrame marker width height = "\255\216" <> jpegSegment '\224' "JFIF" <> jpegSegment '\219' "table" <> jpegSegment marker ("\8" <> smpEncode (height, width))
 
 jpegSegment :: Char -> ByteString -> ByteString
 jpegSegment marker s = B.pack ['\255', marker] <> smpEncode (fromIntegral (B.length s + 2) :: Word16) <> s
@@ -691,6 +697,7 @@ testLinkContent msType = withReportsServer msType $ \env w -> withLinkAgent $ \a
       imageUri "jpg" $ jpeg (side + 1) 1,
       imageUri "jpg" $ jpeg 1 (side + 1),
       imageUri "png" $ jpeg 1 (side + 1),
+      imageUri "jpg" progressiveJpeg,
       imageUri "jpg" $ B.take 2 (jpeg 1 1) <> "\255" <> B.drop 2 (jpeg 1 1),
       imageUri "jpg" "",
       imageUri "svg+xml" $ png 1 1,

@@ -14,7 +14,7 @@
   const SESSION_KEY = "smp_admin_session"
   const DOUBLE_CLICK_MS = 500
   const MISSING_LINK = "This link does not exist on this server."
-  const IMAGE_NOT_SHOWN = "The profile picture is not shown: it is too large, or it is not a PNG or JPEG image."
+  const IMAGE_NOT_SHOWN = "The profile picture is not shown: it is too large, or its format is not supported."
   const CONTACT_LINKS_ONLY = "Only links of SimpleX addresses, groups and channels are accepted"
   const VERIFY_LINK = "The server does not know if this is an address or a one-time invitation. It is recommended to verify this link by connecting to it."
   const VERIFY_LINKS = "For some of these links, the server does not know if they are addresses or one-time invitations. It is recommended to verify them by connecting to them."

@@ -340,7 +340,7 @@ RDELETE <reported queue ID>
 - `POST /report`: the Origin header, when sent, must match the Host header; the body must be a URL-encoded form.
 - `POST /admin`: the body must be JSON.
 - Headers of every response: `Content-Security-Policy` without inline scripts and styles, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, `Cache-Control: no-store`.
-- Text from links and reports is HTML-escaped on `/report` and set as text on `/admin`. Profile images are shown only as the `data:` URIs of the apps: `image/png` and `image/jpg` in base64, with a PNG or JPEG image of at most 2048 pixels a side. For any other image, the page says that the picture is not shown.
+- Text from links and reports is HTML-escaped on `/report` and set as text on `/admin`. Profile images are shown only as the `data:` URIs of the apps: `image/png` and `image/jpg` in base64, with a PNG or sequential JPEG image of at most 2048 pixels a side. For any other image, the page says that the picture is not shown.
 
 ## 8. Link content
 

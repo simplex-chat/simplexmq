@@ -98,10 +98,10 @@ imageSizeP = pngSize <|> jpegSize
     word32 = fromIntegral <$> smpP @Word32
 
 jpegFrameMarkers :: [Char]
-jpegFrameMarkers = ['\192' .. '\195'] <> ['\197' .. '\199'] <> ['\201' .. '\203'] <> ['\205' .. '\207']
+jpegFrameMarkers = ['\192', '\193']
 
 jpegTableMarkers :: [Char]
-jpegTableMarkers = ['\196', '\204', '\219', '\221', '\254'] <> ['\224' .. '\239']
+jpegTableMarkers = ['\196', '\219', '\221', '\254'] <> ['\224' .. '\239']
 
 $(JQ.deriveJSON (taggedObjectJSON $ dropPrefix "LI") ''LinkImage)
 
