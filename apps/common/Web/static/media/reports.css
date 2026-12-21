@@ -211,6 +211,14 @@ html:not(.dark) .sun {
   overflow: auto;
 }
 
+.reports-content > div,
+.reports-entry .reports-link,
+.reports-comment {
+  background:
+    linear-gradient(var(--reports-surface), var(--reports-surface)) bottom / 100% 12px no-repeat local,
+    linear-gradient(transparent, var(--reports-muted)) bottom / 100% 12px no-repeat scroll;
+}
+
 .reports-picture {
   flex: none;
   width: 48px;
