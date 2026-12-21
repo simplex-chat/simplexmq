@@ -5,7 +5,7 @@
 ```mermaid
 flowchart LR
   LP[Link page] -- "/report?link=" --> RW
-  AP[Admin page, admin.js] -- "POST /admin, JSON" --> RW
+  AP[Admin page, admin.js] -- "POST /admin?token=, JSON" --> RW
   subgraph smp-server
     RW[Web routes: /report, /admin]
     subgraph QS[Queue store]
@@ -160,7 +160,7 @@ data AdminError = AELogin | AELoginLimit | AESession | AENotFound | AEList Repor
 | `GET /report?link=` | the form with the link, the blocked message, or not hosted |
 | `POST /report` | `ReportRequest` as a form, then the result for each link |
 | `GET /admin?token=` | the admin page |
-| `POST /admin` | `AdminCommand` as JSON, then `AdminResponse` as JSON |
+| `POST /admin?token=` | `AdminCommand` as JSON, then `AdminResponse` as JSON |
 | `/admin` with a wrong or missing token, or without `admin_password` | passed to the static site: 404 |
 
 Form fields of `POST /report`:
@@ -171,7 +171,6 @@ Form fields of `POST /report`:
 
 `POST /admin`:
 
-- `X-Page-Token: <page token>`, when `admin_page_token` is set
 - `Authorization: Bearer <session token>`, for every command but login
 - HTTP status: 200 with `AdminResponse`, 400 for invalid JSON
 
@@ -180,14 +179,14 @@ sequenceDiagram
   participant B as Admin page
   participant W as Web routes
   participant Q as Queue store
-  B->>W: POST /admin, ACBlock
+  B->>W: POST /admin?token=, ACBlock
   W->>W: page token, session, JSON
   W->>Q: getRecipientReportedQueue: current list
   W->>Q: getQueueRec by recipient ID
   W->>Q: blockStoreQueue (daily quota)
   Note over Q: blockStoreQueue: setReportStatus Blocked, if reported
   W-->>B: AROk
-  B->>W: POST /admin, ACGetList
+  B->>W: POST /admin?token=, ACGetList
   W-->>B: ARLinks
 ```
 
@@ -287,7 +286,7 @@ RDELETE <reported queue ID>
 - The page token and the password are compared as SHA-256 hashes in constant time.
 - Login limit: 3 wrong passwords an hour per network, IPv4 /24 or IPv6 /48 of the peer address of the connection; the limit of a network includes each of its addresses. Over it, every login is answered with `AELoginLimit`.
 - An attempt is counted before the password is compared, and a right password is not counted. The counts are kept in memory, for at most 32768 networks, in windows of one hour.
-- Session token: 32 random bytes, kept in server memory for 12 hours; the admin page keeps it in `sessionStorage`, with the page token. The page token is removed from the address with `history.replaceState` after login; `GET /admin` without it is then answered with 404, also on reload. Log out and a restart of the server end the session.
+- Session token: 32 random bytes, kept in server memory for 12 hours; the admin page keeps it in `sessionStorage`. The page token stays in the address, and commands are sent to the same address. Log out and a restart of the server end the session.
 - `POST /report`: the Origin header, when sent, must match the Host header; the body must be a URL-encoded form.
 - `POST /admin`: the body must be JSON.
 - Headers of every response: `Content-Security-Policy` without inline scripts and styles, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`.
