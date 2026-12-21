@@ -151,6 +151,7 @@ Sending  + sendServiceReplyNext, more     -> Sending: blobs stored, the cleanup 
 Sending  + sendServiceReplyNext, final    -> Closing: blobs stored, closed; ICReplyDel enqueued
 Sending  + the cleanup time passed        -> Ended:   the connection deleted with its pending blobs
 Sending, Closing + AUTH on a delivery     -> Ended:   ERR; the connection deleted with its pending blobs
+Sending  + AUTH while ICReply secures     -> Ended:   ERR; the connection deleted with its pending blobs
 Sending, Closing + a blob expired         -> Ended:   MERR; MERRS; the connection deleted with its pending blobs
 Closing  + the final blob delivered       -> Ended:   SSENT; the connection deleted, as today
 any      + a restart of the service       -> unchanged: the stored blobs and commands resumed
@@ -203,6 +204,12 @@ as today ([AgentStore.hs:594-613][as614]).
 The first expired blob ends the exchange, because a later blob would follow a gap in the message numbers:
 the agent notifies `MERR` and `MERRS`, as for the reply of today, and deletes the connection with its pending blobs;
 a later reply then fails with `CONN NOT_FOUND`.
+
+`AUTH` while `ICReply` secures the queue ends the exchange as `AUTH` on a delivery does:
+the requester has deleted the queue, as after the timeout of its call.
+The command deletes the connection with its pending blobs, and fails with `ERR` ([Agent.hs:2253-2263][a2253]);
+a later reply then fails with `CONN NOT_FOUND`.
+`ICReplyDel` deletes the connection with wait for delivery after any failure, as today ([Agent.hs:1722-1725][a1722]).
 
 A blob expires as messages do today ([Agent.hs:2444-2455][a2662], [Agent.hs:2484-2491][a2702]):
 on temporary errors, the first blob after `serviceResponseTimeout`, as `AM_SRV_RESP`,
@@ -350,7 +357,8 @@ Agent.hs, the service:
   and an error of any blob is thrown as a dedicated exception, which is caught before `handleDBErrors`.
 - `sendReplyAsync` stores `ICReplyDel` for a final reply and `ICReply` for a reply that more follow,
   with the reply queue's server ([Agent.hs:2141-2144][a2352]). `ICReplyDel` runs `sendReplySync`, as today,
-  for rejections and final replies; `ICReply` secures and submits, and deletes nothing.
+  for rejections and final replies. `ICReply` secures and submits; on `AUTH` while it secures,
+  it deletes the connection with its pending blobs, and after any other error it deletes nothing.
 - `sendServiceReplyNext`, under the connection lock:
   - gets the connection, a `SndConnection` with `serviceRequestExpiresAt`;
   - checks the length of each blob;
@@ -421,6 +429,7 @@ In tests/AgentTests/FunctionalAPITests.hs, beside the tests of today ([Functiona
 | R5 | a blob that fails to decrypt: `ERR`, and the reply connection is deleted |
 | R7 | cancel after the first blob: the next delivery gets `AUTH`; the service's reply connection is deleted |
 | R7 | a later reply after that `AUTH`: `CONN NOT_FOUND` |
+| R7 | a first reply with more after the requester's timeout: `ERR` with `AUTH`; a later reply: `CONN NOT_FOUND` |
 | R8 | with `serviceResponseTimeout` of 1 s, a later reply 3 s after the first blob is delivered |
 | R8 | the service's reply connection without a final reply is deleted by the cleanup at its cleanup time |
 | R8 | the requester's reply connection without a final blob is deleted by the cleanup at its cleanup time |
@@ -501,6 +510,7 @@ and `sendServiceRequestAsync` once ([Commands.hs:6573][cm6573]). When it updates
 [a1523]: ../../src/Simplex/Messaging/Agent.hs#L1438-L1443
 [a1778]: ../../src/Simplex/Messaging/Agent.hs#L1697-L1701
 [a1798]: ../../src/Simplex/Messaging/Agent.hs#L1714-L1720
+[a1722]: ../../src/Simplex/Messaging/Agent.hs#L1722-L1725
 [a1814]: ../../src/Simplex/Messaging/Agent.hs#L1730-L1744
 [a1855]: ../../src/Simplex/Messaging/Agent.hs#L1764-L1780
 [a1861]: ../../src/Simplex/Messaging/Agent.hs#L1769
@@ -515,6 +525,7 @@ and `sendServiceRequestAsync` once ([Commands.hs:6573][cm6573]). When it updates
 [a2627]: ../../src/Simplex/Messaging/Agent.hs#L2409-L2582
 [a2561]: ../../src/Simplex/Messaging/Agent.hs#L2343-L2361
 [a2239]: ../../src/Simplex/Messaging/Agent.hs#L2031-L2033
+[a2253]: ../../src/Simplex/Messaging/Agent.hs#L2253-L2263
 [a1812]: ../../src/Simplex/Messaging/Agent.hs#L1728
 [a1581]: ../../src/Simplex/Messaging/Agent.hs#L1496-L1503
 [a3050]: ../../src/Simplex/Messaging/Agent.hs#L2808
