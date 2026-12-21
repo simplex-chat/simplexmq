@@ -343,7 +343,7 @@ processAdminCommand w env addr token_ = \case
             forM_ list_ $ \l -> when (l `elem` [RLBlocked, RLReview]) $ throwE $ AEList l
             ts <- liftIO getSystemSeconds
             storeResult $ addReviewedQueue qs q link ts
-            storeResult $ replaceFullLink st q link
+            storeResult $ updateReportedLink st q link
             pure AROk
           Left AUTH ->
             linkReportedQueue link >>= \case
@@ -457,15 +457,12 @@ processReport srvIdentity st ReportRequest {links, reason, comment} =
         Left response -> pure response
         Right q -> do
           let rId = recipientId q
-          gets (M.lookup rId) >>= \case
-            Just response -> pure response
-            Nothing -> do
-              response <- lift $ addReport q l
-              modify' (M.insert rId response) $> response
+          response <- gets (M.lookup rId) >>= maybe (lift $ addReport q l) pure
+          modify' $ M.insert rId response
+          lift $ updateReportedLink st q l $> response
     addReport q l = do
       reportedAt <- getSystemSeconds
       r <- addQueueReport (queueStore st) q l QueueReport {reason, comment, reportedAt}
-      void $ replaceFullLink st q l
       pure $ case r of
         Right () -> RRAccepted
         Left AUTH -> RRNotHosted
@@ -489,12 +486,12 @@ getContactQueue srvIdentity st link
   where
     contactQueue r = r >>= \(q, qr) -> if isContactQueue qr then Right (q, qr) else Left AUTH
 
-replaceFullLink :: forall s. MsgStoreClass s => s -> StoreQueue s -> ContactLink -> IO (Either ErrorType ())
-replaceFullLink st q = \case
+updateReportedLink :: forall s. MsgStoreClass s => s -> StoreQueue s -> ContactLink -> IO (Either ErrorType ())
+updateReportedLink st q = \case
   CLFull _ -> pure $ Right ()
   CLShort l ->
     getRecipientReportedQueue @(StoreQueue s) qs (recipientId q) $>>= \case
-      Just ReportedQueue {reportedQueueId, link = CLFull _} ->
+      Just ReportedQueue {reportedQueueId, link} | contactLinkQueueId link /= Left (shortLinkId l) ->
         getQueueLinkData qs q (shortLinkId l) $>>= \d ->
           if isRight $ linkContent l d
             then setReportedLink @(StoreQueue s) qs reportedQueueId l

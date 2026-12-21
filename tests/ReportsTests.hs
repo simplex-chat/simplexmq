@@ -713,6 +713,19 @@ testReportedLinks msType = withReportsServer msType $ \env w -> withLinkAgent $ 
   sendReports st Nothing [simplexLink] `shouldReturn` [RRAccepted]
   reportedLinkOf contactId `shouldReturn` Just (CLShort contact, 5)
 
+  (groupReqData, group) <- createContactLinks a groupData
+  (groupQ, _) <- linkQueue st group
+  sendReports st Nothing [CLFull $ CRContactUri groupReqData Nothing, CLShort group] `shouldReturn` [RRAccepted, RRAccepted]
+  reportedLinkOf (recipientId groupQ) `shouldReturn` Just (CLShort group, 1)
+  relay <- createContactLink a compressedData
+  (relayQ, _) <- linkQueue st relay
+  let newLinkId = shortLinkId relay
+  newLinkData <- storeResult $ getQueueLinkData (queueStore st) relayQ newLinkId
+  forM_ [relayQ, groupQ] $ storeResult . deleteQueueLinkData (queueStore st)
+  storeResult $ addQueueLinkData (queueStore st) groupQ newLinkId newLinkData
+  sendReports st Nothing [CLShort group, CLShort relay] `shouldReturn` [RRNotHosted, RRAccepted]
+  reportedLinkOf (recipientId groupQ) `shouldReturn` Just (CLShort relay, 2)
+
   (messagingId, messagingSndId) <- addStoreQueue $ \qr -> qr {queueMode = Just QMMessaging}
   (legacyId, legacySndId) <- addStoreQueue $ \qr -> qr {queueMode = Nothing}
   (sndKey, _) <- atomically $ C.generateAuthKeyPair C.SEd25519 g

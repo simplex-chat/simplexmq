@@ -166,7 +166,7 @@ data AdminError = AELogin | AELoginLimit | AESession | AENotFound | AEList Repor
 - The warning to verify a link is shown when the link is full and `queueMode` is `Nothing`.
 - `content` is `Nothing` for a full link.
 - Links of one request that have the same queue are stored as one report.
-- A stored full link is replaced when a short link of the same queue is reported or added and a profile is read from its link data.
+- A stored full link, or a stored short link with another link ID, is replaced when a short link of the same queue is reported or added and a profile is read from its link data.
 
 ## 3. Lists
 
