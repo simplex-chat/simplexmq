@@ -164,14 +164,15 @@
 
   const run = async (command) => {
     const entryIndex = shownEntries().findIndex((e) => e.contains(document.activeElement))
-    let error = null
+    const startedAt = performance.now()
     admin.inert = true
     try {
       await command()
     } catch (e) {
-      error = e
+      commandError = e
     }
-    await show(error)
+    await show()
+    await new Promise((resolve) => setTimeout(resolve, startedAt + DOUBLE_CLICK_MS - performance.now()))
     admin.inert = false
     focusView(entryIndex)
   }
