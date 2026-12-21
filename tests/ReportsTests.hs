@@ -40,6 +40,7 @@ import Data.Maybe (isJust)
 import qualified Data.Set as S
 import Data.Text (Text)
 import Data.Text.Encoding (encodeUtf8)
+import Data.Time.Clock.System (getSystemTime)
 import Data.Word (Word16, Word8)
 import qualified Network.HTTP.Client as H1
 import qualified Network.HTTP.Types as N
@@ -55,10 +56,10 @@ import Simplex.Messaging.Compression (compressionLevel)
 import qualified Simplex.Messaging.Crypto as C
 import qualified Simplex.Messaging.Crypto.Ratchet as CR
 import Simplex.Messaging.Encoding.String
-import Simplex.Messaging.Protocol (BlockingInfo (..), BlockingReason (..), EncDataBytes (..), EntityId (..), ErrorType (..), QueueMode (..), RecipientId, SMPServer, SParty (..), SenderId, SubscriptionMode (..), supportedSMPClientVRange, data SMPServer)
+import Simplex.Messaging.Protocol (BlockingInfo (..), BlockingReason (..), BrokerMsg (..), EncDataBytes (..), EntityId (..), ErrorType (..), QueueMode (..), RecipientId, SMPServer, SParty (..), SenderId, SubscriptionMode (..), supportedSMPClientVRange, data NoCorrId, data NoEntity, data SMPServer)
 import Simplex.Messaging.Protocol.Types (ClientNotice (..))
 import Simplex.Messaging.Server (BlockQueueError (..), blockSenderQueue, runSMPServerEnv, unblockSenderQueue)
-import Simplex.Messaging.Server.Env.STM (AStoreType (..), Env (serverStats), ServerConfig (..), msgStore, newEnv, readWriteQueueStore)
+import Simplex.Messaging.Server.Env.STM (AStoreType (..), Client (Client, clientTHParams, sndQ), Env (server, serverStats), Server (Server, subscribers), ServerConfig (..), ServerSubscribers (ServerSubscribers, queueSubscribers), lookupSubscribedClient, msgStore, newClient, newEnv, readWriteQueueStore, upsertSubscribedClient)
 import Simplex.Messaging.Server.Information (PGPKey (..), ServerContactAddress (..))
 import Simplex.Messaging.Server.MsgStore.STM (STMMsgStore)
 import Simplex.Messaging.Server.MsgStore.Types
@@ -115,6 +116,7 @@ reportsTests = do
       it "should accept reports and process admin commands" $ testAdminCommands msType
       it "should unblock switched off queues and blocked queues with new reports" $ testUnblock msType
       it "should start a new block quota on the next day and keep it after a restart" $ testBlockQuota msType
+      it "should block a queue when the sending queue of its subscriber is full" $ testBlockFullSendingQueue msType
       it "should add links to review" $ testAddLinks msType
       it "should limit wrong passwords per network" $ testLoginLimit msType
       it "should limit reports per address and network" $ testReportsPerMinute msType
@@ -843,6 +845,24 @@ testBlockQuota msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
   block `shouldReturn` ARError (AEQuota 3)
   restart $ \d -> d {_qBlockedDay = yesterday}
   useQuota
+
+testBlockFullSendingQueue :: HasTestEnv => AStoreType -> IO ()
+testBlockFullSendingQueue msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do
+  cmd <- adminLogin w env
+  contact <- createContactLink a contactData
+  let st = msgStore env
+      Server {subscribers = ServerSubscribers {queueSubscribers}} = server env
+      info = withoutNotice BRSpam
+      queued = ((NoCorrId, NoEntity, PONG) :| [], [])
+  contactId <- queueIdOf st contact
+  sendReports st Nothing [CLShort contact] `shouldReturn` [RRAccepted]
+  Just Client {clientTHParams} <- atomically $ lookupSubscribedClient contactId queueSubscribers
+  subscriber@Client {sndQ} <- newClient (-1) 1 clientTHParams =<< getSystemTime
+  void $ atomically $ upsertSubscribedClient contactId subscriber queueSubscribers
+  atomically $ writeTBQueue sndQ queued
+  timeout 5000000 (cmd $ ACBlock contactId info) `shouldReturn` Just AROk
+  fmap reportList <$> recipientReportedQueue st contactId `shouldReturn` Just RLBlocked
+  timeout 5000000 (replicateM 2 $ atomically $ readTBQueue sndQ) `shouldReturn` Just [queued, ((NoCorrId, contactId, ERR $ BLOCKED info) :| [], [])]
 
 testAddLinks :: HasTestEnv => AStoreType -> IO ()
 testAddLinks msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do

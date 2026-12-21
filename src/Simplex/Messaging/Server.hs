@@ -1094,9 +1094,16 @@ blockStoreQueue info@BlockingInfo {reason} (q, QueueRec {status}) = do
           liftIO $
             getSubscribedClient rId (queueSubscribers subscribers)
               $>>= readTVarIO
-              >>= mapM_ (\c -> atomically (writeTBQueue (sndQ c) ([(NoCorrId, rId, ERR $ BLOCKED info)], [])))
+              >>= mapM_ (`sendBlocked` rId)
         ExceptT $ setQueueReportStatus st rId $ RSBlocked reason
         pure status
+  where
+    sendBlocked c@Client {sndQ} rId =
+      unlessM (atomically $ tryWriteTBQueue sndQ t) $
+        forkClient c "blockStoreQueue.sendBlocked" $
+          atomically $ writeTBQueue sndQ t
+      where
+        t = ([(NoCorrId, rId, ERR $ BLOCKED info)], [])
 
 unblockSenderQueue :: MsgStoreClass s => QueueId -> M s (Either ErrorType (Either Bool BlockingInfo))
 unblockSenderQueue qId = do
