@@ -30,8 +30,7 @@
 --
 -- See https://github.com/simplex-chat/simplexmq/blob/master/protocol/simplex-messaging.md
 module Simplex.Messaging.Server
-  ( runSMPServer,
-    runSMPServerBlocking,
+  ( runSMPServerBlocking,
     runSMPServerEnv,
     controlPortAuth,
     BlockQueueError (..),
@@ -150,14 +149,6 @@ import UnliftIO.STM
 #if defined(dbServerPostgres)
 import Simplex.Messaging.Server.MsgStore.Postgres (getDbMessageStats)
 #endif
-
--- | Runs an SMP server using passed configuration.
---
--- See a full server here: https://github.com/simplex-chat/simplexmq/blob/master/apps/smp-server/Main.hs
-runSMPServer :: MsgStoreClass s => ServerConfig s -> Maybe AttachHTTP -> IO ()
-runSMPServer cfg attachHTTP_ = do
-  started <- newEmptyTMVarIO
-  runSMPServerBlocking started cfg attachHTTP_
 
 -- | Runs an SMP server using passed configuration with signalling.
 --
