@@ -26,6 +26,7 @@
   let shownHash = null
   let commandError = null
   let addedLinks = []
+  let typedLinks = ""
 
   class AdminError extends Error {
     constructor(error) {
@@ -339,9 +340,10 @@
   const addView = async () => {
     const {counts, links, error} = await getAddedLinks()
     const active = distinctQueues(links.filter(isActive))
-    const field = h("textarea", {class: "reports-input reports-links", id: "links", rows: "3", required: "", "data-max-links": admin.dataset.maxLinks, "aria-describedby": "links-hint links-warning"})
-    const shownField = document.getElementById("links")
-    field.value = shownField ? shownField.value : addedLinks.join("\n")
+    const field = h("textarea", {class: "reports-input reports-links", id: "links", rows: "3", required: "", "data-max-links": admin.dataset.maxLinks, "aria-describedby": "links-hint links-warning", input: () => {
+      typedLinks = field.value
+    }})
+    field.value = typedLinks
     const form = h("form", {class: "reports-form", submit: (e) => {
       e.preventDefault()
       addedLinks = splitLinks(field.value)
@@ -375,6 +377,7 @@
       } finally {
         sessionStorage.removeItem(SESSION_KEY)
         addedLinks = []
+        typedLinks = ""
       }
     })
 
