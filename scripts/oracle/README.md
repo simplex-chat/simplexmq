@@ -63,7 +63,7 @@ The admin Safe sets it as the operator's oracle in the contract.
 
 **4. Fund the signer's address** with ETH.
 The signer's account sends the daily `confirmAll()` and each `withdraw(node, token)`;
-the contract accepts these calls only from the oracle's signer.
+both calls revert for any other sender.
 
 **5. Configure** in `.env`, copied from `.env.example` (all settings: [Configuration](#configuration)):
 
@@ -90,7 +90,7 @@ The log line `listening` shows the signer, the contract and the chain.
 The service waits for the node: it reads `eth_chainId` after 1 s, then after twice as long each time, up to 30 s.
 It exits when the node's chain differs from `ORACLE_CHAIN_ID`.
 
-**7. Verify:**
+**7. Verify**, here with `ORACLE_AUTH` set to `bearer <token>`:
 
 ```sh
 curl -s http://127.0.0.1:8001/health | jq
@@ -99,8 +99,8 @@ curl -s -H 'Authorization: Bearer <token>' http://127.0.0.1:8001/v1/confirm/exam
 ```
 
 `confirmedAt` in `/health` is the time of the oracle's last `confirmAll()`, read on chain.
-Alert when it is more than a day old: a record is verified only while each oracle's last `confirmAll()`
-is at most 3 days old.
+A run starts within `ORACLE_POLL` seconds after it is 24 hours old, so alert when it is older than 25 hours:
+a record is verified only while each oracle's last `confirmAll()` is at most 3 days old.
 
 **8. Connect the SMP server.**
 The oracle listens only on `127.0.0.1:8001`, for the operator's SMP server on the same host.
@@ -116,7 +116,7 @@ After an update of this directory, run `docker compose up -d --build oracle`.
 ### Confirmation: `GET /v1/confirm/<domain>/<token>`
 
 `<token>` is the registration's token, 64 hex digits without `0x`.
-When `ORACLE_AUTH` is set, the request carries the `Authorization` header that an SMP server builds from the same setting:
+When `ORACLE_AUTH` is set, the request has the `Authorization` header that an SMP server builds from the same setting:
 `Bearer <token>`, or `Basic` and the base64 of `<user>:<password>`.
 
 A confirmed token:
@@ -136,7 +136,7 @@ A confirmed token:
 with the domain `WebDomains`, version `1`, `ORACLE_CHAIN_ID` and `ORACLE_CONTRACT`:
 the digest of the contract's `confirmationDigest(domain, token, checkedAt)`.
 `checkedAt` is the timestamp of the latest block, read after the DNS check;
-the contract accepts the confirmation for one hour after it.
+the confirmation is valid in `register`, `takeover` and `reconfirm` for one hour after `checkedAt`.
 
 A refused token:
 
@@ -146,7 +146,7 @@ A refused token:
 
 | `reason` | Meaning |
 |---|---|
-| `invalidDomain` | a domain that the contract's `nodeOf` refuses: a label that is empty, longer than 63 characters, with a character other than a lowercase letter, a digit or a hyphen, with a hyphen first or last, or starting with `xn--`; a single label; more than 253 characters; the TLD `simplex` or `testing` |
+| `invalidDomain` | a domain for which the contract's `nodeOf` reverts: a label that is empty, longer than 63 characters, with a character other than a lowercase letter, a digit or a hyphen, with a hyphen first or last, or starting with `xn--`; a single label; more than 253 characters; the TLD `simplex` or `testing` |
 | `notRegistrable` | not a registrable domain by the Public Suffix List: a public suffix, a subdomain, or a TLD outside the list |
 | `noNameServers` | the resolver answers that the domain does not exist or has no `NS` records |
 | `tokenNotFound` | an authoritative answer without the token |
@@ -196,25 +196,25 @@ such as `ssh -N -D 127.0.0.1:1080 <host in another network>` on the oracle's hos
 At startup and then every `ORACLE_POLL` seconds, the oracle reads its index in `oracles()`,
 its last `confirmAll()` in `confirmedAt()` and the latest block.
 A run starts when the latest block is at least 24 hours after this oracle's last `confirmAll()`, and at once when it has none.
+While the signer is not one of `oracles()`, each poll logs `not_an_oracle`.
 
 1. Every nonzero token of `domainAt(i)`, for `i` below `domainCount()`, is checked as a request is: the current token and the pending token.
 2. The tokens with `dnsUnavailable` are checked again after 60 s.
-3. When the run has tokens and every check is `dnsUnavailable`, the run sends nothing; it is made again at the next poll.
+3. When the run has tokens and every check is `dnsUnavailable`, nothing is sent; the run is made again at the next poll.
 4. `withdraw(node, token)` is sent for each failed token:
    a current token with a reason other than `dnsUnavailable`, and a pending token with any reason.
    A current token with `dnsUnavailable` is logged as `token_unchecked`.
 5. `confirmAll()` is sent once, after every withdrawal is included in a block.
    A pending registration or takeover is applied only after both oracles' `confirmAll()` at or after its `effectiveAt`,
    so a withdrawal sent after the run's `confirmAll()` would not stop it.
-   A withdrawal that reverts or is not included ends the run without `confirmAll()`; it is made again at the next poll.
+   When a withdrawal reverts or is not included within 600 s, the run ends without `confirmAll()`
+   and is made again at the next poll.
 
-Transactions are EIP-1559, signed by the signer, with the nonce of its pending transactions,
+Transactions are EIP-1559, signed by the signer,
+with the nonce of `eth_getTransactionCount(<signer>, "pending")`,
 a gas limit of the node's estimate plus 300000,
 and a maximum fee of twice the latest base fee plus the node's `eth_maxPriorityFeePerGas`.
 The oracle waits up to 600 s for each receipt.
-
-The oracle reads `oracles()` and `confirmedAt()` of WebDomains to find its index and its last confirmation.
-While the signer is not one of `oracles()`, each poll logs `not_an_oracle`.
 
 ## Configuration
 
@@ -252,9 +252,9 @@ The signer's key is not logged.
 | `request` | debug, warn for 5xx | one answered request: route, status, size, duration |
 | `upstream_error` | warn | the latest block could not be read for a confirmation; the caller got 502 |
 | `token_withdrawn` | warn | `withdraw(node, token)` included: domain, token, `pending`, reason, transaction |
-| `token_unchecked` | warn | a current token without an answer in this run, kept |
+| `token_unchecked` | warn | a current token with `dnsUnavailable` after the second check; not withdrawn |
 | `confirmed` | info | `confirmAll()` included: tokens checked, withdrawals, transaction |
-| `daily_check_unanswered` | error | no token of the run got an answer; nothing was sent |
+| `daily_check_unanswered` | error | every check of the run was `dnsUnavailable`; nothing was sent |
 | `daily_check_failed` | error | the run stopped on an error; made again at the next poll |
 | `not_an_oracle` | warn | the signer is not one of the contract's `oracles()` |
 | `client_gone` | warn | the caller closed the connection before the answer |
