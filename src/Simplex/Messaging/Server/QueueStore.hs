@@ -27,6 +27,7 @@ module Simplex.Messaging.Server.QueueStore
     ReportedQueue (..),
     ReportList (..),
     isSecuredMsgQueue,
+    checkNotBlocked,
     newReportedQueue,
     reportList,
     statusReportList,
@@ -211,6 +212,11 @@ statusReportList status newReportCount = case status of
   RSUnblocked -> reviewed
   where
     reviewed = if newReportCount > 0 then RLReported else RLProcessed
+
+checkNotBlocked :: ServerEntityStatus -> Either ErrorType ()
+checkNotBlocked = \case
+  EntityBlocked info -> Left $ BLOCKED info
+  _ -> Right ()
 
 newReportedQueue :: ReportedQueueId -> RecipientId -> QueueRec -> ContactLink -> ReportStatus -> SystemSeconds -> ReportedQueue
 newReportedQueue reportedQueueId rId QueueRec {senderId, queueData} link reportStatus statusAt =

@@ -95,7 +95,7 @@ import Simplex.Messaging.SystemTime
 import Simplex.Messaging.TMap (TMap)
 import qualified Simplex.Messaging.TMap as TM
 import Simplex.Messaging.Transport (SMPServiceRole (..))
-import Simplex.Messaging.Util (catchOwn', eitherToMaybe, firstRow, maybeFirstRow, maybeFirstRow', tshow, (<$$>), ($>>), ($>>=))
+import Simplex.Messaging.Util (catchOwn', eitherToMaybe, firstRow, firstRow', maybeFirstRow, maybeFirstRow', tshow, (<$$>), ($>>), ($>>=))
 import System.Exit (exitFailure)
 import System.IO (IOMode (..), hFlush, stdout)
 import UnliftIO.STM
@@ -455,7 +455,7 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
   addQueueReport :: PostgresQueueStore q -> q -> ContactLink -> QueueReport -> IO (Either ErrorType ())
   addQueueReport st sq link r@QueueReport {reason, comment, reportedAt = RoundedSystemTime t} =
     withQueueRec sq $ \qr -> do
-      (rqId, rq_, rId) <- withQueueDB "addQueueReport" st sq $ \db -> do
+      (rqId, rq_, rId) <- withNotBlockedQueueDB "addQueueReport" st sq $ \db -> do
         (rqId, rq_) <-
           insertReportedQueue db (recipientId sq) qr link RSNew (RoundedSystemTime t) >>= \case
             Right rq -> pure (reportedQueueId rq, Just rq)
@@ -485,7 +485,7 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
   addReviewedQueue :: PostgresQueueStore q -> q -> ContactLink -> SystemSeconds -> IO (Either ErrorType ())
   addReviewedQueue st sq link ts =
     withQueueRec sq $ \qr ->
-      withQueueDB "addReviewedQueue" st sq (\db -> insertReportedQueue db (recipientId sq) qr link RSReview ts) >>= \case
+      withNotBlockedQueueDB "addReviewedQueue" st sq (\db -> insertReportedQueue db (recipientId sq) qr link RSReview ts) >>= \case
         Right rq -> withLog "addReviewedQueue" st (`logReportedQueue` rq)
         Left rqId -> ExceptT $ setReportStatus @q st rqId RSReview ts
 
@@ -848,11 +848,11 @@ withQueueRec sq action =
 assertUpdated :: ExceptT ErrorType IO Int64 -> ExceptT ErrorType IO ()
 assertUpdated = (>>= \n -> when (n == 0) (throwE AUTH))
 
-withQueueDB :: StoreQueueClass q => Text -> PostgresQueueStore q -> q -> (DB.Connection -> IO a) -> ExceptT ErrorType IO a
-withQueueDB op st sq action = withDB op st $ \db -> lockQueue db $>> (Right <$> action db)
+withNotBlockedQueueDB :: StoreQueueClass q => Text -> PostgresQueueStore q -> q -> (DB.Connection -> IO a) -> ExceptT ErrorType IO a
+withNotBlockedQueueDB op st sq action = withDB op st $ \db -> lockQueue db $>> (Right <$> action db)
   where
-    lockQueue :: DB.Connection -> IO (Either ErrorType RecipientId)
-    lockQueue db = firstRow fromOnly AUTH $ DB.query db "SELECT recipient_id FROM msg_queues WHERE recipient_id = ? AND deleted_at IS NULL FOR SHARE" (Only $ recipientId sq)
+    lockQueue :: DB.Connection -> IO (Either ErrorType ())
+    lockQueue db = firstRow' (checkNotBlocked . fromOnly) AUTH $ DB.query db "SELECT status FROM msg_queues WHERE recipient_id = ? AND deleted_at IS NULL FOR SHARE" (Only $ recipientId sq)
 
 withDB' :: Text -> PostgresQueueStore q -> (DB.Connection -> IO a) -> ExceptT ErrorType IO a
 withDB' op st action = withDB op st $ fmap Right . action

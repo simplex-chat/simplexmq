@@ -338,10 +338,9 @@ processAdminCommand w env addr token_ = \case
       ACGetLinks ls -> linksResponse =<< mapM adminLink (L.toList ls)
       ACAddLink link ->
         liftIO (getContactQueue srvIdentity st link) >>= \case
-          Right (q, QueueRec {status}) -> do
+          Right (q, _) -> do
             list_ <- fmap reportList <$> recipientReportedQueue (recipientId q)
-            when (isBlocked status || list_ == Just RLBlocked) $ throwE $ AEList RLBlocked
-            when (list_ == Just RLReview) $ throwE $ AEList RLReview
+            forM_ list_ $ \l -> when (l `elem` [RLBlocked, RLReview]) $ throwE $ AEList l
             ts <- liftIO getSystemSeconds
             storeResult $ addReviewedQueue qs q link ts
             storeResult $ replaceFullLink st q link
@@ -407,6 +406,7 @@ processAdminCommand w env addr token_ = \case
     storeResult = withExceptT storeError . ExceptT
     storeError = \case
       AUTH -> AENotFound
+      BLOCKED _ -> AEList RLBlocked
       e -> AEStore e
 
 clientAddress :: SockAddr -> (ClientNetwork, Word16)
@@ -469,6 +469,7 @@ processReport srvIdentity st ReportRequest {links, reason, comment} =
       pure $ case r of
         Right () -> RRAccepted
         Left AUTH -> RRNotHosted
+        Left (BLOCKED BlockingInfo {reason = blockingReason}) -> RRBlocked blockingReason
         Left _ -> RRBusy
 
 activeQueue :: Either ErrorType (q, QueueRec) -> Either ReportResponse q

@@ -379,6 +379,12 @@ testReportLists st = do
   addQueueReport qs q3 (testLink 3) (queueReport Nothing "deleted queue" 1070) `shouldReturn` Left AUTH
   addReviewedQueue qs q3 (testLink 3) (seconds 1070) `shouldReturn` Left AUTH
   recipientReportedQueue st (recipientId q3) `shouldReturn` Nothing
+  (q4, _) <- newQueue st g 4
+  let info = withoutNotice BRSpam
+  storeResult $ blockQueue qs q4 info
+  addQueueReport qs q4 (testLink 4) (queueReport Nothing "blocked queue" 1080) `shouldReturn` Left (BLOCKED info)
+  addReviewedQueue qs q4 (testLink 4) (seconds 1080) `shouldReturn` Left (BLOCKED info)
+  recipientReportedQueue st (recipientId q4) `shouldReturn` Nothing
 
 testDeleteReports :: forall s. (HasTestEnv, MsgStoreClass s) => s -> IO ()
 testDeleteReports st = do
@@ -815,8 +821,8 @@ testUnblock msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> 
 
   group <- createContactLink a groupData
   (groupQ, _) <- linkQueue st group
-  storeResult $ blockQueue (queueStore st) groupQ BlockingInfo {reason = BRSpam, notice = Nothing}
   storeResult $ addQueueReport (queueStore st) groupQ (CLShort group) $ queueReport Nothing "" 1000
+  storeResult $ blockQueue (queueStore st) groupQ $ withoutNotice BRSpam
   groupRq <- reportedQueueIdOf st $ recipientId groupQ
   listOf groupRq `shouldReturn` Just RLNew
   cmd (ACUnblock $ recipientId groupQ) `shouldReturn` AROk

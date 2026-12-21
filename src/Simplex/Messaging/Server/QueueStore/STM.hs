@@ -396,7 +396,7 @@ instance StoreQueueClass q => QueueStoreClass q (STMQueueStore q) where
   addQueueReport :: STMQueueStore q -> q -> ContactLink -> QueueReport -> IO (Either ErrorType ())
   addQueueReport st sq link r@QueueReport {reportedAt} =
     withLock' (reportsLock st) "addQueueReport" $
-      withQueueRec (queueRec sq) add
+      withNotBlockedQueue (queueRec sq) add
         $>>= \(rqId, rq_, rId) -> withLog "addQueueReport" st $ \s -> mapM_ (logReportedQueue s) rq_ >> logAddReport s rqId rId r
     where
       add qr = do
@@ -410,7 +410,7 @@ instance StoreQueueClass q => QueueStoreClass q (STMQueueStore q) where
 
   addReviewedQueue :: STMQueueStore q -> q -> ContactLink -> SystemSeconds -> IO (Either ErrorType ())
   addReviewedQueue st sq link ts =
-    withLock' (reportsLock st) "addReviewedQueue" (withQueueRec (queueRec sq) add $>>= logAdded)
+    withLock' (reportsLock st) "addReviewedQueue" (withNotBlockedQueue (queueRec sq) add $>>= logAdded)
       $>>= maybe (pure $ Right ()) (\rqId -> setReportStatus @q st rqId RSReview ts)
     where
       logAdded = \case
@@ -541,6 +541,9 @@ withLoadedQueues st f = readTVarIO (queues st) >>= foldM run mempty
 
 withQueueRec :: TVar (Maybe QueueRec) -> (QueueRec -> STM a) -> IO (Either ErrorType a)
 withQueueRec qr a = atomically $ readQueueRec qr >>= mapM a
+
+withNotBlockedQueue :: TVar (Maybe QueueRec) -> (QueueRec -> STM a) -> IO (Either ErrorType a)
+withNotBlockedQueue qr a = atomically $ readQueueRec qr $>>= \q@QueueRec {status} -> mapM (\_ -> a q) $ checkNotBlocked status
 
 setStatus :: TVar (Maybe QueueRec) -> ServerEntityStatus -> IO (Either ErrorType ())
 setStatus qr status =
