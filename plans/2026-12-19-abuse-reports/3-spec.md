@@ -37,7 +37,7 @@ flowchart LR
 | `apps/common/Web/static/reports.html` | template of `/report` and `/admin` |
 | `apps/common/Web/static/media/admin.js` | views of `/admin` |
 | `apps/common/Web/static/media/report.js` | link count on `/report` |
-| `apps/common/Web/static/link.html`, `media/contact.js` | report link with the short or full link filled in, and warning |
+| `apps/common/Web/static/link.html`, `media/contact.js` | report link on the pages of contact links, with the short or full link filled in, and warning |
 
 ## 2. Types
 
@@ -56,10 +56,12 @@ type ReportedQueueId = Int64
 
 type QueueReportId = Int64
 
+type ContactLink = ConnectionLink 'CMContact
+
 data ReportedQueue = ReportedQueue
   { reportedQueueId :: ReportedQueueId,
     queueRecipientId :: Maybe RecipientId,
-    link :: AConnectionLink,
+    link :: ContactLink,
     reportStatus :: ReportStatus,
     statusAt :: SystemSeconds,
     reportCount :: Int,
@@ -69,13 +71,13 @@ data ReportedQueue = ReportedQueue
 data ReportList = RLNew | RLReview | RLReported | RLBlocked | RLProcessed
 
 class QueueStoreClass q s where
-  addQueueReport :: s -> q -> AConnectionLink -> QueueReport -> IO (Either ErrorType ())
-  addReviewedQueue :: s -> q -> AConnectionLink -> SystemSeconds -> IO (Either ErrorType ())
+  addQueueReport :: s -> q -> ContactLink -> QueueReport -> IO (Either ErrorType ())
+  addReviewedQueue :: s -> q -> ContactLink -> SystemSeconds -> IO (Either ErrorType ())
   setReportStatus :: s -> ReportedQueueId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType ())
   getReportedQueues :: s -> ReportList -> Int -> IO (Either ErrorType [ReportedQueue])
   getReportedQueue :: s -> ReportedQueueId -> IO (Either ErrorType (Maybe ReportedQueue))
   getRecipientReportedQueue :: s -> RecipientId -> IO (Either ErrorType (Maybe ReportedQueue))
-  getLinkReportedQueue :: s -> AConnectionLink -> IO (Either ErrorType (Maybe ReportedQueue))
+  getLinkReportedQueue :: s -> ContactLink -> IO (Either ErrorType (Maybe ReportedQueue))
   getQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType [(QueueReportId, QueueReport)])
   getReportCounts :: s -> IO (Either ErrorType (Map ReportList Int))
   deleteQueueReport :: s -> ReportedQueueId -> QueueReportId -> IO (Either ErrorType ())
@@ -86,14 +88,14 @@ Report page:
 
 ```haskell
 data ReportRequest = ReportRequest
-  { links :: NonEmpty AConnectionLink,
+  { links :: NonEmpty ContactLink,
     reason :: Maybe BlockingReason,
     comment :: Text
   }
 
 data ReportResponse = RRAccepted | RRBlocked BlockingReason | RRNotHosted | RRBusy
 
-processReport :: MsgStoreClass s => s -> ReportRequest -> IO (NonEmpty (AConnectionLink, ReportResponse))
+processReport :: MsgStoreClass s => s -> ReportRequest -> IO (NonEmpty (ContactLink, ReportResponse))
 ```
 
 Admin page:
@@ -104,8 +106,8 @@ data AdminCommand
   | ACLogout
   | ACGetList ReportList
   | ACGetReports ReportedQueueId
-  | ACGetLinks (NonEmpty AConnectionLink)
-  | ACAddLink AConnectionLink
+  | ACGetLinks (NonEmpty ContactLink)
+  | ACAddLink ContactLink
   | ACReview ReportedQueueId
   | ACBlock RecipientId BlockingReason
   | ACUnblock RecipientId
@@ -121,7 +123,7 @@ data AdminResponse
   | ARError AdminError
 
 data AdminLink = AdminLink
-  { link :: AConnectionLink,
+  { link :: ContactLink,
     linkState :: Maybe LinkState,
     reported :: Maybe ReportedQueue
   }
@@ -146,11 +148,11 @@ data AdminError = AELogin | AELoginLimit | AESession | AENotFound | AEList Repor
 
 - `ACGetList` and `ACGetLinks` both return `ARLinks`; a deleted link has only `reported`, found by its link ID or sender ID; a link that does not exist has neither.
 - "Review all" and "Block all" are sent as one command per link.
-- `AConnectionLink` is a short or a full link; its parser accepts any domain and `simplex:`.
+- `ContactLink` is a short or a full link; its parser accepts any domain and `simplex:`, and refuses invitation links.
 - The queue of a link is found by the IDs in the link, whatever its domain:
-  - short contact link: by the link ID derived from its key;
-  - short invitation link: by the link ID in the link;
+  - short link: by the link ID derived from its key;
   - full link: by the sender IDs of its queues, the first queue found on this server.
+- A queue is found only when `isContactQueue` is true for it; any other queue is answered as a link that does not exist.
 - `content` is `Nothing` for a full link.
 - Links of one request that have the same queue are stored as one report.
 - A stored full link is replaced when a short link of the same queue is reported or added and the link data is decrypted with its key.
@@ -335,7 +337,7 @@ Data that starts with `X` is decompressed with zstd first.
 - log records: encoding and parsing;
 - store: lists, Reported again, counts, the 200-report limit with old and recent reports, with and without comments, and its counts, added links, deletion of one report and of all reports in each list, reports after the queue is deleted;
 - store log: restart and compaction, with queues without reports;
-- server: short and full links with a server domain, another domain and `simplex:`, two links of one queue; link content of contact, invitation, group and compressed links; reports and every command, the daily quota, sessions, the login limit;
+- server: short and full links with a server domain, another domain and `simplex:`, two links of one queue; invitation links, and contact links with the sender ID of a messaging queue; link content of contact, group, relay and compressed links; reports and every command, the daily quota, sessions, the login limit;
 - JSON: every command and response, encoded and parsed;
 - HTTP: `/report` with one link, 10 links, 11 links and repeated links, contacts, Origin, content type, escaping; `/admin` with the right, a wrong and no token, login, and a command with and without a session; a wrong token has the same answer as an unknown address.
 

@@ -46,7 +46,7 @@ Rules:
 - R13 (U7). In Add links, a deleted link with reports is shown as Deleted, with its reports; without reports, it is shown as a link that does not exist.
 - R14 (U7). Review all moves the active links to In review, except those already there; Block all blocks the active links. Blocked, deleted and missing links are skipped.
 - R15 (U1, U5). A report about an active link is always accepted. Above 200 stored reports of a link, old ones are dropped, those without a comment first; the counts of reports are not reduced.
-- R16 (U1, U7, U9). Short and full links are accepted, with any domain and with `simplex:`. Links of the same queue have one entry in the lists.
+- R16 (U1, U7, U9). Short and full links of addresses, groups, channels and relays are accepted, with any domain and with `simplex:`. One-time invitation links are not accepted, and their link pages have no report link. Links of the same queue have one entry in the lists.
 - R17 (U4). A full link has no profile on the server; the operator sees the link, its status and reports.
 - R7 (U5). A report is new when it was received after the operator's last decision about the link.
 - R8 (U6). A blocked link stays in Blocked when its reports are deleted.
@@ -62,6 +62,7 @@ Texts:
 
 - Warning: "Once you click Continue, the link will be sent to the server for verification."
 - Blocked link: "Connection is already blocked by server operator: Content violates conditions of use.", with the link "How it works" to the blog post on server abuse.
+- Other links: "Only links of SimpleX addresses, groups and channels are accepted: <links>"
 - Missing link: "This link does not exist on this server."
 - After a report: "Thank you for your report, we will review it and act as appropriate."
 
