@@ -130,6 +130,7 @@ data AdminLink = AdminLink
 
 data LinkState = LinkState
   { queueId :: RecipientId,
+    queueMode :: Maybe QueueMode,
     queueStatus :: ServerEntityStatus,
     content :: Maybe (Either String LinkContent)
   }
@@ -153,6 +154,7 @@ data AdminError = AELogin | AELoginLimit | AESession | AENotFound | AEList Repor
   - short link: by the link ID derived from its key;
   - full link: by the sender IDs of its queues, the first queue found on this server.
 - A queue is found only when `isContactQueue` is true for it; any other queue is answered as a link that does not exist.
+- The warning to verify a link is shown when the link is full and `queueMode` is `Nothing`.
 - `content` is `Nothing` for a full link.
 - Links of one request that have the same queue are stored as one report.
 - A stored full link is replaced when a short link of the same queue is reported or added and the link data is decrypted with its key.
@@ -337,7 +339,7 @@ Data that starts with `X` is decompressed with zstd first.
 - log records: encoding and parsing;
 - store: lists, Reported again, counts, the 200-report limit with old and recent reports, with and without comments, and its counts, added links, deletion of one report and of all reports in each list, reports after the queue is deleted;
 - store log: restart and compaction, with queues without reports;
-- server: short and full links with a server domain, another domain and `simplex:`, two links of one queue; invitation links, and contact links with the sender ID of a messaging queue; link content of contact, group, relay and compressed links; reports and every command, the daily quota, sessions, the login limit;
+- server: short and full links with a server domain, another domain and `simplex:`, two links of one queue; invitation links, and contact links with the sender ID of a messaging queue, and of queues without a mode, secured and not; link content of contact, group, relay and compressed links; reports and every command, the daily quota, sessions, the login limit;
 - JSON: every command and response, encoded and parsed;
 - HTTP: `/report` with one link, 10 links, 11 links and repeated links, contacts, Origin, content type, escaping; `/admin` with the right, a wrong and no token, login, and a command with and without a session; a wrong token has the same answer as an unknown address.
 

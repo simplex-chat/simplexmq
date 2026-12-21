@@ -48,6 +48,7 @@ Rules:
 - R15 (U1, U5). A report about an active link is always accepted. Above 200 stored reports of a link, old ones are dropped, those without a comment first; the counts of reports are not reduced.
 - R16 (U1, U7, U9). Short and full links of addresses, groups, channels and relays are accepted, with any domain and with `simplex:`. One-time invitation links are not accepted, and their link pages have no report link. Links of the same queue have one entry in the lists.
 - R17 (U4). A full link has no profile on the server; the operator sees the link, its status and reports.
+- R18 (U4, U6, U7). For a full link of a queue without a recorded mode, a red warning is shown in the entry of the link and in the confirmation of Block: "The server does not know if this is an address or a one-time invitation. It is recommended to verify this link by connecting to it."
 - R7 (U5). A report is new when it was received after the operator's last decision about the link.
 - R8 (U6). A blocked link stays in Blocked when its reports are deleted.
 - R9 (U3). After 3 wrong passwords in an hour from one network, login from it is refused until the hour ends.

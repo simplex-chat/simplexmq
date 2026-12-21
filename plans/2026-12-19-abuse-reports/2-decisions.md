@@ -51,6 +51,7 @@ Tests:
 Details:
 
 - D10. Short and full contact links are accepted, with any domain and with `simplex:`; invitation links are not. 2026-12-21.
+- D39. For full links of queues without a mode, the operator is warned to verify the link by connecting to it. 2026-12-21.
 - D11. Reports are accepted when `admin_password` is not set.
 - D13. One password for all operators of a server.
 - D14. The routes are served on every web port of the server.
