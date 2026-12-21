@@ -37,7 +37,7 @@ flowchart LR
 | `Server/Main.hs` | `[WEB] admin_password` and `admin_page_token`, contacts, routes; reports in `database import` and `database export` |
 | `apps/common/Web/static/reports.html` | template of `/report` and `/admin` |
 | `apps/common/Web/static/media/admin.js` | views of `/admin` |
-| `apps/common/Web/static/media/report.js` | limit of links and one submit, on `/report` and `/admin` |
+| `apps/common/Web/static/media/report.js` | limit of links on `/report` and `/admin`, one submit on `/report` |
 | `apps/common/Web/static/media/theme.js` | light and dark theme of `/report` and `/admin` |
 | `apps/common/Web/static/media/reports.css` | styles of `/report`, `/admin` and the warning on the link page |
 | `apps/common/Web/static/link.html`, `media/contact.js` | report link on the pages of contact links, with the short or full link filled in, and warning |
@@ -218,7 +218,7 @@ sequenceDiagram
   participant W as Web routes
   participant Q as Queue store
   B->>W: POST /admin?token=, ACBlock
-  W->>W: page token, session, JSON
+  W->>W: page token, Origin, JSON, session
   W->>Q: getRecipientReportedQueue: current list
   W->>Q: getQueueRec by recipient ID
   W->>Q: blockStoreQueue (daily quota)
@@ -360,7 +360,7 @@ Data that starts with `X` is decompressed with zstd first, up to 65536 bytes, as
 - log records: encoding and parsing;
 - store: lists, Reported again, counts, the 200-report limit with old and recent reports, with and without comments, and its counts, added links, deletion of one report and of all reports in each list, reports after the queue is deleted;
 - store log: restart and compaction, with queues without reports;
-- server: short and full links with a server domain, another domain and `simplex:`, two links of one queue; full links of another server; a form with thousands of lines; invitation links, and contact links with the sender ID of a messaging queue, and of queues without a mode, secured and not; link content of contact, group, relay and compressed links; reports and every command, the daily quota and its reset, sessions, the login limit, the limits of reports, the end of sessions and of both limits, the metric after a report and after each decision;
+- server: short and full links with a server domain, another domain and `simplex:`, two links of one queue; full links of another server; a form with thousands of lines; invitation links, and contact links with the sender ID of a messaging queue, and of queues without a mode, secured and not; link content of contact, group, relay and compressed links; reports and every command, the daily quota and its reset, sessions, the login limit, the limits of reports, the end of sessions and of both limits, the metric after a report, Review, Dismiss and Block;
 - JSON: every command and response, encoded and parsed;
 - HTTP: `/report` with one link, 10 links, 11 links and repeated links, contacts, Origin, content type, escaping; `/admin` with the right, a wrong and no token, login, and a command with and without a session; a wrong token has the same answer as an unknown address.
 
