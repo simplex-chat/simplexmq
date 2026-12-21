@@ -46,8 +46,11 @@ data QueueReport = QueueReport
 
 data ReportStatus = RSNew | RSReview | RSBlocked BlockingReason | RSDismissed | RSUnblocked
 
+type ReportedQueueId = Int64
+
 data ReportedQueue = ReportedQueue
-  { reportedQueueId :: RecipientId,
+  { reportedQueueId :: ReportedQueueId,
+    queueRecipientId :: Maybe RecipientId,
     link :: AConnShortLink,
     reportStatus :: ReportStatus,
     statusAt :: SystemSeconds,
@@ -59,12 +62,13 @@ data ReportList = RLNew | RLReview | RLReported | RLBlocked | RLProcessed
 
 class QueueStoreClass q s where
   addQueueReport :: s -> q -> AConnShortLink -> QueueReport -> IO (Either ErrorType ())
-  setReportStatus :: s -> RecipientId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType ())
+  setReportStatus :: s -> ReportedQueueId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType ())
   getReportedQueues :: s -> ReportList -> Int -> IO (Either ErrorType [ReportedQueue])
-  getReportedQueue :: s -> RecipientId -> IO (Either ErrorType (Maybe ReportedQueue))
-  getQueueReports :: s -> RecipientId -> IO (Either ErrorType [QueueReport])
+  getReportedQueue :: s -> ReportedQueueId -> IO (Either ErrorType (Maybe ReportedQueue))
+  getRecipientReportedQueue :: s -> RecipientId -> IO (Either ErrorType (Maybe ReportedQueue))
+  getQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType [QueueReport])
   getReportCounts :: s -> IO (Either ErrorType (Map ReportList Int))
-  deleteQueueReports :: s -> RecipientId -> IO (Either ErrorType ())
+  deleteQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType ())
 
 data ReportRequest = ReportRequest {link :: AConnShortLink, reason :: Maybe BlockingReason, comment :: Text}
 
@@ -73,11 +77,11 @@ data ReportResponse = RRAccepted | RRBlocked BlockingReason | RRNotHosted | RRBu
 data AdminCommand
   = ACLogin ByteString
   | ACLogout
-  | ACReview RecipientId
+  | ACReview ReportedQueueId
   | ACBlock RecipientId BlockingReason
   | ACUnblock RecipientId
-  | ACDismiss RecipientId
-  | ACDelete RecipientId
+  | ACDismiss ReportedQueueId
+  | ACDelete ReportedQueueId
 
 data AdminResponse = ARLoggedIn ByteString | ARLoggedOut | ARReportStatus ReportStatus | ARReportsDeleted | ARError AdminError
 
@@ -108,17 +112,18 @@ The link ID of a contact link is derived from its key; the link ID of an invitat
 | `GET /report?link=` | form, blocked message, or not hosted; operator view with a session |
 | `POST /report` | `ReportRequest`, then thank you, blocked message, not hosted or busy |
 | `GET /admin` | login form, or `?list=new\|review\|reported\|blocked\|processed` |
-| `GET /admin?queue=` | all stored reports of the queue: reason, comment, time |
-| `POST /admin` | `AdminCommand`, then 303 to `/admin?list=`, `/admin?queue=` or `/report?link=` |
+| `GET /admin?report=` | all stored reports of a reported queue: reason, comment, time |
+| `POST /admin` | `AdminCommand`, then 303 to `/admin?list=`, `/admin?report=` or `/report?link=` |
 
 Form fields of `POST /admin`:
 
 - `command`: login, logout, review, block, unblock, dismiss or delete
-- `queue`: recipient ID
+- `report`: reported queue ID, for review, dismiss and delete
+- `queue`: recipient ID, for block and unblock
 - `link`
 - `reason`: spam or content
 - `password`
-- `return`: a list name, `queue` or `link`
+- `return`: a list name, `report` or `link`
 
 Command order:
 
@@ -129,7 +134,7 @@ sequenceDiagram
   participant Q as Queue store
   B->>W: POST /admin command=block
   W->>W: session, Origin, form
-  W->>Q: getReportedQueue: current list
+  W->>Q: getRecipientReportedQueue: current list
   W->>Q: getQueueRec by recipient ID
   W->>Q: blockStoreQueue (daily quota)
   Note over Q: blockStoreQueue: setReportStatus Blocked, if reported
@@ -138,13 +143,14 @@ sequenceDiagram
 
 ## 5. Transitions
 
-| Command | From | To |
-|---|---|---|
-| review | New | In review |
-| dismiss | New, In review, Reported again | Dismissed |
-| block | any but Blocked, or no record | Blocked |
-| unblock | Blocked, or no record | Unblocked |
-| delete | any but Blocked | no record |
+| Command | From | Queue | To |
+|---|---|---|---|
+| review | New | exists | In review |
+| dismiss | New, In review, Reported again | any | Dismissed |
+| block | any but Blocked, or no record | exists | Blocked |
+| unblock | Blocked, or no record | exists | Unblocked |
+| delete | any but Blocked | any | no record |
+| delete | Blocked | deleted | no record |
 
 ```mermaid
 stateDiagram-v2
@@ -164,18 +170,42 @@ stateDiagram-v2
   InReview --> [*]: delete
   Dismissed --> [*]: delete
   Unblocked --> [*]: delete
+  Blocked --> [*]: delete, if the queue is deleted
 ```
 
 - A report about a blocked or deleted queue is not stored.
 - Block and unblock through the control port set the same statuses.
 - Block and unblock of a queue without reports change only the queue.
-- Reports are kept after the queue is deleted.
+- Reports are kept after the queue is deleted; the recipient ID of the reported queue is set to NULL.
+- A new report to the same queue after Delete creates a reported queue with a new ID.
 
 ## 6. Store
 
+```mermaid
+erDiagram
+  reported_queues ||--o{ queue_reports : reported_queue_id
+  reported_queues {
+    BIGINT reported_queue_id PK
+    BYTEA recipient_id "UNIQUE, NULL after the queue is deleted"
+    BYTEA short_link
+    TEXT report_status
+    BIGINT status_at
+    BIGINT report_count
+    BIGINT new_report_count
+  }
+  queue_reports {
+    BIGINT queue_report_id PK
+    BIGINT reported_queue_id FK
+    TEXT reason
+    TEXT comment
+    BIGINT reported_at
+  }
+```
+
 Table `reported_queues`:
 
-- `recipient_id BYTEA NOT NULL PRIMARY KEY`
+- `reported_queue_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`
+- `recipient_id BYTEA UNIQUE`, NULL after the queue is deleted
 - `short_link BYTEA NOT NULL`
 - `report_status TEXT NOT NULL`
 - `status_at BIGINT NOT NULL`
@@ -186,21 +216,23 @@ Table `reported_queues`:
 Table `queue_reports`:
 
 - `queue_report_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`
-- `recipient_id BYTEA NOT NULL REFERENCES reported_queues ON DELETE CASCADE`
+- `reported_queue_id BIGINT NOT NULL REFERENCES reported_queues ON DELETE CASCADE`
 - `reason TEXT`
 - `comment TEXT NOT NULL`
 - `reported_at BIGINT NOT NULL`
-- index `(recipient_id, queue_report_id)`
+- index `(reported_queue_id, queue_report_id)`
 
 Records of `smp-server-store.log`:
 
 ```
-REPORT <recipient ID> <link> <spam|content|other> <seconds> <JSON comment>
-RSTATUS <recipient ID> <new|review|blocked=spam|blocked=content|dismissed|unblocked> <seconds> <reports> <reports since the review>
-RDELETE <recipient ID>
+REPORT <reported queue ID> <recipient ID, empty after deletion> <link> <spam|content|other> <seconds> <JSON comment>
+RSTATUS <reported queue ID> <new|review|blocked=spam|blocked=content|dismissed|unblocked> <seconds> <reports> <reports since the review>
+RDELETE <reported queue ID>
 ```
 
-Compaction writes, per reported queue, its stored reports oldest first, then `RSTATUS`.
+- Compaction writes, per reported queue, its stored reports oldest first, then `RSTATUS`.
+- Replay of the `DELETE` record of a queue removes the recipient ID from its reported queue.
+- The memory store numbers reported queues from the highest restored ID; `database import` numbers them anew.
 
 | Limit | Value |
 |---|---|
@@ -241,3 +273,20 @@ Data that starts with `X` is decompressed with zstd first.
 `tests/CoreTests/StoreLogTests.hs`: report records through compaction, `database import` and `database export`.
 
 `tests/CLITests.hs`: `/report` and `/admin` of a server started from the command line.
+
+## 10. Throttling, after the MVP
+
+- Limits of `POST /report`: 5 reports a minute per address, 30 per network.
+- Address: IPv4 address or IPv6 /64; network: IPv4 /24 or IPv6 /48; both from the peer address of the connection.
+- Key: SHA-256 of a random salt, made at each start, and the address or network.
+- Counts: fixed one-minute windows in memory, at most 32768 keys.
+- Over the limit: `429` with `Retry-After`.
+
+```mermaid
+flowchart LR
+  P[POST /report] --> A{address key: under 5 this minute}
+  A -- no --> T[429, Retry-After]
+  A -- yes --> N{network key: under 30 this minute}
+  N -- no --> T
+  N -- yes --> R[processReport]
+```

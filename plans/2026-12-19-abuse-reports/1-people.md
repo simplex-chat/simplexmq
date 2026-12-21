@@ -21,7 +21,7 @@ Both pages are rendered by smp-server, in the style of the server information pa
 | `/report?link=<link>` | anyone | the link, the reasons and the comment; the blocked message for a blocked link |
 | `/report?link=<link>` | operator | the same, then the profile, the queue status, the reports and the actions |
 | `/admin` | operator | the login form, or the tabs and the queues of one list |
-| `/admin?queue=<recipient ID>` | operator | the profile, the queue status, all stored reports and the actions |
+| `/admin?report=<reported queue ID>` | operator | the profile, the queue status, all stored reports and the actions |
 
 Reasons, as the app names them:
 
