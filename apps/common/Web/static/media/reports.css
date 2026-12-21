@@ -48,6 +48,8 @@ html:not(.dark) .sun {
 
 .reports-error {
   color: var(--reports-danger);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 .reports-form {
@@ -57,9 +59,16 @@ html:not(.dark) .sun {
   gap: 12px;
 }
 
-.reports-entry .reports-form {
-  flex-direction: row;
+.reports-actions,
+.reports-admin-bar {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  gap: 8px 20px;
+}
+
+.reports-admin-bar {
+  justify-content: space-between;
 }
 
 .reports-label {
@@ -88,6 +97,16 @@ html:not(.dark) .sun {
   width: auto;
 }
 
+.reports-links {
+  height: 90px;
+  resize: vertical;
+  white-space: pre;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 14px;
+  line-height: 24px;
+}
+
 .reports-reasons {
   display: flex;
   flex-direction: column;
@@ -106,11 +125,31 @@ html:not(.dark) .sun {
   letter-spacing: 0.02em;
 }
 
-.reports-danger {
-  background: var(--reports-danger);
-  color: #fff;
+.reports-secondary {
+  border: 1px solid var(--reports-accent);
+  background: transparent;
+  color: var(--reports-accent);
 }
 
+.reports-action {
+  color: var(--reports-accent);
+}
+
+.reports-action-danger {
+  color: var(--reports-danger);
+}
+
+.reports-action:hover {
+  text-decoration: underline;
+}
+
+.reports-button:disabled,
+.reports-action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.reports-action:focus-visible,
 .reports-button:focus-visible,
 .reports-input:focus-visible,
 .reports-select:focus-visible,
@@ -148,12 +187,25 @@ html:not(.dark) .sun {
   align-items: flex-start;
 }
 
-.reports-image {
-  width: 96px;
-  height: 96px;
+.reports-picture {
   flex: none;
-  object-fit: cover;
+  width: 48px;
+  height: 48px;
+  overflow: hidden;
   border-radius: 50%;
+}
+
+.reports-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(12px);
+}
+
+.reports-picture:hover .reports-image,
+.reports-picture:focus .reports-image {
+  filter: none;
 }
 
 .reports-meta {
@@ -164,12 +216,28 @@ html:not(.dark) .sun {
 .reports-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 12px;
 }
 
 .reports-list li {
   display: flex;
   flex-direction: column;
+}
+
+.reports-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 20px;
+}
+
+.reports-item .reports-action {
+  font-size: 14px;
+}
+
+.reports-new {
+  color: var(--reports-accent);
+  font-weight: 700;
 }
 
 .reports-comment {
@@ -186,4 +254,45 @@ html:not(.dark) .sun {
 .reports-tab-current {
   font-weight: 700;
   text-decoration: underline;
+}
+
+.reports-dialog {
+  width: calc(100% - 32px);
+  max-width: 460px;
+  margin: auto;
+  padding: 24px;
+  border: 1px solid var(--reports-border);
+  border-radius: 12px;
+  background: var(--reports-surface);
+  color: var(--reports-text);
+  font-size: 17px;
+  line-height: 1.5;
+}
+
+.reports-dialog::backdrop {
+  background: rgb(0 0 0 / 50%);
+}
+
+.reports-dialog-title {
+  margin-bottom: 8px;
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.reports-dialog-warning {
+  margin-top: 12px;
+}
+
+.reports-dialog-reason {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.reports-dialog-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px 24px;
+  margin-top: 20px;
 }

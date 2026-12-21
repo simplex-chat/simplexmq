@@ -197,7 +197,10 @@ iniFileContent cfgPath logPath opts host basicAuth controlPortPwds =
     <> (webDisabled <> "key = " <> T.pack httpsKeyFile <> "\n\n")
     <> "# Password of the page /admin to review reports about links (16 characters or more).\n\
         \# Reports are accepted on the page /report also without it.\n\
-        \# admin_password =\n"
+        \# admin_password =\n\
+        \# Token in the address of this page, /admin?token=... (16 characters or more: letters, digits, - and _).\n\
+        \# With it, /admin without the token is answered as a page that does not exist.\n\
+        \# admin_page_token =\n"
   where
     InitOptions {enableStoreLog, dbOptions, socksProxy, ownDomains, controlPort, webStaticPath, disableWeb, logStats} = opts
     defaultServerPorts = "5223,443"

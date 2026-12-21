@@ -45,7 +45,7 @@ import Control.Monad
 import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
-import Data.Char (isAlpha, isAscii, toUpper)
+import Data.Char (isAlpha, isAlphaNum, isAscii, toUpper)
 import Data.Either (fromRight)
 import Data.Functor (($>))
 import Data.Ini (Ini, lookupValue, readIniFile)
@@ -289,6 +289,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
     storeMsgsJournalDir = storeMsgsJournalDir' logPath
     storeNtfsFilePath = combine logPath "smp-server-ntfs.log"
     minAdminPasswordLength = 16
+    minAdminPageTokenLength = 16
     readStoreType :: Ini -> Either String AStoreType
     readStoreType ini = case (iniStoreQueues, iniStoreMessage) of
       ("memory", "memory") -> Right $ ASType SQSMemory SMSMemory
@@ -447,8 +448,14 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
               if T.length p < minAdminPasswordLength
                 then exitError $ "Error: [WEB] admin_password must have " <> show minAdminPasswordLength <> " characters or more"
                 else pure $ encodeUtf8 p
-            w <- newReportsWeb pageHtml adminPassword
+            adminPageToken <- forM (eitherToMaybe $ lookupValue "WEB" "admin_page_token" ini) $ \t ->
+              if T.length t < minAdminPageTokenLength || T.any (not . pageTokenChar) t
+                then exitError $ "Error: [WEB] admin_page_token must have " <> show minAdminPageTokenLength <> " characters or more, only letters, digits, - and _"
+                else pure $ encodeUtf8 t
+            w <- newReportsWeb pageHtml operatorContacts adminPassword adminPageToken
             runWeb $ reportsMiddleware w env
+        operatorContacts = serverPublicInfo ini >>= \ServerPublicInfo {adminContacts, complaintsContacts} -> complaintsContacts <|> adminContacts
+        pageTokenChar ch = isAscii ch && isAlphaNum ch || ch == '-' || ch == '_'
         logStats = settingIsOn "STORE_LOG" "log_stats" ini
         c = combine cfgPath . ($ defaultX509Config)
         restoreMessagesFile path = case iniOnOff "STORE_LOG" "restore_messages" ini of

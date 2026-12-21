@@ -46,6 +46,7 @@ extra-source-files:
     apps/common/Web/static/index.html
     apps/common/Web/static/link.html
     apps/common/Web/static/reports.html
+    apps/common/Web/static/media/admin.js
     apps/common/Web/static/media/apk_icon.png
     apps/common/Web/static/media/apple_store.svg
     apps/common/Web/static/media/contact.js
@@ -64,6 +65,7 @@ extra-source-files:
     apps/common/Web/static/media/logo-symbol-light.svg
     apps/common/Web/static/media/moon.svg
     apps/common/Web/static/media/qrcode.js
+    apps/common/Web/static/media/report.js
     apps/common/Web/static/media/reports.css
     apps/common/Web/static/media/script.js
     apps/common/Web/static/media/style.css

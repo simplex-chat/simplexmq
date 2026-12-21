@@ -1244,7 +1244,9 @@ m20261220_queue_reports =
 CREATE TABLE reported_queues(
   reported_queue_id BIGINT NOT NULL PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
   recipient_id BYTEA UNIQUE,
-  short_link BYTEA NOT NULL,
+  sender_id BYTEA NOT NULL,
+  link_id BYTEA,
+  link BYTEA NOT NULL,
   report_status TEXT NOT NULL,
   status_at BIGINT NOT NULL,
   report_count BIGINT NOT NULL,
@@ -1252,6 +1254,8 @@ CREATE TABLE reported_queues(
 );
 
 CREATE INDEX idx_reported_queues_report_status ON reported_queues(report_status, status_at);
+CREATE INDEX idx_reported_queues_sender_id ON reported_queues(sender_id);
+CREATE INDEX idx_reported_queues_link_id ON reported_queues(link_id);
 
 CREATE TABLE queue_reports(
   queue_report_id BIGINT NOT NULL PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
@@ -1269,6 +1273,8 @@ down_m20261220_queue_reports =
   [r|
 DROP INDEX idx_queue_reports_reported_queue_id;
 DROP TABLE queue_reports;
+DROP INDEX idx_reported_queues_link_id;
+DROP INDEX idx_reported_queues_sender_id;
 DROP INDEX idx_reported_queues_report_status;
 DROP TABLE reported_queues;
     |]

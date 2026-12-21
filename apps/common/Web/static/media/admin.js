@@ -1,0 +1,370 @@
+"use strict"
+
+{
+  const LISTS = ["new", "review", "reported", "blocked", "processed"]
+  const LIST_TITLES = {new: "New", review: "In review", reported: "Reported again", blocked: "Blocked", processed: "Processed"}
+  const REASONS = {spam: "Spam", content: "Content", other: "Other"}
+  const SESSION_KEY = "smp_admin_session"
+  const MISSING_LINK = "This link does not exist on this server."
+  const CONTACT_LINKS_ONLY = "Only links of SimpleX addresses, groups and channels are accepted"
+  const VERIFY_LINK = "The server does not know if this is an address or a one-time invitation. It is recommended to verify this link by connecting to it."
+  const VERIFY_LINKS = "For some of these links, the server does not know if they are addresses or one-time invitations. It is recommended to verify them by connecting to them."
+
+  const admin = document.getElementById("admin")
+  const title = document.querySelector("h1")
+
+  let shownView = 0
+  let addedLinks = []
+
+  class AdminError extends Error {
+    constructor(error) {
+      super(errorMessage(error))
+      this.type = error.type
+    }
+  }
+
+  class BadCommand extends Error {}
+
+  const errorMessage = ({type, data}) => {
+    switch (type) {
+      case "login": return "Wrong password."
+      case "loginLimit": return "Too many wrong passwords, please try again in an hour."
+      case "session": return "Log in again."
+      case "notFound": return "This link or its reports are not on this server."
+      case "list": return `This action is not available for a link in the list ${LIST_TITLES[data]}.`
+      case "quota": return `The daily limit of ${data} blocked links is reached.`
+      default: return `Server error: ${JSON.stringify(data)}.`
+    }
+  }
+
+  const session = () => sessionStorage.getItem(SESSION_KEY)
+
+  const send = async (type, data) => {
+    const token = session()
+    const response = await fetch(location.pathname + location.search, {
+      method: "POST",
+      headers: {"Content-Type": "application/json", ...(token ? {Authorization: "Bearer " + token} : {})},
+      body: JSON.stringify(data === undefined ? {type} : {type, data})
+    })
+    if (response.status === 400) throw new BadCommand("The server did not accept this request.")
+    if (!response.ok) throw new Error(`Server error: ${response.status}.`)
+    const result = await response.json()
+    if (result.type !== "error") return result.data
+    if (result.data.type === "session") sessionStorage.removeItem(SESSION_KEY)
+    throw new AdminError(result.data)
+  }
+
+  const h = (tag, props, ...children) => {
+    const element = document.createElement(tag)
+    for (const [name, value] of Object.entries(props)) {
+      if (typeof value === "function") element.addEventListener(name, value)
+      else if (value !== undefined) element.setAttribute(name, value)
+    }
+    element.append(...children.flat().filter((c) => c !== null && c !== ""))
+    return element
+  }
+
+  const par = (text) => h("p", {class: "reports-text"}, text)
+  const errorText = (text) => h("p", {class: "reports-error", role: "alert"}, text)
+  const meta = (...content) => h("p", {class: "reports-meta"}, ...content)
+  const action = (label, click, danger = false) => h("button", {type: "button", class: "reports-action" + (danger ? " reports-action-danger" : ""), click}, label)
+  const submitButton = (label) => h("div", {}, h("button", {type: "submit", class: "reports-action"}, label))
+
+  const timeText = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC"
+  const reportsText = (n) => n + (n === 1 ? " report" : " reports")
+  const reasonText = (reason) => REASONS[reason || "other"]
+
+  const statusText = ({type, data}) => (type === "blocked" ? `blocked (${reasonText(data)})` : type === "review" ? "in review" : type)
+
+  const queueText = (state) => {
+    if (!state) return "Deleted"
+    const {type, data} = state.queueStatus
+    return type === "active" ? "Active" : type === "blocked" ? "Blocked: " + reasonText(data.reason) : "Off"
+  }
+
+  const listOf = ({reportStatus: {type}, newReportCount}) => {
+    if (type === "new" || type === "review" || type === "blocked") return type
+    return newReportCount > 0 ? "reported" : "processed"
+  }
+
+  const isBlocked = ({linkState, reported}) => linkState.queueStatus.type === "blocked" || Boolean(reported && listOf(reported) === "blocked")
+  const isActive = (l) => Boolean(l.linkState) && l.linkState.queueStatus.type === "active" && !isBlocked(l)
+  const isUnverified = (state) => !state.queueMode && !state.content
+
+  const confirmStep = ({heading, text, warning, label, danger, reason}) =>
+    new Promise((resolve) => {
+      const select = h("select", {class: "reports-select", id: "confirm-reason"}, ["spam", "content"].map((r) => h("option", {value: r}, REASONS[r])))
+      const dialog = h("dialog", {class: "reports-dialog", "aria-labelledby": "confirm-title", "aria-describedby": "confirm-text", close: () => {
+        dialog.remove()
+        resolve(dialog.returnValue === "ok" ? select.value : null)
+      }},
+        h("h2", {id: "confirm-title", class: "reports-dialog-title"}, heading),
+        h("p", {id: "confirm-text"}, text),
+        warning ? h("p", {class: "reports-error reports-dialog-warning"}, warning) : null,
+        reason ? h("p", {class: "reports-dialog-reason"}, h("label", {class: "reports-label", for: "confirm-reason"}, "Reason"), select) : null,
+        h("div", {class: "reports-dialog-buttons"}, action("Cancel", () => dialog.close()), action(label, () => dialog.close("ok"), danger))
+      )
+      document.body.append(dialog)
+      dialog.showModal()
+    })
+
+  const confirmBlock = (links) => {
+    const one = links.length === 1
+    const unverified = links.some(({linkState}) => isUnverified(linkState))
+    return confirmStep({
+      heading: one ? "Block this link?" : `Block ${links.length} links?`,
+      text: one ? "People will not be able to connect with it until you unblock it." : "People will not be able to connect with them until you unblock them.",
+      warning: unverified ? (one ? VERIFY_LINK : VERIFY_LINKS) : "",
+      label: "Block",
+      danger: true,
+      reason: true
+    })
+  }
+
+  const confirmDelete = async (heading, text, permanent, label) =>
+    (await confirmStep({heading, text, label: "Continue"})) !== null &&
+    (await confirmStep({heading: "Delete permanently?", text: permanent, label, danger: true})) !== null
+
+  const run = async (command) => {
+    let error = null
+    admin.inert = true
+    try {
+      await command()
+    } catch (e) {
+      error = e
+    }
+    await show(error)
+    admin.inert = false
+  }
+
+  const runForLinks = (links, command) =>
+    run(async () => {
+      const errors = []
+      for (const l of links) {
+        try {
+          await command(l)
+        } catch (e) {
+          if (!(e instanceof AdminError) || e.type === "session") throw e
+          errors.push(`${l.link}: ${e.message}`)
+        }
+      }
+      if (errors.length > 0) throw new Error(errors.join("\n"))
+    })
+
+  const blockLink = async (l) => {
+    const reason = await confirmBlock([l])
+    if (reason !== null) await run(() => send("block", [l.linkState.queueId, reason]))
+  }
+
+  const openListAfterReports = (list) => {
+    if (location.hash.startsWith("#reports=")) history.replaceState(null, "", "#" + list)
+  }
+
+  const deleteReports = async ({linkState, reported}) => {
+    const list = listOf(reported)
+    const kept = list === "blocked" && linkState
+    const text = "All reports of this link will be deleted. " + (kept ? "The link will stay blocked." : "The link itself will not be deleted or blocked.")
+    if (await confirmDelete("Delete all reports?", text, "Deleted reports cannot be restored.", "Delete all reports")) {
+      await run(async () => {
+        await send("deleteReports", reported.reportedQueueId)
+        if (!kept) openListAfterReports(list)
+      })
+    }
+  }
+
+  const deleteReport = async ({reportedQueueId, reportStatus}, reportId, isLast) => {
+    if (await confirmDelete("Delete this report?", "Only this report will be deleted. The link and its other reports will stay.", "A deleted report cannot be restored.", "Delete report")) {
+      await run(async () => {
+        await send("deleteReport", [reportedQueueId, reportId])
+        if (reportStatus.type === "new" && isLast) openListAfterReports("new")
+      })
+    }
+  }
+
+  const distinctQueues = (links) => [...new Map(links.map((l) => [l.linkState.queueId, l])).values()]
+
+  const reviewAll = (links) =>
+    runForLinks(links.filter(({reported}) => !reported || listOf(reported) !== "review"), ({link}) => send("addLink", link))
+
+  const blockAll = async (links) => {
+    const reason = await confirmBlock(links)
+    if (reason !== null) await runForLinks(links, ({linkState}) => send("block", [linkState.queueId, reason]))
+  }
+
+  const profileView = ({linkState}) => {
+    if (!linkState) return []
+    if (!linkState.content) {
+      return [meta("Full link: the server has no profile for it."), isUnverified(linkState) ? h("p", {class: "reports-error"}, VERIFY_LINK) : null]
+    }
+    const {Left: error, Right: c} = linkState.content
+    if (!c) return [par("Link data is not available: " + error)]
+    const name = c.displayName + (c.fullName && c.fullName !== c.displayName ? ` (${c.fullName})` : "")
+    return [
+      h("div", {class: "reports-content"},
+        c.image ? h("span", {class: "reports-picture", tabindex: "0", role: "img", "aria-label": "Blurred picture"}, h("img", {class: "reports-image", alt: "", src: c.image})) : null,
+        h("div", {}, h("p", {class: "reports-name"}, name), [c.shortDescr, c.description, c.message].filter(Boolean).map(par)))
+    ]
+  }
+
+  const entryActions = (l, addView) => {
+    const {link, linkState, reported} = l
+    const list = reported ? listOf(reported) : null
+    const id = reported && reported.reportedQueueId
+    const review = action("Review", () => run(() => (list === "new" ? send("review", id) : send("addLink", link))))
+    const canReview = linkState && !isBlocked(l) && (list === "new" || (addView && list !== "review"))
+    const queueAction = !linkState ? null : isBlocked(l) ? action("Unblock", () => run(() => send("unblock", linkState.queueId))) : action("Block", () => blockLink(l), true)
+    const canDismiss = list === "new" || list === "review" || list === "reported"
+    const canDelete = reported && (list !== "blocked" || !linkState || reported.reportCount > 0)
+    return h("div", {class: "reports-actions"},
+      canReview ? review : null,
+      queueAction,
+      canDismiss ? action("Dismiss", () => run(() => send("dismiss", id))) : null,
+      canDelete ? action("Delete all reports", () => deleteReports(l), true) : null)
+  }
+
+  const reportView = (reported, [reportId, {reason, comment, reportedAt}], isLast) => {
+    const isNew = reported.reportStatus.type === "new" || reportedAt > reported.statusAt
+    return h("li", {},
+      h("div", {class: "reports-item"},
+        h("span", {class: "reports-meta"}, isNew ? h("strong", {class: "reports-new"}, "New") : null, `${isNew ? " · " : ""}${reasonText(reason)} · ${timeText(reportedAt)}`),
+        action("Delete", () => deleteReport(reported, reportId, isLast), true)),
+      comment ? h("span", {class: "reports-comment"}, comment) : null)
+  }
+
+  const entryView = (l, {addView = false, reports = null} = {}) => {
+    const {link, linkState, reported} = l
+    const linkText = h("p", {class: "reports-link"}, link)
+    if (!linkState && !reported) return h("article", {class: "reports-entry"}, linkText, meta(MISSING_LINK))
+    const counts = reported && reportsText(reported.reportCount) + (reported.newReportCount > 0 ? `, ${reported.newReportCount} new` : "")
+    return h("article", {class: "reports-entry"},
+      profileView(l),
+      linkText,
+      meta(queueText(linkState) + (reported ? ` · ${statusText(reported.reportStatus)} ${timeText(reported.statusAt)}` : "")),
+      reported ? meta(counts, reports ? "" : " · ", reports ? "" : h("a", {href: "#reports=" + reported.reportedQueueId}, "Open reports")) : null,
+      reports ? h("ul", {class: "reports-list"}, reports.map((r) => reportView(reported, r, reports.length === 1))) : null,
+      entryActions(l, addView))
+  }
+
+  const adminBar = (counts, current) => {
+    const tab = (id, text) =>
+      h("a", {class: "reports-tab" + (id === current ? " reports-tab-current" : ""), href: "#" + id, "aria-current": id === current ? "page" : undefined, click: () => {
+        if (location.hash === "#" + id) show()
+      }}, text)
+    return h("div", {class: "reports-admin-bar"},
+      h("nav", {class: "reports-tabs"}, LISTS.map((l) => tab(l, `${LIST_TITLES[l]} (${counts[l] || 0})`)), tab("add", "Add links")),
+      action("Log out", logout))
+  }
+
+  const listView = async (list) => {
+    const [counts, links] = await send("getList", list)
+    return [adminBar(counts, list), ...(links.length === 0 ? [par("No links in this list.")] : links.map((l) => entryView(l)))]
+  }
+
+  const reportsView = async (id) => {
+    const [l, reports] = await send("getReports", id)
+    const list = listOf(l.reported)
+    return [h("p", {class: "reports-text"}, h("a", {href: "#" + list}, "Back to the list")), entryView(l, {reports})]
+  }
+
+  const invalidLinks = async (links) => {
+    const invalid = []
+    for (const link of links) {
+      try {
+        await send("getLinks", [link])
+      } catch (e) {
+        if (!(e instanceof BadCommand)) throw e
+        invalid.push(link)
+      }
+    }
+    return invalid
+  }
+
+  const getAddedLinks = async () => {
+    try {
+      const [counts, links] = await send("getLinks", addedLinks)
+      return {counts, links, error: null}
+    } catch (e) {
+      if (!(e instanceof BadCommand)) throw e
+      const invalid = await invalidLinks(addedLinks)
+      const [counts] = await send("getList", "new")
+      return {counts, links: [], error: `${CONTACT_LINKS_ONLY}: ${invalid.join(", ")}`}
+    }
+  }
+
+  const addView = async () => {
+    const {counts, links, error} = addedLinks.length > 0 ? await getAddedLinks() : {counts: (await send("getList", "new"))[0], links: [], error: null}
+    const active = distinctQueues(links.filter(isActive))
+    const field = h("textarea", {class: "reports-input reports-links", id: "links", rows: "3", required: "", "data-max-links": admin.dataset.maxLinks, "aria-describedby": "links-hint links-warning"})
+    field.value = addedLinks.join("\n")
+    const form = h("form", {class: "reports-form", submit: (e) => {
+      e.preventDefault()
+      addedLinks = splitLinks(field.value)
+      show()
+    }},
+      h("label", {class: "reports-label", for: "links"}, "Link(s)"),
+      field,
+      h("p", {class: "reports-meta", id: "links-hint"}, "One link per line"),
+      h("p", {class: "reports-error", id: "links-warning", role: "status", hidden: ""}),
+      submitButton("Show links"))
+    const all = active.length > 1
+      ? h("div", {class: "reports-actions"}, h("span", {class: "reports-label"}, `All ${active.length} active links`), action("Review all", () => reviewAll(active)), action("Block all", () => blockAll(active), true))
+      : null
+    return [adminBar(counts, "add"), error ? errorText(error) : null, form, all, ...links.map((l) => entryView(l, {addView: true}))].filter(Boolean)
+  }
+
+  const loginView = () => {
+    const password = h("input", {class: "reports-input", id: "password", type: "password", autocomplete: "current-password", required: ""})
+    return [
+      h("form", {class: "reports-form", submit: (e) => {
+        e.preventDefault()
+        run(async () => sessionStorage.setItem(SESSION_KEY, await send("login", password.value)))
+      }}, h("label", {class: "reports-label", for: "password"}, "Password"), password, submitButton("Log in"))
+    ]
+  }
+
+  const logout = () =>
+    run(async () => {
+      try {
+        await send("logout")
+      } finally {
+        sessionStorage.removeItem(SESSION_KEY)
+        addedLinks = []
+      }
+    })
+
+  const currentView = () => {
+    const view = location.hash.slice(1)
+    if (view === "add") return addView()
+    if (/^reports=\d+$/.test(view)) return reportsView(Number(view.slice("reports=".length)))
+    return listView(LISTS.includes(view) ? view : "new")
+  }
+
+  const failedView = async (error) => {
+    if (error.type === "notFound") return [errorText(error.message), h("p", {class: "reports-text"}, h("a", {href: "#new"}, "Back to the list"))]
+    return [errorText(error.message), h("p", {}, action("Try again", () => show()))]
+  }
+
+  const show = async (error = null) => {
+    const view = ++shownView
+    let shownError = error
+    let content = null
+    if (session()) {
+      try {
+        content = await currentView()
+      } catch (e) {
+        if (session()) content = await failedView(e)
+        else shownError = e
+      }
+    }
+    if (view !== shownView) return
+    const heading = session() ? "Reports" : "Log in"
+    title.textContent = heading
+    document.title = "SimpleX Chat - " + heading
+    admin.replaceChildren(...(shownError ? [errorText(shownError.message)] : []), ...(session() ? content : loginView()))
+    const links = document.getElementById("links")
+    if (links) limitLinks(links)
+  }
+
+  window.addEventListener("hashchange", () => show())
+  show()
+}

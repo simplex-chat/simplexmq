@@ -14,7 +14,7 @@ import Control.Concurrent.STM
 import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty)
 import Data.Map.Strict (Map)
-import Simplex.Messaging.Agent.Protocol (AConnShortLink)
+import Simplex.Messaging.Agent.Protocol (ConnShortLink, ConnectionMode (..))
 import Simplex.Messaging.Protocol
 import Simplex.Messaging.Server.QueueStore
 import Simplex.Messaging.SystemTime
@@ -50,13 +50,17 @@ class StoreQueueClass q => QueueStoreClass q s where
   setQueueServices :: (PartyI p, ServiceParty p) => s -> SParty p -> Maybe ServiceId -> [q] -> IO (Either ErrorType (Map RecipientId (Either ErrorType ())))
   getQueueNtfServices :: s -> [(NotifierId, a)] -> IO (Either ErrorType ([(Maybe ServiceId, [(NotifierId, a)])], [(NotifierId, a)]))
   getServiceQueueCountHash :: (PartyI p, ServiceParty p) => s -> SParty p -> ServiceId -> IO (Either ErrorType (Int64, IdsHash))
-  addQueueReport :: s -> q -> AConnShortLink -> QueueReport -> IO (Either ErrorType ())
+  addQueueReport :: s -> q -> ContactLink -> QueueReport -> IO (Either ErrorType ())
+  addReviewedQueue :: s -> q -> ContactLink -> SystemSeconds -> IO (Either ErrorType ())
+  setReportedLink :: s -> ReportedQueueId -> ConnShortLink 'CMContact -> IO (Either ErrorType ())
   setReportStatus :: s -> ReportedQueueId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType ())
   getReportedQueues :: s -> ReportList -> Int -> IO (Either ErrorType [ReportedQueue])
   getReportedQueue :: s -> ReportedQueueId -> IO (Either ErrorType (Maybe ReportedQueue))
   getRecipientReportedQueue :: s -> RecipientId -> IO (Either ErrorType (Maybe ReportedQueue))
-  getQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType [QueueReport])
+  getLinkReportedQueue :: s -> ContactLink -> IO (Either ErrorType (Maybe ReportedQueue))
+  getQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType [(QueueReportId, QueueReport)])
   getReportCounts :: s -> IO (Either ErrorType (Map ReportList Int))
+  deleteQueueReport :: s -> ReportedQueueId -> QueueReportId -> IO (Either ErrorType ())
   deleteQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType ())
 
 data EntityCounts = EntityCounts

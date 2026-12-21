@@ -471,7 +471,9 @@ ALTER TABLE smp_server.queue_reports ALTER COLUMN queue_report_id ADD GENERATED 
 CREATE TABLE smp_server.reported_queues (
     reported_queue_id bigint NOT NULL,
     recipient_id bytea,
-    short_link bytea NOT NULL,
+    sender_id bytea NOT NULL,
+    link_id bytea,
+    link bytea NOT NULL,
     report_status text NOT NULL,
     status_at bigint NOT NULL,
     report_count bigint NOT NULL,
@@ -584,7 +586,15 @@ CREATE INDEX idx_queue_reports_reported_queue_id ON smp_server.queue_reports USI
 
 
 
+CREATE INDEX idx_reported_queues_link_id ON smp_server.reported_queues USING btree (link_id);
+
+
+
 CREATE INDEX idx_reported_queues_report_status ON smp_server.reported_queues USING btree (report_status, status_at);
+
+
+
+CREATE INDEX idx_reported_queues_sender_id ON smp_server.reported_queues USING btree (sender_id);
 
 
 

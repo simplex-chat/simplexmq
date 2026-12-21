@@ -159,8 +159,9 @@ smpServerTestStatic = do
   Right ini <- readIniFile iniFile
   lookupValue "WEB" "static_path" ini `shouldBe` Right (T.pack webPath)
   let transport = [("host", "localhost"), ("port", "5223"), ("log_tls_errors", "off"), ("websockets", "off")]
-      web = [("http", "8000"), ("https", "5223"), ("cert", "tests/fixtures/web.crt"), ("key", "tests/fixtures/web.key"), ("static_path", T.pack webPath), ("admin_password", "test admin password")]
-      ini' = ini {iniSections = HM.insert "TRANSPORT" transport $ HM.insert "WEB" web (iniSections ini)}
+      web = [("http", "8000"), ("https", "5223"), ("cert", "tests/fixtures/web.crt"), ("key", "tests/fixtures/web.key"), ("static_path", T.pack webPath), ("admin_password", "test admin password"), ("admin_page_token", "test-page_token-1")]
+      information = [("source_code", "https://github.com/simplex-chat/simplexmq"), ("admin_email", "admin@example.org"), ("complaints_email", "abuse@example.org")]
+      ini' = ini {iniSections = HM.insert "TRANSPORT" transport $ HM.insert "WEB" web $ HM.insert "INFORMATION" information (iniSections ini)}
   writeIniFile iniFile ini'
 
   Right ini_ <- readIniFile iniFile
@@ -180,9 +181,17 @@ smpServerTestStatic = do
     reportPage <- H1.httpLbs "http://127.0.0.1:8000/report" manager
     H1.responseStatus reportPage `shouldBe` N.ok200
     BL.toStrict (H1.responseBody reportPage) `shouldSatisfy` (">Report a link</h1>" `B.isInfixOf`)
-    adminPage <- H1.httpLbs "http://127.0.0.1:8000/admin" manager
+    BL.toStrict (H1.responseBody reportPage) `shouldSatisfy` ("mailto:abuse@example.org" `B.isInfixOf`)
+    adminPage <- H1.httpLbs "http://127.0.0.1:8000/admin?token=test-page_token-1" manager
     H1.responseStatus adminPage `shouldBe` N.ok200
-    BL.toStrict (H1.responseBody adminPage) `shouldSatisfy` ("name=\"password\"" `B.isInfixOf`)
+    BL.toStrict (H1.responseBody adminPage) `shouldSatisfy` ("/media/admin.js" `B.isInfixOf`)
+    forM_ ["/media/admin.js", "/media/report.js", "/media/reports.css"] $ \path ->
+      H1.parseRequest ("http://127.0.0.1:8000" <> path) >>= (`H1.httpLbs` manager) >>= (`shouldBe` N.ok200) . H1.responseStatus
+    noToken <- H1.httpLbs "http://127.0.0.1:8000/admin" manager
+    unknownPage <- H1.httpLbs "http://127.0.0.1:8000/unknown" manager
+    H1.responseStatus noToken `shouldBe` N.notFound404
+    H1.responseStatus unknownPage `shouldBe` N.notFound404
+    H1.responseBody noToken `shouldBe` H1.responseBody unknownPage
     logDebug "Report pages work"
 
     threadDelay 2000000

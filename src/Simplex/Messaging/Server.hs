@@ -39,6 +39,7 @@ module Simplex.Messaging.Server
     blockStoreQueue,
     unblockSenderQueue,
     unblockStoreQueue,
+    isContactQueue,
     disconnectTransport,
     verifyCmdAuthorization,
     dummyVerifyCmd,

@@ -1,8 +1,13 @@
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE GADTs #-}
+{-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TupleSections #-}
 {-# LANGUAGE TypeApplications #-}
 
@@ -11,6 +16,8 @@ module Simplex.Messaging.Server.Web.Reports
     AdminCommand (..),
     AdminResponse (..),
     AdminError (..),
+    AdminLink (..),
+    SessionToken (..),
     ReportRequest (..),
     ReportResponse (..),
     LinkState (..),
@@ -18,76 +25,129 @@ module Simplex.Messaging.Server.Web.Reports
     reportsMiddleware,
     processAdminCommand,
     processReport,
-    getLinkState,
+    maxReportLinks,
+    maxFailedLogins,
     escapeHtml,
   ) where
 
 import Control.Applicative ((<|>))
-import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM
 import Control.Monad
 import Control.Monad.Except
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Reader (runReaderT)
+import Control.Monad.State.Strict (evalStateT, gets, lift, modify')
 import Control.Monad.Trans.Except
-import Data.Bifunctor (first)
+import Data.Aeson (FromJSON (..), ToJSON (..))
+import qualified Data.Aeson as J
+import qualified Data.Aeson.TH as JQ
+import Data.Bifunctor (first, second)
 import qualified Data.ByteArray as BA
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
-import Data.Either (isRight)
+import Data.Either (isRight, partitionEithers)
 import Data.Functor (($>))
 import Data.Int (Int64)
-import Data.List (find)
+import Data.List (nub)
+import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.List.NonEmpty as L
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
-import Data.Time.Format (defaultTimeLocale, formatTime)
+import Data.Word (Word16, Word8)
 import qualified Network.HTTP.Types as N
+import Network.Socket (SockAddr (..), hostAddress6ToTuple, hostAddressToTuple)
 import Network.Wai (Middleware, Request (..), Response, getRequestBodyChunk, responseLBS)
-import Simplex.Messaging.Agent.Protocol (AConnShortLink (..))
+import Simplex.Messaging.Agent.Protocol (ConnectionLink (..))
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding.String
+import Simplex.Messaging.Parsers (defaultJSON, dropPrefix, taggedObjectJSON)
 import Simplex.Messaging.Protocol (BlockingInfo (..), BlockingReason (..), ErrorType (..), RecipientId, SParty (..))
-import Simplex.Messaging.Server (BlockQueueError (..), blockStoreQueue, unblockStoreQueue)
+import Simplex.Messaging.Server (BlockQueueError (..), blockStoreQueue, isContactQueue, unblockStoreQueue)
 import Simplex.Messaging.Server.Env.STM (Env (..), msgStore)
+import Simplex.Messaging.Server.Information (PGPKey (..), ServerContactAddress (..))
 import Simplex.Messaging.Server.MsgStore.Types (MsgStoreClass (..), getQueueRec)
 import Simplex.Messaging.Server.QueueStore
+import Simplex.Messaging.Server.QueueStore.QueueInfo (QueueMode)
 import Simplex.Messaging.Server.QueueStore.Types (QueueStoreClass (..), StoreQueueClass (..))
 import Simplex.Messaging.Server.Reports
 import Simplex.Messaging.Server.Web (render)
 import Simplex.Messaging.SystemTime
 import Simplex.Messaging.TMap (TMap)
 import qualified Simplex.Messaging.TMap as TM
-import Simplex.Messaging.Util (safeDecodeUtf8, tshow)
+import Simplex.Messaging.Util (eitherToMaybe, safeDecodeUtf8, tshow, ($>>=))
 
 data ReportsWeb = ReportsWeb
   { pageHtml :: ByteString,
+    contacts :: Maybe ServerContactAddress,
     adminPassword :: Maybe ByteString,
-    sessions :: TMap ByteString SystemSeconds
+    adminPageToken :: Maybe ByteString,
+    sessions :: TMap SessionToken SystemSeconds,
+    failedLogins :: TVar (LoginWindow, M.Map ClientNetwork Int)
   }
 
+newtype SessionToken = SessionToken ByteString
+  deriving newtype (Eq, Ord, Show, StrEncoding)
+
+instance ToJSON SessionToken where
+  toJSON = strToJSON
+  toEncoding = strToJEncoding
+
+instance FromJSON SessionToken where
+  parseJSON = strParseJSON "SessionToken"
+
+type LoginWindow = RoundedSystemTime 3600
+
+data ClientNetwork
+  = CNIPv4 Word8 Word8 Word8
+  | CNIPv6 Word16 Word16 Word16
+  | CNLocal
+  deriving (Eq, Ord)
+
 data AdminCommand
-  = ACLogin ByteString
+  = ACLogin Text
   | ACLogout
+  | ACGetList ReportList
+  | ACGetReports ReportedQueueId
+  | ACGetLinks (NonEmpty ContactLink)
+  | ACAddLink ContactLink
   | ACReview ReportedQueueId
   | ACBlock RecipientId BlockingReason
   | ACUnblock RecipientId
   | ACDismiss ReportedQueueId
-  | ACDelete ReportedQueueId
+  | ACDeleteReport ReportedQueueId QueueReportId
+  | ACDeleteReports ReportedQueueId
+  deriving (Eq, Show)
 
 data AdminResponse
-  = ARLoggedIn ByteString
-  | ARLoggedOut
-  | ARReportStatus ReportStatus
-  | ARReportsDeleted
+  = ARLoggedIn SessionToken
+  | ARLinks (M.Map ReportList Int) [AdminLink]
+  | ARReports AdminLink [(QueueReportId, QueueReport)]
+  | AROk
   | ARError AdminError
+  deriving (Eq, Show)
+
+data AdminLink = AdminLink
+  { link :: ContactLink,
+    linkState :: Maybe LinkState,
+    reported :: Maybe ReportedQueue
+  }
+  deriving (Eq, Show)
+
+data LinkState = LinkState
+  { queueId :: RecipientId,
+    queueMode :: Maybe QueueMode,
+    queueStatus :: ServerEntityStatus,
+    content :: Maybe (Either String LinkContent)
+  }
   deriving (Eq, Show)
 
 data AdminError
   = AELogin
+  | AELoginLimit
   | AESession
   | AENotFound
   | AEList ReportList
@@ -96,10 +156,11 @@ data AdminError
   deriving (Eq, Show)
 
 data ReportRequest = ReportRequest
-  { link :: AConnShortLink,
+  { links :: NonEmpty ContactLink,
     reason :: Maybe BlockingReason,
     comment :: Text
   }
+  deriving (Eq, Show)
 
 data ReportResponse
   = RRAccepted
@@ -108,19 +169,21 @@ data ReportResponse
   | RRBusy
   deriving (Eq, Show)
 
-data LinkState = LinkState
-  { queueId :: RecipientId,
-    queueStatus :: ServerEntityStatus,
-    content :: Either String LinkContent
-  }
-  deriving (Show)
+$(JQ.deriveJSON (taggedObjectJSON $ dropPrefix "AC") ''AdminCommand)
 
-data AdminView = AVList ReportList | AVQueue | AVLink
+$(JQ.deriveJSON defaultJSON ''LinkState)
 
-newReportsWeb :: ByteString -> Maybe ByteString -> IO ReportsWeb
-newReportsWeb pageHtml adminPassword = do
+$(JQ.deriveJSON defaultJSON ''AdminLink)
+
+$(JQ.deriveJSON (taggedObjectJSON $ dropPrefix "AE") ''AdminError)
+
+$(JQ.deriveJSON (taggedObjectJSON $ dropPrefix "AR") ''AdminResponse)
+
+newReportsWeb :: ByteString -> Maybe ServerContactAddress -> Maybe ByteString -> Maybe ByteString -> IO ReportsWeb
+newReportsWeb pageHtml contacts adminPassword adminPageToken = do
   sessions <- TM.emptyIO
-  pure ReportsWeb {pageHtml, adminPassword, sessions}
+  failedLogins <- newTVarIO (RoundedSystemTime 0, M.empty)
+  pure ReportsWeb {pageHtml, contacts, adminPassword, adminPageToken, sessions, failedLogins}
 
 sessionTTL :: Int64
 sessionTTL = 43200
@@ -128,14 +191,17 @@ sessionTTL = 43200
 maxShownQueues :: Int
 maxShownQueues = 100
 
-sessionCookie :: ByteString
-sessionCookie = "smp_admin"
+maxReportLinks :: Int
+maxReportLinks = 10
 
-maxFormSize :: Int
-maxFormSize = 16384
+maxBodySize :: Int
+maxBodySize = 65536
 
-failedLoginDelay :: Int
-failedLoginDelay = 1000000
+maxFailedLogins :: Int
+maxFailedLogins = 3
+
+maxLoginNetworks :: Int
+maxLoginNetworks = 32768
 
 blockedPostLink :: Text
 blockedPostLink = "https://simplex.chat/blog/20250114-simplex-network-large-groups-privacy-preserving-content-moderation.html#preventing-server-abuse-without-compromising-e2e-encryption"
@@ -143,103 +209,122 @@ blockedPostLink = "https://simplex.chat/blog/20250114-simplex-network-large-grou
 reportsMiddleware :: MsgStoreClass s => ReportsWeb -> Env s -> Middleware
 reportsMiddleware w env app req respond = case pathInfo req of
   ["report"] -> respond =<< reportRoute w env req
-  ["admin"] -> respond =<< adminRoute w env req
+  ["admin"] | adminAllowed w req -> respond =<< adminRoute w env req
   _ -> app req respond
 
-reportRoute :: forall s. MsgStoreClass s => ReportsWeb -> Env s -> Request -> IO Response
+reportRoute :: MsgStoreClass s => ReportsWeb -> Env s -> Request -> IO Response
 reportRoute w env req = case requestMethod req of
-  "GET" -> do
-    admin <- hasSession w req
-    case queryParam "link" req of
-      Nothing -> pure $ page w N.ok200 "Report a link" $ reportForm Nothing Nothing
-      Just s -> case strDecode s of
-        Left _ -> pure $ page w N.badRequest400 "Report a link" $ reportForm (Just invalidLinkText) Nothing
-        Right l -> linkPage admin l
-  "POST" -> withForm req $ \form -> case reportRequest form of
-    Left err -> pure $ page w N.badRequest400 "Report a link" $ reportForm (Just err) (formLink form)
-    Right r@ReportRequest {link} ->
-      processReport st r >>= \case
-        RRAccepted -> pure $ page w N.ok200 "Report sent" $ par "Thank you for your report, we will review it and act as appropriate."
-        RRBlocked reason -> pure $ page w N.ok200 "Connection blocked" $ blockedText reason
-        RRNotHosted -> pure $ page w N.notFound404 "Report a link" $ par notHostedText
-        RRBusy -> pure $ page w N.serviceUnavailable503 "Report a link" $ reportForm (Just "Reports are not accepted now, please try again later.") (Just link)
+  "GET" -> case queryParam "link" req of
+    Nothing -> pure $ formPage N.ok200 Nothing []
+    Just s ->
+      let form = [("links", s)]
+       in case strDecode s of
+            Left _ -> pure $ formPage N.badRequest400 (Just $ contactLinksOnlyText <> ".") form
+            Right l -> either (responsePage form) (const $ formPage N.ok200 Nothing form) . activeQueue <$> getContactQueue st l
+  "POST" -> withBody formContentType req $ \body -> do
+    let form = N.parseSimpleQuery body
+    case reportRequest form of
+      Left err -> pure $ formPage N.badRequest400 (Just err) form
+      Right r ->
+        processReport st r >>= \case
+          (_, response) :| [] -> pure $ responsePage form response
+          responses -> pure $ responsesPage responses
   _ -> pure methodNotAllowed
   where
     st = msgStore env
-    linkPage admin l = do
-      state_ <- getLinkState st l
-      operator <- if admin then operatorView l state_ <$> operatorQueue state_ else pure ""
-      pure $ case state_ of
-        Left _ -> page w N.notFound404 "Report a link" $ par notHostedText <> operator
-        Right LinkState {queueStatus = EntityBlocked BlockingInfo {reason}} -> page w N.ok200 "Connection blocked" $ blockedText reason <> operator
-        Right LinkState {queueStatus = EntityOff} -> page w N.notFound404 "Report a link" $ par notHostedText <> operator
-        Right LinkState {queueStatus = EntityActive} -> page w N.ok200 "Report a link" $ reportForm Nothing (Just l) <> operator
-    operatorQueue = \case
-      Right LinkState {queueId} -> either (const Nothing) id <$> getRecipientReportedQueue @(StoreQueue s) (queueStore st) queueId
-      Left _ -> pure Nothing
+    formPage status err_ form = page w status "Report a link" $ maybe "" errorText err_ <> reportForm form <> contactsView (contacts w)
+    responsePage form = \case
+      RRAccepted -> page w N.ok200 reportSent $ par thanksText
+      RRBlocked reason -> page w N.ok200 "Connection blocked" $ par (blockedText reason) <> el "p" "reports-text" (anchor blockedPostLink "How it works")
+      RRNotHosted -> page w N.notFound404 "Report a link" $ par notHostedText
+      RRBusy -> formPage N.serviceUnavailable503 (Just busyText) form
+    responsesPage responses
+      | RRAccepted `elem` L.map snd responses = page w N.ok200 reportSent $ par thanksText <> results
+      | otherwise = page w N.ok200 "Report not sent" results
+      where
+        results = el "ul" "reports-list" $ T.concat $ map result $ L.toList responses
+        result (l, r) = el "li" "" $ el "span" "reports-link" (escapeHtml $ safeDecodeUtf8 $ strEncode l) <> el "span" "reports-meta" (escapeHtml $ resultText r)
+    resultText = \case
+      RRAccepted -> reportSent
+      RRBlocked reason -> blockedText reason
+      RRNotHosted -> notHostedText
+      RRBusy -> busyText
+    reportSent = "Report sent"
+    thanksText = "Thank you for your report, we will review it and act as appropriate."
+    notHostedText = "This link does not exist on this server."
+    busyText = "Reports are not accepted now, please try again later."
+    blockedText = \case
+      BRSpam -> "Connection is already blocked by server operator: Spam."
+      BRContent -> "Connection is already blocked by server operator: Content violates conditions of use."
 
-adminRoute :: forall s. MsgStoreClass s => ReportsWeb -> Env s -> Request -> IO Response
-adminRoute w env req = case adminPassword w of
-  Nothing -> pure $ page w N.notFound404 "Administration" $ par "Administration is not configured on this server."
-  Just _ -> case requestMethod req of
-    "GET" ->
-      hasSession w req >>= \case
-        False -> pure $ page w N.ok200 "Log in" $ loginForm Nothing
-        True -> case queryParam "report" req of
-          Just s -> either (const $ pure noReportsPage) queuePage $ strDecode s
-          Nothing -> listPage $ fromMaybe RLNew $ listParam =<< queryParam "list" req
-    "POST" -> withForm req $ \form -> case adminCommand form of
-      Left err -> pure $ page w N.badRequest400 "Reports" $ errorText err
-      Right cmd -> do
-        r <- processAdminCommand w env (cookieToken req) cmd
-        pure $ case r of
-          ARLoggedIn token -> redirect "/admin" [("Set-Cookie", sessionCookie <> "=" <> token <> "; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=" <> B.pack (show sessionTTL))]
-          ARLoggedOut -> redirect "/admin" [("Set-Cookie", sessionCookie <> "=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0")]
-          ARReportStatus _ -> redirect (returnPath form) []
-          ARReportsDeleted -> redirect (listPath RLNew) []
-          ARError AELogin -> page w N.forbidden403 "Log in" $ loginForm (Just "Wrong password.")
-          ARError AESession -> redirect "/admin" []
-          ARError e -> page w N.conflict409 "Reports" $ errorText (adminErrorText e) <> el "p" "reports-text" (anchor (safeDecodeUtf8 $ returnPath form) "Back")
-    _ -> pure methodNotAllowed
+adminAllowed :: ReportsWeb -> Request -> Bool
+adminAllowed ReportsWeb {adminPassword, adminPageToken} req =
+  isJust adminPassword && maybe True (\t -> maybe False (sameSecret t) $ queryParam "token" req) adminPageToken
+
+adminRoute :: MsgStoreClass s => ReportsWeb -> Env s -> Request -> IO Response
+adminRoute w env req = case requestMethod req of
+  "GET" -> pure $ page w N.ok200 "Reports" $ "<div id=\"admin\" class=\"reports\" data-max-links=\"" <> tshow maxReportLinks <> "\"><noscript>This page requires JavaScript.</noscript></div><script src=\"/media/report.js\"></script><script src=\"/media/admin.js\"></script>"
+  "POST" -> withBody jsonContentType req $ \body -> case J.eitherDecodeStrict body of
+    Left _ -> pure $ responseLBS N.badRequest400 textHeaders "Bad command"
+    Right cmd -> responseLBS N.ok200 (("Content-Type", jsonContentType) : securityHeaders) . J.encode <$> processAdminCommand w env (remoteHost req) sessionToken cmd
+  _ -> pure methodNotAllowed
   where
-    st = msgStore env
-    qs = queueStore st
-    listPage list = withStoreError $ do
-      counts <- ExceptT $ getReportCounts @(StoreQueue s) qs
-      rqs <- ExceptT $ getReportedQueues @(StoreQueue s) qs list maxShownQueues
-      entries <- liftIO $ mapM (\rq -> (rq,) <$> getQueueState st rq) rqs
-      pure $ page w N.ok200 "Reports" $ adminPage list counts entries
-    queuePage rqId = withStoreError $ do
-      ExceptT (getReportedQueue @(StoreQueue s) qs rqId) >>= \case
-        Nothing -> pure noReportsPage
-        Just rq -> do
-          reports <- ExceptT $ getQueueReports @(StoreQueue s) qs rqId
-          state_ <- liftIO $ getQueueState st rq
-          pure $ page w N.ok200 "Reports" $ queueReportsPage rq state_ reports
-    noReportsPage = page w N.notFound404 "Reports" $ par "This queue has no reports." <> el "p" "reports-text" (anchor (safeDecodeUtf8 $ listPath RLNew) "Back")
-    withStoreError = fmap (either (page w N.internalServerError500 "Reports" . errorText . adminErrorText . AEStore) id) . runExceptT
+    sessionToken = lookup "Authorization" (requestHeaders req) >>= B.stripPrefix "Bearer " >>= eitherToMaybe . strDecode
 
-processAdminCommand :: forall s. MsgStoreClass s => ReportsWeb -> Env s -> Maybe ByteString -> AdminCommand -> IO AdminResponse
-processAdminCommand w env token_ = \case
-  ACLogin password
-    | maybe False (samePassword password) (adminPassword w) -> do
-        token <- strEncode <$> atomically (C.randomBytes 32 $ random env)
-        expiry <- (\(RoundedSystemTime t) -> RoundedSystemTime $ t + sessionTTL) <$> getSystemSeconds
-        atomically $ TM.insert token expiry (sessions w)
-        pure $ ARLoggedIn token
-    | otherwise -> threadDelay failedLoginDelay $> ARError AELogin
+sameSecret :: ByteString -> ByteString -> Bool
+sameSecret s s' = BA.constEq (C.sha256Hash s) (C.sha256Hash s')
+
+processAdminCommand :: forall s. MsgStoreClass s => ReportsWeb -> Env s -> SockAddr -> Maybe SessionToken -> AdminCommand -> IO AdminResponse
+processAdminCommand w env addr token_ = \case
+  ACLogin password ->
+    startLogin w network >>= \case
+      False -> pure $ ARError AELoginLimit
+      True
+        | maybe False (sameSecret $ encodeUtf8 password) (adminPassword w) -> do
+            atomically $ modifyTVar' (failedLogins w) $ second $ M.adjust (subtract 1) network
+            ARLoggedIn <$> newSession
+        | otherwise -> pure $ ARError AELogin
   ACLogout -> do
     mapM_ (atomically . (`TM.delete` sessions w)) token_
-    pure ARLoggedOut
+    pure AROk
   cmd ->
     validSession w token_ >>= \case
       False -> pure $ ARError AESession
-      True -> either ARError id <$> runExceptT (queueCommand cmd)
+      True -> either ARError id <$> runExceptT (sessionCommand cmd)
   where
     st = msgStore env
     qs = queueStore st
-    samePassword p p' = BA.constEq (C.sha256Hash p) (C.sha256Hash p')
-    queueCommand = \case
+    network = clientNetwork addr
+    newSession = do
+      token <- SessionToken <$> atomically (C.randomBytes 32 $ random env)
+      now@(RoundedSystemTime t) <- getSystemSeconds
+      atomically $ modifyTVar' (sessions w) $ M.insert token (RoundedSystemTime $ t + sessionTTL) . M.filter (> now)
+      pure token
+    sessionCommand :: AdminCommand -> ExceptT AdminError IO AdminResponse
+    sessionCommand = \case
+      ACGetList list -> do
+        rqs <- storeResult $ getReportedQueues @(StoreQueue s) qs list maxShownQueues
+        linksResponse =<< mapM (liftIO . reportedLink st) rqs
+      ACGetReports rqId -> do
+        rq <- reportedQueue rqId
+        l <- liftIO $ reportedLink st rq
+        ARReports l <$> storeResult (getQueueReports @(StoreQueue s) qs rqId)
+      ACGetLinks ls -> linksResponse =<< mapM adminLink (L.toList ls)
+      ACAddLink link ->
+        liftIO (getContactQueue st link) >>= \case
+          Right (q, QueueRec {status}) -> do
+            list_ <- fmap reportList <$> recipientReportedQueue (recipientId q)
+            when (isBlocked status || list_ == Just RLBlocked) $ throwE $ AEList RLBlocked
+            when (list_ == Just RLReview) $ throwE $ AEList RLReview
+            ts <- liftIO getSystemSeconds
+            storeResult $ addReviewedQueue qs q link ts
+            storeResult $ replaceFullLink st q link
+            pure AROk
+          Left AUTH ->
+            storeResult (getLinkReportedQueue @(StoreQueue s) qs link) >>= \case
+              Just rq | isJust (queueRecipientId rq) -> transition rq [RLNew, RLReported, RLProcessed] RSReview
+              _ -> throwE AENotFound
+          Left e -> throwE $ AEStore e
       ACReview rqId -> do
         rq <- reportedQueue rqId
         when (isNothing $ queueRecipientId rq) $ throwE AENotFound
@@ -248,27 +333,41 @@ processAdminCommand w env token_ = \case
       ACBlock rId reason -> do
         rq_ <- recipientReportedQueue rId
         when ((reportList <$> rq_) == Just RLBlocked) $ throwE $ AEList RLBlocked
-        qr <- liftIO (getQueueRec st SRecipient rId) >>= either (throwE . queueError) pure
+        qr <- storeResult $ getQueueRec st SRecipient rId
         liftIO (runReaderT (blockStoreQueue BlockingInfo {reason, notice = Nothing} qr) env) >>= \case
           Left (BQEQuota n) -> throwE $ AEQuota n
-          Left (BQEStore e) -> throwE $ queueError e
-          Right _ -> pure $ ARReportStatus $ RSBlocked reason
+          Left (BQEStore e) -> throwE $ storeError e
+          Right _ -> pure AROk
       ACUnblock rId -> do
+        qr@(_, QueueRec {status}) <- storeResult $ getQueueRec st SRecipient rId
         rq_ <- recipientReportedQueue rId
-        forM_ (reportList <$> rq_) $ \l -> unless (l == RLBlocked) $ throwE $ AEList l
-        qr <- liftIO (getQueueRec st SRecipient rId) >>= either (throwE . queueError) pure
-        unblocked <- liftIO (unblockStoreQueue st qr) >>= either (throwE . queueError) (pure . isRight)
+        forM_ (reportList <$> rq_) $ \l -> unless (l == RLBlocked || isBlocked status) $ throwE $ AEList l
+        unblocked <- isRight <$> storeResult (unblockStoreQueue st qr)
         case rq_ of
           Just rq | not unblocked -> setStatus rq RSUnblocked
-          _ -> pure $ ARReportStatus RSUnblocked
-      ACDelete rqId -> do
-        rq@ReportedQueue {queueRecipientId} <- reportedQueue rqId
-        when (reportList rq == RLBlocked && isJust queueRecipientId) $ throwE $ AEList RLBlocked
-        liftIO (deleteQueueReports @(StoreQueue s) qs rqId) >>= either (throwE . AEStore) (const $ pure ARReportsDeleted)
+          _ -> pure AROk
+      ACDeleteReport rqId rId -> storeResult (deleteQueueReport @(StoreQueue s) qs rqId rId) $> AROk
+      ACDeleteReports rqId -> storeResult (deleteQueueReports @(StoreQueue s) qs rqId) $> AROk
       ACLogin _ -> throwE AESession
       ACLogout -> throwE AESession
-    reportedQueue rqId = liftIO (getReportedQueue @(StoreQueue s) qs rqId) >>= either (throwE . AEStore) (maybe (throwE AENotFound) pure)
-    recipientReportedQueue rId = liftIO (getRecipientReportedQueue @(StoreQueue s) qs rId) >>= either (throwE . AEStore) pure
+    linksResponse ls = (`ARLinks` ls) <$> storeResult (getReportCounts @(StoreQueue s) qs)
+    adminLink link =
+      liftIO (getContactQueue st link) >>= \case
+        Right (q, qr) -> do
+          state <- liftIO $ getLinkState st link (q, qr)
+          AdminLink link (Just state) <$> recipientReportedQueue (recipientId q)
+        Left AUTH ->
+          storeResult (getLinkReportedQueue @(StoreQueue s) qs link) >>= \case
+            Just rq -> do
+              AdminLink {linkState, reported} <- liftIO $ reportedLink st rq
+              pure AdminLink {link, linkState, reported}
+            Nothing -> pure AdminLink {link, linkState = Nothing, reported = Nothing}
+        Left e -> throwE $ AEStore e
+    isBlocked = \case
+      EntityBlocked _ -> True
+      _ -> False
+    reportedQueue rqId = storeResult (getReportedQueue @(StoreQueue s) qs rqId) >>= maybe (throwE AENotFound) pure
+    recipientReportedQueue = storeResult . getRecipientReportedQueue @(StoreQueue s) qs
     transition rq from status
       | l `elem` from = setStatus rq status
       | otherwise = throwE $ AEList l
@@ -276,87 +375,134 @@ processAdminCommand w env token_ = \case
         l = reportList rq
     setStatus ReportedQueue {reportedQueueId} status = do
       ts <- liftIO getSystemSeconds
-      liftIO (setReportStatus @(StoreQueue s) qs reportedQueueId status ts) >>= either (throwE . AEStore) (const $ pure $ ARReportStatus status)
-    queueError = \case
+      storeResult (setReportStatus @(StoreQueue s) qs reportedQueueId status ts) $> AROk
+    storeResult :: IO (Either ErrorType a) -> ExceptT AdminError IO a
+    storeResult = withExceptT storeError . ExceptT
+    storeError = \case
       AUTH -> AENotFound
       e -> AEStore e
 
-processReport :: MsgStoreClass s => s -> ReportRequest -> IO ReportResponse
-processReport st ReportRequest {link, reason, comment} =
-  getQueueRec st SSenderLink (shortLinkId link) >>= \case
-    Right (q, QueueRec {status = EntityActive}) -> do
-      reportedAt <- getSystemSeconds
-      either (const RRBusy) (const RRAccepted) <$> addQueueReport (queueStore st) q link QueueReport {reason, comment, reportedAt}
-    Right (_, QueueRec {status = EntityBlocked BlockingInfo {reason = r}}) -> pure $ RRBlocked r
-    _ -> pure RRNotHosted
+clientNetwork :: SockAddr -> ClientNetwork
+clientNetwork = \case
+  SockAddrInet _ a -> let (b1, b2, b3, _) = hostAddressToTuple a in CNIPv4 b1 b2 b3
+  SockAddrInet6 _ _ a _ -> case hostAddress6ToTuple a of
+    (0, 0, 0, 0, 0, 0xffff, w7, w8) -> CNIPv4 (highByte w7) (fromIntegral w7) (highByte w8)
+    (w1, w2, w3, _, _, _, _, _) -> CNIPv6 w1 w2 w3
+  SockAddrUnix _ -> CNLocal
+  where
+    highByte w = fromIntegral $ w `div` 256
 
-getLinkState :: MsgStoreClass s => s -> AConnShortLink -> IO (Either ErrorType LinkState)
-getLinkState st l = getQueueRec st SSenderLink (shortLinkId l) >>= mapM (linkState st l)
+startLogin :: ReportsWeb -> ClientNetwork -> IO Bool
+startLogin ReportsWeb {failedLogins} network = do
+  window <- getRoundedSystemTime
+  atomically $ do
+    (window', logins) <- readTVar failedLogins
+    let current = if window == window' then logins else M.empty
+        n = M.findWithDefault 0 network current
+        current' = if M.size current >= maxLoginNetworks && M.notMember network current then M.deleteMin current else current
+    if n >= maxFailedLogins
+      then pure False
+      else writeTVar failedLogins (window, M.insert network (n + 1) current') $> True
 
-getQueueState :: MsgStoreClass s => s -> ReportedQueue -> IO (Either ErrorType LinkState)
-getQueueState st ReportedQueue {queueRecipientId, link} = case queueRecipientId of
-  Just rId -> getQueueRec st SRecipient rId >>= mapM (linkState st link)
-  Nothing -> pure $ Left AUTH
-
-linkState :: MsgStoreClass s => s -> AConnShortLink -> (StoreQueue s, QueueRec) -> IO LinkState
-linkState st l (q, QueueRec {status}) = do
-  d <- getQueueLinkData (queueStore st) q $ shortLinkId l
-  pure LinkState {queueId = recipientId q, queueStatus = status, content = linkContent l =<< first show d}
-
-validSession :: ReportsWeb -> Maybe ByteString -> IO Bool
+validSession :: ReportsWeb -> Maybe SessionToken -> IO Bool
 validSession w = \case
   Nothing -> pure False
   Just token -> do
     now <- getSystemSeconds
-    atomically $
-      TM.lookup token (sessions w) >>= \case
-        Just expiry | expiry > now -> pure True
-        Just _ -> TM.delete token (sessions w) $> False
-        Nothing -> pure False
+    maybe False (> now) <$> TM.lookupIO token (sessions w)
 
-hasSession :: ReportsWeb -> Request -> IO Bool
-hasSession w req = validSession w $ cookieToken req
-
-cookieToken :: Request -> Maybe ByteString
-cookieToken req = lookup "Cookie" (requestHeaders req) >>= lookup sessionCookie . map cookie . B.split ';'
+processReport :: forall s. MsgStoreClass s => s -> ReportRequest -> IO (NonEmpty (ContactLink, ReportResponse))
+processReport st ReportRequest {links, reason, comment} =
+  evalStateT (forM links $ \l -> (l,) <$> reportLink l) M.empty
   where
-    cookie = fmap (B.drop 1) . B.break (== '=') . B.dropWhile (== ' ')
+    reportLink l =
+      lift (activeQueue <$> getContactQueue st l) >>= \case
+        Left response -> pure response
+        Right q -> do
+          let rId = recipientId q
+          gets (M.lookup rId) >>= \case
+            Just response -> pure response
+            Nothing -> do
+              response <- lift $ addReport q l
+              modify' (M.insert rId response) $> response
+    addReport q l = do
+      reportedAt <- getSystemSeconds
+      r <- addQueueReport (queueStore st) q l QueueReport {reason, comment, reportedAt}
+      void $ replaceFullLink st q l
+      pure $ case r of
+        Right () -> RRAccepted
+        Left AUTH -> RRNotHosted
+        Left _ -> RRBusy
+
+activeQueue :: Either ErrorType (q, QueueRec) -> Either ReportResponse q
+activeQueue = \case
+  Right (q, QueueRec {status}) -> case status of
+    EntityActive -> Right q
+    EntityBlocked BlockingInfo {reason} -> Left $ RRBlocked reason
+    EntityOff -> Left RRNotHosted
+  Left AUTH -> Left RRNotHosted
+  Left _ -> Left RRBusy
+
+getContactQueue :: MsgStoreClass s => s -> ContactLink -> IO (Either ErrorType (StoreQueue s, QueueRec))
+getContactQueue st link = case contactLinkQueueIds link of
+  Left lnkId -> contactQueue <$> getQueueRec st SSenderLink lnkId
+  Right sIds -> foldr firstQueue (pure $ Left AUTH) sIds
+  where
+    firstQueue sId next =
+      contactQueue <$> getQueueRec st SSender sId >>= \case
+        Left AUTH -> next
+        r -> pure r
+    contactQueue r = r >>= \(q, qr) -> if isContactQueue qr then Right (q, qr) else Left AUTH
+
+replaceFullLink :: forall s. MsgStoreClass s => s -> StoreQueue s -> ContactLink -> IO (Either ErrorType ())
+replaceFullLink st q = \case
+  CLFull _ -> pure $ Right ()
+  CLShort l ->
+    getRecipientReportedQueue @(StoreQueue s) qs (recipientId q) $>>= \case
+      Just ReportedQueue {reportedQueueId, link = CLFull _} ->
+        getQueueLinkData qs q (shortLinkId l) $>>= \d ->
+          if isRight $ linkContent l d
+            then setReportedLink @(StoreQueue s) qs reportedQueueId l
+            else pure $ Right ()
+      _ -> pure $ Right ()
+  where
+    qs = queueStore st
+
+reportedLink :: MsgStoreClass s => s -> ReportedQueue -> IO AdminLink
+reportedLink st rq@ReportedQueue {queueRecipientId, link} = do
+  linkState <- fmap join $ forM queueRecipientId $ \rId ->
+    getQueueRec st SRecipient rId >>= mapM (getLinkState st link) . eitherToMaybe
+  pure AdminLink {link, linkState, reported = Just rq}
+
+getLinkState :: MsgStoreClass s => s -> ContactLink -> (StoreQueue s, QueueRec) -> IO LinkState
+getLinkState st link (q, QueueRec {queueMode, status}) = do
+  content <- case link of
+    CLFull _ -> pure Nothing
+    CLShort l -> do
+      d <- getQueueLinkData (queueStore st) q $ shortLinkId l
+      pure $ Just $ linkContent l =<< first show d
+  pure LinkState {queueId = recipientId q, queueMode, queueStatus = status, content}
 
 queryParam :: ByteString -> Request -> Maybe ByteString
 queryParam name req = join $ lookup name $ queryString req
 
-listParam :: ByteString -> Maybe ReportList
-listParam s = find ((== s) . listName) [minBound .. maxBound]
+formContentType :: ByteString
+formContentType = "application/x-www-form-urlencoded"
 
-listName :: ReportList -> ByteString
-listName = \case
-  RLNew -> "new"
-  RLReview -> "review"
-  RLReported -> "reported"
-  RLBlocked -> "blocked"
-  RLProcessed -> "processed"
+jsonContentType :: ByteString
+jsonContentType = "application/json"
 
-listPath :: ReportList -> ByteString
-listPath l = "/admin?list=" <> listName l
-
-reportsPath :: ReportedQueueId -> ByteString
-reportsPath rqId = "/admin?report=" <> strEncode rqId
-
-withForm :: Request -> ([(ByteString, ByteString)] -> IO Response) -> IO Response
-withForm req action
+withBody :: ByteString -> Request -> (ByteString -> IO Response) -> IO Response
+withBody contentType req action
   | not sameOrigin = pure $ responseLBS N.forbidden403 textHeaders "Forbidden"
-  | (B.takeWhile (/= ';') <$> lookup "Content-Type" (requestHeaders req)) /= Just formType = pure $ responseLBS N.unsupportedMediaType415 textHeaders "Unsupported media type"
-  | otherwise =
-      readBody "" >>= \case
-        Nothing -> pure $ responseLBS N.requestEntityTooLarge413 textHeaders "Request too large"
-        Just body -> action $ N.parseSimpleQuery body
+  | (B.takeWhile (/= ';') <$> lookup "Content-Type" (requestHeaders req)) /= Just contentType = pure $ responseLBS N.unsupportedMediaType415 textHeaders "Unsupported media type"
+  | otherwise = readBody "" >>= maybe (pure $ responseLBS N.requestEntityTooLarge413 textHeaders "Request too large") action
   where
-    formType = "application/x-www-form-urlencoded"
     sameOrigin = case lookup "Origin" (requestHeaders req) of
       Nothing -> True
       Just origin -> (B.stripPrefix "https://" origin <|> B.stripPrefix "http://" origin) == requestHeaderHost req
     readBody acc
-      | B.length acc > maxFormSize = pure Nothing
+      | B.length acc > maxBodySize = pure Nothing
       | otherwise =
           getRequestBodyChunk req >>= \case
             "" -> pure $ Just acc
@@ -364,43 +510,25 @@ withForm req action
 
 reportRequest :: [(ByteString, ByteString)] -> Either Text ReportRequest
 reportRequest form = do
-  link <- maybe (Left invalidLinkText) (first (const invalidLinkText) . strDecode) $ lookup "link" form
+  links <- maybe (Left "Enter a link.") parseLinks $ L.nonEmpty linkLines
   reason <- maybe (Left "Choose a reason.") reasonP $ lookup "reason" form
-  let comment = T.strip $ safeDecodeUtf8 $ fromMaybe "" $ lookup "comment" form
   if T.length comment > maxCommentLength
     then Left $ "The comment is longer than " <> tshow maxCommentLength <> " characters."
-    else Right ReportRequest {link, reason, comment}
+    else Right ReportRequest {links, reason, comment}
   where
+    linkLines = nub $ filter (not . T.null) $ map T.strip $ T.lines $ formField "links" form
+    parseLinks ls
+      | L.length ls > maxReportLinks = Left $ "Up to " <> tshow maxReportLinks <> " links can be sent at once, there are " <> tshow (L.length ls) <> "."
+      | otherwise = case partitionEithers $ map (\l -> first (const l) $ strDecode $ encodeUtf8 l) $ L.toList ls of
+          ([], l : ls') -> Right $ l :| ls'
+          (invalid, _) -> Left $ contactLinksOnlyText <> ": " <> T.intercalate ", " invalid
+    comment = T.copy $ T.strip $ T.replace "\r\n" "\n" $ T.filter (/= '\0') $ formField "comment" form
     reasonP = \case
       "other" -> Right Nothing
       s -> first (const "Choose a reason.") $ Just <$> strDecode s
 
-formLink :: [(ByteString, ByteString)] -> Maybe AConnShortLink
-formLink form = either (const Nothing) Just . strDecode =<< lookup "link" form
-
-adminCommand :: [(ByteString, ByteString)] -> Either Text AdminCommand
-adminCommand form = case lookup "command" form of
-  Just "login" -> Right $ ACLogin $ fromMaybe "" $ lookup "password" form
-  Just "logout" -> Right ACLogout
-  Just "review" -> ACReview <$> report
-  Just "block" -> ACBlock <$> queue <*> (first (const "Choose a reason.") . strDecode =<< field "reason")
-  Just "unblock" -> ACUnblock <$> queue
-  Just "dismiss" -> ACDismiss <$> report
-  Just "delete" -> ACDelete <$> report
-  _ -> Left "Unknown command."
-  where
-    field name = maybe (Left $ "Missing " <> safeDecodeUtf8 name <> ".") Right $ lookup name form
-    queue = first (const "Invalid queue.") . strDecode =<< field "queue"
-    report = first (const "Invalid report.") . strDecode =<< field "report"
-
-returnPath :: [(ByteString, ByteString)] -> ByteString
-returnPath form = case lookup "return" form of
-  Just "link" -> "/report?link=" <> N.urlEncode True (fromMaybe "" $ lookup "link" form)
-  Just "report" -> "/admin?report=" <> N.urlEncode True (fromMaybe "" $ lookup "report" form)
-  r -> listPath $ fromMaybe RLNew $ listParam =<< r
-
-redirect :: ByteString -> [N.Header] -> Response
-redirect path headers = responseLBS N.seeOther303 (("Location", path) : headers <> securityHeaders) ""
+formField :: ByteString -> [(ByteString, ByteString)] -> Text
+formField name = safeDecodeUtf8 . fromMaybe "" . lookup name
 
 methodNotAllowed :: Response
 methodNotAllowed = responseLBS N.methodNotAllowed405 textHeaders "Method not allowed"
@@ -410,9 +538,9 @@ textHeaders = ("Content-Type", "text/plain; charset=utf-8") : securityHeaders
 
 securityHeaders :: [N.Header]
 securityHeaders =
-  [ ("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
+  [ ("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
     ("X-Content-Type-Options", "nosniff"),
-    ("Referrer-Policy", "no-referrer"),
+    ("Referrer-Policy", "same-origin"),
     ("Cache-Control", "no-store")
   ]
 
@@ -443,161 +571,35 @@ anchor href text = "<a href=\"" <> escapeHtml href <> "\">" <> escapeHtml text <
 errorText :: Text -> Text
 errorText = el "p" "reports-error" . escapeHtml
 
-hidden :: Text -> Text -> Text
-hidden name value = "<input type=\"hidden\" name=\"" <> name <> "\" value=\"" <> escapeHtml value <> "\">"
+contactLinksOnlyText :: Text
+contactLinksOnlyText = "Only links of SimpleX addresses, groups and channels are accepted"
 
-button :: Text -> Text -> Text -> Text
-button cls command label = "<button type=\"submit\" class=\"" <> cls <> "\" name=\"command\" value=\"" <> command <> "\">" <> escapeHtml label <> "</button>"
-
-postForm :: Text -> Text -> Text
-postForm action inner = "<form method=\"post\" action=\"" <> action <> "\" class=\"reports-form\">" <> inner <> "</form>"
-
-linkText :: AConnShortLink -> Text
-linkText = safeDecodeUtf8 . strEncode
-
-reasonText :: Maybe BlockingReason -> Text
-reasonText = \case
-  Just BRSpam -> "Spam"
-  Just BRContent -> "Content violates conditions of use"
-  Nothing -> "Other"
-
-reasonValue :: Maybe BlockingReason -> Text
-reasonValue = maybe "other" (safeDecodeUtf8 . strEncode)
-
-invalidLinkText :: Text
-invalidLinkText = "This is not a SimpleX short link."
-
-notHostedText :: Text
-notHostedText = "This link is not hosted on this server."
-
-blockedText :: BlockingReason -> Text
-blockedText reason =
-  par ("Connection is blocked by server operator: " <> reasonText (Just reason) <> ".")
-    <> el "p" "reports-text" (anchor blockedPostLink "How it works")
-
-reportForm :: Maybe Text -> Maybe AConnShortLink -> Text
-reportForm err_ link_ =
-  maybe "" errorText err_
-    <> postForm "/report" (linkField <> reasons <> comment <> el "div" "" (button "reports-button" "report" "Send report"))
+reportForm :: [(ByteString, ByteString)] -> Text
+reportForm form =
+  "<form method=\"post\" action=\"/report\" class=\"reports-form\">"
+    <> linksField
+    <> reasons
+    <> comment
+    <> "<div><button type=\"submit\" class=\"reports-button\">Send report</button></div></form><script src=\"/media/report.js\"></script>"
   where
-    linkField = case link_ of
-      Just l -> el "p" "reports-label" "Link" <> el "p" "reports-link" (escapeHtml $ linkText l) <> hidden "link" (linkText l)
-      Nothing -> "<label class=\"reports-label\" for=\"link\">Link</label><input class=\"reports-input\" id=\"link\" name=\"link\" required>"
-    reasons = el "fieldset" "reports-reasons" $ el "legend" "reports-label" "Reason" <> T.concat (map reasonRadio [Just BRSpam, Just BRContent, Nothing])
-    reasonRadio r = "<label><input type=\"radio\" name=\"reason\" value=\"" <> reasonValue r <> "\" required> " <> escapeHtml (reasonText r) <> "</label>"
-    comment = "<label class=\"reports-label\" for=\"comment\">Comment</label><textarea class=\"reports-input\" id=\"comment\" name=\"comment\" rows=\"4\" maxlength=\"" <> tshow maxCommentLength <> "\"></textarea>"
+    linksField =
+      ("<label class=\"reports-label\" for=\"links\">Link(s)</label><textarea class=\"reports-input reports-links\" id=\"links\" name=\"links\" rows=\"3\" required data-max-links=\"" <> tshow maxReportLinks <> "\" aria-describedby=\"links-hint links-warning\">\n")
+        <> (escapeHtml (formField "links" form) <> "</textarea>")
+        <> "<p class=\"reports-meta\" id=\"links-hint\">One link per line</p><p class=\"reports-error\" id=\"links-warning\" role=\"status\" hidden></p>"
+    reasons = el "fieldset" "reports-reasons" $ el "legend" "reports-label" "Reason" <> T.concat (map reasonRadio [("spam", "Spam"), ("content", "Content"), ("other", "Other")])
+    reasonRadio (value, label) = "<label><input type=\"radio\" name=\"reason\" value=\"" <> value <> "\" required" <> (if value == formField "reason" form then " checked" else "") <> "> " <> label <> "</label>"
+    comment =
+      ("<label class=\"reports-label\" for=\"comment\">Comment</label><textarea class=\"reports-input\" id=\"comment\" name=\"comment\" rows=\"4\" maxlength=\"" <> tshow maxCommentLength <> "\">\n")
+        <> (escapeHtml (formField "comment" form) <> "</textarea>")
 
-loginForm :: Maybe Text -> Text
-loginForm err_ =
-  maybe "" errorText err_
-    <> postForm "/admin" ("<label class=\"reports-label\" for=\"password\">Password</label><input class=\"reports-input\" id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\" required>" <> el "div" "" (button "reports-button" "login" "Log in"))
-
-operatorView :: AConnShortLink -> Either ErrorType LinkState -> Maybe ReportedQueue -> Text
-operatorView l state_ rq_ = case state_ of
-  Right _ ->
-    el "section" "reports-operator" $
-      el "h2" "reports-heading" "Operator"
-        <> queueEntry AVLink l state_ rq_ Nothing
-  Left _ -> ""
-
-adminPage :: ReportList -> M.Map ReportList Int -> [(ReportedQueue, Either ErrorType LinkState)] -> Text
-adminPage list counts entries =
-  el "nav" "reports-tabs" (T.concat $ map tab [minBound .. maxBound])
-    <> postForm "/admin" (button "reports-button" "logout" "Log out")
-    <> if null entries then par "No queues in this list." else T.concat (map entry entries)
+contactsView :: Maybe ServerContactAddress -> Text
+contactsView contacts_ = case maybe [] contactItems contacts_ of
+  [] -> ""
+  items -> el "section" "reports-operator" $ el "h2" "reports-heading" "Contact the operator" <> el "ul" "reports-list" (T.concat $ map (el "li" "" . el "span" "") items)
   where
-    tab l
-      | l == list = el "span" "reports-tab reports-tab-current" (tabText l)
-      | otherwise = "<a class=\"reports-tab\" href=\"" <> safeDecodeUtf8 (listPath l) <> "\">" <> tabText l <> "</a>"
-    tabText l = listTitle l <> " (" <> tshow (M.findWithDefault 0 l counts) <> ")"
-    entry (rq@ReportedQueue {link}, state_) = queueEntry (AVList list) link state_ (Just rq) Nothing
-
-queueReportsPage :: ReportedQueue -> Either ErrorType LinkState -> [QueueReport] -> Text
-queueReportsPage rq@ReportedQueue {link} state_ reports =
-  el "p" "reports-text" (anchor (safeDecodeUtf8 $ listPath $ reportList rq) "Back to the list")
-    <> queueEntry AVQueue link state_ (Just rq) (Just reports)
-
-listTitle :: ReportList -> Text
-listTitle = \case
-  RLNew -> "New"
-  RLReview -> "In review"
-  RLReported -> "Reported again"
-  RLBlocked -> "Blocked"
-  RLProcessed -> "Processed"
-
-adminErrorText :: AdminError -> Text
-adminErrorText = \case
-  AELogin -> "Wrong password."
-  AESession -> "Log in again."
-  AENotFound -> "This queue is not on this server."
-  AEList l -> "This action is not available for a queue in the list " <> listTitle l <> "."
-  AEQuota n -> "The daily limit of " <> tshow n <> " blocked queues is reached."
-  AEStore e -> "Server error: " <> tshow e <> "."
-
-statusText :: ReportStatus -> Text
-statusText = \case
-  RSNew -> "new"
-  RSReview -> "in review"
-  RSBlocked r -> "blocked (" <> reasonText (Just r) <> ")"
-  RSDismissed -> "dismissed"
-  RSUnblocked -> "unblocked"
-
-queueEntry :: AdminView -> AConnShortLink -> Either ErrorType LinkState -> Maybe ReportedQueue -> Maybe [QueueReport] -> Text
-queueEntry view l state_ rq_ reports_ =
-  el "article" "reports-entry" $
-    contentView
-      <> el "p" "reports-link" (escapeHtml $ linkText l)
-      <> el "p" "reports-meta" (escapeHtml $ queueText <> maybe "" (\ReportedQueue {reportStatus, statusAt} -> " · " <> statusText reportStatus <> " " <> timeText statusAt) rq_)
-      <> maybe "" countsView rq_
-      <> maybe "" reportsView reports_
-      <> actions
-  where
-    contentView = case state_ of
-      Right LinkState {content = Right LinkContent {displayName, fullName, description, image, message}} ->
-        el "div" "reports-content" $
-          maybe "" (\i -> "<img class=\"reports-image\" alt=\"\" src=\"" <> escapeHtml i <> "\">") image
-            <> el "div" "" (el "p" "reports-name" (escapeHtml displayName <> (if T.null fullName || fullName == displayName then "" else " (" <> escapeHtml fullName <> ")")) <> maybe "" par description <> maybe "" par message)
-      Right LinkState {content = Left e} -> par ("Link data is not available: " <> T.pack e)
-      Left _ -> ""
-    queueText = case state_ of
-      Right LinkState {queueStatus = EntityActive} -> "Active"
-      Right LinkState {queueStatus = EntityBlocked BlockingInfo {reason}} -> "Blocked: " <> reasonText (Just reason)
-      Right LinkState {queueStatus = EntityOff} -> "Off"
-      Left _ -> "Deleted"
-    countsView rq@ReportedQueue {reportedQueueId, reportCount, newReportCount} =
-      el "p" "reports-meta" $
-        reportsText reportCount
-          <> (if reportList rq == RLReported then ", " <> tshow newReportCount <> " since the review" else "")
-          <> (if isJust reports_ then "" else " · " <> anchor (safeDecodeUtf8 $ reportsPath reportedQueueId) "Open reports")
-    reportsText n = tshow n <> (if n == 1 then " report" else " reports")
-    reportsView reports = el "ul" "reports-list" (T.concat $ map reportItem reports)
-    reportItem QueueReport {reason, comment, reportedAt} =
-      el "li" "" $ el "span" "reports-meta" (escapeHtml $ reasonText reason <> " · " <> timeText reportedAt) <> (if T.null comment then "" else el "span" "reports-comment" (escapeHtml comment))
-    actions = postForm "/admin" (reportField <> queueField <> hidden "link" (linkText l) <> hidden "return" returnValue <> T.concat buttons)
-    reportField = maybe "" (\ReportedQueue {reportedQueueId} -> hidden "report" (tshow reportedQueueId)) rq_
-    queueField = either (const "") (\LinkState {queueId} -> hidden "queue" (safeDecodeUtf8 $ strEncode queueId)) state_
-    returnValue = case view of
-      AVLink -> "link"
-      AVQueue -> "report"
-      AVList list -> safeDecodeUtf8 $ listName list
-    blockButtons = [reasonSelect, button "reports-button reports-danger" "block" "Block"]
-    unblockButton = button "reports-button" "unblock" "Unblock"
-    deleteButton = button "reports-button" "delete" "Delete"
-    dismissDelete = [button "reports-button" "dismiss" "Dismiss", deleteButton]
-    queueButtons = case state_ of
-      Right LinkState {queueStatus = EntityBlocked _} -> [unblockButton]
-      Right _ -> blockButtons
-      Left _ -> []
-    reviewButton = either (const []) (const [button "reports-button" "review" "Review"]) state_
-    buttons = case reportList <$> rq_ of
-      Nothing -> queueButtons
-      Just RLNew -> reviewButton <> queueButtons <> dismissDelete
-      Just RLReview -> queueButtons <> dismissDelete
-      Just RLReported -> queueButtons <> dismissDelete
-      Just RLBlocked -> either (const [deleteButton]) (const [unblockButton]) state_
-      Just RLProcessed -> queueButtons <> [deleteButton]
-    reasonSelect = "<select class=\"reports-select\" name=\"reason\" aria-label=\"Reason\">" <> T.concat (map reasonOption [BRSpam, BRContent]) <> "</select>"
-    reasonOption r = "<option value=\"" <> reasonValue (Just r) <> "\">" <> escapeHtml (reasonText $ Just r) <> "</option>"
-
-timeText :: SystemSeconds -> Text
-timeText = T.pack . formatTime defaultTimeLocale "%Y-%m-%d %H:%M UTC" . roundedToUTCTime
+    contactItems ServerContactAddress {simplex, email, pgp} =
+      catMaybes
+        [ (\l -> "SimpleX: " <> anchor l "open address") <$> simplex,
+          (\e -> "Email: " <> anchor ("mailto:" <> e) e) <$> email,
+          (\PGPKey {pkURI, pkFingerprint} -> "GPG key: " <> anchor pkURI pkFingerprint) <$> pgp
+        ]
