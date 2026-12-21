@@ -161,7 +161,7 @@ data AdminError = AELogin | AELoginLimit | AESession | AENotFound | AEList Repor
 - `ContactLink` is a short or a full link; its parser accepts any domain and `simplex:`, and refuses invitation links.
 - The queue of a link is found by the IDs in the link, whatever its domain:
   - short link: by the link ID derived from its key;
-  - full link: by the sender ID of its first queue, when the key hash in the queue's server address is this server's; any other full link is answered as a link that does not exist.
+  - full link: by the sender ID of its first queue, when the key hash in the queue's server address is this server's and the link is unchanged by encoding and parsing; any other full link is answered as a link that does not exist.
 - A queue is found only when `isContactQueue` is true for it; any other queue is answered as a link that does not exist.
 - The warning to verify a link is shown when the link is full and `queueMode` is `Nothing`.
 - `content` is `Nothing` for a full link.
@@ -335,7 +335,7 @@ RDELETE <reported queue ID>
 - `POST /report`: the Origin header, when sent, must match the Host header; the body must be a URL-encoded form.
 - `POST /admin`: the body must be JSON.
 - Headers of every response: `Content-Security-Policy` without inline scripts and styles, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, `Cache-Control: no-store`.
-- Text from links and reports is HTML-escaped on `/report` and set as text on `/admin`. Profile images are shown only as `data:image/` URIs.
+- Text from links and reports is HTML-escaped on `/report` and set as text on `/admin`. Profile images are shown only as the `data:` URIs of the apps: `image/png` and `image/jpg` in base64.
 
 ## 8. Link content
 
@@ -344,7 +344,7 @@ The server decrypts the link data with the key in the short link for the admin p
 - `profile`, `groupProfile` or `relayProfile`: `displayName`, `fullName`, `shortDescr`, `description`, `image`;
 - `message.text`.
 
-Data that starts with `X` is decompressed with zstd first.
+Data that starts with `X` is decompressed with zstd first, up to 65536 bytes, as in the apps.
 
 ## 9. Tests
 

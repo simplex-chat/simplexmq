@@ -41,7 +41,7 @@ maxCommentLength :: Int
 maxCommentLength = 1000
 
 maxLinkDataLength :: Int
-maxLinkDataLength = 262144
+maxLinkDataLength = 65536
 
 linkContent :: ConnShortLink 'CMContact -> QueueLinkData -> Either String LinkContent
 linkContent (CSLContact _ _ _ k) d = do
@@ -63,6 +63,6 @@ linkContent (CSLContact _ _ _ k) d = do
       description <- p .:? "description"
       image <- (>>= imageUri) <$> p .:? "image"
       pure LinkContent {displayName, fullName, shortDescr, description, image, message}
-    imageUri i = if "data:image/" `T.isPrefixOf` i then Just i else Nothing
+    imageUri i = if any (`T.isPrefixOf` i) ["data:image/png;base64,", "data:image/jpg;base64,"] then Just i else Nothing
 
 $(JQ.deriveJSON defaultJSON ''LinkContent)

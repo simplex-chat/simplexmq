@@ -628,9 +628,10 @@ longDescription :: Text
 longDescription = tshow [1 :: Int .. 200]
 
 compressedData :: ByteString
-compressedData = B.cons 'X' $ Z1.compress compressionLevel json
-  where
-    json = "{\"relayProfile\":{\"displayName\":\"relay\",\"description\":\"" <> encodeUtf8 longDescription <> "\"}}"
+compressedData = compressed $ "{\"relayProfile\":{\"displayName\":\"relay\",\"description\":\"" <> encodeUtf8 longDescription <> "\",\"image\":\"data:image/svg+xml;base64,PHN2Zz4=\"}}"
+
+compressed :: ByteString -> ByteString
+compressed = B.cons 'X' . Z1.compress compressionLevel
 
 adminLogin :: MsgStoreClass s => ReportsWeb -> Env s -> IO (SessionCommand -> IO AdminResponse)
 adminLogin w env =
@@ -651,7 +652,8 @@ testLinkContent msType = withReportsServer msType $ \env w -> withLinkAgent $ \a
   (contentOf =<< createContactLink a contactData) `shouldReturn` [Just $ Just $ Right contactContent]
   (contentOf =<< createContactLink a groupData) `shouldReturn` [Just $ Just $ Right groupContent]
   (contentOf =<< createContactLink a compressedData) `shouldReturn` [Just $ Just $ Right LinkContent {displayName = "relay", fullName = "", shortDescr = Nothing, description = Just longDescription, image = Nothing, message = Nothing}]
-  (contentOf =<< createContactLink a "not json") >>= (`shouldSatisfy` \case [Just (Just (Left _))] -> True; _ -> False)
+  forM_ ["not json", compressed $ contactData <> B.replicate 65536 ' '] $ \d ->
+    (contentOf =<< createContactLink a d) >>= (`shouldSatisfy` \case [Just (Just (Left _))] -> True; _ -> False)
   contentOf (shortLink 1) `shouldReturn` [Nothing]
 
 linkQueue :: MsgStoreClass s => s -> ConnShortLink 'CMContact -> IO (StoreQueue s, QueueRec)
