@@ -171,7 +171,7 @@ class FakeChain:
             return encode(["uint256"], [len(self.records)])
         if function == selector("domainAt(uint256)"):
             [index] = decode(["uint256"], args)
-            return encode(["bytes32", "string", "bytes32", "bytes32"], self.records[index])
+            return encode(["bytes32", "string", "bytes32", "bytes32", "uint64[2]"], self.records[index])
         if function == selector("oracles()"):
             return encode(["address[2]"], [self.oracles])
         if function == selector("confirmedAt()"):
@@ -404,9 +404,9 @@ class ConfirmationTests(OracleTestCase):
 
 
 class DailyCheckTests(OracleTestCase):
-    def record(self, domain, token=ZERO, pending=ZERO):
+    def record(self, domain, token=ZERO, pending=ZERO, withdrawn_at=(0, 0)):
         node = keccak(domain.encode())
-        self.chain.records.append((node, domain, token, pending))
+        self.chain.records.append((node, domain, token, pending, list(withdrawn_at)))
         return node
 
     def test_failed_tokens_are_withdrawn_before_the_confirmation(self):
@@ -426,7 +426,7 @@ class DailyCheckTests(OracleTestCase):
             }
         )
         with self.assertLogs("web_domains_oracle", "INFO") as logs:
-            oracle.run_daily()
+            oracle.run_daily(0)
         self.assertEqual(
             self.chain.calls(),
             [
@@ -441,17 +441,30 @@ class DailyCheckTests(OracleTestCase):
         self.assertIn(("token_unchecked", "flaky.com"), events)
         self.assertEqual(events[-1], ("confirmed", None))
 
+    def test_a_token_this_oracle_withdrew_is_not_checked_again(self):
+        self.record("withdrawn.com", TOKEN, withdrawn_at=(self.chain.now, 0))
+        other = self.record("other.com", TOKEN, withdrawn_at=(0, self.chain.now))
+        moving = self.record("moving.com", TOKEN, OTHER_TOKEN, withdrawn_at=(self.chain.now, 0))
+        self.dns.txt.update({"withdrawn.com": [], "other.com": [], "moving.com": []})
+        oracle.run_daily(0)
+        self.assertEqual(
+            self.chain.calls(),
+            [("withdraw", (other, TOKEN)), ("withdraw", (moving, OTHER_TOKEN)), ("confirmAll", ())],
+        )
+        self.assertNotIn("_simplex.withdrawn.com", [q[2] for q in self.dns.txt_queries()])
+        self.assertIn("_simplex.other.com", [q[2] for q in self.dns.txt_queries()])
+
     def test_an_unanswered_check_is_made_again_before_any_transaction(self):
         self.record("ok.com", TOKEN)
         node = self.record("flaky.com", pending=TOKEN)
         self.dns.txt["flaky.com"] = "timeout"
         with mock.patch.object(oracle.time, "sleep", side_effect=lambda _: self.dns.txt.pop("flaky.com")) as sleep:
-            oracle.run_daily()
+            oracle.run_daily(0)
         sleep.assert_called_once_with(oracle.RETRY_WAIT_S)
         self.assertEqual(self.chain.calls(), [("confirmAll", ())])
         self.dns.txt["flaky.com"] = "timeout"
         self.chain.sent.clear()
-        oracle.run_daily()
+        oracle.run_daily(0)
         self.assertEqual(self.chain.calls(), [("withdraw", (node, TOKEN)), ("confirmAll", ())])
 
     def test_a_run_without_any_answer_sends_nothing(self):
@@ -459,12 +472,12 @@ class DailyCheckTests(OracleTestCase):
         self.record("b.com", pending=TOKEN)
         self.dns.txt.update({"a.com": "timeout", "b.com": "timeout"})
         with self.assertLogs("web_domains_oracle", "ERROR") as logs:
-            oracle.run_daily()
+            oracle.run_daily(0)
         self.assertEqual(self.chain.sent, [])
         self.assertEqual([r.getMessage() for r in logs.records], ["daily_check_unanswered"])
 
     def test_an_empty_registry_is_confirmed(self):
-        oracle.run_daily()
+        oracle.run_daily(0)
         self.assertEqual(self.chain.calls(), [("confirmAll", ())])
 
     def test_a_failed_withdrawal_stops_the_run_before_the_confirmation(self):
@@ -472,11 +485,11 @@ class DailyCheckTests(OracleTestCase):
         self.dns.txt["gone.com"] = []
         self.chain.reverting.add("withdraw")
         with self.assertRaisesRegex(RuntimeError, "reverted"):
-            oracle.run_daily()
+            oracle.run_daily(0)
         self.assertEqual([c[0] for c in self.chain.calls()], ["withdraw"])
 
     def test_transactions_are_signed_by_the_oracle_for_the_contract(self):
-        oracle.run_daily()
+        oracle.run_daily(0)
         [sent] = self.chain.sent
         tx = sent["tx"]
         self.assertEqual(sent["from"], SIGNER.address)
@@ -689,8 +702,8 @@ class LogTests(HttpTestCase):
             self.get(path, {"X-Forwarded-For": "203.0.113.7"})
         with mock.patch.object(oracle, "rpc", side_effect=OSError("connection refused")):
             self.get(f"/v1/confirm/acme.com/{TOKEN.hex()}")
-        self.chain.records.append((keccak(b"gone.com"), "gone.com", OTHER_TOKEN, ZERO))
-        oracle.run_daily()
+        self.chain.records.append((keccak(b"gone.com"), "gone.com", OTHER_TOKEN, ZERO, [0, 0]))
+        oracle.run_daily(0)
         lines = out.getvalue()
         self.assertEqual(lines.count(" request "), 5, lines)
         self.assertIn("token_withdrawn", lines)

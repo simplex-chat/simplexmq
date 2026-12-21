@@ -199,6 +199,8 @@ A run starts when the latest block is at least 24 hours after this oracle's last
 While the signer is not one of `oracles()`, each poll logs `not_an_oracle`.
 
 1. Every nonzero token of `domainAt(i)`, for `i` below `domainCount()`, is checked as a request is: the current token and the pending token.
+   `domainAt(i)` gives the current token while the record is registered, up to the end of its grace period.
+   A current token that this oracle has withdrawn, by its entry in `withdrawnAt`, is skipped until `reconfirm` clears it.
 2. The tokens with `dnsUnavailable` are checked again after 60 s.
 3. When the run has tokens and every check is `dnsUnavailable`, nothing is sent; the run is made again at the next poll.
 4. `withdraw(node, token)` is sent for each failed token:

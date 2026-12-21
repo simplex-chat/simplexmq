@@ -379,11 +379,15 @@ class RecordToken(NamedTuple):
     pending: bool
 
 
-def record_tokens() -> list[RecordToken]:
+def record_tokens(oracle: int) -> list[RecordToken]:
     [count] = read("domainCount()", ["uint256"])
     tokens = []
     for index in range(count):
-        node, domain, token, pending_token = read("domainAt(uint256)", ["bytes32", "string", "bytes32", "bytes32"], index)
+        node, domain, token, pending_token, withdrawn_at = read(
+            "domainAt(uint256)", ["bytes32", "string", "bytes32", "bytes32", "uint64[2]"], index
+        )
+        if withdrawn_at[oracle]:
+            token = ZERO_TOKEN
         tokens += [
             RecordToken(node, domain, t, pending)
             for t, pending in ((token, False), (pending_token, True))
@@ -398,8 +402,8 @@ def must_withdraw(entry: RecordToken, result: Check) -> bool:
     return result not in (Check.FOUND, Check.DNS_UNAVAILABLE)
 
 
-def run_daily():
-    checks = {entry: check(entry.domain, entry.token) for entry in record_tokens()}
+def run_daily(oracle: int):
+    checks = {entry: check(entry.domain, entry.token) for entry in record_tokens(oracle)}
     unanswered = [entry for entry, result in checks.items() if result is Check.DNS_UNAVAILABLE]
     if unanswered:
         time.sleep(RETRY_WAIT_S)
@@ -432,7 +436,7 @@ def confirm_if_due():
     if index is None:
         log_event(logging.WARNING, "not_an_oracle", signer=SIGNER.address)
     elif chain_now() >= confirmed_at()[index] + DAY_S:
-        run_daily()
+        run_daily(index)
 
 
 def confirm_daily():
