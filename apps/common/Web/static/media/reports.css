@@ -29,6 +29,10 @@ html:not(.dark) .sun {
   }
 }
 
+.reports-title {
+  padding-bottom: 4px;
+}
+
 .reports {
   max-width: 760px;
   display: flex;
