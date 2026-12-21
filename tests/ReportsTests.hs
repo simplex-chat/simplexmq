@@ -271,7 +271,7 @@ testAdminJSON = do
       command t d = J.object ["type" .= t, "data" .= d]
       rq = (newReportedQueue 5 rId qr l (RSBlocked BRSpam) $ seconds 1000) {reportCount = 2, newReportCount = 1}
       content = LinkContent {displayName = "alice", fullName = "", shortDescr = Just "short", description = Nothing, image = Just $ LIPicture "data:", message = Nothing}
-      state = LinkState {queueId = rId, queueMode = Just QMContact, queueStatus = EntityBlocked BlockingInfo {reason = BRContent, notice = Nothing}, content = Just $ Right content}
+      state = LinkState {queueId = rId, queueMode = Just QMContact, queueStatus = EntityBlocked (withoutNotice BRContent), content = Just $ Right content}
       adminLink = AdminLink {link = l, linkState = Just state, reported = Just rq}
       sessionCommands =
         [ (ACGetList RLReported, command "getList" ("reported" :: Text)),
@@ -1087,7 +1087,7 @@ testControlPort :: HasTestEnv => AStoreType -> IO ()
 testControlPort msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do
   let st = msgStore env
       sendReport l = sendReports st (Just BRSpam) [CLShort l]
-      info = BlockingInfo {reason = BRSpam, notice = Nothing}
+      info = withoutNotice BRSpam
       block l = blockResult <$> runReaderT (blockSenderQueue (shortLinkId l) info) env
       unblock l = runReaderT (unblockSenderQueue $ shortLinkId l) env
       statusOf rqId = fmap (\rq@ReportedQueue {queueRecipientId, reportStatus} -> (isJust queueRecipientId, reportStatus, reportList rq)) <$> reportedQueue st rqId
@@ -1278,7 +1278,7 @@ testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
     H1.responseStatus notSent `shouldBe` N.notFound404
     notSent `bodyContains` "This link does not exist on this server."
 
-    runReaderT (blockSenderQueue (shortLinkId group) BlockingInfo {reason = BRContent, notice = Nothing}) env >>= (`shouldSatisfy` isRight) . first (const ())
+    runReaderT (blockSenderQueue (shortLinkId group) $ withoutNotice BRContent) env >>= (`shouldSatisfy` isRight) . first (const ())
     blocked <- get $ linkQuery groupStr
     H1.responseStatus blocked `shouldBe` N.ok200
     blocked `bodyContains` ">Connection blocked</h1>"
