@@ -32,7 +32,7 @@ import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
 import Data.Either (isLeft, isRight)
-import Data.IORef (writeIORef)
+import Data.IORef (readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
@@ -41,6 +41,7 @@ import Data.Maybe (isJust)
 import qualified Data.Set as S
 import Data.Text (Text)
 import Data.Text.Encoding (encodeUtf8)
+import Data.Time.Clock (UTCTime (..), getCurrentTime)
 import Data.Time.Clock.System (getSystemTime)
 import Data.Word (Word16, Word32, Word8)
 import qualified Network.HTTP.Client as H1
@@ -69,7 +70,7 @@ import Simplex.Messaging.Server.QueueStore
 import Simplex.Messaging.Server.QueueStore.STM (STMQueueStore (..), setStoreLog)
 import Simplex.Messaging.Server.QueueStore.Types
 import Simplex.Messaging.Server.Reports
-import Simplex.Messaging.Server.Stats (ServerStats (qBlockedDay), ServerStatsData (_fromTime, _qBlockedDay), getServerStatsData, setServerStats)
+import Simplex.Messaging.Server.Stats (ServerStats (fromTime, qBlockedDay), ServerStatsData (_fromTime, _qBlockedDay), getServerStatsData, setServerStats)
 import Simplex.Messaging.Server.StoreLog (StoreLogRecord (..), closeStoreLog)
 import Simplex.Messaging.Server.Web (EmbeddedContent (..))
 import Simplex.Messaging.Server.Web.Reports
@@ -118,6 +119,7 @@ reportsTests = do
       it "should accept reports and process admin commands" $ testAdminCommands msType
       it "should unblock switched off queues and blocked queues with new reports" $ testUnblock msType
       it "should start a new block quota on the next day and keep it after a restart" $ testBlockQuota msType
+      it "should keep the block quota of the day when statistics are logged" $ testBlockQuotaLogStats msType
       it "should block a queue when the sending queue of its subscriber is full" $ testBlockFullSendingQueue msType
       it "should add links to review" $ testAddLinks msType
       it "should limit wrong passwords per network" $ testLoginLimit msType
@@ -588,9 +590,12 @@ testStoreLogFailure = withStoreLog $ \st -> do
   sendReports st Nothing [testLink 1, fullLink [senderId]] `shouldReturn` [RRBusy, RRBusy]
 
 withReportsServer :: HasTestEnv => AStoreType -> (forall s. MsgStoreClass s => Env s -> ReportsWeb -> IO a) -> IO a
-withReportsServer msType test = case cfgMS msType of
+withReportsServer msType test = withReportsServerCfg msType id test
+
+withReportsServerCfg :: HasTestEnv => AStoreType -> (forall s. ServerConfig s -> ServerConfig s) -> (forall s. MsgStoreClass s => Env s -> ReportsWeb -> IO a) -> IO a
+withReportsServerCfg msType changeCfg test = case cfgMS msType of
   ASrvCfg _ _ cfg' -> do
-    env <- newEnv cfg' {transports = [(testPort, transport @TLS, False)], dailyBlockQueueQuota = 3, prometheusInterval = Just 1}
+    env <- newEnv $ changeCfg cfg' {transports = [(testPort, transport @TLS, False)], dailyBlockQueueQuota = 3, prometheusInterval = Just 1}
     w <- newReportsWeb (reportsHtml embeddedContent) (Just testContacts) (Just $ encodeUtf8 testAdminPassword) (Just testPageToken)
     serverBracket (\started -> runSMPServerEnv started env Nothing) (threadDelay 10000) $ \_ -> test env w
 
@@ -898,6 +903,21 @@ testBlockQuota msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
   block `shouldReturn` ARError (AEQuota 3)
   restart $ \d -> d {_qBlockedDay = yesterday}
   useQuota
+
+testBlockQuotaLogStats :: HasTestEnv => AStoreType -> IO ()
+testBlockQuotaLogStats msType = do
+  now <- utctDayTime <$> getCurrentTime
+  withReportsServerCfg msType (\cfg' -> cfg' {logStatsInterval = Just 1, logStatsStartTime = floor now + 5}) $ \env w -> withLinkAgent $ \a -> do
+    cmd <- adminLogin w env
+    contactId <- queueIdOf (msgStore env) =<< createContactLink a contactData
+    let block = cmd $ ACBlock contactId $ withoutNotice BRSpam
+        logTime = readIORef $ fromTime $ serverStats env
+        waitForLog t = logTime >>= \t' -> when (t' == t) $ threadDelay 100000 >> waitForLog t
+    replicateM_ 3 $ do
+      block `shouldReturn` AROk
+      cmd (ACUnblock contactId) `shouldReturn` AROk
+    timeout 20000000 (replicateM_ 2 $ logTime >>= waitForLog) `shouldReturn` Just ()
+    block `shouldReturn` ARError (AEQuota 3)
 
 testBlockFullSendingQueue :: HasTestEnv => AStoreType -> IO ()
 testBlockFullSendingQueue msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do

@@ -556,7 +556,7 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
           msgNtfNoSub' <- atomicSwapIORef (msgNtfNoSub ss) 0
           msgNtfLost' <- atomicSwapIORef (msgNtfLost ss) 0
           msgNtfExpired' <- atomicSwapIORef (msgNtfExpired ss) 0
-          _qBlocked <- atomicSwapIORef (qBlocked ss) 0 -- not logged, only reset
+          resetBlockedOnNewDay ss
           pRelays' <- getResetProxyStatsData pRelays
           pRelaysOwn' <- getResetProxyStatsData pRelaysOwn
           pMsgFwds' <- getResetProxyStatsData pMsgFwds
@@ -1067,11 +1067,7 @@ blockStoreQueue :: MsgStoreClass s => BlockingInfo -> (StoreQueue s, QueueRec) -
 blockStoreQueue info@BlockingInfo {reason} (q, QueueRec {status}) = do
   quota <- asks $ dailyBlockQueueQuota . config
   stats <- asks serverStats
-  blocked <- liftIO $ do
-    today <- getSystemDate
-    blockedDay <- atomicSwapIORef (qBlockedDay stats) today
-    when (blockedDay /= today) $ atomicWriteIORef (qBlocked stats) 0
-    readIORef $ qBlocked stats
+  blocked <- liftIO $ resetBlockedOnNewDay stats >> readIORef (qBlocked stats)
   if blocked >= quota && quota /= 0
     then pure $ Left $ BQEQuota quota
     else do
@@ -1094,6 +1090,12 @@ blockStoreQueue info@BlockingInfo {reason} (q, QueueRec {status}) = do
       unless sent $ forkClient c "blockStoreQueue.sendBlocked" $ atomically $ writeTBQueue sndQ t
       where
         t = ([(NoCorrId, rId, ERR $ BLOCKED info)], [])
+
+resetBlockedOnNewDay :: ServerStats -> IO ()
+resetBlockedOnNewDay stats = do
+  today <- getSystemDate
+  blockedDay <- atomicSwapIORef (qBlockedDay stats) today
+  when (blockedDay /= today) $ atomicWriteIORef (qBlocked stats) 0
 
 unblockSenderQueue :: MsgStoreClass s => QueueId -> M s (Either ErrorType (Either Bool BlockingInfo))
 unblockSenderQueue qId = do
