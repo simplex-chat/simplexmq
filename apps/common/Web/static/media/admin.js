@@ -4,6 +4,13 @@
   const LISTS = ["new", "review", "reported", "blocked", "processed"]
   const LIST_TITLES = {new: "New", review: "In review", reported: "Reported again", blocked: "Blocked", processed: "Processed"}
   const REASONS = {spam: "Spam", content: "Content", other: "Other"}
+  const BLOCK_REASONS = ["spam", "content"]
+  const NO_NOTICE = "0"
+  const DEFAULT_NOTICE = "7"
+  const NOTICE_DAYS = [[NO_NOTICE, "No notice"], ["1", "1 day"], [DEFAULT_NOTICE, "1 week"], ["30", "1 month"], ["365", "1 year"]]
+  const DAY_SECONDS = 86400
+  const NOTICE_HINT = "Until the notice expires, the app of the link's owner will not create new addresses, group and channel links on this server."
+  const NOTICES_ADD_UP = "The notices of several links of one owner are added up."
   const SESSION_KEY = "smp_admin_session"
   const MISSING_LINK = "This link does not exist on this server."
   const CONTACT_LINKS_ONLY = "Only links of SimpleX addresses, groups and channels are accepted"
@@ -93,39 +100,47 @@
   const isActive = (l) => Boolean(l.linkState) && l.linkState.queueStatus.type === "active" && !isBlocked(l)
   const isUnverified = (state) => !state.queueMode && !state.content
 
-  const confirmStep = ({heading, text, warning, label, danger, reason}) =>
+  const selectInput = (id, options, selected) =>
+    h("select", {class: "reports-select", id}, options.map(([value, text]) => h("option", {value, selected: value === selected ? "" : undefined}, text)))
+
+  const dialogField = (label, input) => h("p", {class: "reports-dialog-field"}, h("label", {class: "reports-label", for: input.id}, label), input)
+
+  const confirmStep = ({heading, text, warning, label, danger, fields = []}) =>
     new Promise((resolve) => {
-      const select = h("select", {class: "reports-select", id: "confirm-reason"}, ["spam", "content"].map((r) => h("option", {value: r}, REASONS[r])))
       const dialog = h("dialog", {class: "reports-dialog", "aria-labelledby": "confirm-title", "aria-describedby": "confirm-text", close: () => {
         dialog.remove()
-        resolve(dialog.returnValue === "ok" ? select.value : null)
+        resolve(dialog.returnValue === "ok")
       }},
         h("h2", {id: "confirm-title", class: "reports-dialog-title"}, heading),
         h("p", {id: "confirm-text"}, text),
         warning ? h("p", {class: "reports-error reports-dialog-warning"}, warning) : null,
-        reason ? h("p", {class: "reports-dialog-reason"}, h("label", {class: "reports-label", for: "confirm-reason"}, "Reason"), select) : null,
+        fields,
         h("div", {class: "reports-dialog-buttons"}, action("Cancel", () => dialog.close()), action(label, () => dialog.close("ok"), danger))
       )
       document.body.append(dialog)
       dialog.showModal()
     })
 
-  const confirmBlock = (links) => {
+  const confirmBlock = async (links) => {
     const one = links.length === 1
     const unverified = links.some(({linkState}) => isUnverified(linkState))
-    return confirmStep({
+    const reason = selectInput("confirm-reason", BLOCK_REASONS.map((r) => [r, REASONS[r]]))
+    const notice = selectInput("confirm-notice", NOTICE_DAYS, DEFAULT_NOTICE)
+    const confirmed = await confirmStep({
       heading: one ? "Block this link?" : `Block ${links.length} links?`,
       text: one ? "People will not be able to connect with it until you unblock it." : "People will not be able to connect with them until you unblock them.",
       warning: unverified ? (one ? VERIFY_LINK : VERIFY_LINKS) : "",
       label: "Block",
       danger: true,
-      reason: true
+      fields: [dialogField("Reason", reason), dialogField("Notice", notice), meta(one ? NOTICE_HINT : `${NOTICE_HINT} ${NOTICES_ADD_UP}`)]
     })
+    if (!confirmed) return null
+    return {reason: reason.value, ...(notice.value === NO_NOTICE ? {} : {notice: {ttl: Number(notice.value) * DAY_SECONDS}})}
   }
 
   const confirmDelete = async (heading, text, permanent, label) =>
-    (await confirmStep({heading, text, label: "Continue"})) !== null &&
-    (await confirmStep({heading: "Delete permanently?", text: permanent, label, danger: true})) !== null
+    (await confirmStep({heading, text, label: "Continue"})) &&
+    (await confirmStep({heading: "Delete permanently?", text: permanent, label, danger: true}))
 
   const run = async (command) => {
     let error = null
@@ -154,8 +169,8 @@
     })
 
   const blockLink = async (l) => {
-    const reason = await confirmBlock([l])
-    if (reason !== null) await run(() => send("block", [l.linkState.queueId, reason]))
+    const info = await confirmBlock([l])
+    if (info) await run(() => send("block", [l.linkState.queueId, info]))
   }
 
   const openListAfterReports = (list) => {
@@ -189,8 +204,8 @@
     runForLinks(links.filter(({reported}) => !reported || listOf(reported) !== "review"), ({link}) => send("addLink", link))
 
   const blockAll = async (links) => {
-    const reason = await confirmBlock(links)
-    if (reason !== null) await runForLinks(links, ({linkState}) => send("block", [linkState.queueId, reason]))
+    const info = await confirmBlock(links)
+    if (info) await runForLinks(links, ({linkState}) => send("block", [linkState.queueId, info]))
   }
 
   const profileView = ({linkState}) => {

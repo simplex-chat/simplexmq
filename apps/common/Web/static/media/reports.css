@@ -283,11 +283,15 @@ html:not(.dark) .sun {
   margin-top: 12px;
 }
 
-.reports-dialog-reason {
+.reports-dialog-field {
   display: flex;
   align-items: center;
   gap: 12px;
   margin-top: 16px;
+}
+
+.reports-dialog-field + .reports-meta {
+  margin-top: 8px;
 }
 
 .reports-dialog-buttons {

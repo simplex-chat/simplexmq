@@ -120,7 +120,7 @@ data SessionCommand
   | ACGetLinks (NonEmpty ContactLink)
   | ACAddLink ContactLink
   | ACReview ReportedQueueId
-  | ACBlock RecipientId BlockingReason
+  | ACBlock RecipientId BlockingInfo
   | ACUnblock RecipientId
   | ACDismiss ReportedQueueId
   | ACDeleteReport ReportedQueueId QueueReportId
@@ -337,11 +337,11 @@ processAdminCommand w env addr token_ = \case
         when (isNothing $ queueRecipientId rq) $ throwE AENotFound
         transition rq [RLNew] RSReview
       ACDismiss rqId -> reportedQueue rqId >>= \rq -> transition rq [RLNew, RLReview, RLReported] RSDismissed
-      ACBlock rId reason -> do
+      ACBlock rId info -> do
         rq_ <- recipientReportedQueue rId
         when ((reportList <$> rq_) == Just RLBlocked) $ throwE $ AEList RLBlocked
         qr <- storeResult $ getQueueRec st SRecipient rId
-        liftIO (runReaderT (blockStoreQueue BlockingInfo {reason, notice = Nothing} qr) env) >>= \case
+        liftIO (runReaderT (blockStoreQueue info qr) env) >>= \case
           Left (BQEQuota n) -> throwE $ AEQuota n
           Left (BQEStore e) -> throwE $ storeError e
           Right _ -> pure AROk
