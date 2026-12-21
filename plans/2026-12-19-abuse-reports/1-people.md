@@ -12,6 +12,7 @@
 - U8. A link that was dismissed or unblocked keeps that decision when it is reported again; it is shown in Reported again with the count of new reports.
 - U9. A person reports up to 10 links at once.
 - U10. A person finds the operator's SimpleX address, email and GPG key on the report page.
+- U11. An operator is alerted by their monitoring while links are in New or Reported again.
 
 ## 2. Pages
 

@@ -33,6 +33,7 @@ flowchart LR
 | `Server/Reports.hs` | link content |
 | `Server/Web/Reports.hs` | routes, commands and their JSON, `/report` |
 | `Server.hs` | `blockStoreQueue` and `unblockStoreQueue`, shared with the control port |
+| `Server/Prometheus.hs` | metric `simplex_smp_reported_queues` |
 | `Server/Main.hs` | `[WEB] admin_password` and `admin_page_token`, contacts, routes; reports in `database import` and `database export` |
 | `apps/common/Web/static/reports.html` | template of `/report` and `/admin` |
 | `apps/common/Web/static/media/admin.js` | views of `/admin` |
@@ -351,7 +352,7 @@ Data that starts with `X` is decompressed with zstd first.
 - log records: encoding and parsing;
 - store: lists, Reported again, counts, the 200-report limit with old and recent reports, with and without comments, and its counts, added links, deletion of one report and of all reports in each list, reports after the queue is deleted;
 - store log: restart and compaction, with queues without reports;
-- server: short and full links with a server domain, another domain and `simplex:`, two links of one queue; invitation links, and contact links with the sender ID of a messaging queue, and of queues without a mode, secured and not; link content of contact, group, relay and compressed links; reports and every command, the daily quota, sessions, the login limit, the limits of reports;
+- server: short and full links with a server domain, another domain and `simplex:`, two links of one queue; invitation links, and contact links with the sender ID of a messaging queue, and of queues without a mode, secured and not; link content of contact, group, relay and compressed links; reports and every command, the daily quota, sessions, the login limit, the limits of reports, the metric after a report and after each decision;
 - JSON: every command and response, encoded and parsed;
 - HTTP: `/report` with one link, 10 links, 11 links and repeated links, contacts, Origin, content type, escaping; `/admin` with the right, a wrong and no token, login, and a command with and without a session; a wrong token has the same answer as an unknown address.
 
@@ -376,4 +377,30 @@ flowchart LR
   A -- yes --> N{network key: under 30 this minute}
   N -- no --> T
   N -- yes --> R[processReport]
+```
+
+## 11. Metric
+
+- Gauge `simplex_smp_reported_queues` in `smp-server-metrics.txt`: the number of reported queues in each list, from `getReportCounts`.
+- Label `list`: `new`, `review`, `reported`, `blocked` or `processed`. All five are written, with 0 for an empty list.
+- It is written every `prometheus_interval`; without this setting, metrics are not saved.
+- When the store fails, the metric is left out until the next successful update.
+
+Alert rule, in the operator's Prometheus:
+
+```yaml
+- alert: ReportedLinks
+  expr: sum by (instance) (simplex_smp_reported_queues{list=~"new|reported"}) > 0
+  for: 5m
+  annotations:
+    summary: "{{ $value }} reported links to review on {{ $labels.instance }}"
+```
+
+```mermaid
+flowchart LR
+  R[POST /report] --> Q[Queue store]
+  O[Decision in /admin] --> Q
+  Q -- getReportCounts --> M[smp-server-metrics.txt] --> P{new + reported above 0 for 5 minutes}
+  P -- yes --> A[Alert]
+  P -- no --> C[Alert is cleared]
 ```

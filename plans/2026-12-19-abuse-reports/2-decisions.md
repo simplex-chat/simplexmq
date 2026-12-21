@@ -6,7 +6,7 @@ Reports:
 - D4. The reporter sees only the link; the operator also sees the link content. 2026-12-20.
 - D5. The reason is a `BlockingReason` or "Other". 2026-12-20. `BRContent` is shown as "Content" in the reasons and in `/admin`, and in full in the blocked message. 2026-12-21.
 - D7. Protocol and apps are unchanged. 2026-12-20.
-- D9. Alerts about new reports in a chat follow as a separate change. 2026-12-20.
+- D9. Operators are alerted about new reports by their monitoring, from a Prometheus metric with the number of reported links in each list. 2026-12-21.
 - D20. Reports are throttled by IP address and by network in the first version. 2026-12-21.
 - D22. Throttling as in the store service of simplex-chat: 5 reports a minute per address (IPv4, IPv6 /64), 30 per network (IPv4 /24, IPv6 /48). 2026-12-21.
 
