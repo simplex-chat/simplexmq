@@ -132,6 +132,15 @@ data LinkState = LinkState
     content :: Maybe (Either String LinkContent)
   }
 
+data LinkContent = LinkContent
+  { displayName :: Text,
+    fullName :: Text,
+    shortDescr :: Maybe Text,
+    description :: Maybe Text,
+    image :: Maybe Text,
+    message :: Maybe Text
+  }
+
 data AdminError = AELogin | AELoginLimit | AESession | AENotFound | AEList ReportList | AEQuota Int | AEStore ErrorType
 ```
 
