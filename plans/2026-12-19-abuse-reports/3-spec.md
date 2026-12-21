@@ -337,7 +337,7 @@ RDELETE <reported queue ID>
 
 - `[WEB] admin_password`: 16 characters or more; a shorter one stops the server at start.
 - `[WEB] admin_page_token`, optional: 16 characters or more, letters, digits, `-` and `_`; another value stops the server at start. Without it, `/admin` is opened without a token.
-- The page token and the password are compared as SHA-256 hashes in constant time.
+- The page token and the password are compared as SHA3-256 hashes in constant time.
 - Login limit: 3 wrong passwords an hour per network, IPv4 /24 or IPv6 /48 of the peer address of the connection; the limit of a network includes each of its addresses. Over it, every login is answered with `AELoginLimit`.
 - An attempt is counted before the password is compared, and a right password is not counted. The counts are kept in memory, for at most 32768 networks, in windows of one hour.
 - Session token: 32 random bytes, kept in server memory for 12 hours; the admin page keeps it in `sessionStorage`. The page token stays in the address, and commands are sent to the same address. Log out and a restart of the server end the session.
@@ -378,7 +378,7 @@ The scripts of the pages are checked in a browser before each review.
 
 - Limits of `POST /report`: 5 reports a minute per address, 30 per network. A report with several links is counted once; a form with an error is not counted.
 - Address: IPv4 address or IPv6 /64; network: IPv4 /24 or IPv6 /48; both from the peer address of the connection.
-- Key: SHA-256 of a random salt, made at each start, and the address or network.
+- Key: SHA3-256 of a random salt, made at each start, and the address or network.
 - Counts: fixed one-minute windows in memory, at most 32768 keys.
 - Over the limit: `429` with `Retry-After: 60` and the filled form; the report is neither stored nor counted.
 

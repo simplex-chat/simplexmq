@@ -308,7 +308,7 @@ adminRoute w env req = case routeMethod req of
     sessionToken = lookup "Authorization" (requestHeaders req) >>= B.stripPrefix "Bearer " >>= eitherToMaybe . strDecode
 
 sameSecret :: ByteString -> ByteString -> Bool
-sameSecret s s' = BA.constEq (C.sha256Hash s) (C.sha256Hash s')
+sameSecret s s' = BA.constEq (C.sha3_256 s) (C.sha3_256 s')
 
 processAdminCommand :: forall s. MsgStoreClass s => ReportsWeb -> Env s -> SockAddr -> Maybe SessionToken -> AdminCommand -> IO AdminResponse
 processAdminCommand w env addr token_ = \case
@@ -438,7 +438,7 @@ allowReport ReportsWeb {recentReports, reportsSalt} addr =
   countRequest recentReports [(key $ bshow address, maxAddressReports), (key $ bshow network, maxNetworkReports)]
   where
     address@(network, _) = clientAddress addr
-    key s = C.sha256Hash $ reportsSalt <> s
+    key s = C.sha3_256 $ reportsSalt <> s
 
 countRequest :: (KnownNat seconds, Ord k) => RequestCounts seconds k -> [(k, Int)] -> IO Bool
 countRequest counts limits = do
