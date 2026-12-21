@@ -326,7 +326,7 @@ RDELETE <reported queue ID>
 | age of reports without a comment that are dropped first | 72 hours |
 | comment | 1000 characters |
 | links per report | 10 |
-| links in Add links, checked by `admin.js` | 10 |
+| links in Add links, checked by `limitLinks` of `report.js` | 10 |
 | link in a report or in a command, as sent and as encoded by the server | 4096 characters |
 | request body | 65536 bytes |
 | queues shown in a list | 100 |

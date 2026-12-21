@@ -65,7 +65,7 @@ Reasons:
 Texts:
 
 - Warning: "Once you click Continue, the link will be sent to the server for verification."
-- Blocked link: "Connection is already blocked by server operator: Content violates conditions of use." After a report of one link, the page also has the link "How it works" to the blog post on server abuse.
+- Blocked link: "Connection is already blocked by server operator: Content violates conditions of use." When one link is opened or reported, the page also has the link "How it works" to the blog post on server abuse.
 - Other links: "Only links of SimpleX addresses, groups and channels are accepted: <links>"
 - Missing link: "This link does not exist on this server."
 - After a report: "Thank you for your report, we will review it and act as appropriate."
