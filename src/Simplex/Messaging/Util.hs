@@ -24,6 +24,8 @@ module Simplex.Messaging.Util
     bindRight,
     forME,
     tryWriteTBQueue,
+    writeOrDeferTBQueue,
+    writeDeferredTBQueue,
     stateTVar',
     catchAll,
     catchAll_,
@@ -191,6 +193,12 @@ tryWriteTBQueue q a = do
   unless full $ writeTBQueue q a
   pure $ not full
 {-# INLINE tryWriteTBQueue #-}
+
+writeOrDeferTBQueue :: TBQueue a -> TVar [a] -> a -> STM ()
+writeOrDeferTBQueue q deferred a = ifM (anyM [not . null <$> readTVar deferred, isFullTBQueue q]) (modifyTVar' deferred (a :)) (writeTBQueue q a)
+
+writeDeferredTBQueue :: MonadIO m => TBQueue a -> TVar [a] -> m ()
+writeDeferredTBQueue q deferred = mapM_ (atomically . writeTBQueue q) . reverse =<< readTVarIO deferred
 
 stateTVar' :: TVar s -> (s -> (a, s)) -> STM a
 stateTVar' var f = do

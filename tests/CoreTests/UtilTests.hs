@@ -4,12 +4,15 @@ module CoreTests.UtilTests where
 
 import AgentTests.FunctionalAPITests ()
 import Control.Exception (AllocationLimitExceeded (..), AsyncException (..), Exception, SomeException, throwIO)
+import Control.Monad (replicateM)
 import Control.Monad.Except
 import Control.Monad.IO.Class
 import Data.IORef
 import Simplex.Messaging.Util
 import Test.Hspec hiding (fit, it)
+import UnliftIO.Async (withAsync)
 import qualified UnliftIO.Exception as UE
+import UnliftIO.STM
 import Util
 
 utilTests :: Spec
@@ -108,6 +111,16 @@ utilTests = do
       runExceptT (throwAsync ThreadKilled `catchAllOwnErrors` handleCatch) `shouldThrow` (\e -> e == ThreadKilled)
     it "should not throw if there are no errors" $
       runExceptT (noErrors `catchAllOwnErrors` throwError) `shouldReturn` Right "no errors"
+  describe "writeOrDeferTBQueue" $
+    it "should keep the order of values deferred while the queue is full" $ do
+      q <- newTBQueueIO 1
+      deferred <- newTVarIO []
+      let write = atomically . writeOrDeferTBQueue q deferred
+          read' = atomically $ readTBQueue q
+      mapM_ write [1, 2 :: Int]
+      read' `shouldReturn` 1
+      write 3
+      withAsync (writeDeferredTBQueue q deferred) $ \_ -> replicateM 2 read' `shouldReturn` [2, 3]
   where
     throwTestError :: ExceptT TestError IO String
     throwTestError = throwError $ TestError "error"
