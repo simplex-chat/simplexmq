@@ -1,13 +1,16 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE GADTs #-}
+{-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE KindSignatures #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE StandaloneDeriving #-}
 {-# LANGUAGE TemplateHaskell #-}
 
 module Simplex.Messaging.Server.QueueStore
@@ -18,8 +21,8 @@ module Simplex.Messaging.Server.QueueStore
     ServerEntityStatus (..),
     QueueReport (..),
     ReportStatus (..),
-    ReportedQueueId,
-    QueueReportId,
+    ReportedQueueId (..),
+    QueueReportId (..),
     ContactLink,
     ReportedQueue (..),
     ReportList (..),
@@ -169,9 +172,13 @@ data ReportStatus
   | RSUnblocked
   deriving (Eq, Show)
 
-type ReportedQueueId = Int64
+newtype ReportedQueueId = ReportedQueueId Int64
+  deriving (Eq, Ord, Show)
+  deriving newtype (Num, StrEncoding, J.FromJSON, J.ToJSON)
 
-type QueueReportId = Int64
+newtype QueueReportId = QueueReportId Int64
+  deriving (Eq, Ord, Show)
+  deriving newtype (Num, StrEncoding, J.FromJSON, J.ToJSON)
 
 type ContactLink = ConnectionLink 'CMContact
 
@@ -311,6 +318,14 @@ reportListKeyOptions :: J.JSONKeyOptions
 reportListKeyOptions = J.defaultJSONKeyOptions {J.keyModifier = dropPrefix "RL"}
 
 #if defined(dbServerPostgres)
+deriving newtype instance FromField ReportedQueueId
+
+deriving newtype instance ToField ReportedQueueId
+
+deriving newtype instance FromField QueueReportId
+
+deriving newtype instance ToField QueueReportId
+
 instance FromField ReportStatus where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
 instance ToField ReportStatus where toField = toField . decodeLatin1 . strEncode
