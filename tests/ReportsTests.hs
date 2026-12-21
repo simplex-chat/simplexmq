@@ -39,6 +39,7 @@ import Data.Maybe (isJust)
 import qualified Data.Set as S
 import Data.Text (Text)
 import Data.Text.Encoding (encodeUtf8)
+import Data.Word (Word16, Word8)
 import qualified Network.HTTP.Client as H1
 import qualified Network.HTTP.Types as N
 import Network.Socket (SockAddr (..), tupleToHostAddress, tupleToHostAddress6)
@@ -111,6 +112,7 @@ reportsTests = do
       it "should unblock switched off queues and blocked queues with new reports" $ testUnblock msType
       it "should add links to review" $ testAddLinks msType
       it "should limit wrong passwords per network" $ testLoginLimit msType
+      it "should limit reports per address and network" $ testReportsPerMinute msType
       it "should serve report page" $ testReportPage msType
       it "should serve admin page and commands" $ testAdminPage msType
       it "should apply control port blocks to reports and keep reports of deleted queues" $ testControlPort msType
@@ -122,7 +124,13 @@ testPageToken :: ByteString
 testPageToken = "test-page_token-1"
 
 testAddr :: SockAddr
-testAddr = SockAddrInet 50000 $ tupleToHostAddress (127, 0, 0, 1)
+testAddr = ipv4 (127, 0, 0, 1)
+
+ipv4 :: (Word8, Word8, Word8, Word8) -> SockAddr
+ipv4 = SockAddrInet 50000 . tupleToHostAddress
+
+ipv6 :: (Word16, Word16, Word16, Word16, Word16, Word16, Word16, Word16) -> SockAddr
+ipv6 a = SockAddrInet6 50000 0 (tupleToHostAddress6 a) 0
 
 shortLink :: HasTestEnv => Int -> ConnShortLink 'CMContact
 shortLink n = CSLContact SLSServer CCTContact testSMPServer $ LinkKey $ C.sha256Hash $ B.pack $ show n
@@ -821,8 +829,6 @@ testAddLinks msType = withReportsServer msType $ \env w -> withLinkAgent $ \a ->
 testLoginLimit :: HasTestEnv => AStoreType -> IO ()
 testLoginLimit msType = withReportsServer msType $ \env w -> do
   let login addr password = processAdminCommand w env addr Nothing (ACLogin password)
-      ipv4 = SockAddrInet 50000 . tupleToHostAddress
-      ipv6 a = SockAddrInet6 50000 0 (tupleToHostAddress6 a) 0
       loggedIn = \case ARLoggedIn _ -> True; _ -> False
       wrongPasswords addr = replicateM_ maxFailedLogins $ login addr "wrong password" `shouldReturn` ARError AELogin
       limited addr = forM_ ["wrong password", testAdminPassword] $ \p -> login addr p `shouldReturn` ARError AELoginLimit
@@ -836,6 +842,36 @@ testLoginLimit msType = withReportsServer msType $ \env w -> do
   wrongPasswords $ ipv6 (0x2001, 0xdb8, 1, 1, 0, 0, 0, 1)
   limited $ ipv6 (0x2001, 0xdb8, 1, 2, 0, 0, 0, 1)
   allowed $ ipv6 (0x2001, 0xdb8, 2, 1, 0, 0, 0, 1)
+
+testReportsPerMinute :: HasTestEnv => AStoreType -> IO ()
+testReportsPerMinute msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do
+  let sends n addr = replicateM_ n $ allowReport w addr `shouldReturn` True
+      limited addr = allowReport w addr `shouldReturn` False
+      fullAddresses = maxNetworkReports `div` maxAddressReports
+  sends maxAddressReports $ ipv4 (10, 0, 0, 1)
+  limited $ ipv4 (10, 0, 0, 1)
+  limited $ ipv6 (0, 0, 0, 0, 0, 0xffff, 0x0a00, 0x0001)
+  forM_ [2 .. fullAddresses] $ \n -> sends maxAddressReports $ ipv4 (10, 0, 0, fromIntegral n)
+  limited $ ipv4 (10, 0, 0, 200)
+  sends 1 $ ipv4 (10, 0, 1, 200)
+  sends maxAddressReports $ ipv6 (0x2001, 0xdb8, 1, 1, 0, 0, 0, 1)
+  limited $ ipv6 (0x2001, 0xdb8, 1, 1, 0, 0, 0, 2)
+  forM_ [2 .. fullAddresses] $ \n -> sends maxAddressReports $ ipv6 (0x2001, 0xdb8, 1, fromIntegral n, 0, 0, 0, 1)
+  limited $ ipv6 (0x2001, 0xdb8, 1, 200, 0, 0, 0, 1)
+  sends 1 $ ipv6 (0x2001, 0xdb8, 2, 1, 0, 0, 0, 1)
+  contact <- createContactLink a contactData
+  contactId <- queueIdOf (msgStore env) contact
+  withReportsApp env w $ \_ request -> do
+    let post reason = request "/report" [] $ H1.urlEncodedBody [("links", strEncode contact), ("reason", reason), ("comment", "kept comment")]
+    sends maxAddressReports testAddr
+    tooMany <- post "spam"
+    H1.responseStatus tooMany `shouldBe` N.tooManyRequests429
+    lookup "Retry-After" (H1.responseHeaders tooMany) `shouldBe` Just "60"
+    tooMany `bodyContains` "Too many reports were sent from your network, please try again in a minute."
+    tooMany `bodyContains` "kept comment</textarea>"
+    recipientReportedQueue (msgStore env) contactId `shouldReturn` Nothing
+    post "" >>= (`shouldBe` N.badRequest400) . H1.responseStatus
+    request "/report" [] id >>= (`shouldBe` N.ok200) . H1.responseStatus
 
 testControlPort :: HasTestEnv => AStoreType -> IO ()
 testControlPort msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do

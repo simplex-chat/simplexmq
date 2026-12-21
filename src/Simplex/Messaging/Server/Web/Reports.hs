@@ -26,8 +26,11 @@ module Simplex.Messaging.Server.Web.Reports
     reportsMiddleware,
     processAdminCommand,
     processReport,
+    allowReport,
     maxReportLinks,
     maxFailedLogins,
+    maxAddressReports,
+    maxNetworkReports,
     escapeHtml,
   ) where
 
@@ -59,9 +62,10 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
 import Data.Word (Word16, Word8)
+import GHC.TypeLits (KnownNat)
 import qualified Network.HTTP.Types as N
 import Network.Socket (SockAddr (..), hostAddress6ToTuple, hostAddressToTuple)
-import Network.Wai (Middleware, Request (..), Response, getRequestBodyChunk, responseLBS)
+import Network.Wai (Middleware, Request (..), Response, getRequestBodyChunk, mapResponseHeaders, responseLBS)
 import Simplex.Messaging.Agent.Protocol (ConnectionLink (..))
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding.String
@@ -79,7 +83,7 @@ import Simplex.Messaging.Server.Web (render)
 import Simplex.Messaging.SystemTime
 import Simplex.Messaging.TMap (TMap)
 import qualified Simplex.Messaging.TMap as TM
-import Simplex.Messaging.Util (eitherToMaybe, safeDecodeUtf8, tshow, ($>>=))
+import Simplex.Messaging.Util (bshow, eitherToMaybe, safeDecodeUtf8, tshow, ($>>=))
 
 data ReportsWeb = ReportsWeb
   { pageHtml :: ByteString,
@@ -87,7 +91,9 @@ data ReportsWeb = ReportsWeb
     adminPassword :: Maybe ByteString,
     adminPageToken :: Maybe ByteString,
     sessions :: TMap SessionToken SystemSeconds,
-    failedLogins :: TVar (LoginWindow, M.Map ClientNetwork Int)
+    failedLogins :: RequestCounts 3600 ClientNetwork,
+    recentReports :: RequestCounts 60 ByteString,
+    reportsSalt :: ByteString
   }
 
 newtype SessionToken = SessionToken ByteString
@@ -100,13 +106,13 @@ instance ToJSON SessionToken where
 instance FromJSON SessionToken where
   parseJSON = strParseJSON "SessionToken"
 
-type LoginWindow = RoundedSystemTime 3600
+type RequestCounts seconds k = TVar (RoundedSystemTime seconds, M.Map k Int)
 
 data ClientNetwork
   = CNIPv4 Word8 Word8 Word8
   | CNIPv6 Word16 Word16 Word16
   | CNLocal
-  deriving (Eq, Ord)
+  deriving (Eq, Ord, Show)
 
 data AdminCommand
   = ACLogin Text
@@ -190,7 +196,9 @@ newReportsWeb :: ByteString -> Maybe ServerContactAddress -> Maybe ByteString ->
 newReportsWeb pageHtml contacts adminPassword adminPageToken = do
   sessions <- TM.emptyIO
   failedLogins <- newTVarIO (RoundedSystemTime 0, M.empty)
-  pure ReportsWeb {pageHtml, contacts, adminPassword, adminPageToken, sessions, failedLogins}
+  recentReports <- newTVarIO (RoundedSystemTime 0, M.empty)
+  reportsSalt <- atomically . C.randomBytes 32 =<< C.newRandom
+  pure ReportsWeb {pageHtml, contacts, adminPassword, adminPageToken, sessions, failedLogins, recentReports, reportsSalt}
 
 sessionTTL :: Int64
 sessionTTL = 43200
@@ -207,8 +215,14 @@ maxBodySize = 65536
 maxFailedLogins :: Int
 maxFailedLogins = 3
 
-maxLoginNetworks :: Int
-maxLoginNetworks = 32768
+maxAddressReports :: Int
+maxAddressReports = 5
+
+maxNetworkReports :: Int
+maxNetworkReports = 30
+
+maxCountedClients :: Int
+maxCountedClients = 32768
 
 blockedPostLink :: Text
 blockedPostLink = "https://simplex.chat/blog/20250114-simplex-network-large-groups-privacy-preserving-content-moderation.html#preventing-server-abuse-without-compromising-e2e-encryption"
@@ -233,9 +247,12 @@ reportRoute w env req = case requestMethod req of
     case reportRequest form of
       Left err -> pure $ formPage N.badRequest400 (Just err) form
       Right r ->
-        processReport st r >>= \case
-          (_, response) :| [] -> pure $ responsePage form response
-          responses -> pure $ responsesPage responses
+        allowReport w (remoteHost req) >>= \case
+          False -> pure $ mapResponseHeaders (("Retry-After", "60") :) $ formPage N.tooManyRequests429 (Just tooManyReportsText) form
+          True ->
+            processReport st r >>= \case
+              (_, response) :| [] -> pure $ responsePage form response
+              responses -> pure $ responsesPage responses
   _ -> pure methodNotAllowed
   where
     st = msgStore env
@@ -260,6 +277,7 @@ reportRoute w env req = case requestMethod req of
     thanksText = "Thank you for your report, we will review it and act as appropriate."
     notHostedText = "This link does not exist on this server."
     busyText = "Reports are not accepted now, please try again later."
+    tooManyReportsText = "Too many reports were sent from your network, please try again in a minute."
     blockedText = \case
       BRSpam -> "Connection is already blocked by server operator: Spam."
       BRContent -> "Connection is already blocked by server operator: Content violates conditions of use."
@@ -301,7 +319,7 @@ processAdminCommand w env addr token_ = \case
   where
     st = msgStore env
     qs = queueStore st
-    network = clientNetwork addr
+    network = fst $ clientAddress addr
     newSession = do
       token <- SessionToken <$> atomically (C.randomBytes 32 $ random env)
       now@(RoundedSystemTime t) <- getSystemSeconds
@@ -387,27 +405,37 @@ processAdminCommand w env addr token_ = \case
       AUTH -> AENotFound
       e -> AEStore e
 
-clientNetwork :: SockAddr -> ClientNetwork
-clientNetwork = \case
-  SockAddrInet _ a -> let (b1, b2, b3, _) = hostAddressToTuple a in CNIPv4 b1 b2 b3
+clientAddress :: SockAddr -> (ClientNetwork, Word16)
+clientAddress = \case
+  SockAddrInet _ a -> let (b1, b2, b3, b4) = hostAddressToTuple a in (CNIPv4 b1 b2 b3, fromIntegral b4)
   SockAddrInet6 _ _ a _ -> case hostAddress6ToTuple a of
-    (0, 0, 0, 0, 0, 0xffff, w7, w8) -> CNIPv4 (highByte w7) (fromIntegral w7) (highByte w8)
-    (w1, w2, w3, _, _, _, _, _) -> CNIPv6 w1 w2 w3
-  SockAddrUnix _ -> CNLocal
+    (0, 0, 0, 0, 0, 0xffff, w7, w8) -> (CNIPv4 (highByte w7) (fromIntegral w7) (highByte w8), w8 `mod` 256)
+    (w1, w2, w3, w4, _, _, _, _) -> (CNIPv6 w1 w2 w3, w4)
+  SockAddrUnix _ -> (CNLocal, 0)
   where
     highByte w = fromIntegral $ w `div` 256
 
 startLogin :: ReportsWeb -> ClientNetwork -> IO Bool
-startLogin ReportsWeb {failedLogins} network = do
+startLogin w network = countRequest (failedLogins w) [(network, maxFailedLogins)]
+
+allowReport :: ReportsWeb -> SockAddr -> IO Bool
+allowReport ReportsWeb {recentReports, reportsSalt} addr =
+  countRequest recentReports [(key $ bshow address, maxAddressReports), (key $ bshow network, maxNetworkReports)]
+  where
+    address@(network, _) = clientAddress addr
+    key s = C.sha256Hash $ reportsSalt <> s
+
+countRequest :: (KnownNat seconds, Ord k) => RequestCounts seconds k -> [(k, Int)] -> IO Bool
+countRequest counts limits = do
   window <- getRoundedSystemTime
   atomically $ do
-    (window', logins) <- readTVar failedLogins
-    let current = if window == window' then logins else M.empty
-        n = M.findWithDefault 0 network current
-        current' = if M.size current >= maxLoginNetworks && M.notMember network current then M.deleteMin current else current
-    if n >= maxFailedLogins
+    (window', ns) <- readTVar counts
+    let current = if window == window' then ns else M.empty
+    if any (\(k, limit) -> M.findWithDefault 0 k current >= limit) limits
       then pure False
-      else writeTVar failedLogins (window, M.insert network (n + 1) current') $> True
+      else writeTVar counts (window, foldr (addOne . fst) current limits) $> True
+  where
+    addOne k ns = M.insertWith (+) k 1 $ if M.size ns >= maxCountedClients && M.notMember k ns then M.deleteMin ns else ns
 
 validSession :: ReportsWeb -> Maybe SessionToken -> IO Bool
 validSession w = \case
