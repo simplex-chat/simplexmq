@@ -151,10 +151,15 @@
 
   const shownEntries = () => [...admin.querySelectorAll(".reports-entry")]
 
-  const focusAfterCommand = (entryIndex) => {
+  const focusView = (entryIndex) => {
     const entries = shownEntries()
-    const element = document.getElementById("password") || entries[Math.min(entryIndex, entries.length - 1)]
+    const element = document.getElementById("password") || entries[Math.min(entryIndex, entries.length - 1)] || admin.querySelector("[aria-current]") || admin.querySelector("a")
     if (element) element.focus({preventScroll: true})
+  }
+
+  const showAndFocus = async (entryIndex = -1) => {
+    await show()
+    focusView(entryIndex)
   }
 
   const run = async (command) => {
@@ -168,7 +173,7 @@
     }
     await show(error)
     admin.inert = false
-    focusAfterCommand(entryIndex)
+    focusView(entryIndex)
   }
 
   const runForLinks = (links, command) =>
@@ -272,7 +277,7 @@
   const entryView = (l, {addView = false, reports = null} = {}) => {
     const {link, linkState, reported} = l
     const linkText = h("p", {class: "reports-link"}, link)
-    if (!linkState && !reported) return h("article", {class: "reports-entry"}, linkText, meta(MISSING_LINK))
+    if (!linkState && !reported) return h("article", {class: "reports-entry", tabindex: "-1"}, linkText, meta(MISSING_LINK))
     const counts = reported && reportsText(reported.reportCount) + (reported.newReportCount > 0 ? `, ${reported.newReportCount} new` : "")
     return h("article", {class: "reports-entry", tabindex: "-1"},
       profileView(l),
@@ -286,7 +291,7 @@
   const adminBar = (counts, current) => {
     const tab = (id, text) =>
       h("a", {class: "reports-tab" + (id === current ? " reports-tab-current" : ""), href: "#" + id, "aria-current": id === current ? "page" : undefined, click: () => {
-        if (location.hash === "#" + id) show()
+        if (location.hash === "#" + id) showAndFocus()
       }}, text)
     return h("div", {class: "reports-admin-bar"},
       h("nav", {class: "reports-tabs"}, LISTS.map((l) => tab(l, `${LIST_TITLES[l]} (${counts[l] || 0})`)), tab("add", "Add links")),
@@ -338,7 +343,7 @@
     const form = h("form", {class: "reports-form", submit: (e) => {
       e.preventDefault()
       addedLinks = splitLinks(field.value)
-      show()
+      showAndFocus(0)
     }},
       h("label", {class: "reports-label", for: "links"}, "Link(s)"),
       field,
@@ -380,7 +385,7 @@
 
   const failedView = async (error) => {
     if (error.type === "notFound") return [errorText(error.message), h("p", {class: "reports-text"}, h("a", {href: "#new"}, "Back to the list"))]
-    return [errorText(error.message), h("p", {}, action("Try again", () => show()))]
+    return [errorText(error.message), h("p", {}, action("Try again", () => showAndFocus()))]
   }
 
   const show = async (error = null) => {
@@ -409,7 +414,7 @@
   window.addEventListener("hashchange", () => {
     const dialog = document.querySelector("dialog[open]")
     if (dialog) dialog.close()
-    show()
+    showAndFocus()
   })
   show()
 }
