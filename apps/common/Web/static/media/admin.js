@@ -168,11 +168,11 @@
   }
 
   const showAndFocus = async (entryIndex = -1) => {
-    await show()
-    focusView(entryIndex)
+    if (await show()) focusView(entryIndex)
   }
 
   const run = async (command) => {
+    const hash = location.hash
     const entryIndex = shownEntries().findLastIndex((e) => e.contains(document.activeElement))
     const startedAt = performance.now()
     admin.inert = true
@@ -184,7 +184,7 @@
     await show()
     await new Promise((resolve) => setTimeout(resolve, startedAt + DOUBLE_CLICK_MS - performance.now()))
     admin.inert = false
-    focusView(entryIndex)
+    focusView(location.hash === hash ? entryIndex : -1)
   }
 
   const runForLinks = (links, command) =>
@@ -415,7 +415,7 @@
         content = failedView(e)
       }
     }
-    if (view !== shownView) return
+    if (view !== shownView) return false
     const errors = new Set([commandError, viewError].filter(Boolean).map((e) => e.message))
     commandError = null
     const heading = session() ? "Reports" : "Log in"
@@ -426,6 +426,7 @@
     if (links) limitLinks(links)
     if (errors.size > 0 || location.hash !== shownHash) scrollTo({top: 0, behavior: "instant"})
     shownHash = location.hash
+    return true
   }
 
   window.addEventListener("hashchange", () => {
