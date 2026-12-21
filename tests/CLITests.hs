@@ -206,6 +206,7 @@ smpServerTestStatic = do
         [] -> error "Empty chain"
 
       getIndexHTTP11 tls `shouldReturn` html
+      getHTTP11 tls "/report"
     runTLSTransportClient defaultSupportedParamsHTTPS Nothing cfgHttp Nothing "localhost" "5223" (Just caHTTP) $ \tls -> do
       tlsALPN tls `shouldBe` Just "http/1.1"
       let h2cfg = HC.defaultHTTP2ClientConfig {HC.connTimeout = 1000000}
@@ -234,8 +235,7 @@ smpServerTestStatic = do
        in map (X.signedObject . X.getSigned) cc
     getIndexHTTP11 :: TLS 'TClient -> IO BL.ByteString
     getIndexHTTP11 tls = do
-      cPut tls "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
-      getLn tls `shouldReturn` "HTTP/1.1 200 OK"
+      getHTTP11 tls "/"
       [len] <- mapMaybe (B.stripPrefix "Content-Length: ") <$> getHeaders
       BL.fromStrict <$> cGet tls (read $ B.unpack len)
       where
@@ -243,6 +243,10 @@ smpServerTestStatic = do
           getLn tls >>= \case
             "" -> pure []
             h -> (h :) <$> getHeaders
+    getHTTP11 :: TLS 'TClient -> B.ByteString -> IO ()
+    getHTTP11 tls path = do
+      cPut tls $ "GET " <> path <> " HTTP/1.1\r\nHost: localhost\r\n\r\n"
+      getLn tls `shouldReturn` "HTTP/1.1 200 OK"
 
 testStaticSiteCertReload :: (HasCallStack, HasTestEnv) => IO ()
 testStaticSiteCertReload = do
