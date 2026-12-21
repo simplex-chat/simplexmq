@@ -56,7 +56,7 @@ import Simplex.Messaging.Compression (compressionLevel)
 import qualified Simplex.Messaging.Crypto as C
 import qualified Simplex.Messaging.Crypto.Ratchet as CR
 import Simplex.Messaging.Encoding.String
-import Simplex.Messaging.Protocol (BlockingInfo (..), BlockingReason (..), EncDataBytes (..), EntityId (..), ErrorType (..), QueueMode (..), RecipientId, SParty (..), SenderId, SubscriptionMode (..), supportedSMPClientVRange, data SMPServer)
+import Simplex.Messaging.Protocol (BlockingInfo (..), BlockingReason (..), EncDataBytes (..), EntityId (..), ErrorType (..), QueueMode (..), RecipientId, SMPServer, SParty (..), SenderId, SubscriptionMode (..), supportedSMPClientVRange, data SMPServer)
 import Simplex.Messaging.Protocol.Types (ClientNotice (..))
 import Simplex.Messaging.Server (BlockQueueError (..), blockSenderQueue, runSMPServerEnv, unblockSenderQueue)
 import Simplex.Messaging.Server.Env.STM (AStoreType (..), Env (serverStats), ServerConfig (..), msgStore, newEnv, readWriteQueueStore)
@@ -74,6 +74,7 @@ import Simplex.Messaging.Server.Web.Reports
 import Simplex.Messaging.SystemTime
 import Simplex.Messaging.Transport (TLS, transport)
 import Simplex.Messaging.Util (safeDecodeUtf8, tshow)
+import System.Timeout (timeout)
 import Test.Hspec hiding (fit, it)
 import UnliftIO.Async (forConcurrently_)
 import UnliftIO.Exception (bracket)
@@ -143,10 +144,16 @@ shortLink n = CSLContact SLSServer CCTContact testSMPServer $ LinkKey $ C.sha256
 testLink :: HasTestEnv => Int -> ContactLink
 testLink = CLShort . shortLink
 
-fullLink :: [SenderId] -> ContactLink
-fullLink sIds = CLFull $ CRContactUri connReqData {crSmpQueues = L.fromList $ map queueUri sIds} Nothing
+fullLink :: HasTestEnv => [SenderId] -> ContactLink
+fullLink = serverFullLink testSMPServer
+
+serverFullLink :: SMPServer -> [SenderId] -> ContactLink
+serverFullLink smpServer sIds = CLFull $ CRContactUri connReqData {crSmpQueues = L.fromList $ map queueUri sIds} Nothing
   where
-    queueUri sId = SMPQueueUri supportedSMPClientVRange (queueAddr {senderId = sId, queueMode = Nothing} :: SMPQueueAddress)
+    queueUri sId = SMPQueueUri supportedSMPClientVRange (queueAddr {smpServer, senderId = sId, queueMode = Nothing} :: SMPQueueAddress)
+
+otherServer :: SMPServer
+otherServer = SMPServer ("example.org" :| []) "" $ C.KeyHash "other server"
 
 queueReport :: Maybe BlockingReason -> Text -> Int64 -> QueueReport
 queueReport reason comment t = QueueReport {reason, comment, reportedAt = RoundedSystemTime t}
@@ -473,7 +480,8 @@ testAddedLinks st = do
   setReportedLink @(StoreQueue s) qs (rq2 + 100) (shortLink 2) `shouldReturn` Left AUTH
   forM_ [q1, q2] $ storeResult . deleteQueue st
   linkReportedQueueId st (testLink 1) `shouldReturn` Just rq1
-  linkReportedQueueId st (fullLink [EntityId "unknown", sId1]) `shouldReturn` Just rq1
+  linkReportedQueueId st (fullLink [sId1, EntityId "unknown"]) `shouldReturn` Just rq1
+  linkReportedQueueId st (fullLink [EntityId "unknown", sId1]) `shouldReturn` Nothing
   linkReportedQueueId st (testLink 2) `shouldReturn` Just rq2
   linkReportedQueueId st (testLink 3) `shouldReturn` Nothing
   linkReportedQueueId st (fullLink [EntityId "unknown"]) `shouldReturn` Nothing
@@ -665,15 +673,18 @@ testReportedLinks msType = withReportsServer msType $ \env w -> withLinkAgent $ 
   contactId <- queueIdOf st contact
   (_, QueueRec {senderId}) <- linkQueue st contact
   let full = CLFull $ CRContactUri crData Nothing
-      otherServer = CLShort $ CSLContact SLSServer ct (SMPServer ("example.org" :| []) "" $ C.KeyHash "other server") k
+      otherDomain = CLShort $ CSLContact SLSServer ct otherServer k
       simplexLink = CLShort $ CSLContact SLSSimplex ct srv k
+      otherServerLink = serverFullLink otherServer [senderId]
   sendReports st Nothing [full] `shouldReturn` [RRAccepted]
   reportedLinkOf contactId `shouldReturn` Just (full, 1)
-  sendReports st Nothing [fullLink [EntityId "unknown", senderId], full] `shouldReturn` [RRAccepted, RRAccepted]
+  sendReports st Nothing [fullLink [EntityId "unknown", senderId], otherServerLink, full] `shouldReturn` [RRNotHosted, RRNotHosted, RRAccepted]
   reportedLinkOf contactId `shouldReturn` Just (full, 2)
-  sendReports st Nothing [CLShort contact, otherServer, simplexLink, full] `shouldReturn` replicate 4 RRAccepted
+  adminLinks cmd [otherServerLink] `shouldReturn` [AdminLink {link = otherServerLink, linkState = Nothing, reported = Nothing}]
+  cmd (ACAddLink otherServerLink) `shouldReturn` ARError AENotFound
+  sendReports st Nothing [CLShort contact, otherDomain, simplexLink, full] `shouldReturn` replicate 4 RRAccepted
   reportedLinkOf contactId `shouldReturn` Just (CLShort contact, 3)
-  sendReports st Nothing [otherServer] `shouldReturn` [RRAccepted]
+  sendReports st Nothing [otherDomain] `shouldReturn` [RRAccepted]
   sendReports st Nothing [simplexLink] `shouldReturn` [RRAccepted]
   reportedLinkOf contactId `shouldReturn` Just (CLShort contact, 5)
 
@@ -1057,6 +1068,11 @@ testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
     tooMany <- post $ reportParams $ map (strEncode . testLink) [1 .. maxReportLinks + 1]
     H1.responseStatus tooMany `shouldBe` N.badRequest400
     tooMany `bodyContains` "Up to 10 links can be sent at once, there are 11."
+    let shortLines = take 16000 $ B.pack <$> replicateM 3 ['a' .. 'z']
+        manyLinks req = req {H1.method = "POST", H1.requestBody = H1.RequestBodyBS $ "links=" <> B.unlines shortLines}
+    manyLines <- timeout 500000 $ request "/report" [("Content-Type", "application/x-www-form-urlencoded")] manyLinks
+    (H1.responseStatus <$> manyLines) `shouldBe` Just N.badRequest400
+    forM_ manyLines (`bodyContains` "Up to 10 links can be sent at once, there are 16000.")
     longComment <- post [("links", linkStr), ("reason", "spam"), ("comment", B.replicate (maxCommentLength + 1) 'a')]
     H1.responseStatus longComment `shouldBe` N.badRequest400
     recipientReportedQueue st contactId `shouldReturn` Nothing
