@@ -215,8 +215,8 @@ html:not(.dark) .sun {
 .reports-entry .reports-link,
 .reports-comment {
   background:
-    linear-gradient(var(--reports-surface), var(--reports-surface)) bottom / 100% 12px no-repeat local,
-    linear-gradient(transparent, var(--reports-muted)) bottom / 100% 12px no-repeat scroll;
+    linear-gradient(transparent, var(--reports-surface) 50%) bottom / 100% 28px no-repeat local,
+    linear-gradient(transparent, var(--reports-muted)) center bottom 1px / calc(100% - 2px) 12px no-repeat scroll;
 }
 
 .reports-picture {
