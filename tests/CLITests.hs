@@ -108,6 +108,7 @@ cliTests = do
   describe "Server start" $ do
     it "should exit with the reason of a rejected web certificate" testStartRejectedWebCertificate
     it "should exit with the reason of an invalid credential" testStartInvalidCredential
+    it "should exit with the reason of invalid settings of the admin page" testStartInvalidAdminSettings
 
 smpServerTest :: HasTestEnv => Bool -> Bool -> IO ()
 smpServerTest storeLog basicAuth = do
@@ -188,7 +189,7 @@ smpServerTestStatic = do
     adminPage <- H1.httpLbs "http://127.0.0.1:8000/admin?token=test-page_token-1" manager
     H1.responseStatus adminPage `shouldBe` N.ok200
     BL.toStrict (H1.responseBody adminPage) `shouldSatisfy` ("/media/admin.js" `B.isInfixOf`)
-    forM_ ["/media/admin.js", "/media/report.js", "/media/reports.css"] $ \path ->
+    forM_ ["/media/admin.js", "/media/report.js", "/media/theme.js", "/media/reports.css"] $ \path ->
       H1.parseRequest ("http://127.0.0.1:8000" <> path) >>= (`H1.httpLbs` manager) >>= (`shouldBe` N.ok200) . H1.responseStatus
     noToken <- H1.httpLbs "http://127.0.0.1:8000/admin" manager
     unknownPage <- H1.httpLbs "http://127.0.0.1:8000/unknown" manager
@@ -313,6 +314,26 @@ testStartInvalidCredential = do
       ServerCredentials {caCertificateFile = Nothing, certificateFile = fixtureFile "web" ".crt", privateKeyFile = testPath "empty.key"}
   (prExitCode, show <$> prException) `shouldBe` (ExitFailure 1, Nothing)
   prStdout `shouldBe` "invalid credential: no private key\n"
+
+testStartInvalidAdminSettings :: (HasCallStack, HasTestEnv) => IO ()
+testStartInvalidAdminSettings = do
+  let iniFile = cfgPath <> "/smp-server.ini"
+      tokenError = "Error: [WEB] admin_page_token must have 16 characters or more, only letters, digits, - and _\n"
+  void $ capture_ $ withArgs ["init", "-y", "--no-password", "--disable-store-log", "--web-path", webPath] $ smpServerCLI cfgPath logPath
+  Right ini <- readIniFile iniFile
+  forM_
+    [ ("admin_password", "15 characters..", "Error: [WEB] admin_password must have 16 characters or more\n"),
+      ("admin_page_token", "15-characters--", tokenError),
+      ("admin_page_token", "prohibited/character", tokenError)
+    ]
+    $ \(setting, value, message) -> do
+      let web = [("http", "8000"), ("static_path", T.pack webPath), (setting, value)]
+      writeIniFile iniFile ini {iniSections = HM.insert "WEB" web $ iniSections ini}
+      ProcessResult {prStdout, prExitCode, prException} <-
+        captureProcessResult . withArgs ["start"] $
+          smpServerCLI_ SMPWeb.smpGenerateSite serveStaticFiles attachStaticFiles (Just $ reportsHtml embeddedContent) cfgPath logPath
+      (prExitCode, show <$> prException) `shouldBe` (ExitFailure 1, Nothing)
+      prStdout `shouldSatisfy` B.isInfixOf message
 
 smpCloudScriptsDisableWeb :: HasCallStack => IO ()
 smpCloudScriptsDisableWeb = do
