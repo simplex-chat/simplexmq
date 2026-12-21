@@ -24,6 +24,7 @@
 
   let shownView = 0
   let shownHash = null
+  let commandError = null
   let addedLinks = []
 
   class AdminError extends Error {
@@ -389,19 +390,21 @@
     return [errorText(error.message), h("p", {}, action("Try again", () => showAndFocus()))]
   }
 
-  const show = async (error = null) => {
+  const show = async () => {
     const view = ++shownView
-    let shownError = error
+    let sessionError = null
     let content = null
     if (session()) {
       try {
         content = await currentView()
       } catch (e) {
         if (session()) content = await failedView(e)
-        else shownError = e
+        else sessionError = e
       }
     }
     if (view !== shownView) return
+    const shownError = sessionError || commandError
+    commandError = null
     const heading = session() ? "Reports" : "Log in"
     title.textContent = heading
     document.title = "SimpleX Chat - " + heading
