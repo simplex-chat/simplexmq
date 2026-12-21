@@ -1266,6 +1266,12 @@ testAdminPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -
     H1.responseStatus adminPage `shouldBe` N.ok200
     adminPage `bodyContains` "<script src=\"/media/admin.js\"></script>"
     adminPage `bodyLacks` "alice"
+    forM_ [(adminPath, N.ok200), ("/report", N.ok200), ("/report?link=x", N.badRequest400)] $ \(path, status) -> do
+      headers <- request path [] $ \req -> req {H1.method = "HEAD"}
+      (H1.responseStatus headers, responseText headers) `shouldBe` (status, "")
+      withBody <- request path [] id
+      H1.responseStatus withBody `shouldBe` status
+      responseText withBody `shouldNotBe` ""
     badCommand <- request adminPath [jsonHeader] $ \req -> req {H1.method = "POST", H1.requestBody = H1.RequestBodyBS "{\"type\":\"unknown\"}"}
     H1.responseStatus badCommand `shouldBe` N.badRequest400
     formCommand <- request adminPath [] $ H1.urlEncodedBody [("command", "login")]

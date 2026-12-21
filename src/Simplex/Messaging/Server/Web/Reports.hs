@@ -244,7 +244,7 @@ reportsMiddleware w env app req respond = case pathInfo req of
     serverStarting = responseLBS N.serviceUnavailable503 textHeaders "The server is starting, please try again later."
 
 reportRoute :: MsgStoreClass s => ReportsWeb -> Env s -> Request -> IO Response
-reportRoute w env req = case requestMethod req of
+reportRoute w env req = case routeMethod req of
   "GET" -> case queryParam "link" req of
     Nothing -> pure $ formPage N.ok200 Nothing []
     Just s ->
@@ -297,7 +297,7 @@ adminAllowed ReportsWeb {adminPassword, adminPageToken} req =
   isJust adminPassword && maybe True (\t -> maybe False (sameSecret t) $ queryParam "token" req) adminPageToken
 
 adminRoute :: MsgStoreClass s => ReportsWeb -> Env s -> Request -> IO Response
-adminRoute w env req = case requestMethod req of
+adminRoute w env req = case routeMethod req of
   "GET" -> pure $ page w N.ok200 "Reports" $ "<div id=\"admin\" class=\"reports\" data-max-links=\"" <> tshow maxReportLinks <> "\"><noscript>This page requires JavaScript.</noscript></div><script src=\"/media/report.js\"></script><script src=\"/media/admin.js\"></script>"
   "POST" -> withBody jsonContentType req $ \body -> case J.eitherDecodeStrict body of
     Left _ -> pure $ responseLBS N.badRequest400 textHeaders "Bad command"
@@ -526,6 +526,9 @@ getLinkState st link (q, QueueRec {queueMode, status}) = do
       d <- getQueueLinkData (queueStore st) q $ shortLinkId l
       pure $ Just $ linkContent l =<< first show d
   pure LinkState {queueId = recipientId q, queueMode, queueStatus = status, content}
+
+routeMethod :: Request -> N.Method
+routeMethod req = if requestMethod req == N.methodHead then N.methodGet else requestMethod req
 
 queryParam :: ByteString -> Request -> Maybe ByteString
 queryParam name req = join $ lookup name $ queryString req
