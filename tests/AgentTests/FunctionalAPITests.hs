@@ -415,6 +415,8 @@ functionalAPITests ps = do
       withSmpServer ps testJoinUsedInvitation
     it "should refuse confirmation with client version below the version of its agent" $
       withSmpServer ps testConfClientVersionBelowAgentVersion
+    it "should refuse confirmation with sender key" $
+      withSmpServer ps testConfirmationWithSenderKey
     it "should end commands of the earlier handshake with version error" $
       withSmpServer ps testEarlierHandshakeCommands
     it "should refuse invitation with queue that sender cannot secure" $
@@ -1135,6 +1137,21 @@ testConfClientVersionBelowAgentVersion =
     (aliceId, _) <- A.prepareConnectionToJoin bob 1 True qInfo PQSupportOn
     _ <- A.joinConnection bob NRMInteractive 1 aliceId True qInfo "bob's connInfo" PQSupportOn SMSubscribe
     get alice =##> \case ("", c, ERR (AGENT A_VERSION)) -> c == bobId; _ -> False
+
+testConfirmationWithSenderKey :: (HasCallStack, HasTestEnv) => IO ()
+testConfirmationWithSenderKey = withAgent 1 agentCfg initAgentServers testDB $ \alice -> do
+  (bobId, CRInvitationUri ConnReqUriData {crSmpQueues = SMPQueueUri _ SMPQueueAddress {senderId, dhPublicKey} :| _} _) <- runRight $ createConnection alice 1 True SCMInvitation Nothing SMSubscribe
+  g <- C.newRandom
+  (sndKey, _) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+  (dhKey, dhPrivKey) <- atomically $ C.generateKeyPair g
+  nonce <- atomically $ C.randomCbNonce g
+  let conf = AgentConfirmation {agentVersion = currentSMPAgentVersion, e2eEncryption_ = Nothing, encConnInfo = ""}
+  Right encBody <- pure $ C.cbEncrypt (C.dh' dhPublicKey dhPrivKey) nonce (smpEncode $ SMP.ClientMessage (SMP.PHConfirmation sndKey) $ smpEncode conf) SMP.e2eEncConfirmationLength
+  let msg = smpEncode $ SMP.ClientMsgEnvelope (SMP.PubHeader SMP.currentSMPClientVersion (Just dhKey)) nonce encBody
+  ts <- getCurrentTime
+  smp <- either (fail . show) pure =<< getProtocolClient g NRMInteractive (1, testSMPServer, Nothing) defaultSMPClientConfig [] Nothing ts (\_ -> pure ())
+  runRight_ $ sendSMPMessage smp NRMInteractive Nothing senderId SMP.noMsgFlags msg
+  get alice ##> ("", bobId, ERR $ AGENT A_VERSION)
 
 testEarlierHandshakeCommands :: (HasCallStack, HasTestEnv) => IO ()
 testEarlierHandshakeCommands = do
