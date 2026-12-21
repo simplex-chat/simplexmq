@@ -7,8 +7,9 @@
 
 module Simplex.Messaging.Server.Reports
   ( LinkContent (..),
+    LinkImage (..),
     linkContent,
-    maxCommentLength,
+    maxImageSide,
   ) where
 
 import Control.Applicative ((<|>))
@@ -17,14 +18,21 @@ import Data.Aeson ((.!=), (.:), (.:?))
 import qualified Data.Aeson as J
 import qualified Data.Aeson.TH as JQ
 import qualified Data.Aeson.Types as JT
+import Data.Attoparsec.ByteString.Char8 (Parser)
+import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.Bifunctor (first)
+import qualified Data.ByteString.Base64 as B64
 import qualified Data.ByteString.Char8 as B
+import Data.Maybe (mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
+import Data.Text.Encoding (encodeUtf8)
+import Data.Word (Word16, Word32)
 import Simplex.Messaging.Agent.Protocol (ConnShortLink (..), ConnectionMode (..), linkUserData')
 import Simplex.Messaging.Compression (limitDecompress')
 import Simplex.Messaging.Crypto.ShortLink (contactShortLinkKdf, decryptLinkData)
-import Simplex.Messaging.Parsers (defaultJSON)
+import Simplex.Messaging.Encoding
+import Simplex.Messaging.Parsers (defaultJSON, dropPrefix, taggedObjectJSON)
 import Simplex.Messaging.Protocol (QueueLinkData)
 
 data LinkContent = LinkContent
@@ -32,16 +40,19 @@ data LinkContent = LinkContent
     fullName :: Text,
     shortDescr :: Maybe Text,
     description :: Maybe Text,
-    image :: Maybe Text,
+    image :: Maybe LinkImage,
     message :: Maybe Text
   }
   deriving (Eq, Show)
 
-maxCommentLength :: Int
-maxCommentLength = 1000
+data LinkImage = LIPicture Text | LINotShown
+  deriving (Eq, Show)
 
 maxLinkDataLength :: Int
 maxLinkDataLength = 65536
+
+maxImageSide :: Int
+maxImageSide = 2048
 
 linkContent :: ConnShortLink 'CMContact -> QueueLinkData -> Either String LinkContent
 linkContent (CSLContact _ _ _ k) d = do
@@ -61,8 +72,37 @@ linkContent (CSLContact _ _ _ k) d = do
       fullName <- p .:? "fullName" .!= ""
       shortDescr <- p .:? "shortDescr"
       description <- p .:? "description"
-      image <- (>>= imageUri) <$> p .:? "image"
+      image <- fmap linkImage <$> p .:? "image"
       pure LinkContent {displayName, fullName, shortDescr, description, image, message}
-    imageUri i = if any (`T.isPrefixOf` i) ["data:image/png;base64,", "data:image/jpg;base64,"] then Just i else Nothing
+
+linkImage :: Text -> LinkImage
+linkImage uri = case mapMaybe (`T.stripPrefix` uri) ["data:image/png;base64,", "data:image/jpg;base64,"] of
+  s : _ | Right (width, height) <- A.parseOnly imageSizeP =<< B64.decode (encodeUtf8 s), max width height <= maxImageSide -> LIPicture uri
+  _ -> LINotShown
+
+imageSizeP :: Parser (Int, Int)
+imageSizeP = pngSize <|> jpegSize
+  where
+    pngSize = "\137PNG\r\n\26\n" *> word32 *> "IHDR" *> ((,) <$> word32 <*> word32)
+    jpegSize = "\255\216" *> jpegSegment
+    jpegSegment = do
+      marker <- A.char '\255' *> A.anyChar
+      size <- word16
+      segment marker size
+    segment marker size
+      | marker `elem` jpegFrameMarkers = flip (,) <$> (A.anyChar *> word16) <*> word16
+      | marker `elem` jpegTableMarkers && size >= 2 = A.take (size - 2) *> jpegSegment
+      | otherwise = fail "unexpected JPEG segment"
+    word16, word32 :: Parser Int
+    word16 = fromIntegral <$> smpP @Word16
+    word32 = fromIntegral <$> smpP @Word32
+
+jpegFrameMarkers :: [Char]
+jpegFrameMarkers = ['\192' .. '\195'] <> ['\197' .. '\199'] <> ['\201' .. '\203'] <> ['\205' .. '\207']
+
+jpegTableMarkers :: [Char]
+jpegTableMarkers = ['\196', '\204', '\219', '\221', '\254'] <> ['\224' .. '\239']
+
+$(JQ.deriveJSON (taggedObjectJSON $ dropPrefix "LI") ''LinkImage)
 
 $(JQ.deriveJSON defaultJSON ''LinkContent)

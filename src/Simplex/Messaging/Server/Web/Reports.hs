@@ -28,6 +28,7 @@ module Simplex.Messaging.Server.Web.Reports
     processReport,
     allowReport,
     maxReportLinks,
+    maxCommentLength,
     maxFailedLogins,
     maxAddressReports,
     maxNetworkReports,
@@ -208,6 +209,9 @@ maxShownQueues = 100
 
 maxReportLinks :: Int
 maxReportLinks = 10
+
+maxCommentLength :: Int
+maxCommentLength = 1000
 
 maxBodySize :: Int
 maxBodySize = 65536

@@ -27,6 +27,7 @@ import Crypto.Random (ChaChaDRG)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as J
 import Data.Bifunctor (first, second)
+import qualified Data.ByteString.Base64 as B64
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
@@ -41,7 +42,7 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import Data.Text.Encoding (encodeUtf8)
 import Data.Time.Clock.System (getSystemTime)
-import Data.Word (Word16, Word8)
+import Data.Word (Word16, Word32, Word8)
 import qualified Network.HTTP.Client as H1
 import qualified Network.HTTP.Types as N
 import Network.Socket (SockAddr (..), tupleToHostAddress, tupleToHostAddress6)
@@ -55,6 +56,7 @@ import Simplex.Messaging.Client (data NRMInteractive)
 import Simplex.Messaging.Compression (compressionLevel)
 import qualified Simplex.Messaging.Crypto as C
 import qualified Simplex.Messaging.Crypto.Ratchet as CR
+import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Protocol (BlockingInfo (..), BlockingReason (..), BrokerMsg (..), EncDataBytes (..), EntityId (..), ErrorType (..), QueueMode (..), RecipientId, SMPServer, SParty (..), SenderId, SubscriptionMode (..), supportedSMPClientVRange, data NoCorrId, data NoEntity, data SMPServer)
 import Simplex.Messaging.Protocol.Types (ClientNotice (..))
@@ -256,7 +258,7 @@ testAdminJSON = do
       command :: J.ToJSON a => Text -> a -> J.Value
       command t d = J.object ["type" .= t, "data" .= d]
       rq = (newReportedQueue 5 rId qr l (RSBlocked BRSpam) $ seconds 1000) {reportCount = 2, newReportCount = 1}
-      content = LinkContent {displayName = "alice", fullName = "", shortDescr = Just "short", description = Nothing, image = Nothing, message = Nothing}
+      content = LinkContent {displayName = "alice", fullName = "", shortDescr = Just "short", description = Nothing, image = Just $ LIPicture "data:", message = Nothing}
       state = LinkState {queueId = rId, queueMode = Just QMContact, queueStatus = EntityBlocked BlockingInfo {reason = BRContent, notice = Nothing}, content = Just $ Right content}
       adminLink = AdminLink {link = l, linkState = Just state, reported = Just rq}
       sessionCommands =
@@ -288,7 +290,7 @@ testAdminJSON = do
             [ "queueId" .= rIdStr,
               "queueMode" .= ("contact" :: Text),
               "queueStatus" .= command "blocked" (J.object ["reason" .= ("content" :: Text)]),
-              "content" .= J.object ["Right" .= J.object ["displayName" .= ("alice" :: Text), "fullName" .= ("" :: Text), "shortDescr" .= ("short" :: Text)]]
+              "content" .= J.object ["Right" .= J.object ["displayName" .= ("alice" :: Text), "fullName" .= ("" :: Text), "shortDescr" .= ("short" :: Text), "image" .= command "picture" ("data:" :: Text)]]
             ],
         "reported"
           .= J.object
@@ -612,7 +614,7 @@ createContactLink :: AgentClient -> ByteString -> IO (ConnShortLink 'CMContact)
 createContactLink a d = snd <$> createContactLinks a d
 
 contactData :: ByteString
-contactData = "{\"profile\":{\"displayName\":\"alice\",\"fullName\":\"Alice <A>\",\"shortDescr\":\"Short description\",\"image\":\"data:image/png;base64,iVBORw0KGgo=\"},\"message\":{\"type\":\"text\",\"text\":\"Welcome message\"},\"business\":false}"
+contactData = "{\"profile\":{\"displayName\":\"alice\",\"fullName\":\"Alice <A>\",\"shortDescr\":\"Short description\",\"image\":\"" <> encodeUtf8 (imageUri "png" $ png 1 1) <> "\"},\"message\":{\"type\":\"text\",\"text\":\"Welcome message\"},\"business\":false}"
 
 contactContent :: LinkContent
 contactContent =
@@ -621,7 +623,7 @@ contactContent =
       fullName = "Alice <A>",
       shortDescr = Just "Short description",
       description = Nothing,
-      image = Just "data:image/png;base64,iVBORw0KGgo=",
+      image = Just $ LIPicture $ imageUri "png" $ png 1 1,
       message = Just "Welcome message"
     }
 
@@ -629,7 +631,19 @@ groupData :: ByteString
 groupData = "{\"groupProfile\":{\"displayName\":\"team\",\"fullName\":\"\",\"shortDescr\":\"Short\",\"description\":\"Group description\",\"image\":\"https://example.com/image.png\"},\"publicGroupData\":null}"
 
 groupContent :: LinkContent
-groupContent = LinkContent {displayName = "team", fullName = "", shortDescr = Just "Short", description = Just "Group description", image = Nothing, message = Nothing}
+groupContent = LinkContent {displayName = "team", fullName = "", shortDescr = Just "Short", description = Just "Group description", image = Just LINotShown, message = Nothing}
+
+imageUri :: Text -> ByteString -> Text
+imageUri format image = "data:image/" <> format <> ";base64," <> safeDecodeUtf8 (B64.encode image)
+
+png :: Word32 -> Word32 -> ByteString
+png width height = "\137PNG\r\n\26\n" <> smpEncode (13 :: Word32) <> "IHDR" <> smpEncode (width, height)
+
+jpeg :: Word16 -> Word16 -> ByteString
+jpeg width height = "\255\216" <> jpegSegment '\224' "JFIF" <> jpegSegment '\219' "table" <> jpegSegment '\194' ("\8" <> smpEncode (height, width))
+
+jpegSegment :: Char -> ByteString -> ByteString
+jpegSegment marker s = B.pack ['\255', marker] <> smpEncode (fromIntegral (B.length s + 2) :: Word16) <> s
 
 longDescription :: Text
 longDescription = tshow [1 :: Int .. 200]
@@ -658,7 +672,24 @@ testLinkContent msType = withReportsServer msType $ \env w -> withLinkAgent $ \a
   let contentOf sl = map (\AdminLink {linkState} -> (\LinkState {content} -> content) <$> linkState) <$> adminLinks cmd [CLShort sl]
   (contentOf =<< createContactLink a contactData) `shouldReturn` [Just $ Just $ Right contactContent]
   (contentOf =<< createContactLink a groupData) `shouldReturn` [Just $ Just $ Right groupContent]
-  (contentOf =<< createContactLink a compressedData) `shouldReturn` [Just $ Just $ Right LinkContent {displayName = "relay", fullName = "", shortDescr = Nothing, description = Just longDescription, image = Nothing, message = Nothing}]
+  (contentOf =<< createContactLink a compressedData) `shouldReturn` [Just $ Just $ Right LinkContent {displayName = "relay", fullName = "", shortDescr = Nothing, description = Just longDescription, image = Just LINotShown, message = Nothing}]
+  let side :: Integral a => a
+      side = fromIntegral maxImageSide
+      shownImage uri = fmap (map (fmap (fmap (fmap (\LinkContent {image} -> image))))) . contentOf =<< createContactLink a ("{\"profile\":{\"displayName\":\"alice\",\"image\":\"" <> encodeUtf8 uri <> "\"}}")
+  forM_ [imageUri "png" $ png side side, imageUri "jpg" $ jpeg side side, imageUri "png" $ jpeg side side] $ \uri ->
+    shownImage uri `shouldReturn` [Just $ Just $ Right $ Just $ LIPicture uri]
+  forM_
+    [ imageUri "png" $ png (side + 1) 1,
+      imageUri "png" $ png 1 (side + 1),
+      imageUri "jpg" $ jpeg (side + 1) 1,
+      imageUri "jpg" $ jpeg 1 (side + 1),
+      imageUri "png" $ jpeg 1 (side + 1),
+      imageUri "jpg" $ B.take 2 (jpeg 1 1) <> "\255" <> B.drop 2 (jpeg 1 1),
+      imageUri "jpg" "",
+      imageUri "svg+xml" $ png 1 1,
+      "data:image/png;base64,not base64"
+    ]
+    $ \uri -> shownImage uri `shouldReturn` [Just $ Just $ Right $ Just LINotShown]
   forM_ ["not json", compressed $ contactData <> B.replicate 65536 ' '] $ \d ->
     (contentOf =<< createContactLink a d) >>= (`shouldSatisfy` \case [Just (Just (Left _))] -> True; _ -> False)
   contentOf (shortLink 1) `shouldReturn` [Nothing]
