@@ -31,7 +31,6 @@ module Simplex.Messaging.Server.QueueStore
     newReportedQueue,
     reportList,
     statusReportList,
-    isNewReport,
     isBlockedQueue,
     subtractReport,
     addStoredReport,
