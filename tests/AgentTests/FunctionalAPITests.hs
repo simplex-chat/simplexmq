@@ -612,6 +612,8 @@ functionalAPITests ps = do
       testGetConnShortLinkAsync ps
     it "should restore and complete async commands on restart" $
       testAsyncCommandsRestore ps
+    it "should run async commands in the order they were created when the clock is set back" $
+      testAsyncCommandsOrder ps
     it "should run async commands of a server after its subscriptions while another server does not respond" $
       testAsyncCommandsAfterServerSubscriptions ps
     describe "accept connection using async command" $
@@ -3846,6 +3848,25 @@ testAsyncCommandsRestore ps = do
       subscribeConnection alice' bobId
       get alice' =##> \case ("1", _, INV _) -> True; _ -> False
       pure ()
+
+testAsyncCommandsOrder :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testAsyncCommandsOrder ps = do
+  shortLink <- withSmpServer ps $
+    withAgent 1 agentCfg initAgentServers testDB $ \alice -> runRight $ do
+      (_, CCLink _ (Just shortLink)) <- A.createConnection alice NRMInteractive 1 True True SCMContact (Just linkData) Nothing IKPQOn False SMOnlyCreate
+      pure shortLink
+  connId <- withAgent 2 agentCfg initAgentServers testDB2 $ \bob -> do
+    connId <- runRight $ getConnShortLinkAsync bob 1 "1" Nothing shortLink
+    void . runRight $ getConnShortLinkAsync bob 1 "2" (Just connId) shortLink
+    withTransaction (store $ agentEnv bob) (`DB.execute_` "UPDATE commands SET created_at = '2100-01-01 00:00:00' WHERE command_id = (SELECT MIN(command_id) FROM commands)")
+    pure connId
+  withSmpServer ps $
+    withAgent 2 agentCfg initAgentServers testDB2 $ \bob -> runRight_ $ do
+      subscribeAllConnections bob False Nothing
+      get bob =##> \case ("1", c, LDATA {}) -> c == connId; _ -> False
+      get bob =##> \case ("2", c, LDATA {}) -> c == connId; _ -> False
+  where
+    linkData = UserContactLinkData UserContactData {direct = True, owners = [], relays = [], userData = UserLinkData "link data", ratchetKeys = Nothing}
 
 testAsyncCommandsAfterServerSubscriptions :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
 testAsyncCommandsAfterServerSubscriptions ps@(t, _) =
