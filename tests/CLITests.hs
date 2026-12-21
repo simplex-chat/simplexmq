@@ -178,6 +178,9 @@ smpServerTestStatic = do
     manager <- H1.newManager H1.defaultManagerSettings
     H1.responseBody <$> H1.httpLbs "http://127.0.0.1:8000" manager `shouldReturn` html
     logDebug "Plain HTTP works"
+
+    threadDelay 2000000
+
     reportPage <- H1.httpLbs "http://127.0.0.1:8000/report" manager
     H1.responseStatus reportPage `shouldBe` N.ok200
     BL.toStrict (H1.responseBody reportPage) `shouldSatisfy` (">Report a link</h1>" `B.isInfixOf`)
@@ -193,8 +196,6 @@ smpServerTestStatic = do
     H1.responseStatus unknownPage `shouldBe` N.notFound404
     H1.responseBody noToken `shouldBe` H1.responseBody unknownPage
     logDebug "Report pages work"
-
-    threadDelay 2000000
 
     let cfgHttp = defaultTransportClientConfig {clientALPN = Just ["h2", "http/1.1"], useSNI = True}
     runTLSTransportClient defaultSupportedParamsHTTPS Nothing cfgHttp Nothing "localhost" "5223" (Just caHTTP) $ \tls -> do
