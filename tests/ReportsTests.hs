@@ -106,6 +106,7 @@ reportsTests = do
     storeTests c = do
       it "should move queues between report lists" $ withMsgStore c testReportLists
       it "should delete one report or all reports of a queue" $ withMsgStore c testDeleteReports
+      it "should accept reports while reports of the queue are deleted" $ withMsgStore c testAddAndDeleteReports
       it "should drop the oldest report above the limit" $ withMsgStore c testReportLimit
       it "should drop old reports without comments first" $ withMsgStore c testDropWithoutComment
       it "should add queues to review and find them by link" $ withMsgStore c testAddedLinks
@@ -454,6 +455,16 @@ testDropWithoutComment st = do
   report "drops 1001" added
   times <$> queueReports st rqId `shouldReturn` added : added : reverse (filter (`notElem` [1001, 1050]) oldReports)
   reportCounts st rqId `shouldReturn` Just (RLNew, maxQueueReports + 2, maxQueueReports + 2)
+
+testAddAndDeleteReports :: forall s. (HasTestEnv, MsgStoreClass s) => s -> IO ()
+testAddAndDeleteReports st = do
+  g <- C.newRandom
+  (q, _) <- newQueue st g 1
+  forConcurrently_ [1 .. 200 :: Int] $ \i -> do
+    storeResult $ addQueueReport (queueStore st) q (testLink 1) $ queueReport Nothing (tshow i) 1000
+    recipientReportedQueue st (recipientId q)
+      >>= mapM_ (\ReportedQueue {reportedQueueId} -> deleteQueueReports @(StoreQueue s) (queueStore st) reportedQueueId)
+  recipientReportedQueue st (recipientId q) `shouldReturn` Nothing
 
 testAddedLinks :: forall s. (HasTestEnv, MsgStoreClass s) => s -> IO ()
 testAddedLinks st = do

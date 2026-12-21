@@ -582,9 +582,10 @@ insertReportedQueue :: DB.Connection -> RecipientId -> QueueRec -> ContactLink -
 insertReportedQueue db rId qr link status ts =
   DB.query db (insertReportedQueueQuery <> " ON CONFLICT (recipient_id) DO NOTHING RETURNING reported_queue_id") (reportedQueueToRow rq) >>= \case
     Only rqId : _ -> pure $ Right rq {reportedQueueId = rqId}
-    [] -> do
-      [Only rqId] <- DB.query db "SELECT reported_queue_id FROM reported_queues WHERE recipient_id = ? FOR UPDATE" (Only rId)
-      pure $ Left rqId
+    [] ->
+      DB.query db "SELECT reported_queue_id FROM reported_queues WHERE recipient_id = ? FOR UPDATE" (Only rId) >>= \case
+        Only rqId : _ -> pure $ Left rqId
+        [] -> insertReportedQueue db rId qr link status ts
   where
     rq = newReportedQueue 0 rId qr link status ts
 
