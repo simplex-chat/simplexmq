@@ -40,7 +40,6 @@ import Data.Maybe (isJust)
 import qualified Data.Set as S
 import Data.Text (Text)
 import Data.Text.Encoding (encodeUtf8)
-import Data.Time.Clock (UTCTime (..), addUTCTime, getCurrentTime, nominalDay)
 import Data.Word (Word16, Word8)
 import qualified Network.HTTP.Client as H1
 import qualified Network.HTTP.Types as N
@@ -67,7 +66,7 @@ import Simplex.Messaging.Server.QueueStore
 import Simplex.Messaging.Server.QueueStore.STM (STMQueueStore (..), setStoreLog)
 import Simplex.Messaging.Server.QueueStore.Types
 import Simplex.Messaging.Server.Reports
-import Simplex.Messaging.Server.Stats (ServerStats (qBlockedDay), ServerStatsData (_fromTime), getServerStatsData, setServerStats)
+import Simplex.Messaging.Server.Stats (ServerStats (qBlockedDay), ServerStatsData (_fromTime, _qBlockedDay), getServerStatsData, setServerStats)
 import Simplex.Messaging.Server.StoreLog (StoreLogRecord (..), closeStoreLog)
 import Simplex.Messaging.Server.Web (EmbeddedContent (..))
 import Simplex.Messaging.Server.Web.Reports
@@ -115,7 +114,7 @@ reportsTests = do
       it "should find queues of short and full links" $ testReportedLinks msType
       it "should accept reports and process admin commands" $ testAdminCommands msType
       it "should unblock switched off queues and blocked queues with new reports" $ testUnblock msType
-      it "should start a new block quota on the next day and after a restart on the next day" $ testBlockQuota msType
+      it "should start a new block quota on the next day and keep it after a restart" $ testBlockQuota msType
       it "should add links to review" $ testAddLinks msType
       it "should limit wrong passwords per network" $ testLoginLimit msType
       it "should limit reports per address and network" $ testReportsPerMinute msType
@@ -827,8 +826,10 @@ testBlockQuota msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
   cmd <- adminLogin w env
   contact <- createContactLink a contactData
   contactId <- queueIdOf (msgStore env) contact
-  yesterday <- addUTCTime (-nominalDay) <$> getCurrentTime
+  RoundedSystemTime today <- getSystemDate
   let stats = serverStats env
+      yesterday = RoundedSystemTime $ today - 86400
+      restart changeStats = getServerStatsData stats >>= either error (setServerStats stats) . strDecode . strEncode . changeStats
       block = cmd $ ACBlock contactId $ withoutNotice BRSpam
       useQuota = do
         replicateM_ 3 $ do
@@ -836,10 +837,11 @@ testBlockQuota msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
           cmd (ACUnblock contactId) `shouldReturn` AROk
         block `shouldReturn` ARError (AEQuota 3)
   useQuota
-  writeIORef (qBlockedDay stats) $ utctDay yesterday
+  writeIORef (qBlockedDay stats) yesterday
   useQuota
-  d <- getServerStatsData stats
-  setServerStats stats d {_fromTime = yesterday}
+  restart $ \d -> d {_fromTime = roundedToUTCTime yesterday}
+  block `shouldReturn` ARError (AEQuota 3)
+  restart $ \d -> d {_qBlockedDay = yesterday}
   useQuota
 
 testAddLinks :: HasTestEnv => AStoreType -> IO ()

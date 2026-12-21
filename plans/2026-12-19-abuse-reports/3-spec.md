@@ -244,7 +244,7 @@ sequenceDiagram
 - `RRBusy` is returned only when the store fails.
 - A link added by the operator has 0 reports.
 - A report about a blocked or deleted queue is not stored.
-- The day of the count of blocks is kept with the count. A block on a later day, in UTC, sets the count to 0 before the quota is checked.
+- The day of the count of blocks is kept with the count, also in the saved statistics (`qBlockedDay`). A block on a later day, in UTC, sets the count to 0 before the quota is checked.
 - Block and unblock through the control port set the same statuses.
 - Block and unblock of a queue without a record change only the queue.
 - Reports are kept after the queue is deleted; the recipient ID of the reported queue is set to NULL.

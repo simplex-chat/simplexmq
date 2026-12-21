@@ -1077,7 +1077,7 @@ blockStoreQueue info@BlockingInfo {reason} (q, QueueRec {status}) = do
   quota <- asks $ dailyBlockQueueQuota . config
   stats <- asks serverStats
   blocked <- liftIO $ do
-    today <- utctDay <$> getCurrentTime
+    today <- getSystemDate
     blockedDay <- atomicSwapIORef (qBlockedDay stats) today
     when (blockedDay /= today) $ atomicWriteIORef (qBlocked stats) 0
     readIORef $ qBlocked stats
