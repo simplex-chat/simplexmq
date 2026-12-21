@@ -76,8 +76,8 @@ src/Simplex/
 ## Protocol Documentation
 
 - `protocol/overview-tjr.md`: SMP protocols stack overview
-- `protocol/simplex-messaging.md`: SMP protocol spec (v19)
-- `protocol/agent-protocol.md`: Agent protocol spec (v7)
+- `protocol/simplex-messaging.md`: SMP protocol spec (v23)
+- `protocol/agent-protocol.md`: Agent protocol spec (v8)
 - `protocol/xftp.md`: File transfer protocol
 - `protocol/xrcp.md`: Remote control protocol
 - `rfcs/`: Design RFCs for features
@@ -104,6 +104,30 @@ psql -U postgres -c "ALTER SYSTEM SET max_connections = 500"
 ```
 
 With more than 4 processors, also limit the jobs: `--test-option=--jobs=4`.
+
+On macOS, install OpenSSL with Homebrew and add its paths to `cabal.project.local`:
+
+```bash
+brew install openssl@3.0
+```
+
+```
+package simplexmq
+    extra-include-dirs: /opt/homebrew/opt/openssl@3.0/include
+    extra-lib-dirs: /opt/homebrew/opt/openssl@3.0/lib
+
+package direct-sqlcipher
+    extra-include-dirs: /opt/homebrew/opt/openssl@3.0/include
+    extra-lib-dirs: /opt/homebrew/opt/openssl@3.0/lib
+    flags: +openssl
+```
+
+The tests open more files than the default limit of 256 on macOS. The server CLI tests run `openssl` from `PATH`, which must be OpenSSL, not LibreSSL from `/usr/bin`:
+
+```bash
+ulimit -n 10240
+openssl version
+```
 
 Test files are in `tests/` with structure:
 - `Test.hs`: Main runner

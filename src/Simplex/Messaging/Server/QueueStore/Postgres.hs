@@ -48,9 +48,10 @@ import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy as LB
 import Data.Bitraversable (bimapM)
 import Data.Either (fromRight)
+import Data.Foldable (toList)
 import Data.Functor (($>))
 import Data.Int (Int64)
-import Data.List (foldl', intersperse, partition)
+import Data.List (intersperse, partition)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, fromMaybe)
@@ -77,7 +78,6 @@ import Simplex.Messaging.Agent.Store.Postgres.DB (blobFieldDecoder, fromTextFiel
 import Simplex.Messaging.Agent.Store.Shared (MigrationConfig (..))
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Parsers (parseAll)
 import Simplex.Messaging.Protocol
 import Simplex.Messaging.Server.QueueStore
 import Simplex.Messaging.Server.QueueStore.Postgres.Config
@@ -89,13 +89,15 @@ import Simplex.Messaging.SystemTime
 import Simplex.Messaging.TMap (TMap)
 import qualified Simplex.Messaging.TMap as TM
 import Simplex.Messaging.Transport (SMPServiceRole (..))
-import Simplex.Messaging.Util (eitherToMaybe, firstRow, maybeFirstRow, maybeFirstRow', tshow, (<$$>), ($>>=))
+import Simplex.Messaging.Util (catchOwn', eitherToMaybe, firstRow, maybeFirstRow, maybeFirstRow', tshow, (<$$>), ($>>=))
 import System.Exit (exitFailure)
 import System.IO (IOMode (..), hFlush, stdout)
 import UnliftIO.STM
 
 #if !defined(dbPostgres)
+import qualified Data.ByteString.Short as SB
 import Simplex.Messaging.Encoding.String
+import Simplex.Messaging.Parsers (parseAll)
 #endif
 
 data PostgresQueueStore q = PostgresQueueStore
@@ -140,13 +142,13 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
             SELECT
               -- estimate via reltuples to avoid a full heap scan on every scrape
               (SELECT GREATEST(reltuples, 0)::bigint FROM pg_class WHERE oid = 'msg_queues'::regclass) AS queue_count,
-              (SELECT COUNT(1) FROM msg_queues WHERE deleted_at IS NULL AND notifier_id IS NOT NULL) AS notifier_count,
+              (SELECT GREATEST(reltuples, 0)::bigint FROM pg_class WHERE oid = 'idx_msg_queues_notifier_active'::regclass) AS notifier_count,
               (SELECT COUNT(1) FROM services WHERE service_role = ?) AS rcv_service_count,
               (SELECT COUNT(1) FROM services WHERE service_role = ?) AS ntf_service_count,
-              (SELECT COUNT(1) FROM msg_queues WHERE rcv_service_id IS NOT NULL AND deleted_at IS NULL) AS rcv_service_queues_count,
-              (SELECT COUNT(1) FROM msg_queues WHERE ntf_service_id IS NOT NULL AND deleted_at IS NULL) AS ntf_service_queues_count
+              (SELECT COALESCE(SUM(queue_count), 0)::bigint FROM services WHERE service_role = ?) AS rcv_service_queues_count,
+              (SELECT COALESCE(SUM(queue_count), 0)::bigint FROM services WHERE service_role = ?) AS ntf_service_queues_count
           |]
-          (SRMessaging, SRNotifier)
+          (SRMessaging, SRNotifier, SRMessaging, SRNotifier)
       pure EntityCounts {queueCount, notifierCount, rcvServiceCount, ntfServiceCount, rcvServiceQueuesCount, ntfServiceQueuesCount}
 
   -- this implementation relies on unique constraints in the database to prevent duplicate IDs.
@@ -325,6 +327,18 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
           pure q'
     where
       rId = recipientId sq
+
+  updateQueuesTime :: PostgresQueueStore q -> SystemDate -> NonEmpty q -> IO (Either ErrorType ())
+  updateQueuesTime st t qs = E.uninterruptibleMask_ $ runExceptT $ do
+    updated <- withDB' "updateQueuesTime" st $ \db ->
+      DB.query db "UPDATE msg_queues SET updated_at = ? WHERE recipient_id IN ? AND deleted_at IS NULL RETURNING recipient_id" (t, In (map recipientId $ toList qs))
+    liftIO $ forM_ qs $ \sq -> do
+      q_ <- readTVarIO (queueRec sq)
+      forM_ q_ $ \q@QueueRec {updatedAt} ->
+        unless (updatedAt == Just t) $ do
+          let !q' = q {updatedAt = Just t}
+          atomically $ writeTVar (queueRec sq) $ Just q'
+    withLog "updateQueuesTime" st $ \sl -> forM_ updated $ \(Only rId) -> logUpdateQueueTime sl rId t
 
   deleteStoreQueue :: PostgresQueueStore q -> q -> IO (Either ErrorType QueueRec)
   deleteStoreQueue st sq = E.uninterruptibleMask_ $ runExceptT $ do
@@ -636,7 +650,7 @@ withDB' op st action = withDB op st $ fmap Right . action
 
 withDB :: forall a q. Text -> PostgresQueueStore q -> (DB.Connection -> IO (Either ErrorType a)) -> ExceptT ErrorType IO a
 withDB op st action =
-  ExceptT $ E.try (withTransaction (dbStore st) action) >>= either logErr pure
+  ExceptT $ withTransaction (dbStore st) action `catchOwn'` logErr
   where
     logErr :: E.SomeException -> IO (Either ErrorType a)
     logErr e = logError ("STORE: " <> err) $> Left (STORE err)
@@ -694,7 +708,7 @@ deriving newtype instance FromField EncDataBytes
 
 instance ToField MsgId where toField = toField . Binary . unMsgId
 
-instance FromField MsgId where fromField = blobFieldDecoder mkMsgId
+instance FromField MsgId where fromField = blobFieldDecoder $ mkMsgId . SB.toShort
 
 deriving newtype instance ToField (RoundedSystemTime t)
 

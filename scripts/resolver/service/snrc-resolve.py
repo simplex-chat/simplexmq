@@ -38,13 +38,14 @@ Environment:
                          (default: mainnet,
                           0x58fc46996d975c57883564648bda5206d1a0102b)
   SNRC_REGISTRY_SIMPLEX  ENSRegistry for the .simplex deployment
-                         (default: empty — TLD not yet deployed)
+                         (default: mainnet,
+                          0x3ce23ef6a00d89105299b52aadd72b92681414be)
   SNRC_REGISTRAR_<TLD>   BaseRegistrar (ERC-721) for the TLD; expiry and status
-                         (default: mainnet for .testing, empty for .simplex)
+                         (default: mainnet)
   SNRC_CONTROLLER_<TLD>  SimplexController (proxy) for the TLD; reservations,
                          read from the policy its `namePolicy()` names, if any,
                          and through its `prices()` oracle what registering costs
-                         (default: mainnet for .testing, empty for .simplex)
+                         (default: mainnet)
   SNRC_PORT              Listen port (default: 8000)
   SNRC_BIND              Bind address (default: 0.0.0.0)
   SNRC_WORKERS           Worker processes sharing the port (default: CPU count, at most 4)
@@ -54,8 +55,6 @@ Environment:
   SNRC_LOG_FORMAT        text (key=value) or json (default: text)
   SNRC_LOG_COLOR         auto (on a terminal), always or never (default: auto)
   SNRC_LOG_LEVEL         debug, info, warning or error (default: info)
-  SNRC_TRUSTED_PROXIES   Comma-separated addresses or CIDRs of reverse proxies whose
-                         X-Forwarded-For names the client (default: none)
 
 Each TLD is a separate SNRC deployment with its own ENSRegistry; the
 resolver dispatches by the queried name's rightmost label.
@@ -74,7 +73,6 @@ Unrecognised payloads fall back to `0x`-prefixed raw hex.
 """
 
 import hashlib
-import ipaddress
 import json
 import logging
 import os
@@ -87,6 +85,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import lru_cache
+from http import HTTPStatus
 from http.client import BadStatusLine, HTTPConnection, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
@@ -99,6 +98,9 @@ BIND = os.environ.get("SNRC_BIND", "0.0.0.0")
 PORT = int(os.environ.get("SNRC_PORT", "8000"))
 # The smp-server gives up after 3 s, so a slower call only holds a thread.
 RPC_TIMEOUT_S = float(os.environ.get("SNRC_RPC_TIMEOUT", "") or 5)
+# Waits between startup reads while the node is not answering, doubling up to the maximum.
+STARTUP_RETRY_MIN_S = 1
+STARTUP_RETRY_MAX_S = 30
 # The node and the beacon client usually share the host, so not every core.
 MAX_DEFAULT_WORKERS = 4
 WORKERS = int(os.environ.get("SNRC_WORKERS", "") or min(MAX_DEFAULT_WORKERS, os.cpu_count() or 1))
@@ -108,15 +110,9 @@ MULTICALL = os.environ.get("SNRC_MULTICALL", "") or "0xcA11bde05977b363116702886
 LOG_FORMAT = os.environ.get("SNRC_LOG_FORMAT", "") or "text"
 LOG_COLOR = os.environ.get("SNRC_LOG_COLOR", "") or "auto"
 LOG_LEVEL = os.environ.get("SNRC_LOG_LEVEL", "") or "info"
-# Peers whose X-Forwarded-For is believed, such as the Docker gateway a reverse proxy on the host
-# connects through. Anyone else could put any address there.
-TRUSTED_PROXIES = tuple(
-    ipaddress.ip_network(p.strip(), strict=False) for p in os.environ.get("SNRC_TRUSTED_PROXIES", "").split(",") if p.strip()
-)
 
 # Each TLD is its own SNRC deployment with its own ENSRegistry. Dispatch
-# happens on the rightmost label of the queried name. Empty / unset means
-# "not deployed" — requests for that TLD return 400 with a clear error.
+# happens on the rightmost label of the queried name.
 # `... or "..."` makes the script's defaults the single source of truth:
 # unset AND empty-string both fall through to the literal. docker-compose
 # can therefore pass `SNRC_REGISTRY_TESTING=${SNRC_REGISTRY_TESTING:-}`
@@ -124,13 +120,15 @@ TRUSTED_PROXIES = tuple(
 REGISTRIES = {
     "testing": os.environ.get("SNRC_REGISTRY_TESTING", "")
     or "0x58fc46996d975c57883564648bda5206d1a0102b",  # mainnet .testing
-    "simplex": os.environ.get("SNRC_REGISTRY_SIMPLEX", ""),  # not deployed yet
+    "simplex": os.environ.get("SNRC_REGISTRY_SIMPLEX", "")
+    or "0x3ce23ef6a00d89105299b52aadd72b92681414be",
 }
 
 REGISTRARS = {
     "testing": os.environ.get("SNRC_REGISTRAR_TESTING", "")
     or "0xef47eb4384b46c89e4482a677c2cbcbd2a6fd85a",  # mainnet .testing
-    "simplex": os.environ.get("SNRC_REGISTRAR_SIMPLEX", ""),  # not deployed yet
+    "simplex": os.environ.get("SNRC_REGISTRAR_SIMPLEX", "")
+    or "0x4c0589dbc22862babb25eb72d11bba49d84aabe8",
 }
 
 CONTROLLERS = {
@@ -138,7 +136,8 @@ CONTROLLERS = {
     # Proxy address, not SimplexControllerImpl: storage is held by the proxy.
     # Recorded in deployments.json as ETHRegistrarController.
     or "0xeeb9b6bf5fb68fb726005f7ba549c2f4b32f2dad",  # mainnet .testing
-    "simplex": os.environ.get("SNRC_CONTROLLER_SIMPLEX", ""),  # not deployed yet
+    "simplex": os.environ.get("SNRC_CONTROLLER_SIMPLEX", "")
+    or "0x68fab655a0204865a2f3ab3a607037e09648c92b",
 }
 
 # The name policy each TLD's controller names, which holds its reservations in
@@ -548,6 +547,18 @@ def name_policies() -> dict:
     return policies
 
 
+def wait_for_name_policies() -> dict:
+    """name_policies(), read again until the node answers, as it starts with the resolver."""
+    delay = STARTUP_RETRY_MIN_S
+    while True:
+        try:
+            return name_policies()
+        except Exception as e:
+            log_event(logging.WARNING, "node_unavailable", error=type(e).__name__, message=str(e), retry_s=delay)
+        time.sleep(delay)
+        delay = min(delay * 2, STARTUP_RETRY_MAX_S)
+
+
 def pricing_params(tld: str):
     """What it costs to register a name under this TLD, in US cents, or None
     when no controller or price oracle is configured."""
@@ -839,6 +850,14 @@ def owner_call(registry: str, node: bytes):
     return registry, selector("owner(bytes32)") + node.hex()
 
 
+def subname_hook_call(registrar: str):
+    return registrar, selector("subnameHook()")
+
+
+def subname_owner_call(subnames: str, node: bytes):
+    return subnames, selector("ownerOf(uint256)") + node.hex()
+
+
 def text_call(resolver: str, node: bytes, key: str):
     return resolver, encode_text_call(node, key)
 
@@ -858,12 +877,16 @@ def lookup_reads(name: str):
         reads += [BLOCK_READ, eth_call_read(*expires_call(registrar, token)), eth_call_read(*grace_call(registrar))]
         if len(labels) == 2 and is_encoded_labelhash(labels[0]):
             reads.append(eth_call_read(*label_call(registrar, token)))
+        if len(labels) > 2:
+            reads.append(eth_call_read(*subname_hook_call(registrar)))
         if CONTROLLERS.get(tld):
             reads.append(eth_call_read(*reserved_call(NAME_POLICIES.get(tld, CONTROLLERS[tld]), token)))
     registry = REGISTRIES.get(tld)
     if registry:
         node = node_of(name)
         reads += [eth_call_read(*resolver_call(registry, node)), eth_call_read(*owner_call(registry, node))]
+        if len(labels) > 2:
+            reads.append(eth_call_read(*owner_call(registry, namehash(".".join(labels[-2:])))))
     return reads
 
 
@@ -1076,7 +1099,7 @@ def split_links(value: str) -> list:
 def upstream_error(subject: dict, e: Exception) -> dict:
     """The exception can carry the failing URL and SNRC_RPC can carry a provider
     key, so the text goes to the log and only the type to the caller."""
-    log_event(logging.WARNING, "upstream_error", **subject, error=type(e).__name__, message=str(e))
+    log_event(logging.WARNING, "upstream_error", error=type(e).__name__, message=str(e))
     return {
         **subject,
         "error": "upstreamError",
@@ -1084,13 +1107,12 @@ def upstream_error(subject: dict, e: Exception) -> dict:
     }
 
 
-def name_record(name: str):
+def name_record(name: str, owner: str):
     """The NameRecord for a registered name. A name with no resolver set still
     has one, with every field unset."""
     registry = REGISTRIES[name.rsplit(".", 1)[-1]]
     node = node_of(name)
     resolver_addr = decode_address(eth_call(*resolver_call(registry, node)))
-    owner = decode_address(eth_call(*owner_call(registry, node)))
     rec = {
         "name": canonical_name(name),
         "nickname": "",
@@ -1132,6 +1154,30 @@ def name_record(name: str):
     return rec
 
 
+def record_owner(name: str) -> str | None:
+    labels = name.split(".")
+    tld = labels[-1]
+    registry, registrar = REGISTRIES[tld], REGISTRARS.get(tld)
+    node = node_of(name)
+    owner = decode_address(eth_call(*owner_call(registry, node)))
+    if len(labels) == 2:
+        return owner
+    holder = decode_address(eth_call(*owner_call(registry, namehash(".".join(labels[-2:])))))
+    if owner == ZERO_ADDR:
+        return None
+    if owner == holder:
+        return owner
+    if not registrar:
+        return None
+    try:
+        if owner != decode_address(eth_call(*subname_hook_call(registrar))):
+            return None
+        held = decode_address(eth_call(*subname_owner_call(owner, node)))
+    except RuntimeError:
+        return None
+    return None if held == ZERO_ADDR else held
+
+
 def name_response(reg, registration_body):
     """The SMP protocol's NameResponse: the registration and the block read at."""
     return 200, {"lastBlockTs": reg["lastBlockTs"], "registration": registration_body}
@@ -1147,14 +1193,10 @@ def registration(name: str):
     reg = name_status(name)
     status = reg["status"]
     if status in ("registered", "grace"):
-        rec = name_record(name)
-        # the client checks that the record names what it asked about, so a
-        # hashed query the registrar cannot name is refused rather than answered
-        if rec["name"] is None:
-            return 502, {"name": name, "error": "labelNotRecorded"}
-        # a subname inherits the 2LD's status, so only its node's owner says
-        # whether anyone created it
-        if len(name.split(".")) > 2 and rec["owner"] == ZERO_ADDR:
+        owner = record_owner(name)
+        # a subname inherits the 2LD's status, so only its holder says whether
+        # it exists
+        if owner is None:
             # name_status reads pricing only when the name was already
             # unregistered, so read it here
             status = "unregistered"
@@ -1162,6 +1204,11 @@ def registration(name: str):
             if pricing:
                 reg.update({k: v for k, v in pricing.items() if not k.startswith("_")})
         else:
+            rec = name_record(name, owner)
+            # the client checks that the record names what it asked about, so a
+            # hashed query the registrar cannot name is refused rather than answered
+            if rec["name"] is None:
+                return 502, {"name": name, "error": "labelNotRecorded"}
             return name_response(reg, {
                 "type": "registered",
                 "expires": reg["expires"],
@@ -1217,19 +1264,19 @@ def resolve(name: str):
         return (404 if reg["status"] == "unregistered" else 410), body
 
     resolver_addr = decode_address(eth_call(*resolver_call(registry, node)))
+    owner = record_owner(name)
+    if owner is None:
+        return 404, {
+            "name": name,
+            **reg,
+            "status": "unregistered",
+            "error": "unregistered",
+            "message": "nobody holds this subname",
+        }
     if resolver_addr == ZERO_ADDR:
         # A registered name always resolves: with no resolver set the record is
         # still returned with every field unset, so "taken until <date>" stays
-        # answerable. For a subname, no owner means nobody created it.
-        owner = decode_address(eth_call(*owner_call(registry, node)))
-        if len(name.split(".")) > 2 and owner == ZERO_ADDR:
-            return 404, {
-                "name": name,
-                **reg,
-                "status": "unregistered",
-                "error": "unregistered",
-                "message": "this subname has never been created",
-            }
+        # answerable.
         return 200, {
             "name": canonical_name(name) or name,
             "nickname": "",
@@ -1245,8 +1292,6 @@ def resolve(name: str):
             "resolver": ZERO_ADDR,
             **reg,
         }
-
-    owner = decode_address(eth_call(*owner_call(registry, node)))
 
     prefetch(record_reads(resolver_addr, node))
     texts = {}
@@ -1300,7 +1345,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_one_request(self):
         # on a kept-alive connection these still hold the previous request's values
-        self._started = self._sent = self.path = self.headers = None
+        self._started = self._sent = self._route = None
         super().handle_one_request()
 
     def do_GET(self):  # noqa: N802 - http.server contract
@@ -1314,10 +1359,12 @@ class Handler(BaseHTTPRequestHandler):
         parts = [unquote(p) for p in path.split("/") if p]
 
         if parts == ["health"]:
+            self._route = "/health"
             self._respond(200, {"ok": True, "rpc": public_endpoint(RPC), "registries": REGISTRIES, **head_block()})
             return
 
         if len(parts) == 3 and parts[0] == "v2" and parts[1] == "resolve":
+            self._route = "/v2/resolve"
             name = parts[2].strip().lower()
             if not name or "." not in name:
                 self._respond(400, {"name": name, "error": "notFullyQualified"})
@@ -1335,6 +1382,7 @@ class Handler(BaseHTTPRequestHandler):
             parts = ["resolve", parts[2]]
 
         if len(parts) == 2 and parts[0] == "resolve":
+            self._route = "/resolve"
             name = parts[1].strip().lower()
             if not name or "." not in name:
                 self._respond(
@@ -1384,22 +1432,19 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def address_string(self) -> str:
-        forwarded = self.headers.get_all("X-Forwarded-For") if self.headers else None
-        return client_address(self.client_address[0], ",".join(forwarded) if forwarded else None)
+    def send_error(self, code, message=None, explain=None):
+        super().send_error(code, None, explain)
 
     def log_request(self, code="-", size="-"):
         started = self._started
-        path = urlparse(self.path).path if self.path else None
+        status = getattr(code, "value", code)
         log_event(
-            # the container's health check runs every 30 s
-            logging.DEBUG if path == "/health" else logging.INFO,
+            logging.WARNING if status >= HTTPStatus.INTERNAL_SERVER_ERROR else logging.DEBUG,
             "request",
-            client=self.address_string(),
             worker=os.getpid(),
             method=getattr(self, "command", None),
-            path=unquote(self.path) if self.path else None,
-            status=getattr(code, "value", code),
+            route=self._route,
+            status=status,
             bytes=self._sent,
             ms=round((time.monotonic() - started) * 1000) if started else None,
         )
@@ -1408,10 +1453,10 @@ class Handler(BaseHTTPRequestHandler):
         message = fmt % args
         # a kept-alive connection left idle is closed on purpose
         level = logging.DEBUG if message.startswith("Request timed out") else logging.WARNING
-        log_event(level, "http_error", client=self.address_string(), worker=os.getpid(), message=message)
+        log_event(level, "http_error", worker=os.getpid(), message=message)
 
     def log_message(self, fmt, *args):
-        log_event(logging.INFO, "http", client=self.address_string(), message=fmt % args)
+        log_event(logging.INFO, "http", message=fmt % args)
 
 
 class ResolverServer(ThreadingHTTPServer):
@@ -1423,42 +1468,15 @@ class ResolverServer(ThreadingHTTPServer):
         error = sys.exc_info()[1]
         if isinstance(error, ConnectionError):
             # the smp-server hung up, usually after its own timeout
-            log_event(logging.WARNING, "client_gone", client=client_address[0], worker=os.getpid(), error=type(error).__name__)
+            log_event(logging.WARNING, "client_gone", worker=os.getpid(), error=type(error).__name__)
         else:
-            log_event(logging.ERROR, "request_failed", client=client_address[0], worker=os.getpid(), exc_info=True)
+            log_event(logging.ERROR, "request_failed", worker=os.getpid(), exc_info=True)
 
 
 def public_endpoint(url: str) -> str:
     """The RPC endpoint without credentials, path or query, where a provider key would be."""
     parsed = urlparse(url)
     return f"{parsed.scheme}://{parsed.netloc.rpartition('@')[2]}"
-
-
-def client_address(peer: str, forwarded_for: str | None) -> str:
-    """The peer, or behind trusted proxies the last X-Forwarded-For address none of them added."""
-    if not forwarded_for or not _trusted(peer):
-        return peer
-    hops = [hop.strip() for hop in forwarded_for.split(",")]
-    for hop in reversed(hops):
-        # an address it cannot read, and anything claimed before it, is not believed
-        if _address(hop) is None:
-            return peer
-        if not _trusted(hop):
-            return hop
-    return hops[0]
-
-
-def _address(text: str):
-    try:
-        ip = ipaddress.ip_address(text)
-    except ValueError:
-        return None
-    return ip.ipv4_mapped or ip if ip.version == 6 else ip
-
-
-def _trusted(text: str) -> bool:
-    ip = _address(text)
-    return ip is not None and any(ip in net for net in TRUSTED_PROXIES)
 
 
 def serve(reuse_port: bool):
@@ -1520,11 +1538,10 @@ def supervise(workers: int):
 
 def main():
     setup_logging()
-    try:
-        NAME_POLICIES.update(name_policies())
-    except Exception:
-        log_event(logging.ERROR, "startup_failed", exc_info=True)
-        sys.exit(1)
+    # as PID 1 in the container, the process ignores SIGTERM without a handler
+    signal.signal(signal.SIGTERM, stop_on)
+    signal.signal(signal.SIGINT, stop_on)
+    NAME_POLICIES.update(wait_for_name_policies())
     log_event(
         logging.INFO,
         "listening",
@@ -1534,13 +1551,10 @@ def main():
         rpc=public_endpoint(RPC),
         registries=",".join(f"{tld}={addr or '-'}" for tld, addr in REGISTRIES.items()),
         name_policies=",".join(f"{tld}={NAME_POLICIES.get(tld, '-')}" for tld in CONTROLLERS),
-        trusted_proxies=",".join(map(str, TRUSTED_PROXIES)) or None,
     )
     if WORKERS > 1:
         supervise(WORKERS)
     else:
-        signal.signal(signal.SIGTERM, stop_on)
-        signal.signal(signal.SIGINT, stop_on)
         serve(reuse_port=False)
 
 

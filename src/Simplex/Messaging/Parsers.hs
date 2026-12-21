@@ -1,4 +1,5 @@
 {-# LANGUAGE CPP #-}
+{-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -21,9 +22,9 @@ module Simplex.Messaging.Parsers
     singleFieldJSON_,
     defaultJSON,
     textP,
-    pattern SingleFieldJSONTag,
-    pattern TaggedObjectJSONTag,
-    pattern TaggedObjectJSONData,
+    data SingleFieldJSONTag,
+    data TaggedObjectJSONTag,
+    data TaggedObjectJSONData,
   ) where
 
 import Control.Monad.Trans.Except
@@ -37,8 +38,6 @@ import qualified Data.ByteString.Char8 as B
 import Data.Char (isAlphaNum, toLower)
 import Data.String
 import qualified Data.Text as T
-import Data.Time.Clock (UTCTime)
-import Data.Time.ISO8601 (parseISO8601)
 import Simplex.Messaging.Util (safeDecodeUtf8, (<$?>))
 import Text.Read (readMaybe)
 
@@ -55,9 +54,6 @@ rawBase64P = A.takeWhile1 (\c -> isAlphaNum c || c == '+' || c == '/')
 
 -- rawBase64UriP :: Parser ByteString
 -- rawBase64UriP = A.takeWhile1 (\c -> isAlphaNum c || c == '-' || c == '_')
-
-tsISO8601P :: Parser UTCTime
-tsISO8601P = maybe (fail "timestamp") pure . parseISO8601 . B.unpack =<< A.takeTill wordEnd
 
 parse :: Parser a -> e -> (ByteString -> Either e a)
 parse parser err = first (const err) . parseAll parser
@@ -76,12 +72,6 @@ parseRead = (>>= maybe (fail "cannot read") pure . readMaybe . B.unpack)
 
 parseRead1 :: Read a => Parser a
 parseRead1 = parseRead $ A.takeTill wordEnd
-
-parseRead2 :: Read a => Parser a
-parseRead2 = parseRead $ do
-  w1 <- A.takeTill wordEnd <* A.char ' '
-  w2 <- A.takeTill wordEnd
-  pure $ w1 <> " " <> w2
 
 wordEnd :: Char -> Bool
 wordEnd c = c == ' ' || c == '\n'

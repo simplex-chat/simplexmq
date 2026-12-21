@@ -24,6 +24,7 @@ module Simplex.Messaging.Encoding.String
 where
 
 import Control.Applicative (optional)
+import Control.Monad ((<$!>))
 import Data.Aeson (FromJSON (..), ToJSON (..))
 import qualified Data.Aeson as J
 import qualified Data.Aeson.Encoding as JE
@@ -33,6 +34,8 @@ import qualified Data.Attoparsec.ByteString.Char8 as A
 import qualified Data.ByteString.Base64.URL as U
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Char (isAlphaNum)
 import Data.Int (Int64)
 import Data.IntSet (IntSet)
@@ -79,6 +82,14 @@ instance StrEncoding ByteString where
   strDecode = U.decode
   {-# INLINE strDecode #-}
   strP = base64urlP
+  {-# INLINE strP #-}
+
+instance StrEncoding ShortByteString where
+  strEncode = strEncode . SB.fromShort
+  {-# INLINE strEncode #-}
+  strDecode s = SB.toShort <$!> strDecode s
+  {-# INLINE strDecode #-}
+  strP = strP >>= \s -> pure $! SB.toShort s
   {-# INLINE strP #-}
 
 base64urlP :: Parser ByteString

@@ -2,12 +2,12 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedLists #-}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TypeApplications #-}
@@ -21,6 +21,7 @@ import Control.Logger.Simple
 import Control.Monad (forM, forM_, forever, replicateM_)
 import Control.Monad.Trans.Except (ExceptT, runExceptT)
 import Data.ByteString.Char8 (ByteString)
+import qualified Data.ByteString.Char8 as B
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as L
 import Data.Time.Clock (getCurrentTime)
@@ -34,7 +35,7 @@ import Simplex.Messaging.Agent.Protocol hiding (CON, CONF, INFO, REQ)
 import qualified Simplex.Messaging.Agent.Protocol as A
 import Simplex.Messaging.Client
 import qualified Simplex.Messaging.Crypto as C
-import Simplex.Messaging.Crypto.Ratchet (pattern PQSupportOn)
+import Simplex.Messaging.Crypto.Ratchet (data PQSupportOn)
 import qualified Simplex.Messaging.Crypto.Ratchet as CR
 import Simplex.Messaging.Protocol (EncRcvMsgBody (..), MsgBody, QueueReqData (..), RcvMessage (..), SubscriptionMode (..), maxMessageLength, noMsgFlags)
 import qualified Simplex.Messaging.Protocol as SMP
@@ -49,6 +50,16 @@ import Test.Hspec hiding (fit, it, xit)
 import UnliftIO
 import Util
 
+#if defined(dbServerPostgres)
+import Data.Hashable (hash)
+import Data.Int (Int64)
+import Database.PostgreSQL.Simple (Binary (..), Only (..))
+import qualified Database.PostgreSQL.Simple as PSQL
+import Database.PostgreSQL.Simple.Types (Query (..))
+import Simplex.Messaging.Agent.Store.Postgres.Options (DBOpts (..))
+import Simplex.Messaging.Server.Env.STM (defaultForwardWorkers)
+#endif
+
 smpProxyTests :: SpecWith AStoreType
 smpProxyTests = do
   describe "server configuration" $ do
@@ -61,16 +72,18 @@ smpProxyTests = do
       testProxyReconnectAfterRelayRestart
     it "closes connection to relay after sender disconnects mid-connection" $ \_ ->
       testProxyClosesRelayConnectionAfterDisconnect
+    it "does not keep oversized forwarded command" $ \_ ->
+      testForwardOversizedNotKept
+    it "fails commands of closed client at once" $ \_ ->
+      testClosedClientCommandsFail
+    it "delivers late response to the message queue" $ \_ ->
+      testLateResponseDelivered
+    it "passes no response without its message when the session ends" $ \_ ->
+      testSessionEndResponseMessage
   describe "agent client reconnection" $ do
     it "reconnects after a connect is cancelled mid-flight" $ \_ ->
       testAgentClientReconnectAfterCancel
   describe "proxy requests" $ do
-    describe "bad relay URIs" $ do
-      xit "host not resolved" todo
-      xit "when SMP port blackholed" todo
-      xit "no SMP service at host/port" todo
-      xit "bad SMP fingerprint" todo
-    xit "batching proxy requests" todo
     it "relay rejects forwarded command with changed version" $ \_ ->
       testChangedFwdVersion
     it "proxy rejects forwarded correlation ID that is not 24 bytes" $ \_ ->
@@ -111,21 +124,16 @@ smpProxyTests = do
         it "1x1000" $ twoServersFirstProxy $ deliver 1000
         it "5x200" $ twoServersFirstProxy $ 5 `inParrallel` deliver 200
         it "10x100" $ twoServersFirstProxy $ 10 `inParrallel` deliver 100
+        it "100x10 N1" $ twoServersFirstProxy $ withNumCapabilities 1 $ 100 `inParrallel` deliver 10
+        it "100x10 N4 C1" $ twoServersNoConc $ withNumCapabilities 4 $ 100 `inParrallel` deliver 10
+        it "100x10 N4 C2" $ twoServersFirstProxy $ withNumCapabilities 4 $ 100 `inParrallel` deliver 10
+        it "100x10 N4 C16" $ twoServersMoreConc $ withNumCapabilities 4 $ 100 `inParrallel` deliver 10
+        it "100x10 N" $ twoServersFirstProxy $ withNCPUCapabilities $ 100 `inParrallel` deliver 10
+        itCI "500x20" $ twoServersFirstProxy $ 500 `inParrallel` deliver 20
       describe "stress test - no host" $ do
         it "1x1000, no delay" $ oneServer $ proxyConnectDeadRelay 1000 0 srv1
-        xit "1x1000, 100ms" $ oneServer $ proxyConnectDeadRelay 1000 100000 srv1
-        xit "100x1000, 100ms" $ oneServer $ 100 `inParrallel` (randomRIO (0, 1000000) >>= threadDelay >> proxyConnectDeadRelay 1000 100000 srv1)
-      xdescribe "stress test 10k" $ do
-        let deliver n = deliverMessagesViaProxy srv1 srv2 C.SEd448 [] (map bshow [1 :: Int .. n])
-        it "1x10000" $ twoServersFirstProxy $ deliver 10000
-        it "5x2000" $ twoServersFirstProxy $ 5 `inParrallel` deliver 2000
-        it "10x1000" $ twoServersFirstProxy $ 10 `inParrallel` deliver 1000
-        it "100x100 N1" $ twoServersFirstProxy $ withNumCapabilities 1 $ 100 `inParrallel` deliver 100
-        it "100x100 N4 C1" $ twoServersNoConc $ withNumCapabilities 4 $ 100 `inParrallel` deliver 100
-        it "100x100 N4 C2" $ twoServersFirstProxy $ withNumCapabilities 4 $ 100 `inParrallel` deliver 100
-        it "100x100 N4 C16" $ twoServersMoreConc $ withNumCapabilities 4 $ 100 `inParrallel` deliver 100
-        it "100x100 N" $ twoServersFirstProxy $ withNCPUCapabilities $ 100 `inParrallel` deliver 100
-        it "500x20" $ twoServersFirstProxy $ 500 `inParrallel` deliver 20
+        it "1x100, 100ms" $ oneServer $ proxyConnectDeadRelay 100 100000 srv1
+        it "100x100, 100ms" $ oneServer $ 100 `inParrallel` (randomRIO (0, 1000000) >>= threadDelay >> proxyConnectDeadRelay 100 100000 srv1)
     describe "agent API" $ do
       describe "one server" $ do
         it "always via proxy" $ oneServer $
@@ -155,9 +163,7 @@ smpProxyTests = do
       describe "stress test 1k" $ do
         let deliver nAgents nMsgs = agentDeliverMessagesViaProxyConc (replicate nAgents [srv1]) (map bshow [1 :: Int .. nMsgs])
         it "2 agents, 250 messages" $ oneServer $ deliver 2 250
-      xdescribe "stress test 10k" $ do
-        let deliver nAgents nMsgs = agentDeliverMessagesViaProxyConc (replicate nAgents [srv1]) (map bshow [1 :: Int .. nMsgs])
-        it "25 agents, 300 pairs, 17 messages" $ oneServer $ withNumCapabilities 4 $ deliver 25 17
+        it "10 agents, 45 pairs, 11 messages" $ oneServer $ withNumCapabilities 4 $ deliver 10 11
   where
     twoServers test msType = twoServers_ (proxyCfgMS msType) (proxyCfgMS msType) test msType
     twoServersFirstProxy test msType = twoServers_ (proxyCfgMS msType) (updateCfg (cfgMS msType) $ \cfg_ -> cfg_ {msgQueueQuota = 128}) test msType
@@ -271,8 +277,7 @@ agentDeliverMessageViaProxy aTestCfg@(aSrvs, _, aViaProxy) bTestCfg@(bSrvs, _, b
       2 <- msgId <$> A.sendMessage alice bobId pqEnc noMsgFlags msg2
       get alice ##> ("", bobId, A.SENT (baseId + 2) aProxySrv)
       get bob =##> \case ("", c, Msg' _ pq msg1') -> c == aliceId && pq == pqEnc && msg1 == msg1'; _ -> False
-      ackMessage bob aliceId (baseId + 1) Nothing
-      get bob =##> \case ("", c, Msg' _ pq msg2') -> c == aliceId && pq == pqEnc && msg2 == msg2'; _ -> False
+      ackGetNext bob aliceId (baseId + 1) $ \case ("", c, Msg' _ pq msg2') -> c == aliceId && pq == pqEnc && msg2 == msg2'; _ -> False
       ackMessage bob aliceId (baseId + 2) Nothing
       let bProxySrv = if bViaProxy then Just $ L.head bSrvs else Nothing
       3 <- msgId <$> A.sendMessage bob aliceId pqEnc noMsgFlags msg1
@@ -280,8 +285,7 @@ agentDeliverMessageViaProxy aTestCfg@(aSrvs, _, aViaProxy) bTestCfg@(bSrvs, _, b
       4 <- msgId <$> A.sendMessage bob aliceId pqEnc noMsgFlags msg2
       get bob ##> ("", aliceId, A.SENT (baseId + 4) bProxySrv)
       get alice =##> \case ("", c, Msg' _ pq msg1') -> c == bobId && pq == pqEnc && msg1 == msg1'; _ -> False
-      ackMessage alice bobId (baseId + 3) Nothing
-      get alice =##> \case ("", c, Msg' _ pq msg2') -> c == bobId && pq == pqEnc && msg2 == msg2'; _ -> False
+      ackGetNext alice bobId (baseId + 3) $ \case ("", c, Msg' _ pq msg2') -> c == bobId && pq == pqEnc && msg2 == msg2'; _ -> False
       ackMessage alice bobId (baseId + 4) Nothing
   where
     msgId = subtract baseId . fst
@@ -332,7 +336,7 @@ agentDeliverMessagesViaProxyConc agentServers msgs =
           forever $
             get bob >>= \case
               ("", _, A.SENT _ _) -> pure ()
-              ("", _, Msg' mId' _ _) -> runExceptT' $ ackMessage alice bobId mId' Nothing
+              ("", _, Msg' mId' _ _) -> runExceptT' $ ackMessageAsync alice "" bobId mId' Nothing
               huh -> fail (show huh)
       bSender <- async $ forM_ msgs $ runExceptT' . A.sendMessage bob aliceId pqEnc noMsgFlags
       aRecipient <-
@@ -340,7 +344,8 @@ agentDeliverMessagesViaProxyConc agentServers msgs =
           forever $
             get alice >>= \case
               ("", _, A.SENT _ _) -> pure ()
-              ("", _, Msg' mId' _ _) -> runExceptT' $ ackMessage alice bobId mId' Nothing
+              ("", _, Msg' mId' _ _) -> runExceptT' $ ackMessageAsync alice "" bobId mId' Nothing
+              ("", _, OK) -> pure ()
               huh -> fail (show huh)
       logDebug "run waiting..."
       a2b <- async $ (waitCatch aSender >>= either throwIO pure) `finally` cancel bRecipient -- stopped sender cancels paired recipient loop
@@ -392,9 +397,8 @@ agentViaProxyRetryOffline = do
           3 <- msgId <$> A.sendMessage alice bobId pqEnc noMsgFlags msg1
           bob `down` aliceId
         withServer2 $ \_ -> runRight_ $ do
-          bob `up` aliceId
+          withUP bob aliceId $ \case ("", _, Msg' _ pq msg1') -> pq == pqEnc && msg1 == msg1'; _ -> False
           get alice ##> ("", bobId, A.SENT (baseId + 3) aProxySrv)
-          get bob =##> \case ("", c, Msg' _ pq msg1') -> c == aliceId && pq == pqEnc && msg1 == msg1'; _ -> False
           ackMessage bob aliceId (baseId + 3) Nothing
         runRight_ $ do
           -- proxy relay down
@@ -417,7 +421,6 @@ agentViaProxyRetryOffline = do
     withServer_ storeLog storeMsgs storeNtfs =
       let cfg' = updateCfg (memoryCfg proxyCfg storeLog storeMsgs) $ \cfg_ -> cfg_ {storeNtfsFile = Just storeNtfs}
        in withSmpServerConfigOn (transport @TLS) cfg'
-    a `up` cId = nGet a =##> \case ("", "", UP _ [c]) -> c == cId; _ -> False
     a `down` cId = nGet a =##> \case ("", "", DOWN _ [c]) -> c == cId; _ -> False
     aCfg = agentCfg {messageRetryInterval = fastMessageRetryInterval}
     baseId = 1
@@ -512,6 +515,66 @@ testForwardedAuthErrorDelay =
       sendTime `shouldSatisfy` (>= 0.5)
       getLinkTime `shouldSatisfy` (>= 0.5)
 
+#if defined(dbServerPostgres)
+smpProxyPostgresTests :: Spec
+smpProxyPostgresTests =
+  it "relay processes forwarded messages to other queues while one queue is locked" testForwardedQueueLocked
+
+testForwardedQueueLocked :: HasTestEnv => IO ()
+testForwardedQueueLocked =
+  withSmpServerConfigOn (transport @TLS) proxyCfg testPort $ \_ ->
+    withSmpServerConfigOn (transport @TLS) (updateCfg (cfgS2QS SQSPostgres) $ \cfg_ -> cfg_ {prometheusInterval = Just 1}) testPort2 $ \_ -> do
+      g <- C.newRandom
+      ts <- getCurrentTime
+      rc <- either (fail . show) pure =<< getProtocolClient g NRMInteractive (2, testSMPServer2, Nothing) defaultSMPClientConfig [] Nothing ts (\_ -> pure ())
+      let newQueue = do
+            (rPub, rPriv) <- atomically $ C.generateAuthKeyPair C.SEd448 g
+            (rdhPub, _ :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
+            SMP.QIK {rcvId, sndId} <- runExceptT' $ createSMPQueue rc NRMInteractive Nothing (rPub, rPriv) rdhPub Nothing SMOnlyCreate (QRMessaging Nothing) Nothing
+            pure (rcvId, sndId)
+          queueWorker (SMP.EntityId sId) = hash sId `mod` defaultForwardWorkers
+      (SMP.EntityId rIdA, sIdA) <- newQueue
+      let newQueueB = newQueue >>= \(_, sId) -> if queueWorker sId == queueWorker sIdA then newQueueB else pure sId
+      sIdB <- newQueueB
+      pc <- either (fail . show) pure =<< getProtocolClient g NRMInteractive (1, testSMPServer, Nothing) defaultSMPClientConfig [] Nothing ts (\_ -> pure ())
+      sess <- runExceptT' $ connectSMPProxiedRelay pc NRMInteractive testSMPServer2 Nothing
+      let proxySend sId = runExceptT' $ proxySMPMessage pc NRMInteractive sess Nothing sId noMsgFlags "hello"
+      withPostgres $ \locker -> withPostgres $ \db -> do
+        PSQL.begin locker
+        [Only (1 :: Int)] <- PSQL.query locker "SELECT 1 FROM msg_queues WHERE recipient_id = ? FOR UPDATE" (Only $ Binary rIdA)
+        [Only (lockerPid :: Int)] <- PSQL.query_ locker "SELECT pg_backend_pid()"
+        withAsync (proxySend sIdA) $ \sendA -> do
+          let waitBlocked =
+                PSQL.query db "SELECT count(*) FROM pg_locks WHERE NOT granted AND ? = ANY(pg_blocking_pids(pid))" (Only lockerPid) >>= \case
+                  [Only (n :: Int64)] | n > 0 -> pure ()
+                  _ -> threadDelay 10000 >> waitBlocked
+          timeout 10000000 waitBlocked `shouldReturn` Just ()
+          timeout 10000000 (proxySend sIdB) `shouldReturn` Just (Right ())
+          withAsync (proxySend sIdA) $ \sendA' -> do
+            threadDelay 1500000
+            metric "simplex_smp_forward_worker_queue_length" `shouldReturn` 1
+            Nothing <- poll sendA
+            PSQL.rollback locker
+            wait sendA `shouldReturn` Right ()
+            wait sendA' `shouldReturn` Right ()
+        threadDelay 1500000
+        metric "simplex_smp_forward_worker_cmd_ms_count" `shouldReturn` 3
+        maxMs <- metric "simplex_smp_forward_worker_cmd_ms_max"
+        maxMs `shouldSatisfy` (>= 1500)
+        metric "simplex_smp_forward_worker_cmd_ms_sum" >>= (`shouldSatisfy` (>= maxMs + 1000))
+  where
+    metric name = do
+      ms <- map B.words . B.lines <$> B.readFile testPrometheusMetricsFile
+      case [v | n : v : _ <- ms, n == name] of
+        [v] -> pure (read $ B.unpack v :: Int)
+        _ -> fail $ "no metric " <> B.unpack name
+    withPostgres = bracket connectPostgres PSQL.close
+    connectPostgres = do
+      db <- PSQL.connectPostgreSQL testServerDBConnstr
+      _ <- PSQL.execute_ db $ Query $ "SET search_path TO " <> schema testStoreDBOpts2
+      pure db
+#endif
+
 -- Shared "phase 2" of the reconnection tests: start a healthy relay, confirm it is reachable
 -- directly (PING, not via the proxy) so a proxy failure can only mean the proxy didn't reconnect,
 -- let any stored connection error expire, then require the proxy to establish the session (PKEY).
@@ -567,6 +630,75 @@ testProxyClosesRelayConnectionAfterDisconnect =
       race_ (atomically $ takeTMVar accepted) requestRelaySession
       timeout 1000000 (atomically $ takeTMVar closed) `shouldReturn` Just ()
 
+testForwardOversizedNotKept :: HasTestEnv => IO ()
+testForwardOversizedNotKept =
+  withSmpServerConfigOn (transport @TLS) proxyCfg testPort $ \_ -> do
+    g <- C.newRandom
+    ts <- getCurrentTime
+    let proxyClientCfg = defaultSMPClientConfig {serverVRange = supportedProxyClientSMPRelayVRange, agreeSecret = True, proxyServer = True}
+    c <- either (fail . show) pure =<< getProtocolClient g NRMBackground (1, testSMPServer, Nothing) proxyClientCfg [] Nothing ts (\_ -> pure ())
+    (k, _) <- atomically $ C.generateKeyPair @'C.X25519 g
+    let et = SMP.EncTransmission $ B.replicate smpBlockSize 'a'
+    runExceptT (forwardSMPTransmission c (either error id $ C.corrCbNonce "123456789012345678901234") currentClientSMPRelayVersion k et)
+      `shouldReturn` Left (PCETransportError TELargeMsg)
+    pClientSentCommandsCount c `shouldReturn` 0
+
+testClosedClientCommandsFail :: HasTestEnv => IO ()
+testClosedClientCommandsFail =
+  withSmpServerConfigOn (transport @TLS) cfg testPort $ \_ -> do
+    g <- C.newRandom
+    ts <- getCurrentTime
+    closed <- newEmptyTMVarIO
+    c <- either (fail . show) pure =<< getProtocolClient g NRMBackground (1, testSMPServer, Nothing) defaultSMPClientConfig [] Nothing ts (\_ -> atomically $ putTMVar closed ())
+    closeProtocolClient c
+    atomically $ takeTMVar closed
+    Just rs <- timeout 1000000 $ sendProtocolCommands c NRMBackground $ L.fromList $ replicate 300 (NoEntity, Nothing, SMP.Cmd SMP.SIdleClient SMP.PING)
+    forM_ rs $ \(Response _ r) -> r `shouldBe` Left (PCENetworkError SMP.NEFailedError)
+    pClientSentCommandsCount c `shouldReturn` 0
+    atomically (lengthTBQueue $ pClientSndQ c) `shouldReturn` 0
+
+testLateResponseDelivered :: HasTestEnv => IO ()
+testLateResponseDelivered =
+  withSmpServerConfigOn (transport @TLS) (updateCfg cfg $ \cfg_ -> cfg_ {authErrorDelay = 2000000}) testPort $ \_ -> do
+    g <- C.newRandom
+    ts <- getCurrentTime
+    msgQ <- newTBQueueIO 4
+    c <- either (fail . show) pure =<< getProtocolClient g NRMBackground (1, testSMPServer, Nothing) defaultSMPClientConfig [] (Just msgQ) ts (\_ -> pure ())
+    rId <- atomically $ SMP.EntityId <$> C.randomShortBytes 24 g
+    (_, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+    runExceptT (sendProtocolCommand_ c NRMBackground Nothing (Just 100000) (Just rpKey) rId (SMP.Cmd SMP.SRecipient SMP.SUB))
+      `shouldReturn` Left PCEResponseTimeout
+    pClientSentCommandsCount c `shouldReturn` 1
+    (_, _, [(_, STResponse _ (Left (PCEProtocolError SMP.AUTH)))]) <- atomically $ readTBQueue msgQ
+    pClientSentCommandsCount c `shouldReturn` 0
+
+testSessionEndResponseMessage :: HasTestEnv => IO ()
+testSessionEndResponseMessage =
+  withSmpServerConfigOn (transport @TLS) cfg testPort $ \_ -> do
+    g <- C.newRandom
+    ts <- getCurrentTime
+    let connect clientId msgQ_ = either (fail . show) pure =<< getProtocolClient g NRMBackground (clientId, testSMPServer, Nothing) defaultSMPClientConfig [] msgQ_ ts (\_ -> pure ())
+    sc <- connect 1 Nothing
+    (rPub, rPriv) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+    (rdhPub, rdhPriv :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
+    SMP.QIK {rcvId, sndId, rcvPublicDhKey = srvDh} <- runExceptT' $ createSMPQueue sc NRMBackground Nothing (rPub, rPriv) rdhPub Nothing SMOnlyCreate (QRMessaging Nothing) Nothing
+    runExceptT' $ sendSMPMessage sc NRMBackground Nothing sndId noMsgFlags "hello"
+    msgQ <- newTBQueueIO 1
+    c <- connect 2 $ Just msgQ
+    atomically $ writeTBQueue msgQ (transportSession' c, thParams c, [(NoEntity, STEvent (Right SMP.OK))])
+    get1 <- async $ runExceptT $ getSMPMessage c rPriv rcvId
+    threadDelay 500000
+    closeProtocolClient c
+    timeout 1000000 (wait get1) `shouldReturn` Just (Left $ PCENetworkError SMP.NEFailedError)
+    (_, _, [(_, STEvent (Right SMP.OK))]) <- atomically $ readTBQueue msgQ
+    atomically (isEmptyTBQueue msgQ) `shouldReturn` True
+    msgQ' <- newTBQueueIO 1
+    c' <- connect 3 $ Just msgQ'
+    Just RcvMessage {msgId, msgBody = EncRcvMsgBody body} <- runExceptT' $ getSMPMessage c' rPriv rcvId
+    decryptMsgV3 (C.dh' srvDh rdhPriv) msgId body `shouldBe` Right "hello"
+    (_, _, [(_, STEvent (Right (SMP.MSG RcvMessage {msgId = msgId'})))]) <- atomically $ readTBQueue msgQ'
+    msgId' `shouldBe` msgId
+
 -- Bug B (same root cause as the proxy, in the messaging agent): getSMPServerClient inserts an
 -- empty SessionVar into smpClients, then connects inside newProtocolClient's tryAllErrors, which
 -- rethrows async exceptions. If the connecting thread is cancelled mid-connect, putTMVar is
@@ -594,9 +726,6 @@ testAgentClientReconnectAfterCancel =
         { smp = userServers [testSMPServer2],
           netCfg = (netCfg initAgentServers) {tcpConnectTimeout = NetworkTimeout 4000000 4000000}
         }
-
-todo :: AStoreType -> IO ()
-todo _ = fail "TODO"
 
 runExceptT' :: Exception e => ExceptT e IO a -> IO a
 runExceptT' a = runExceptT a >>= either throwIO pure

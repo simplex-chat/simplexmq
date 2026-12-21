@@ -9,8 +9,11 @@
 
 module CoreTests.BatchingTests (batchingTests) where
 
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (async, cancel)
 import Control.Concurrent.STM
 import Control.Monad
+import Control.Monad.Trans.Except (runExceptT)
 import Crypto.Random (ChaChaDRG)
 import qualified Data.ByteString as B
 import Data.ByteString.Char8 (ByteString)
@@ -44,10 +47,20 @@ batchingTests = do
     it "should break on large message" testClientBatchWithLargeMessage
   describe "tDecodeServer" $
     it "should copy IDs out of received block" testDecodeServerCopiesIds
+  describe "sendProtocolCommand_" $ do
+    it "should not queue command after timeout or cancellation" testCommandNotQueuedAfterEnd
+    it "should not keep timed out command" testTimedOutCommandNotKept
+    it "should not keep command of cancelled thread" testCancelledCommandNotKept
+    it "should not keep command not sent before timeout, with message queue" testUnsentCommandNotKeptMsgQ
+    it "should not keep command not sent by cancelled thread, with message queue" testCancelledUnsentCommandNotKeptMsgQ
+  describe "sendProtocolCommands" $ do
+    it "should not keep command that is too large" testLargeBatchCommandNotKept
+    it "should not keep commands of cancelled batch" testCancelledBatchNotKept
+    it "should not queue batch after cancellation" testBatchNotQueuedAfterEnd
 
 testBatchSubscriptions :: IO ()
 testBatchSubscriptions = do
-  sessId <- atomically . C.randomBytes 32 =<< C.newRandom
+  sessId <- atomically . C.randomShortBytes 32 =<< C.newRandom
   subs <- replicateM 300 $ randomSUB sessId
   let thParams = testTHandleParams sessId
   let batches = batchTransmissions thParams $ L.fromList subs
@@ -58,7 +71,7 @@ testBatchSubscriptions = do
 
 testBatchWithMessage :: IO ()
 testBatchWithMessage = do
-  sessId <- atomically . C.randomBytes 32 =<< C.newRandom
+  sessId <- atomically . C.randomShortBytes 32 =<< C.newRandom
   subs1 <- replicateM 60 $ randomSUB sessId
   send <- randomSEND sessId 8000
   subs2 <- replicateM 40 $ randomSUB sessId
@@ -72,7 +85,7 @@ testBatchWithMessage = do
 
 testBatchWithLargeMessage :: IO ()
 testBatchWithLargeMessage = do
-  sessId <- atomically . C.randomBytes 32 =<< C.newRandom
+  sessId <- atomically . C.randomShortBytes 32 =<< C.newRandom
   subs1 <- replicateM 60 $ randomSUB sessId
   send <- randomSEND sessId 17000
   subs2 <- replicateM 150 $ randomSUB sessId
@@ -172,7 +185,7 @@ testClientBatchWithLargeMessage = do
 
 testDecodeServerCopiesIds :: IO ()
 testDecodeServerCopiesIds = do
-  sessId <- atomically . C.randomBytes 32 =<< C.newRandom
+  sessId <- atomically . C.randomShortBytes 32 =<< C.newRandom
   subs <- replicateM 2 $ randomSUB sessId
   let thParams = testTHandleParams sessId
   [TBTransmissions s 2 _] <- pure $ batchTransmissions thParams $ L.fromList subs
@@ -181,9 +194,86 @@ testDecodeServerCopiesIds = do
     Right (_, _, (corrId', entId', _)) <- pure $ tDecodeServer @SMPVersion @ErrorType @Cmd (testTHandleParams sessId) t
     (corrId', entId') `shouldBe` (corrId, entId)
     sharesBuffer s (bs corrId) `shouldReturn` True
-    sharesBuffer s (unEntityId entId) `shouldReturn` True
     sharesBuffer s (bs corrId') `shouldReturn` False
-    sharesBuffer s (unEntityId entId') `shouldReturn` False
+
+testCommandNotQueuedAfterEnd :: IO ()
+testCommandNotQueuedAfterEnd = do
+  client <- testClientStub
+  let sndQ = pClientSndQ client
+      ping tOut = runExceptT $ sendProtocolCommand_ client NRMBackground Nothing tOut Nothing NoEntity (Cmd SIdleClient PING)
+  replicateM_ 100 $ atomically $ writeTBQueue sndQ (Nothing, "")
+  ping (Just 100000) `shouldReturn` Left PCEResponseTimeout
+  cancelled <- async $ ping Nothing
+  threadDelay 100000
+  cancel cancelled
+  replicateM_ 2 $ atomically $ readTBQueue sndQ
+  threadDelay 100000
+  atomically (lengthTBQueue sndQ) `shouldReturn` 98
+
+testUnsentCommandNotKeptMsgQ :: IO ()
+testUnsentCommandNotKeptMsgQ = do
+  c <- testClientStub_ . Just =<< newTBQueueIO 4
+  replicateM_ 100 $ atomically $ writeTBQueue (pClientSndQ c) (Nothing, "")
+  runExceptT (sendProtocolCommand_ c NRMBackground Nothing (Just 100000) Nothing NoEntity (Cmd SIdleClient PING))
+    `shouldReturn` Left PCEResponseTimeout
+  pClientSentCommandsCount c `shouldReturn` 0
+
+testCancelledUnsentCommandNotKeptMsgQ :: IO ()
+testCancelledUnsentCommandNotKeptMsgQ = do
+  c <- testClientStub_ . Just =<< newTBQueueIO 4
+  replicateM_ 100 $ atomically $ writeTBQueue (pClientSndQ c) (Nothing, "")
+  a <- async $ runExceptT $ sendProtocolCommand c NRMBackground Nothing NoEntity (Cmd SIdleClient PING)
+  threadDelay 100000
+  pClientSentCommandsCount c `shouldReturn` 1
+  cancel a
+  pClientSentCommandsCount c `shouldReturn` 0
+
+testTimedOutCommandNotKept :: IO ()
+testTimedOutCommandNotKept = do
+  c <- testClientStub
+  runExceptT (sendProtocolCommand_ c NRMBackground Nothing (Just 100000) Nothing NoEntity (Cmd SIdleClient PING))
+    `shouldReturn` Left PCEResponseTimeout
+  pClientSentCommandsCount c `shouldReturn` 0
+
+testCancelledCommandNotKept :: IO ()
+testCancelledCommandNotKept = do
+  c <- testClientStub
+  a <- async $ runExceptT $ sendProtocolCommand c NRMBackground Nothing NoEntity (Cmd SIdleClient PING)
+  threadDelay 100000
+  pClientSentCommandsCount c `shouldReturn` 1
+  cancel a
+  pClientSentCommandsCount c `shouldReturn` 0
+
+testLargeBatchCommandNotKept :: IO ()
+testLargeBatchCommandNotKept = do
+  c <- testClientStub
+  msg <- atomically . C.randomBytes 17000 =<< C.newRandom
+  [Response _ (Left (PCETransportError TELargeMsg))] <- L.toList <$> sendProtocolCommands c NRMBackground (L.fromList [(NoEntity, Nothing, Cmd SSender $ SEND noMsgFlags msg)])
+  pClientSentCommandsCount c `shouldReturn` 0
+
+testCancelledBatchNotKept :: IO ()
+testCancelledBatchNotKept = do
+  c <- testClientStub
+  g <- C.newRandom
+  subs <- replicateM 300 $ atomically $ randomSUBClientCmd g
+  a <- async $ sendProtocolCommands c NRMBackground $ L.fromList subs
+  _ <- atomically $ readTBQueue $ pClientSndQ c
+  pClientSentCommandsCount c `shouldReturn` 30
+  cancel a
+  pClientSentCommandsCount c `shouldReturn` 0
+
+testBatchNotQueuedAfterEnd :: IO ()
+testBatchNotQueuedAfterEnd = do
+  c <- testClientStub
+  let sndQ = pClientSndQ c
+  replicateM_ 100 $ atomically $ writeTBQueue sndQ (Nothing, "")
+  sub <- atomically . randomSUBClientCmd =<< C.newRandom
+  a <- async $ sendProtocolCommands c NRMBackground $ L.fromList [sub]
+  threadDelay 100000
+  cancel a
+  _ <- atomically $ readTBQueue sndQ
+  threadDelay 100000
+  atomically (lengthTBQueue sndQ) `shouldReturn` 99
 
 sharesBuffer :: ByteString -> ByteString -> IO Bool
 sharesBuffer block s =
@@ -191,17 +281,20 @@ sharesBuffer block s =
     pure $ ptr >= blockPtr && ptr < blockPtr `plusPtr` B.length block
 
 testClientStub :: IO (ProtocolClient SMPVersion ErrorType BrokerMsg)
-testClientStub = do
+testClientStub = testClientStub_ Nothing
+
+testClientStub_ :: Maybe (TBQueue (ServerTransmissionBatch SMPVersion ErrorType BrokerMsg)) -> IO (ProtocolClient SMPVersion ErrorType BrokerMsg)
+testClientStub_ msgQ = do
   g <- C.newRandom
-  sessId <- atomically $ C.randomBytes 32 g
+  sessId <- atomically $ C.randomShortBytes 32 g
   (rKey, _) <- atomically $ C.generateAuthKeyPair C.SX25519 g
   thAuth_ <- testTHandleAuth g rKey
-  smpClientStub g sessId currentClientSMPRelayVersion thAuth_
+  smpClientStub g sessId currentClientSMPRelayVersion thAuth_ msgQ
 
-randomSUB :: ByteString -> IO (Either TransportError (Maybe TAuthorizations, ByteString))
+randomSUB :: SessionId -> IO (Either TransportError (Maybe TAuthorizations, ByteString))
 randomSUB sessId = do
   g <- C.newRandom
-  rId <- atomically $ C.randomBytes 24 g
+  rId <- atomically $ C.randomShortBytes 24 g
   nonce@(C.CbNonce corrId) <- atomically $ C.randomCbNonce g
   (rKey, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   thAuth_ <- testTHandleAuth g rKey
@@ -212,20 +305,26 @@ randomSUB sessId = do
 randomSUBCmd :: ProtocolClient SMPVersion ErrorType BrokerMsg -> IO (PCTransmission ErrorType BrokerMsg)
 randomSUBCmd c = do
   g <- C.newRandom
-  rId <- atomically $ C.randomBytes 24 g
+  rId <- atomically $ C.randomShortBytes 24 g
   (_, rpKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   mkTransmission c (EntityId rId, Just rpKey, Cmd SRecipient SUB)
+
+randomSUBClientCmd :: TVar ChaChaDRG -> STM (ClientCommand BrokerMsg)
+randomSUBClientCmd g = do
+  rId <- C.randomShortBytes 24 g
+  (_, rpKey) <- C.generateAuthKeyPair C.SEd25519 g
+  pure (EntityId rId, Just rpKey, Cmd SRecipient SUB)
 
 randomENDCmd :: IO (Transmission BrokerMsg)
 randomENDCmd = do
   g <- C.newRandom
-  rId <- atomically $ C.randomBytes 24 g
+  rId <- atomically $ C.randomShortBytes 24 g
   pure (CorrId "", EntityId rId, END)
 
 randomNMSGCmd :: SystemTime -> IO (Transmission BrokerMsg)
 randomNMSGCmd ts = do
   g <- C.newRandom
-  nId <- atomically $ C.randomBytes 24 g
+  nId <- atomically $ C.randomShortBytes 24 g
   msgId <- atomically $ randomMsgId 24 g
   (k, pk) <- atomically $ C.generateKeyPair g
   nonce <- atomically $ C.randomCbNonce g
@@ -237,22 +336,22 @@ randomSOK :: IO (Transmission BrokerMsg)
 randomSOK = do
   g <- C.newRandom
   corrId <- atomically $ C.randomBytes 24 g
-  rId <- atomically $ C.randomBytes 24 g
+  rId <- atomically $ C.randomShortBytes 24 g
   pure (CorrId corrId, EntityId rId, SOK Nothing)
 
 randomMSG :: IO (Transmission BrokerMsg)
 randomMSG = do
   g <- C.newRandom
   corrId <- atomically $ C.randomBytes 24 g
-  rId <- atomically $ C.randomBytes 24 g
+  rId <- atomically $ C.randomShortBytes 24 g
   msgId <- atomically $ randomMsgId 24 g
   msg <- atomically $ C.randomBytes maxMessageLength g
   pure (CorrId corrId, EntityId rId, MSG RcvMessage {msgId, msgBody = EncRcvMsgBody msg})
 
-randomSEND :: ByteString -> Int -> IO (Either TransportError (Maybe TAuthorizations, ByteString))
+randomSEND :: SessionId -> Int -> IO (Either TransportError (Maybe TAuthorizations, ByteString))
 randomSEND sessId len = do
   g <- C.newRandom
-  sId <- atomically $ C.randomBytes 24 g
+  sId <- atomically $ C.randomShortBytes 24 g
   nonce@(C.CbNonce corrId) <- atomically $ C.randomCbNonce g
   (sKey, spKey) <- atomically $ C.generateAuthKeyPair C.SX25519 g
   thAuth_ <- testTHandleAuth g sKey
@@ -261,7 +360,7 @@ randomSEND sessId len = do
       TransmissionForAuth {tForAuth, tToSend} = encodeTransmissionForAuth thParams (CorrId corrId, EntityId sId, Cmd SSender $ SEND noMsgFlags msg)
   pure $ (,tToSend) <$> authTransmission thAuth_ False (Just spKey) (Just nonce) tForAuth
 
-testTHandleParams :: ByteString -> THandleParams SMPVersion p
+testTHandleParams :: SessionId -> THandleParams SMPVersion p
 testTHandleParams sessionId =
   THandleParams
     { sessionId,
@@ -278,9 +377,9 @@ testTHandleParams sessionId =
 testTHandleAuth :: TVar ChaChaDRG -> C.APublicAuthKey -> IO (Maybe (THandleAuth 'TClient))
 testTHandleAuth g (C.APublicAuthKey a peerServerPubKey) = case a of
   C.SX25519 -> do
-    ca <- head <$> XS.readCertificates "tests/fixtures/ca.crt"
-    serverCert <- head <$> XS.readCertificates "tests/fixtures/server.crt"
-    serverKey <- head <$> XF.readKeyFile "tests/fixtures/server.key"
+    ca : _ <- XS.readCertificates "tests/fixtures/ca.crt"
+    serverCert : _ <- XS.readCertificates "tests/fixtures/server.crt"
+    serverKey : _ <- XF.readKeyFile "tests/fixtures/server.key"
     signKey <- either error pure $ C.x509ToPrivate (serverKey, []) >>= C.privKey @C.APrivateSignKey
     (serverAuthPub, _) <- atomically $ C.generateKeyPair @'C.X25519 g
     let peerServerCertKey = CertChainPubKey (X.CertificateChain [serverCert, ca]) (C.signX509 signKey $ C.toPubKey C.publicToX509 serverAuthPub)
@@ -290,7 +389,7 @@ testTHandleAuth g (C.APublicAuthKey a peerServerPubKey) = case a of
 randomSENDCmd :: ProtocolClient SMPVersion ErrorType BrokerMsg -> Int -> IO (PCTransmission ErrorType BrokerMsg)
 randomSENDCmd c len = do
   g <- C.newRandom
-  sId <- atomically $ C.randomBytes 24 g
+  sId <- atomically $ C.randomShortBytes 24 g
   (_, rpKey) <- atomically $ C.generateAuthKeyPair C.SX25519 g
   msg <- atomically $ C.randomBytes len g
   mkTransmission c (EntityId sId, Just rpKey, Cmd SSender $ SEND noMsgFlags msg)

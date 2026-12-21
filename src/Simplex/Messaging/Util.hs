@@ -1,5 +1,3 @@
-{-# LANGUAGE BangPatterns #-}
-{-# LANGUAGE MonadComprehensions #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
@@ -12,6 +10,7 @@ module Simplex.Messaging.Util
     raceAny_,
     bshow,
     tshow,
+    unpackShort,
     maybeWord,
     liftError,
     liftError',
@@ -24,14 +23,14 @@ module Simplex.Messaging.Util
     mapME,
     bindRight,
     forME,
-    mapAccumLM,
-    packZipWith,
     tryWriteTBQueue,
+    stateTVar',
     catchAll,
     catchAll_,
     tryAllErrors,
     tryAllErrors',
     catchAllErrors,
+    handleAllErrors,
     catchAllErrors',
     catchThrow,
     allFinally,
@@ -64,6 +63,7 @@ module Simplex.Messaging.Util
     encodeJSON,
     decodeJSON,
     traverseWithKey_,
+    writeFileAtomic,
   ) where
 
 import Control.Exception (AllocationLimitExceeded (..), AsyncException (..))
@@ -72,14 +72,15 @@ import Control.Monad
 import Control.Monad.Except
 import Control.Monad.IO.Unlift
 import Control.Monad.Trans.Except
-import Control.Monad.Trans.State.Strict (StateT (..))
 import Data.Aeson (FromJSON, ToJSON)
 import qualified Data.Aeson as J
 import Data.Bifunctor (first, second)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
-import Data.ByteString.Internal (toForeignPtr, unsafeCreate)
+import Data.ByteString.Internal (w2c)
 import qualified Data.ByteString.Lazy.Char8 as LB
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.IORef
 import Data.Int (Int64)
 import Data.List (groupBy, sortOn)
@@ -91,12 +92,10 @@ import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeUtf8With, encodeUtf8)
+import qualified Data.Text.IO as T
 import Data.Time (NominalDiffTime)
-import Data.Tuple (swap)
-import Data.Word (Word8)
-import Foreign.ForeignPtr (withForeignPtr)
-import Foreign.Storable (peekByteOff, pokeByteOff)
 import GHC.Conc (labelThread, myThreadId, threadDelay)
+import System.Directory (renameFile)
 import UnliftIO hiding (atomicModifyIORef')
 import qualified UnliftIO.Exception as UE
 
@@ -127,6 +126,10 @@ bshow = B.pack . show
 tshow :: Show a => a -> Text
 tshow = T.pack . show
 {-# INLINE tshow #-}
+
+unpackShort :: ShortByteString -> String
+unpackShort = map w2c . SB.unpack
+{-# INLINE unpackShort #-}
 
 maybeWord :: (a -> ByteString) -> Maybe a -> ByteString
 maybeWord f = maybe "" $ B.cons ' ' . f
@@ -182,83 +185,19 @@ forME :: (Monad m, Traversable t) => t (Either e a) -> (a -> m (Either e b)) -> 
 forME = flip mapME
 {-# INLINE forME #-}
 
--- | Monadic version of mapAccumL
--- Copied from ghc-9.6.3 package: https://hackage.haskell.org/package/ghc-9.12.1/docs/GHC-Utils-Monad.html#v:mapAccumLM
--- for backward compatibility with 8.10.7.
-mapAccumLM ::
-  (Monad m, Traversable t) =>
-  -- | combining function
-  (acc -> x -> m (acc, y)) ->
-  -- | initial state
-  acc ->
-  -- | inputs
-  t x ->
-  -- | final state, outputs
-  m (acc, t y)
-{-# INLINE [1] mapAccumLM #-}
--- INLINE pragma.  mapAccumLM is called in inner loops.  Like 'map',
--- we inline it so that we can take advantage of knowing 'f'.
--- This makes a few percent difference (in compiler allocations)
--- when compiling perf/compiler/T9675
-mapAccumLM f s = fmap swap . flip runStateT s . traverse f'
-  where
-    f' = StateT . (fmap . fmap) swap . flip f
-
-{-# RULES "mapAccumLM/List" mapAccumLM = mapAccumLM_List #-}
-{-# RULES "mapAccumLM/NonEmpty" mapAccumLM = mapAccumLM_NonEmpty #-}
-
-mapAccumLM_List ::
-  Monad m =>
-  (acc -> x -> m (acc, y)) ->
-  acc ->
-  [x] ->
-  m (acc, [y])
-{-# INLINE mapAccumLM_List #-}
-mapAccumLM_List f = go
-  where
-    go s (x : xs) = do
-      (s1, x') <- f s x
-      (s2, xs') <- go s1 xs
-      return (s2, x' : xs')
-    go s [] = return (s, [])
-
-mapAccumLM_NonEmpty ::
-  Monad m =>
-  (acc -> x -> m (acc, y)) ->
-  acc ->
-  NonEmpty x ->
-  m (acc, NonEmpty y)
-{-# INLINE mapAccumLM_NonEmpty #-}
-mapAccumLM_NonEmpty f s (x :| xs) =
-  [(s2, x' :| xs') | (s1, x') <- f s x, (s2, xs') <- mapAccumLM_List f s1 xs]
-
--- | Optimized from bytestring package for GHC 8.10.7 compatibility
-packZipWith :: (Word8 -> Word8 -> Word8) -> ByteString -> ByteString -> ByteString
-packZipWith f s1 s2 =
-  unsafeCreate len $ \r ->
-    withForeignPtr fp1 $ \p1 ->
-      withForeignPtr fp2 $ \p2 -> zipWith_ p1 p2 r
-  where
-    zipWith_ p1 p2 r = go 0
-      where
-        go :: Int -> IO ()
-        go !n
-          | n >= len = pure ()
-          | otherwise = do
-              x <- peekByteOff p1 (off1 + n)
-              y <- peekByteOff p2 (off2 + n)
-              pokeByteOff r n (f x y)
-              go (n + 1)
-    (fp1, off1, l1) = toForeignPtr s1
-    (fp2, off2, l2) = toForeignPtr s2
-    len = min l1 l2
-
 tryWriteTBQueue :: TBQueue a -> a -> STM Bool
 tryWriteTBQueue q a = do
   full <- isFullTBQueue q
   unless full $ writeTBQueue q a
   pure $ not full
 {-# INLINE tryWriteTBQueue #-}
+
+stateTVar' :: TVar s -> (s -> (a, s)) -> STM a
+stateTVar' var f = do
+  (a, s') <- f <$> readTVar var
+  s' `seq` writeTVar var s'
+  pure a
+{-# INLINE stateTVar' #-}
 
 catchAll :: IO a -> (E.SomeException -> IO a) -> IO a
 catchAll = E.catch
@@ -281,6 +220,10 @@ tryAllErrors' action = runExceptT action `UE.catch` (pure . Left . fromSomeExcep
 catchAllErrors :: (AnyError e, MonadUnliftIO m) => ExceptT e m a -> (e -> ExceptT e m a) -> ExceptT e m a
 catchAllErrors action handler = tryAllErrors action >>= either handler pure
 {-# INLINE catchAllErrors #-}
+
+handleAllErrors :: (AnyError e, MonadUnliftIO m) => (e -> ExceptT e m a) -> ExceptT e m a -> ExceptT e m a
+handleAllErrors handler action = action `catchAllErrors` handler
+{-# INLINE handleAllErrors #-}
 
 catchAllErrors' :: (AnyError e, MonadUnliftIO m) => ExceptT e m a -> (e -> m a) -> m a
 catchAllErrors' action handler = tryAllErrors' action >>= either handler pure
@@ -424,3 +367,8 @@ decodeJSON = J.decodeStrict . encodeUtf8
 traverseWithKey_ :: Monad m => (k -> v -> m ()) -> Map k v -> m ()
 traverseWithKey_ f = M.foldrWithKey (\k v -> (f k v >>)) (pure ())
 {-# INLINE traverseWithKey_ #-}
+
+writeFileAtomic :: FilePath -> Text -> IO ()
+writeFileAtomic f s = T.writeFile tmp s >> renameFile tmp f
+  where
+    tmp = f <> ".tmp"

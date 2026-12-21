@@ -142,7 +142,7 @@ module Simplex.Messaging.Crypto
     -- * NaCl crypto_box
     CbNonceI (..),
     CbNonce,
-    pattern CbNonce,
+    data CbNonce,
     CorrCbNonce,
     cbEncrypt,
     cbEncryptNoPad,
@@ -163,7 +163,7 @@ module Simplex.Messaging.Crypto
 
     -- * NaCl crypto_secretbox
     SbKey (unSbKey),
-    pattern SbKey,
+    data SbKey,
     sbEncrypt,
     sbDecrypt,
     sbKey,
@@ -179,12 +179,15 @@ module Simplex.Messaging.Crypto
 
     -- * pseudo-random bytes
     randomBytes,
+    randomBytes',
+    randomShortBytes,
 
     -- * digests
     sha256Hash,
     sha512Hash,
     sha3_256,
     sha3_384,
+    keccak256,
     md5Hash,
 
     -- * Message padding / un-padding
@@ -208,7 +211,7 @@ module Simplex.Messaging.Crypto
 
     -- * Limited size ByteStrings
     MaxLenBS,
-    pattern MaxLenBS,
+    data MaxLenBS,
     maxLenBS,
     unsafeMaxLenBS,
     appendMaxLenBS,
@@ -224,7 +227,7 @@ import Crypto.Cipher.AES (AES256)
 import qualified Crypto.Cipher.Types as AES
 import qualified Crypto.Cipher.XSalsa as XSalsa
 import qualified Crypto.Error as CE
-import Crypto.Hash (Digest, MD5, SHA3_256, SHA3_384, SHA256 (..), SHA512 (..), hash, hashDigestSize)
+import Crypto.Hash (Digest, Keccak_256, MD5, SHA3_256, SHA3_384, SHA256 (..), SHA512 (..), hash, hashDigestSize)
 import qualified Crypto.KDF.HKDF as H
 import qualified Crypto.MAC.Poly1305 as Poly1305
 import qualified Crypto.PubKey.Curve25519 as X25519
@@ -239,13 +242,16 @@ import Data.Aeson (FromJSON (..), ToJSON (..))
 import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.Bifunctor (bimap, first)
 import Data.Bits (xor)
-import Data.ByteArray (ByteArrayAccess)
+import Data.ByteArray (ByteArray, ByteArrayAccess)
 import qualified Data.ByteArray as BA
+import Data.ByteString (packZipWith)
 import Data.ByteString.Base64 (decode)
 import qualified Data.ByteString.Base64.URL as U
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Lazy (fromStrict, toStrict)
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Constraint (Dict (..))
 import Data.Kind (Constraint, Type)
 import qualified Data.List.NonEmpty as L
@@ -261,7 +267,7 @@ import Simplex.Messaging.Agent.Store.DB (Binary (..), FromField (..), ToField (.
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (parseAll, parseString)
-import Simplex.Messaging.Util (packZipWith, (<$?>))
+import Simplex.Messaging.Util (stateTVar', (<$?>))
 
 -- | Cryptographic algorithms.
 data Algorithm = Ed25519 | Ed448 | X25519 | X448
@@ -735,7 +741,7 @@ newRandom :: IO (TVar ChaChaDRG)
 newRandom = newTVarIO =<< drgNew
 
 newRandomDRG :: TVar ChaChaDRG -> STM (TVar ChaChaDRG)
-newRandomDRG g = newTVar =<< stateTVar g (`withDRG` drgNew)
+newRandomDRG g = newTVar =<< stateTVar' g (`withDRG` drgNew)
 
 generateAKeyPair :: AlgorithmI a => SAlgorithm a -> TVar ChaChaDRG -> STM AKeyPair
 generateAKeyPair a g = bimap (APublicKey a) (APrivateKey a) <$> generateKeyPair g
@@ -753,7 +759,7 @@ generateDhKeyPair :: (AlgorithmI a, DhAlgorithm a) => SAlgorithm a -> TVar ChaCh
 generateDhKeyPair a g = bimap (APublicDhKey a) (APrivateDhKey a) <$> generateKeyPair g
 
 generateKeyPair :: forall a. AlgorithmI a => TVar ChaChaDRG -> STM (KeyPair a)
-generateKeyPair g = stateTVar g (`withDRG` generateKeyPair_)
+generateKeyPair g = stateTVar' g (`withDRG` generateKeyPair_)
 
 generateKeyPair_ :: forall a. AlgorithmI a => MonadPseudoRandom ChaChaDRG (KeyPair a)
 generateKeyPair_ = do
@@ -761,7 +767,7 @@ generateKeyPair_ = do
   pure (toPublic pk, pk)
 
 generatePrivateKey :: forall a. AlgorithmI a => TVar ChaChaDRG -> STM (PrivateKey a)
-generatePrivateKey g = stateTVar g (`withDRG` generatePrivateKey_)
+generatePrivateKey g = stateTVar' g (`withDRG` generatePrivateKey_)
 
 generatePrivateKey_ :: forall a. AlgorithmI a => MonadPseudoRandom ChaChaDRG (PrivateKey a)
 generatePrivateKey_ = case sAlgorithm @a of
@@ -1005,7 +1011,7 @@ instance Encoding AuthTag where
 -- | Certificate fingerpint newtype.
 --
 -- Previously was used for server's public key hash in ad-hoc transport scheme, kept as is for compatibility.
-newtype KeyHash = KeyHash {unKeyHash :: ByteString} deriving (Eq, Ord, Show)
+newtype KeyHash = KeyHash {unKeyHash :: ShortByteString} deriving (Eq, Ord, Show)
 
 instance Encoding KeyHash where
   smpEncode = smpEncode . unKeyHash
@@ -1048,6 +1054,11 @@ sha3_256 = BA.convert . (hash :: ByteString -> Digest SHA3_256)
 sha3_384 :: ByteString -> ByteString
 sha3_384 = BA.convert . (hash :: ByteString -> Digest SHA3_384)
 {-# INLINE sha3_384 #-}
+
+-- | Keccak-256, the hash Ethereum uses. Not SHA3-256: they differ in the padding byte and produce entirely different digests.
+keccak256 :: ByteString -> ByteString
+keccak256 = BA.convert . (hash :: ByteString -> Digest Keccak_256)
+{-# INLINE keccak256 #-}
 
 md5Hash :: ByteString -> ByteString
 md5Hash = BA.convert . (hash :: ByteString -> Digest MD5)
@@ -1236,7 +1247,7 @@ certificateFingerprint = signedFingerprint
 {-# INLINE certificateFingerprint #-}
 
 signedFingerprint :: (ASN1Object o, Eq o, Show o) => X.SignedExact o -> KeyHash
-signedFingerprint o = KeyHash fp
+signedFingerprint o = KeyHash $ SB.toShort fp
   where
     Fingerprint fp = getFingerprint o X.HashSHA256
 
@@ -1436,7 +1447,16 @@ randomCbNonce :: TVar ChaChaDRG -> STM CbNonce
 randomCbNonce = fmap CryptoBoxNonce . randomBytes 24
 
 randomBytes :: Int -> TVar ChaChaDRG -> STM ByteString
-randomBytes n gVar = stateTVar gVar $ randomBytesGenerate n
+randomBytes = randomBytes'
+{-# INLINE randomBytes #-}
+
+randomBytes' :: ByteArray a => Int -> TVar ChaChaDRG -> STM a
+randomBytes' n gVar = stateTVar' gVar $ randomBytesGenerate n
+{-# INLINE randomBytes' #-}
+
+randomShortBytes :: Int -> TVar ChaChaDRG -> STM ShortByteString
+randomShortBytes n gVar = SB.toShort <$!> randomBytes n gVar
+{-# INLINE randomShortBytes #-}
 
 reverseNonce :: CbNonceI n => n -> CbNonce
 reverseNonce = CryptoBoxNonce . B.reverse . unCbNonce
@@ -1498,10 +1518,10 @@ randomSbKey gVar = SecretBoxKey <$> randomBytes 32 gVar
 newtype SbChainKey = SecretBoxChainKey {unSbChainKey :: ByteString}
   deriving (Eq, Show)
 
-sbcInit :: ByteArrayAccess secret => ByteString -> secret -> (SbChainKey, SbChainKey)
+sbcInit :: ByteArrayAccess secret => ShortByteString -> secret -> (SbChainKey, SbChainKey)
 sbcInit salt secret = (SecretBoxChainKey ck1, SecretBoxChainKey ck2)
   where
-    (ck1, ck2) = B.splitAt 32 $ hkdf salt secret "SimpleXSbChainInit" 64
+    (ck1, ck2) = B.splitAt 32 $ hkdf (SB.fromShort salt) secret "SimpleXSbChainInit" 64
 
 type SbKeyNonce = (SbKey, CbNonce)
 
@@ -1518,14 +1538,14 @@ hkdf salt ikm info n =
    in H.expand prk info n
 {-# INLINE hkdf #-}
 
-xSalsa20 :: ByteArrayAccess key => key -> ByteString -> ByteString -> (ByteString, ByteString)
-xSalsa20 secret nonce msg = (rs, msg')
+xSalsa20 :: ByteArrayAccess key => key -> ByteString -> ByteString -> (Poly1305.Key, ByteString)
+xSalsa20 secret nonce msg = (CE.throwCryptoError $ Poly1305.key rs, msg')
   where
     zero = B.replicate 16 $ toEnum 0
     (iv0, iv1) = B.splitAt 8 nonce
     state0 = XSalsa.initialize 20 secret (zero `B.append` iv0)
     state1 = XSalsa.derive state0 iv1
-    (rs, state2) = XSalsa.generate state1 32
+    (rs :: ByteString, state2) = XSalsa.generate state1 32
     (msg', _) = XSalsa.combine state2 msg
 
 publicToX509 :: PublicKey a -> X.PubKey

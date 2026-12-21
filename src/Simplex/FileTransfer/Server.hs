@@ -1,6 +1,7 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE LambdaCase #-}
@@ -9,7 +10,6 @@
 {-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedLists #-}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TupleSections #-}
 
@@ -26,9 +26,10 @@ import Control.Monad.Trans.Except
 import qualified Data.Aeson as J
 import Data.Bifunctor (first)
 import Data.ByteString.Builder (Builder, byteString)
-import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as L
@@ -62,7 +63,7 @@ import Simplex.Messaging.Crypto.Entitlement (Entitlement (..), EntitlementProof 
 import qualified Simplex.Messaging.Crypto.Lazy as LC
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
-import Simplex.Messaging.Protocol (BlockingInfo, CommandError (..), EntityId (..), RcvPublicAuthKey, RcvPublicDhKey, RecipientId, SignedTransmission, pattern NoEntity)
+import Simplex.Messaging.Protocol (BlockingInfo, CommandError (..), EntityId (..), RcvPublicAuthKey, RcvPublicDhKey, RecipientId, SignedTransmission, data NoEntity)
 import Simplex.Messaging.Server (controlPortAuth, dummyVerifyCmd, verifyCmdAuthorization)
 import Simplex.Messaging.Server.Control (CPClientRole (..))
 import Simplex.Messaging.Server.Expiration
@@ -212,7 +213,7 @@ xftpServer cfg@XFTPServerConfig {xftpPort, transportConfig, inactiveClientExpira
                     _ -> EntNotChecked
               fst kp <$ TM.insert sessionId (HandshakeSent (snd kp) ent_) sessions
           let authPubKey = CertChainPubKey chain (C.signX509 serverSignKey $ C.publicToX509 k)
-              webIdentityProof = C.sign serverSignKey . (<> sessionId) <$> challenge_
+              webIdentityProof = C.sign serverSignKey . (<> SB.fromShort sessionId) <$> challenge_
               serverInfoBytes = LB.toStrict . J.encode <$> information
           let hs = XFTPServerHandshake {xftpVersionRange = xftpServerVRange, sessionId, authPubKey, webIdentityProof, serverInfoBytes}
           shs <- encodeXftp hs
@@ -250,7 +251,7 @@ xftpServer cfg@XFTPServerConfig {xftpPort, transportConfig, inactiveClientExpira
             case entCfg of
               Just cfg | entitlementValid now expiresAt -> do
                 keys <- asks $ entitlementKeys . config
-                liftIO (verifyEntitlement keys (BBSPresHeader sessionId) proof) >>= \case
+                liftIO (verifyEntitlement keys (BBSPresHeader $ SB.fromShort sessionId) proof) >>= \case
                   EVValid -> pure $ Just SessionEntitlement {expiresAt, entConfig = cfg}
                   r -> Nothing <$ logError ("entitlement not verified: " <> tshow r)
               _ -> pure Nothing
@@ -277,6 +278,7 @@ xftpServer cfg@XFTPServerConfig {xftpPort, transportConfig, inactiveClientExpira
       forever $ do
         liftIO $ threadDelay' interval
         expireServerFiles (Just 100000) expCfg
+          `catchAny` \e -> logError $ "Expired files error: " <> tshow e
 
     serverStatsThread_ :: XFTPServerConfig s -> [M s ()]
     serverStatsThread_ XFTPServerConfig {logStatsInterval = Just interval, logStatsStartTime, serverStatsLogFile} =
@@ -291,7 +293,7 @@ xftpServer cfg@XFTPServerConfig {xftpPort, transportConfig, inactiveClientExpira
       FileServerStats {fromTime, filesCreated, fileRecipients, filesUploaded, filesExpired, filesDeleted, filesDownloaded, fileDownloads, fileDownloadAcks, filesCount, filesSize} <- asks serverStats
       let interval = 1_000_000 * logInterval
       forever $ do
-        withFile statsFilePath AppendMode $ \h -> liftIO $ do
+        handleAny (\e -> logError $ "Server stats log error: " <> tshow e) $ withFile statsFilePath AppendMode $ \h -> liftIO $ do
           hSetBuffering h LineBuffering
           ts <- getCurrentTime
           fromTime' <- atomicSwapIORef fromTime ts
@@ -336,11 +338,13 @@ xftpServer cfg@XFTPServerConfig {xftpPort, transportConfig, inactiveClientExpira
       ss <- asks serverStats
       rtsOpts <- liftIO $ maybe ("set " <> rtsOptionsEnv) T.pack <$> lookupEnv (T.unpack rtsOptionsEnv)
       let interval = 1000000 * saveInterval
+          saveMetrics = do
+            ts <- getCurrentTime
+            sm <- getFileServerMetrics ss rtsOpts
+            writeFileAtomic metricsFile (xftpPrometheusMetrics sm ts)
       liftIO $ forever $ do
         threadDelay interval
-        ts <- getCurrentTime
-        sm <- getFileServerMetrics ss rtsOpts
-        T.writeFile metricsFile $ xftpPrometheusMetrics sm ts
+        saveMetrics `catchAny` \e -> logError $ "Prometheus metrics error: " <> tshow e
 
     getFileServerMetrics :: FileServerStats -> T.Text -> IO FileServerMetrics
     getFileServerMetrics ss rtsOptions = do
@@ -589,7 +593,7 @@ processXFTPRequest ent HTTP2Body {bodyPart} = \case
           reserve = do
             us <- asks usedStorage
             quota <- asks $ fromMaybe maxBound . fileSizeQuota . config
-            atomically . stateTVar us $
+            atomically . stateTVar' us $
               \used -> let used' = used + fromIntegral size in if used' <= quota then (True, used') else (False, used)
           receive restore = do
             path <- asks $ filesPath . config
@@ -640,7 +644,7 @@ processXFTPRequest ent HTTP2Body {bodyPart} = \case
     logFileError e = logError $ "Error deleting file: " <> tshow e
 
     ackFileReception :: RecipientId -> FileRec -> M s FileResponse
-    ackFileReception rId fr = do
+    ackFileReception _rId _fr = do
       pure $ FRErr $ CMD PROHIBITED
       -- withFileLog (`logAckFile` rId)
       -- st <- asks fileStore
@@ -694,22 +698,23 @@ expireServerFiles itemDelay expCfg = do
     mbs bs = tshow (bs `div` 1048576) <> "mb"
     expireLoop st us now old = do
       expired <- liftIO $ expiredFiles st now old 10000
-      forM_ expired $ \(sId, filePath_, fileSize) -> do
+      forM_ expired $ \(_, filePath_, _) -> do
         mapM_ threadDelay itemDelay
         forM_ filePath_ $ \fp ->
           whenM (doesFileExist fp) $
             removeFile fp `catch` \(e :: SomeException) -> logError $ "failed to remove expired file " <> tshow fp <> ": " <> tshow e
-        forM_ filePath_ $ \_ ->
-          atomically $ modifyTVar' us $ subtract (fromIntegral fileSize)
-        incFileStat filesExpired
       let sIds = map (\(sId, _, _) -> sId) expired
       unless (null sIds) $ do
         withFileLog $ \sl -> mapM_ (logDeleteFile sl) sIds
         liftIO $ deleteFiles st sIds
+        forM_ expired $ \(_, filePath_, fileSize) -> do
+          forM_ filePath_ $ \_ ->
+            atomically $ modifyTVar' us $ subtract (fromIntegral fileSize)
+          incFileStat filesExpired
         expireLoop st us now old
 
-randomId :: Int -> M s ByteString
-randomId n = atomically . C.randomBytes n =<< asks random
+randomId :: Int -> M s ShortByteString
+randomId n = atomically . C.randomShortBytes n =<< asks random
 
 getFileId :: M s XFTPFileId
 getFileId = fmap EntityId . randomId =<< asks (fileIdSize . config)

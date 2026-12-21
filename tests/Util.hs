@@ -8,7 +8,7 @@
 
 module Util where
 
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (MVar, newMVar, threadDelay, withMVar)
 import Control.Concurrent.Async
 import Control.Concurrent.STM
 import Control.Exception as E
@@ -31,11 +31,12 @@ import Test.Hspec hiding (fit, it, xit)
 import qualified Test.Hspec as Hspec
 import Test.Hspec.Core.Spec (Example (..), Result (..), ResultStatus (..))
 
-skip :: String -> SpecWith a -> SpecWith a
-skip = before_ . pendingWith
-
 withNumCapabilities :: Int -> IO a -> IO a
-withNumCapabilities new a = getNumCapabilities >>= \old -> bracket_ (setNumCapabilities new) (setNumCapabilities old) a
+withNumCapabilities new a = withMVar capabilitiesLock $ \_ -> getNumCapabilities >>= \old -> bracket_ (setNumCapabilities new) (setNumCapabilities old) a
+
+capabilitiesLock :: MVar ()
+capabilitiesLock = unsafePerformIO $ newMVar ()
+{-# NOINLINE capabilitiesLock #-}
 
 withNCPUCapabilities :: IO a -> IO a
 withNCPUCapabilities a = getNumProcessors >>= \p -> withNumCapabilities p a
@@ -129,7 +130,7 @@ instance Example a => Example (TestWrapper a) where
   type Arg (TestWrapper a) = Arg a
   evaluateExample (TestWrapper label action) params hooks state = do
     ci <- envCI
-    runTest `E.catches` [E.Handler (onTestFailure ci), E.Handler (onTestException ci)]
+    E.try runTest >>= either (\e -> maybe (onTestException ci e) (onTestFailure ci) (E.fromException e)) pure
     where
       tt = 300
       runTest =
@@ -164,3 +165,8 @@ fit label action = focus $ it label action
 
 xit :: (HasCallStack, Example a) => String -> (HasTestEnv => a) -> SpecWith (Arg a)
 xit label action = Hspec.xit label (TestWrapper label action)
+
+itCI :: (HasCallStack, Example a) => String -> (HasTestEnv => a) -> SpecWith (Arg a)
+itCI label action = do
+  ci <- runIO envCI
+  if ci then it label action else before_ (pendingWith "runs only in CI") (it label action)

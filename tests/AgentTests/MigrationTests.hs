@@ -1,7 +1,13 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE OverloadedStrings #-}
 
-module AgentTests.MigrationTests (migrationTests) where
+module AgentTests.MigrationTests
+  ( migrationTests,
+#if !defined(dbPostgres)
+    sqliteTempDirTests,
+#endif
+  )
+where
 
 import Control.Monad
 import Data.Maybe (fromJust)
@@ -20,9 +26,13 @@ import Fixtures
 import Simplex.Messaging.Agent.Store.Postgres.Util (dropSchema)
 import qualified Simplex.Messaging.Agent.Store.Postgres.DB as DB
 #else
+import Control.Exception (finally)
 import Database.SQLite.Simple (fromOnly)
+import qualified Database.SQLite.Simple as SQL
 import qualified Simplex.Messaging.Agent.Store.SQLite.DB as DB
 import System.Directory (removeFile)
+import System.Environment (lookupEnv, setEnv, unsetEnv)
+import System.FilePath (takeDirectory)
 #endif
 
 migrationTests :: Spec
@@ -106,6 +116,9 @@ migrationTests = do
       testMigration
         ([m1, m2, m3, m4], [t1, t2, t3, t4])
         ([m1, m2, m4], [MCYesUp, MCYesUpDown, MCError], Left . MigrationError $ MTREDifferent (name m4) (name m3))
+#if !defined(dbPostgres)
+  it "should vacuum after up migrations and restore temp_store" testVacuumAfterUpMigrations
+#endif
 
 m1 :: Migration
 m1 = Migration "20230301-migration1" "create table test1 (id1 integer primary key);" Nothing
@@ -240,6 +253,48 @@ createStore randSuffix migrations confirmMigrations = do
 
 cleanup :: Word32 -> IO ()
 cleanup randSuffix = removeFile (testDB randSuffix)
+
+testVacuumAfterUpMigrations :: IO ()
+testVacuumAfterUpMigrations = do
+  r <- randomIO :: IO Word32
+  SQL.withConnection (testDB r) $ \db -> do
+    SQL.execute_ db "CREATE TABLE filler (x BLOB)"
+    SQL.execute_ db "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100) INSERT INTO filler SELECT randomblob(4000) FROM n"
+    SQL.execute_ db "DELETE FROM filler"
+    map fromOnly <$> SQL.query_ db "PRAGMA freelist_count" `shouldNotReturn` [0 :: Int]
+  Right st <- createStore r [m1] MCYesUp
+  let pragma p = map fromOnly <$> withTransaction st (`DB.query_` ("PRAGMA " <> p))
+  pragma "auto_vacuum" `shouldReturn` [1 :: Int]
+  pragma "freelist_count" `shouldReturn` [0 :: Int]
+  pragma "temp_store" `shouldReturn` [0 :: Int]
+  closeDBStore st
+  cleanup r
+
+sqliteTempDirTests :: Spec
+sqliteTempDirTests = it "should set SQLITE_TMPDIR to the database directory when no temporary directory is set" testSQLiteTempDir
+
+testSQLiteTempDir :: IO ()
+testSQLiteTempDir = do
+  saved <- mapM lookupEnv tmpVars
+  ( do
+      mapM_ unsetEnv tmpVars
+      tmpVarsAfterStore `shouldReturn` [Just (takeDirectory $ testDB 0), Nothing]
+      setEnv "TMPDIR" "tests/tmp/tmpdir"
+      unsetEnv "SQLITE_TMPDIR"
+      tmpVarsAfterStore `shouldReturn` [Nothing, Just "tests/tmp/tmpdir"]
+      setEnv "SQLITE_TMPDIR" "tests/tmp/sqlite_tmpdir"
+      unsetEnv "TMPDIR"
+      tmpVarsAfterStore `shouldReturn` [Just "tests/tmp/sqlite_tmpdir", Nothing]
+    )
+    `finally` zipWithM_ (\v -> maybe (unsetEnv v) (setEnv v)) tmpVars saved
+  where
+    tmpVars = ["SQLITE_TMPDIR", "TMPDIR"]
+    tmpVarsAfterStore = do
+      r <- randomIO
+      Right st <- createStore r [m1] MCYesUp
+      closeDBStore st
+      cleanup r
+      mapM lookupEnv tmpVars
 
 shouldHaveTables :: DBStore -> [String] -> IO ()
 st `shouldHaveTables` expected = do

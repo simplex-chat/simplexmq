@@ -14,6 +14,8 @@ module Simplex.Messaging.Agent.Store.SQLite.Migrations
   )
 where
 
+import Control.Exception (catch, finally)
+import Control.Logger.Simple (logWarn)
 import Control.Monad (forM_, when)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map.Strict as M
@@ -31,6 +33,7 @@ import Simplex.Messaging.Agent.Store.SQLite.Migrations.M20230110_users
 import Simplex.Messaging.Agent.Store.Shared
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Transport.Client (TransportHost)
+import Simplex.Messaging.Util (tshow)
 
 getCurrentMigrations :: Maybe Query -> DB.Connection -> IO [Migration]
 getCurrentMigrations migrationsTable DB.Connection {DB.conn} =
@@ -45,7 +48,7 @@ run st migrationsTable vacuum = \case
   MTRUp [] -> pure ()
   MTRUp ms -> do
     mapM_ runUp ms
-    when vacuum $ withConnection' st (`execSQL` "VACUUM;")
+    when vacuum $ withConnection' st vacuumWithTempFile
   MTRDown ms -> mapM_ runDown $ reverse ms
   MTRNone -> pure ()
   where
@@ -64,6 +67,17 @@ run st migrationsTable vacuum = \case
     runDown DownMigration {downName, downQuery} = withTransaction' st $ \db -> do
       execSQL db downQuery
       SQL.execute db ("DELETE FROM " <> table <> " WHERE name = ?") (Only downName)
+    vacuumWithTempFile db =
+      (execSQL db "PRAGMA temp_store = FILE;" >> vacuumDB)
+        `catch` ( \(e :: SQL.SQLError) -> do
+                    logWarn $ "VACUUM with temp_store FILE failed, repeated with temp_store DEFAULT: " <> tshow e
+                    resetTempStore
+                    vacuumDB
+                )
+        `finally` resetTempStore
+      where
+        resetTempStore = execSQL db "PRAGMA temp_store = DEFAULT;"
+        vacuumDB = execSQL db "VACUUM;"
     execSQL db = SQLite3.exec $ SQL.connectionHandle db
 
 initialize :: DBStore -> Maybe Query -> IO ()

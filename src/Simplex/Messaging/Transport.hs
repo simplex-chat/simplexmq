@@ -73,7 +73,7 @@ module Simplex.Messaging.Transport
     SessionId,
     ServiceId,
     EntityId (..),
-    pattern NoEntity,
+    data NoEntity,
     ALPN,
     connectTLS,
     closeTLS,
@@ -120,6 +120,8 @@ import Data.Bitraversable (bimapM)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Default (def)
 import Data.Functor (($>))
 import Data.Int (Int64)
@@ -134,6 +136,7 @@ import GHC.IO.Handle.Internals (ioe_EOF)
 import Network.Socket
 import qualified Network.TLS as T
 import qualified Network.TLS.Extra as TE
+import qualified Network.TLS.Internal as TI
 import qualified Paths_simplexmq as SMQ
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding
@@ -143,7 +146,7 @@ import Simplex.Messaging.Server.Information
 import Simplex.Messaging.SystemTime (SystemSeconds)
 import Simplex.Messaging.Transport.Buffer
 import Simplex.Messaging.Transport.Shared
-import Simplex.Messaging.Util (bshow, catchAll, catchAll_, liftEitherWith, (<$$>))
+import Simplex.Messaging.Util (bshow, catchOwn', liftEitherWith, stateTVar', (<$$>))
 import Simplex.Messaging.Version
 import Simplex.Messaging.Version.Internal
 import System.IO.Error (isEOFError)
@@ -340,7 +343,7 @@ getCertVerifyKey cert = C.x509ToPublic' $ X.certPubKey $ X.signedObject $ X.getS
 
 data TLS (p :: TransportPeer) = TLS
   { tlsContext :: T.Context,
-    tlsUniq :: ByteString,
+    tlsUniq :: SessionId,
     tlsBuffer :: TBuffer,
     tlsALPN :: Maybe ALPN,
     tlsCertSent :: Bool, -- see comment for certificateSent
@@ -355,7 +358,7 @@ connectTLS host_ TransportConfig {logTLSErrors} params sock =
   E.bracketOnError (T.contextNew sock params) closeTLS $ \ctx ->
     logHandshakeErrors (T.handshake ctx) $> ctx
   where
-    logHandshakeErrors = if logTLSErrors then (`catchAll` logThrow) else id
+    logHandshakeErrors = if logTLSErrors then (`catchOwn'` logThrow) else id
     logThrow e = putStrLn ("TLS error" <> host <> ": " <> show e) >> E.throwIO e
     host = maybe "" (\h -> " (" <> h <> ")") host_
 
@@ -367,10 +370,10 @@ getTLS cfg tlsCertSent tlsPeerCert cxt = withTlsUnique @TLS @p cxt newTLS
       tlsALPN <- T.getNegotiatedProtocol cxt
       pure TLS {tlsContext = cxt, tlsALPN, tlsTransportConfig = cfg, tlsCertSent, tlsPeerCert, tlsUniq, tlsBuffer}
 
-withTlsUnique :: forall c p. TransportPeerI p => T.Context -> (ByteString -> IO (c p)) -> IO (c p)
+withTlsUnique :: forall c p. TransportPeerI p => T.Context -> (SessionId -> IO (c p)) -> IO (c p)
 withTlsUnique cxt f =
   cxtFinished cxt
-    >>= maybe (closeTLS cxt >> ioe_EOF) f
+    >>= maybe (closeTLS cxt >> ioe_EOF) (\(TI.VerifyData d) -> f $ SB.toShort d)
   where
     cxtFinished = case sTransportPeer @p of
       STServer -> T.getPeerFinished
@@ -380,41 +383,48 @@ closeTLS :: T.Context -> IO ()
 closeTLS ctx =
   T.bye ctx -- sometimes socket was closed before 'TLS.bye' so we catch the 'Broken pipe' error here
     `E.finally` T.contextClose ctx
-    `catchAll_` pure ()
+    `catchOwn'` \_ -> pure ()
 
 defaultSupportedParams :: T.Supported
 defaultSupportedParams =
   def
     { T.supportedVersions = [T.TLS13, T.TLS12],
       T.supportedCiphers =
-        [ TE.cipher_TLS13_CHACHA20POLY1305_SHA256, -- for TLS13
-          TE.cipher_ECDHE_ECDSA_CHACHA20POLY1305_SHA256 -- for TLS12
+        [ TE.cipher13_CHACHA20_POLY1305_SHA256, -- for TLS13
+          TE.cipher_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 -- for TLS12
         ],
-      T.supportedHashSignatures = [(T.HashIntrinsic, T.SignatureEd448), (T.HashIntrinsic, T.SignatureEd25519)],
-      T.supportedGroups = [T.X448, T.X25519],
-      T.supportedSecureRenegotiation = False
+      T.supportedHashSignatures = [T.ED448, T.ED25519],
+      T.supportedGroups = groups,
+      T.supportedGroupsTLS13 = [groups],
+      T.supportedSecureRenegotiation = False,
+      T.supportedClientCertificatePurposes = [T.KeyUsagePurpose_ClientAuth, T.KeyUsagePurpose_ServerAuth]
     }
+  where
+    groups = [T.X448, T.X25519]
 
 -- | A selection of extra parameters to accomodate browser chains
 defaultSupportedParamsHTTPS :: T.Supported
 defaultSupportedParamsHTTPS =
   defaultSupportedParams
     { T.supportedCiphers = TE.ciphersuite_strong,
-      T.supportedGroups = [T.X25519, T.X448, T.FFDHE4096, T.FFDHE6144, T.FFDHE8192, T.P521],
+      T.supportedGroups = groups,
+      T.supportedGroupsTLS13 = [groups],
       T.supportedHashSignatures =
-        [ (T.HashIntrinsic, T.SignatureEd448),
-          (T.HashIntrinsic, T.SignatureEd25519),
-          (T.HashSHA256, T.SignatureECDSA),
-          (T.HashSHA384, T.SignatureECDSA),
-          (T.HashSHA512, T.SignatureECDSA),
-          (T.HashIntrinsic, T.SignatureRSApssRSAeSHA512),
-          (T.HashIntrinsic, T.SignatureRSApssRSAeSHA384),
-          (T.HashIntrinsic, T.SignatureRSApssRSAeSHA256),
-          (T.HashSHA512, T.SignatureRSA),
-          (T.HashSHA384, T.SignatureRSA),
-          (T.HashSHA256, T.SignatureRSA)
+        [ T.ED448,
+          T.ED25519,
+          T.ECDSA_SECP256R1_SHA256,
+          T.ECDSA_SECP384R1_SHA384,
+          T.ECDSA_SECP521R1_SHA512,
+          T.RSA_PSS_RSAE_SHA512,
+          T.RSA_PSS_RSAE_SHA384,
+          T.RSA_PSS_RSAE_SHA256,
+          T.RSA_PKCS1_SHA512,
+          T.RSA_PKCS1_SHA384,
+          T.RSA_PKCS1_SHA256
         ]
     }
+  where
+    groups = [T.X25519, T.X448, T.FFDHE4096, T.FFDHE6144, T.FFDHE8192, T.P521]
 
 instance Transport TLS where
   transportName _ = "TLS"
@@ -521,12 +531,12 @@ data TSbChainKeys = TSbChainKeys
   }
 
 -- | TLS-unique channel binding
-type SessionId = ByteString
+type SessionId = ShortByteString
 
 type ServiceId = EntityId
 
 -- this type is used for server entities only
-newtype EntityId = EntityId {unEntityId :: ByteString}
+newtype EntityId = EntityId {unEntityId :: ShortByteString}
   deriving (Eq, Ord, Show)
   deriving newtype (Encoding, StrEncoding)
 
@@ -715,7 +725,7 @@ tPutBlock :: Transport c => THandle v c p -> ByteString -> IO (Either TransportE
 tPutBlock THandle {connection = c, params = THandleParams {blockSize, encryptBlock}} block = do
   block_ <- case encryptBlock of
     Just TSbChainKeys {sndKey} -> do
-      (sk, nonce) <- atomically $ stateTVar sndKey C.sbcHkdf
+      (sk, nonce) <- atomically $ stateTVar' sndKey C.sbcHkdf
       pure $ C.sbEncrypt sk nonce block (blockSize - 16)
     Nothing -> pure $ C.pad block blockSize
   bimapM (const $ pure TELargeMsg) (cPut c) block_
@@ -729,7 +739,7 @@ tGetBlock THandle {connection = c, params = THandleParams {blockSize, encryptBlo
       first (const TELargeMsg) <$>
         case encryptBlock of
           Just TSbChainKeys {rcvKey} -> do
-            (sk, nonce) <- atomically $ stateTVar rcvKey C.sbcHkdf
+            (sk, nonce) <- atomically $ stateTVar' rcvKey C.sbcHkdf
             pure $ C.sbDecrypt sk nonce msg
           Nothing -> pure $ C.unPad msg
     else ioe_EOF
@@ -782,14 +792,14 @@ smpServerHandshake srvCert srvSignKey c (k, pk) kh smpVersionRange serverInfoByt
 --
 -- See https://github.com/simplex-chat/simplexmq/blob/master/protocol/simplex-messaging.md#appendix-a
 smpClientHandshake :: forall c. Transport c => c 'TClient -> Maybe C.KeyPairX25519 -> C.KeyHash -> VersionRangeSMP -> Bool -> Maybe (ServiceCredentials, C.KeyPairEd25519) -> ExceptT TransportError IO (THandleSMP c 'TClient)
-smpClientHandshake c ks_ keyHash@(C.KeyHash kh) smpVRange proxyServer serviceKeys_ = do
+smpClientHandshake c ks_ keyHash smpVRange proxyServer serviceKeys_ = do
   SMPServerHandshake {sessionId = sessId, smpVersionRange, authPubKey = certKey@(CertChainPubKey chain exact), serverInfoBytes} <- getHandshake th
   when (sessionId /= sessId) $ throwE TEBadSession
   case smpVersionRange `compatibleVRange` smpVRange of
     Just (Compatible vr) -> do
       ck <- liftEitherWith (const $ TEHandshake BAD_AUTH) $ do
         case chainIdCaCerts chain of
-          CCValid {idCert} | XV.Fingerprint kh == XV.getFingerprint idCert X.HashSHA256 -> pure ()
+          CCValid {idCert} | keyHash == C.certificateFingerprint idCert -> pure ()
           _ -> throwError "bad certificate"
         serverKey <- getServerVerifyKey c
         (,certKey) <$> (C.x509ToPublic' =<< C.verifyX509 serverKey exact)

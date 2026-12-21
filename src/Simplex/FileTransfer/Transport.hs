@@ -1,5 +1,6 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE NamedFieldPuns #-}
@@ -26,7 +27,7 @@ module Simplex.FileTransfer.Transport
     VersionXFTP,
     VersionRangeXFTP,
     XFTPVersion,
-    pattern VersionXFTP,
+    data VersionXFTP,
     XFTPErrorType (..),
     XFTPRcvChunkSpec (..),
     ReceiveFileError (..),
@@ -37,6 +38,7 @@ module Simplex.FileTransfer.Transport
   )
 where
 
+import Control.Applicative ((<|>))
 import qualified Control.Exception as E
 import Control.Logger.Simple
 import Control.Monad
@@ -51,6 +53,7 @@ import Data.ByteString.Builder (Builder, byteString)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
+import Data.ByteString.Short (ShortByteString)
 import Data.Functor (($>))
 import Data.Word (Word16, Word32)
 import Network.HTTP2.Client (HTTP2Error)
@@ -63,7 +66,7 @@ import Simplex.Messaging.Parsers
 import Simplex.Messaging.Protocol (BlockingInfo, CommandError)
 import Simplex.Messaging.Transport (ALPN, CertChainPubKey, ServiceCredentials, SessionId, THandle (..), THandleParams (..), TransportError (..), TransportPeer (..))
 import Simplex.Messaging.Transport.HTTP2.File
-import Simplex.Messaging.Util (bshow, tshow, (<$?>), (<$$>))
+import Simplex.Messaging.Util (bshow, isAsyncCancellation, tshow, (<$?>), (<$$>))
 import Simplex.Messaging.Version
 import Simplex.Messaging.Version.Internal
 import System.IO (Handle, IOMode (..), withFile)
@@ -71,7 +74,7 @@ import System.IO (Handle, IOMode (..), withFile)
 data XFTPRcvChunkSpec = XFTPRcvChunkSpec
   { filePath :: FilePath,
     chunkSize :: Word32,
-    chunkDigest :: ByteString
+    chunkDigest :: ShortByteString
   }
   deriving (Show)
 
@@ -171,7 +174,7 @@ instance Encoding XFTPServerHandshake where
     (xftpVersionRange, sessionId, authPubKey) <- smpP
     -- decode the (length-prefixed) signature bytes deterministically: empty bytes decode to Nothing.
     -- (Must not use `optional`, which would backtrack and leave the bytes for the parsers that follow.)
-    webIdentityProof <- C.decodeSignature <$?> smpP
+    webIdentityProof <- (C.decodeSignature <$?> smpP) <|> (Nothing <$ A.endOfInput)
     serverInfoBytes <- ifHasServerInfo (maxVersion xftpVersionRange) (unLarge <$$> smpP) (pure Nothing)
     Tail _compat <- smpP
     pure XFTPServerHandshake {xftpVersionRange, sessionId, authPubKey, webIdentityProof, serverInfoBytes}
@@ -197,7 +200,7 @@ receiveFile getBody chunk = ExceptT $ runExceptT (receiveFile_ receive chunk) `E
     receive h sz = hReceiveFile getBody h sz >>= \sz' -> pure $ if sz' == 0 then Right () else Left SIZE
     handlers =
       [ E.Handler $ \(e :: HTTP2Error) -> logWarn (err e) $> Left TIMEOUT,
-        E.Handler $ \(e :: E.SomeException) -> logError (err e) $> Left FILE_IO
+        E.Handler $ \(e :: E.SomeException) -> if isAsyncCancellation e then E.throwIO e else logError (err e) $> Left FILE_IO
       ]
     err e = "receiveFile error: " <> tshow e
 

@@ -1,7 +1,7 @@
 cabal-version: 3.0
 
 name:           simplexmq
-version:        7.1.0.16
+version:        7.2.0.0
 synopsis:       SimpleXMQ message broker
 description:    This package includes <./docs/Simplex-Messaging-Server.html server>,
                 <./docs/Simplex-Messaging-Client.html client> and
@@ -24,6 +24,13 @@ extra-source-files:
     CHANGELOG.md
     cbits/sha512.h
     cbits/sntrup761.h
+    cbits/crypto_hash_sha512.h
+    cbits/crypto_kem.h
+    cbits/randombytes.h
+    cbits/libntruprime/simplex_libntruprime/**/*.c
+    cbits/libntruprime/simplex_libntruprime/**/*.h
+    cbits/libntruprime/libntruprime-20260717/cryptoint/*.h
+    cbits/libntruprime/libntruprime-20260717/include-build/*.h
     cbits/blst/**/*.c
     cbits/blst/**/*.h
     cbits/blst/**/*.s
@@ -31,6 +38,11 @@ extra-source-files:
     cbits/blst/**/*.asm
     cbits/libbbs/**/*.c
     cbits/libbbs/**/*.h
+    cbits/libsecp256k1/**/*.c
+    cbits/libsecp256k1/**/*.h
+    src/Simplex/Messaging/Crypto/BIP39/english.txt
+    tests/fixtures/bip39-vectors.json
+    tests/fixtures/bip-0032.mediawiki
     apps/common/Web/static/index.html
     apps/common/Web/static/link.html
     apps/common/Web/static/media/apk_icon.png
@@ -69,11 +81,6 @@ flag swift
   manual: True
   default: False
 
-flag use_crypton
-  description: Use crypton etc. in cryptostore
-  manual: True
-  default: True
-
 flag client_library
   description: Don't build server-related code.
   manual: True
@@ -81,6 +88,11 @@ flag client_library
 
 flag client_postgres
   description: Build with PostgreSQL instead of SQLite.
+  manual: True
+  default: False
+
+flag slow_servers
+  description: Delay XFTP server responses by responseDelay, for tests.
   manual: True
   default: False
 
@@ -135,15 +147,23 @@ library
       Simplex.Messaging.Crypto.Lazy
       Simplex.Messaging.Crypto.Ratchet
       Simplex.Messaging.Crypto.BBS
+      Simplex.Messaging.Crypto.BIP32
+      Simplex.Messaging.Crypto.BIP39
+      Simplex.Messaging.Crypto.BIP39.English
+      Simplex.Messaging.Crypto.BIP44
       Simplex.Messaging.Crypto.Entitlement
+      Simplex.Messaging.Crypto.Secp256k1
       Simplex.Messaging.Crypto.SNTRUP761
       Simplex.Messaging.Crypto.SNTRUP761.Bindings
       Simplex.Messaging.Crypto.SNTRUP761.Bindings.Defines
       Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI
-      Simplex.Messaging.Crypto.SNTRUP761.Bindings.RNG
       Simplex.Messaging.Crypto.ShortLink
       Simplex.Messaging.Encoding
       Simplex.Messaging.Encoding.String
+      Simplex.Messaging.Eth.Address
+      Simplex.Messaging.Eth.EIP712
+      Simplex.Messaging.Eth.RLP
+      Simplex.Messaging.Eth.Transaction
       Simplex.Messaging.Names.Record
       Simplex.Messaging.Notifications.Client
       Simplex.Messaging.Notifications.Protocol
@@ -325,20 +345,55 @@ library
       src
   default-extensions:
       StrictData
-  ghc-options: -Weverything -Wno-missing-exported-signatures -Wno-missing-import-lists -Wno-missed-specialisations -Wno-all-missed-specialisations -Wno-unsafe -Wno-safe -Wno-missing-local-signatures -Wno-missing-kind-signatures -Wno-missing-deriving-strategies -Wno-monomorphism-restriction -Wno-prepositive-qualified-module -Wno-implicit-prelude -Wno-missing-safe-haskell-mode -Wno-missing-export-lists -Wno-partial-fields -Wcompat -Werror=incomplete-record-updates -Werror=incomplete-patterns -Werror=incomplete-uni-patterns -Werror=missing-home-modules -Werror=missing-methods -Werror=tabs -Wredundant-constraints -Wincomplete-record-updates -Wunused-type-patterns -O2
+  ghc-options: -Weverything -Wno-missing-exported-signatures -Wno-missing-import-lists -Wno-missed-specialisations -Wno-all-missed-specialisations -Wno-unsafe -Wno-safe -Wno-missing-local-signatures -Wno-missing-kind-signatures -Wno-missing-deriving-strategies -Wno-monomorphism-restriction -Wno-prepositive-qualified-module -Wno-implicit-prelude -Wno-missing-safe-haskell-mode -Wno-missing-export-lists -Wno-partial-fields -Wno-missing-role-annotations -Wno-missing-poly-kind-signatures -Wno-term-variable-capture -Wcompat -Werror=incomplete-record-updates -Werror=incomplete-patterns -Werror=incomplete-uni-patterns -Werror=missing-home-modules -Werror=missing-methods -Werror=tabs -Wredundant-constraints -Wincomplete-record-updates -Wunused-type-patterns -O2
   include-dirs:
       cbits
+      cbits/libntruprime/simplex_libntruprime
+      cbits/libntruprime/libntruprime-20260717/cryptoint
+      cbits/libntruprime/libntruprime-20260717/include-build
       cbits/blst/bindings
       cbits/blst/src
       cbits/libbbs/include
       cbits/libbbs/src
-  cc-options: -D__BLST_PORTABLE__
+  -- libsecp256k1's only -D flag enables its recovery module: every other setting has an #ifndef default that matches the checked-in tables
+  cc-options: -D__BLST_PORTABLE__ -DENABLE_MODULE_RECOVERY=1 -fwrapv
   if flag(commoncrypto)
     cc-options: -DBBS_CRYPTO_CC
     frameworks: Security
   c-sources:
       cbits/sha512.c
       cbits/sntrup761.c
+      cbits/libntruprime/simplex_libntruprime/core_inv3sntrup761.c
+      cbits/libntruprime/simplex_libntruprime/core_invsntrup761.c
+      cbits/libntruprime/simplex_libntruprime/core_mult3sntrup761.c
+      cbits/libntruprime/simplex_libntruprime/core_multsntrup761.c
+      cbits/libntruprime/simplex_libntruprime/core_scale3sntrup761.c
+      cbits/libntruprime/simplex_libntruprime/core_weightsntrup761.c
+      cbits/libntruprime/simplex_libntruprime/core_wforcesntrup761.c
+      cbits/libntruprime/simplex_libntruprime/decode_761x1531.c
+      cbits/libntruprime/simplex_libntruprime/decode_761x3.c
+      cbits/libntruprime/simplex_libntruprime/decode_761x4591.c
+      cbits/libntruprime/simplex_libntruprime/decode_761xint16.c
+      cbits/libntruprime/simplex_libntruprime/decode_761xint32.c
+      cbits/libntruprime/simplex_libntruprime/decode_int16.c
+      cbits/libntruprime/simplex_libntruprime/encode_761x1531.c
+      cbits/libntruprime/simplex_libntruprime/encode_761x1531round.c
+      cbits/libntruprime/simplex_libntruprime/encode_761x3.c
+      cbits/libntruprime/simplex_libntruprime/encode_761x4591.c
+      cbits/libntruprime/simplex_libntruprime/encode_761xfreeze3.c
+      cbits/libntruprime/simplex_libntruprime/encode_761xint16.c
+      cbits/libntruprime/simplex_libntruprime/encode_int16.c
+      cbits/libntruprime/simplex_libntruprime/sort_int32.c
+      cbits/libntruprime/simplex_libntruprime/sort_uint32.c
+      cbits/libntruprime/simplex_libntruprime/verify_1039.c
+      cbits/libntruprime/libntruprime-20260717/cryptoint/int8_optblocker.c
+      cbits/libntruprime/libntruprime-20260717/cryptoint/int16_optblocker.c
+      cbits/libntruprime/libntruprime-20260717/cryptoint/int32_optblocker.c
+      cbits/libntruprime/libntruprime-20260717/cryptoint/int64_optblocker.c
+      cbits/libntruprime/libntruprime-20260717/cryptoint/uint8_optblocker.c
+      cbits/libntruprime/libntruprime-20260717/cryptoint/uint16_optblocker.c
+      cbits/libntruprime/libntruprime-20260717/cryptoint/uint32_optblocker.c
+      cbits/libntruprime/libntruprime-20260717/cryptoint/uint64_optblocker.c
       cbits/blst/src/server.c
       cbits/libbbs/src/bbs.c
       cbits/libbbs/src/bbs_ciphersuites.c
@@ -346,68 +401,76 @@ library
       cbits/libbbs/src/compat-string.c
       cbits/libbbs/src/sha256.c
       cbits/libbbs/src/shake256.c
+      cbits/libsecp256k1/src/secp256k1.c
+      cbits/libsecp256k1/src/precomputed_ecmult.c
+      cbits/libsecp256k1/src/precomputed_ecmult_gen.c
   asm-sources:
       cbits/blst/build/assembly.S
   extra-libraries:
       crypto
   if os(windows)
+    cc-options: -D__BLST_NO_CPUID__
     c-sources:
         cbits/getentropy_win.c
     extra-libraries:
         bcrypt
   build-depends:
       aeson ==2.2.*
-    , asn1-encoding ==0.9.*
-    , asn1-types ==0.3.*
     , async ==2.2.*
     , attoparsec ==0.14.*
     , attoparsec-aeson ==2.2.*
-    , base >=4.14 && <5
+    , base >=4.22 && <5
     , base64-bytestring >=1.0 && <1.3
+    , bytestring ==0.12.*
     , composition ==1.0.*
-    , constraints >=0.12 && <0.14
-    , containers ==0.6.*
-    , crypton ==0.34.*
-    , crypton-x509 ==1.7.*
-    , crypton-x509-store ==1.6.*
-    , crypton-x509-validation ==1.6.*
-    , cryptostore ==0.3.*
+    , constraints ==0.14.*
+    , containers ==0.8.*
+    , crypton ==2.3.*
+    , crypton-asn1-encoding ==0.11.*
+    , crypton-asn1-types ==0.4.*
+    , crypton-x509 ==1.11.*
+    , crypton-x509-store ==1.10.*
+    , crypton-x509-validation ==1.11.*
     , data-default ==0.7.*
     , directory ==1.3.*
-    , filepath ==1.4.*
-    , hourglass ==0.2.*
+    , file-embed >=0.0.10 && <0.1
+    , filepath ==1.5.*
     , http-types ==0.12.*
     , http2 >=4.2.2 && <4.3
     , iproute ==1.7.*
-    , iso8601-time ==0.1.*
-    , memory ==0.18.*
     , mtl >=2.3.1 && <3.0
-    , network >=3.1.2.7 && <3.2
+    , network >=3.2.13 && <3.3
     , network-info ==0.2.*
-    , network-transport ==0.5.6
+    , network-transport ==0.5.*
     , network-udp ==0.0.*
+    , ram ==0.22.*
     , random >=1.1 && <1.3
-    , scientific ==0.3.7.*
+    , scientific ==0.3.*
     , simple-logger ==0.1.*
     , socks ==0.6.*
     , stm ==2.5.*
-    , time ==1.12.*
+    , template-haskell ==2.24.*
+    , text ==2.1.*
+    , time ==1.15.*
+    , time-hourglass ==0.3.*
     , time-manager ==0.0.*
-    , tls >=1.9.0 && <1.10
+    , tls ==2.6.*
     , transformers ==0.6.*
     , unliftio ==0.2.*
     , unliftio-core ==0.2.*
+    , wide-word ==0.2.*
     , yaml ==0.11.*
     , zstd ==0.1.3.*
   default-language: Haskell2010
   if flag(swift)
     cpp-options: -DswiftJSON
+  if flag(slow_servers)
+    cpp-options: -Dslow_servers
   if !flag(client_library)
     build-depends:
-        case-insensitive ==1.2.*
-      , hashable ==1.4.*
+        hashable ==1.5.*
       , http-client >=0.7 && <0.8
-      , http-client-tls >=0.3 && <0.4
+      , http-client-tls ==0.4.*
       , ini ==0.4.1
       , network-uri >=2.6 && <2.7
       , optparse-applicative >=0.15 && <0.17
@@ -416,8 +479,8 @@ library
       , wai >=3.2 && <3.3
       , wai-app-static >=3.1 && <3.2
       , warp ==3.3.30
-      , warp-tls ==3.4.7
-      , websockets ==0.12.*
+      , warp-tls ==3.4.19
+      , websockets ==0.13.*
       , zlib >=0.6 && <0.8
   if flag(client_postgres) || flag(server_postgres)
     build-depends:
@@ -433,17 +496,8 @@ library
   if flag(server_postgres)
     cpp-options: -DdbServerPostgres
     build-depends:
-        hex-text ==0.1.*
-  if impl(ghc >= 9.6.2)
-    build-depends:
-        bytestring ==0.11.*
-      , template-haskell ==2.20.*
-      , text >=2.0.1 && <2.2
-  if impl(ghc < 9.6.2)
-    build-depends:
-        bytestring ==0.10.*
-      , template-haskell ==2.16.*
-      , text >=1.2.3.0 && <1.3
+        case-insensitive ==1.2.*
+      , crypton-x509-system ==1.10.*
 
 executable ntf-server
   if flag(client_library)
@@ -459,7 +513,7 @@ executable ntf-server
       apps/ntf-server
   default-extensions:
       StrictData
-  ghc-options: -Weverything -Wno-missing-exported-signatures -Wno-missing-import-lists -Wno-missed-specialisations -Wno-all-missed-specialisations -Wno-unsafe -Wno-safe -Wno-missing-local-signatures -Wno-missing-kind-signatures -Wno-missing-deriving-strategies -Wno-monomorphism-restriction -Wno-prepositive-qualified-module -Wno-implicit-prelude -Wno-missing-safe-haskell-mode -Wno-missing-export-lists -Wno-partial-fields -Wcompat -Werror=incomplete-record-updates -Werror=incomplete-patterns -Werror=incomplete-uni-patterns -Werror=missing-methods -Werror=tabs -Wredundant-constraints -Wincomplete-record-updates -Wunused-type-patterns -O2 -threaded -rtsopts
+  ghc-options: -Weverything -Wno-missing-exported-signatures -Wno-missing-import-lists -Wno-missed-specialisations -Wno-all-missed-specialisations -Wno-unsafe -Wno-safe -Wno-missing-local-signatures -Wno-missing-kind-signatures -Wno-missing-deriving-strategies -Wno-monomorphism-restriction -Wno-prepositive-qualified-module -Wno-implicit-prelude -Wno-missing-safe-haskell-mode -Wno-missing-export-lists -Wno-partial-fields -Wno-missing-role-annotations -Wno-missing-poly-kind-signatures -Wno-term-variable-capture -Wcompat -Werror=incomplete-record-updates -Werror=incomplete-patterns -Werror=incomplete-uni-patterns -Werror=missing-methods -Werror=tabs -Wredundant-constraints -Wincomplete-record-updates -Wunused-type-patterns -O2 -threaded -rtsopts
   build-depends:
       base
     , simple-logger
@@ -481,14 +535,13 @@ executable smp-server
       apps/common
   default-extensions:
       StrictData
-  ghc-options: -Weverything -Wno-missing-exported-signatures -Wno-missing-import-lists -Wno-missed-specialisations -Wno-all-missed-specialisations -Wno-unsafe -Wno-safe -Wno-missing-local-signatures -Wno-missing-kind-signatures -Wno-missing-deriving-strategies -Wno-monomorphism-restriction -Wno-prepositive-qualified-module -Wno-implicit-prelude -Wno-missing-safe-haskell-mode -Wno-missing-export-lists -Wno-partial-fields -Wcompat -Werror=incomplete-record-updates -Werror=incomplete-patterns -Werror=incomplete-uni-patterns -Werror=missing-methods -Werror=tabs -Wredundant-constraints -Wincomplete-record-updates -Wunused-type-patterns -O2 -threaded -rtsopts
+  ghc-options: -Weverything -Wno-missing-exported-signatures -Wno-missing-import-lists -Wno-missed-specialisations -Wno-all-missed-specialisations -Wno-unsafe -Wno-safe -Wno-missing-local-signatures -Wno-missing-kind-signatures -Wno-missing-deriving-strategies -Wno-monomorphism-restriction -Wno-prepositive-qualified-module -Wno-implicit-prelude -Wno-missing-safe-haskell-mode -Wno-missing-export-lists -Wno-partial-fields -Wno-missing-role-annotations -Wno-missing-poly-kind-signatures -Wno-term-variable-capture -Wcompat -Werror=incomplete-record-updates -Werror=incomplete-patterns -Werror=incomplete-uni-patterns -Werror=missing-methods -Werror=tabs -Wredundant-constraints -Wincomplete-record-updates -Wunused-type-patterns -O2 -threaded -rtsopts "-with-rtsopts=-F1.5"
   build-depends:
       base
     , bytestring
     , file-embed >=0.0.10 && <0.1
     , simple-logger
     , simplexmq
-    , text
   default-language: Haskell2010
 
 executable xftp
@@ -501,7 +554,7 @@ executable xftp
       apps/xftp
   default-extensions:
       StrictData
-  ghc-options: -Weverything -Wno-missing-exported-signatures -Wno-missing-import-lists -Wno-missed-specialisations -Wno-all-missed-specialisations -Wno-unsafe -Wno-safe -Wno-missing-local-signatures -Wno-missing-kind-signatures -Wno-missing-deriving-strategies -Wno-monomorphism-restriction -Wno-prepositive-qualified-module -Wno-implicit-prelude -Wno-missing-safe-haskell-mode -Wno-missing-export-lists -Wno-partial-fields -Wcompat -Werror=incomplete-record-updates -Werror=incomplete-patterns -Werror=incomplete-uni-patterns -Werror=missing-methods -Werror=tabs -Wredundant-constraints -Wincomplete-record-updates -Wunused-type-patterns -O2 -threaded -rtsopts
+  ghc-options: -Weverything -Wno-missing-exported-signatures -Wno-missing-import-lists -Wno-missed-specialisations -Wno-all-missed-specialisations -Wno-unsafe -Wno-safe -Wno-missing-local-signatures -Wno-missing-kind-signatures -Wno-missing-deriving-strategies -Wno-monomorphism-restriction -Wno-prepositive-qualified-module -Wno-implicit-prelude -Wno-missing-safe-haskell-mode -Wno-missing-export-lists -Wno-partial-fields -Wno-missing-role-annotations -Wno-missing-poly-kind-signatures -Wno-term-variable-capture -Wcompat -Werror=incomplete-record-updates -Werror=incomplete-patterns -Werror=incomplete-uni-patterns -Werror=missing-methods -Werror=tabs -Wredundant-constraints -Wincomplete-record-updates -Wunused-type-patterns -O2 -threaded -rtsopts
   build-depends:
       base
     , simplexmq
@@ -520,7 +573,7 @@ executable xftp-server
       apps/common
   default-extensions:
       StrictData
-  ghc-options: -Weverything -Wno-missing-exported-signatures -Wno-missing-import-lists -Wno-missed-specialisations -Wno-all-missed-specialisations -Wno-unsafe -Wno-safe -Wno-missing-local-signatures -Wno-missing-kind-signatures -Wno-missing-deriving-strategies -Wno-monomorphism-restriction -Wno-prepositive-qualified-module -Wno-implicit-prelude -Wno-missing-safe-haskell-mode -Wno-missing-export-lists -Wno-partial-fields -Wcompat -Werror=incomplete-record-updates -Werror=incomplete-patterns -Werror=incomplete-uni-patterns -Werror=missing-methods -Werror=tabs -Wredundant-constraints -Wincomplete-record-updates -Wunused-type-patterns -O2 -threaded -rtsopts
+  ghc-options: -Weverything -Wno-missing-exported-signatures -Wno-missing-import-lists -Wno-missed-specialisations -Wno-all-missed-specialisations -Wno-unsafe -Wno-safe -Wno-missing-local-signatures -Wno-missing-kind-signatures -Wno-missing-deriving-strategies -Wno-monomorphism-restriction -Wno-prepositive-qualified-module -Wno-implicit-prelude -Wno-missing-safe-haskell-mode -Wno-missing-export-lists -Wno-partial-fields -Wno-missing-role-annotations -Wno-missing-poly-kind-signatures -Wno-term-variable-capture -Wcompat -Werror=incomplete-record-updates -Werror=incomplete-patterns -Werror=incomplete-uni-patterns -Werror=missing-methods -Werror=tabs -Wredundant-constraints -Wincomplete-record-updates -Wunused-type-patterns -O2 -threaded -rtsopts "-with-rtsopts=-F1.5"
   build-depends:
       base
     , bytestring
@@ -551,6 +604,8 @@ test-suite simplexmq-test
       CoreTests.CryptoFileTests
       CoreTests.CryptoTests
       CoreTests.EncodingTests
+      CoreTests.EthCryptoTests
+      CoreTests.LockTests
       CoreTests.MsgStoreTests
       CoreTests.RetryIntervalTests
       CoreTests.SOCKSSettings
@@ -607,7 +662,7 @@ test-suite simplexmq-test
   default-extensions:
       StrictData
   -- add -fhpc to ghc-options to run tests with coverage
-  ghc-options: -Weverything -Wno-missing-exported-signatures -Wno-missing-import-lists -Wno-missed-specialisations -Wno-all-missed-specialisations -Wno-unsafe -Wno-safe -Wno-missing-local-signatures -Wno-missing-kind-signatures -Wno-missing-deriving-strategies -Wno-monomorphism-restriction -Wno-prepositive-qualified-module -Wno-implicit-prelude -Wno-missing-safe-haskell-mode -Wno-missing-export-lists -Wno-partial-fields -Wcompat -Werror=incomplete-record-updates -Werror=incomplete-patterns -Werror=incomplete-uni-patterns -Werror=missing-methods -Werror=tabs -Wredundant-constraints -Wincomplete-record-updates -Wunused-type-patterns -O2 -threaded -rtsopts "-with-rtsopts=-A64M -N"
+  ghc-options: -Weverything -Wno-missing-exported-signatures -Wno-missing-import-lists -Wno-missed-specialisations -Wno-all-missed-specialisations -Wno-unsafe -Wno-safe -Wno-missing-local-signatures -Wno-missing-kind-signatures -Wno-missing-deriving-strategies -Wno-monomorphism-restriction -Wno-prepositive-qualified-module -Wno-implicit-prelude -Wno-missing-safe-haskell-mode -Wno-missing-export-lists -Wno-partial-fields -Wno-missing-role-annotations -Wno-missing-poly-kind-signatures -Wno-term-variable-capture -Wcompat -Werror=incomplete-record-updates -Werror=incomplete-patterns -Werror=incomplete-uni-patterns -Werror=missing-methods -Werror=tabs -Wredundant-constraints -Wincomplete-record-updates -Wunused-type-patterns -O2 -threaded -rtsopts "-with-rtsopts=-A64M -N"
   build-depends:
       base
     , aeson
@@ -632,12 +687,12 @@ test-suite simplexmq-test
     , http2
     , HUnit ==1.6.*
     , ini
-    , iso8601-time
+    , iso8601-time ==0.1.*
     , main-tester ==0.2.*
-    , memory
     , mtl
     , network
     , QuickCheck ==2.14.*
+    , ram
     , random
     , silently ==1.2.*
     , simple-logger
@@ -645,7 +700,7 @@ test-suite simplexmq-test
     , stm
     , text
     , time
-    , tls >=1.9.0 && <1.10
+    , tls ==2.6.*
     , transformers
     , unliftio
     , unliftio-core
@@ -656,6 +711,8 @@ test-suite simplexmq-test
   default-language: Haskell2010
   if flag(server_postgres)
     cpp-options: -DdbServerPostgres
+  if flag(slow_servers)
+    cpp-options: -Dslow_servers
   if flag(client_postgres)
     cpp-options: -DdbPostgres
   else
@@ -663,7 +720,7 @@ test-suite simplexmq-test
         sqlcipher-simple
   if !flag(client_postgres) || flag(client_postgres) || flag(server_postgres)
     build-depends:
-        deepseq ==1.4.*
+        deepseq ==1.5.*
       , process
   if flag(client_postgres) || flag(server_postgres)
     build-depends:

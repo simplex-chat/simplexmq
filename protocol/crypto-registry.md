@@ -40,6 +40,7 @@ Status values used below:
 | Purpose | Default | Functions |
 |---|---|---|
 | Signature | Ed25519 | `C.sign'`, `C.verify'` with `C.SEd25519` |
+| Sender command authorization | crypto_box authenticator over X25519 queue keys | `C.cbAuthenticate`, `C.cbVerify`; agent `sndAuthAlg` |
 | Key agreement | X25519 | `C.generateKeyPair`, `C.dh'` |
 | Post-quantum KEM | sntrup761 | `KEM.sntrup761Keypair`, `sntrup761Enc`, `sntrup761Dec` |
 | Hybrid DH + KEM secret | HKDF-SHA512 over `dh \|\| kemSecret` with a new info string, as in `CR.rootKdf` | `C.hkdf` |
@@ -55,14 +56,14 @@ Status values used below:
 
 | Primitive | Status | Purpose and protocol | Implementation | Lengths |
 |---|---|---|---|---|
-| Ed25519 | Default | SMP/NTF/XFTP queue and file keys (agent default `rcvAuthAlg`, `sndAuthAlg` in [Agent/Env/SQLite.hs](../src/Simplex/Messaging/Agent/Env/SQLite.hs)), short-link signatures and owner auth (`SL.encodeSign`, `SL.newOwnerAuth`), XRCP identity and session keys ([RemoteControl/Invitation.hs](../src/Simplex/RemoteControl/Invitation.hs)), agent service request signatures, client/service TLS certificates ([Transport/Credentials.hs](../src/Simplex/Messaging/Transport/Credentials.hs)) | crypton `Crypto.PubKey.Ed25519` via `C.sign'`/`C.verify'` | pub 32, priv 32, sig 64; X.509 SPKI 44 |
+| Ed25519 | Default | SMP recipient and notifier keys, NTF token keys, XFTP file keys (agent default `rcvAuthAlg` in [Agent/Env/SQLite.hs](../src/Simplex/Messaging/Agent/Env/SQLite.hs)), short-link signatures and owner auth (`SL.encodeSign`, `SL.newOwnerAuth`), XRCP identity and session keys ([RemoteControl/Invitation.hs](../src/Simplex/RemoteControl/Invitation.hs)), agent service request signatures, client/service TLS certificates ([Transport/Credentials.hs](../src/Simplex/Messaging/Transport/Credentials.hs)) | crypton `Crypto.PubKey.Ed25519` via `C.sign'`/`C.verify'` | pub 32, priv 32, sig 64; X.509 SPKI 44 |
 | Ed448 | Approved | Server CA and online certificates (default `signAlgorithm = ED448` in [Server/CLI.hs](../src/Simplex/Messaging/Server/CLI.hs)); accepted for SMP command signatures and TLS | crypton `Crypto.PubKey.Ed448`; server key generation by the `openssl genpkey` CLI | pub 57, priv 57, sig 114; SPKI 69 |
 | X25519 | Default | Per-queue e2e and server-to-recipient `crypto_box` keys, SMP session DH, command authenticator (SMP v7+), proxy (PRXY/PFWD), notification tokens, XFTP chunk transport, XRCP hello and announcements | crypton `Crypto.PubKey.Curve25519` via `C.dh'` | pub 32, priv 32, secret 32; SPKI 44 |
 | X448 | Restricted | E2E double ratchet only: X3DH and DH ratchet (`CR.RatchetX448`, E2E v3) | crypton `Crypto.PubKey.Curve448` | pub 56, priv 56, secret 56 |
-| sntrup761 | Default | PQ KEM in double ratchet (E2E v3, agent v5+) and XRCP v1 hello | Vendored C [cbits/sntrup761.c](../cbits/sntrup761.c) via FFI; randomness from ChaChaDRG through `haskell_rng_func` ([Bindings/RNG.hs](../src/Simplex/Messaging/Crypto/SNTRUP761/Bindings/RNG.hs)) | pk 1158, sk 1763, ct 1039, shared 32 |
+| sntrup761 | Default | PQ KEM in double ratchet (E2E v3, agent v5+) and XRCP v1 hello | libntruprime's portable code, unmodified (submodule [cbits/libntruprime](../cbits/libntruprime), folder `libntruprime-20260717`), via FFI through [cbits/sntrup761.c](../cbits/sntrup761.c); randomness from ChaChaDRG, one buffer per encapsulation and per key generation attempt ([Bindings.hs](../src/Simplex/Messaging/Crypto/SNTRUP761/Bindings.hs)); key generation limited to 10 attempts | pk 1158, sk 1763, ct 1039, shared 32 |
 | XSalsa20-Poly1305, SimpleX crypto_box | Default | SMP message bodies (server to recipient), per-queue e2e envelope, confirmations, proxy forwarding, notifications, XRCP hello, XFTP chunk transport | crypton `Crypto.Cipher.XSalsa`, `Crypto.MAC.Poly1305`; `C.cryptoBox`, `LC.cbInit` | key 32 (DH secret), nonce 24, tag 16 |
 | XSalsa20-Poly1305, SimpleX secretbox | Default | SMP transport block encryption (SMP v11+), short-link data (SMP v15+), XFTP file encryption, local file encryption ([Crypto/File.hs](../src/Simplex/Messaging/Crypto/File.hs)), XRCP session | same; `C.sbEncrypt`, `LC.sbEncryptTailTag`, `LC.sbInit` | key 32, nonce 24, tag 16 |
-| crypto_box authenticator | Approved | Deniable sender command authorization with X25519 queue keys (SMP v7+); agent currently creates Ed25519 keys | `C.cbAuthenticate`, `C.cbVerify`: `crypto_box(sha512(msg))` | 80 = 64 + 16 |
+| crypto_box authenticator | Default | Deniable sender command authorization with X25519 queue keys (SMP v7+, agent default `sndAuthAlg`) | `C.cbAuthenticate`, `C.cbVerify`: `crypto_box(sha512(msg))` | 80 = 64 + 16 |
 | AES-256-GCM, 16-byte IV | Legacy-only | Double ratchet header and body (E2E v3, [pqdr.md](./pqdr.md)) | crypton `Crypto.Cipher.AES`, `Crypto.Cipher.Types`; `C.encryptAEAD`, `C.decryptAEAD`, `C.initAEAD`; J0 = GHASH(IV) as NIST SP 800-38D defines for non-96-bit IVs | key 32, IV 16, tag 16; padded header 88 (PQ off) or 2310 (PQ on), `CR.paddedHeaderLen` |
 | AES-256-GCM, 12-byte IV | Restricted | WebRTC frame encryption in simplex-chat (`Simplex.Chat.Mobile.WebRTC`), for WebCrypto interoperability | `C.encryptAESNoPad`, `C.decryptAESNoPad`, `C.initAEADGCM`, `C.GCMIV` | key 32, IV 12, tag 16 |
 | HKDF-SHA512 | Default | All KDFs listed in [Domain separation](#domain-separation-and-kdf-inputs) | crypton `Crypto.KDF.HKDF` with `SHA512`; `C.hkdf` (extract + expand) | output per use, at most 255 * 64 |
@@ -74,11 +75,12 @@ Status values used below:
 | Keccak-256 | Restricted | Label hash for SMP name queries (`NameQuery NQHash`), must match the on-chain registry | crypton `Keccak_256`; `labelHash` in [SimplexName.hs](../src/Simplex/Messaging/SimplexName.hs) | 32 |
 | MD5 | Legacy-only, non-security | XOR-aggregated queue ID hash `IdsHash` for service subscription reconciliation (SUBS, NSUBS, SOKS, ENDS) | crypton (`C.md5Hash`, `Protocol.queueIdHash`); SQLite UDF `simplex_xor_md5_combine` ([Agent/Store/SQLite.hs](../src/Simplex/Messaging/Agent/Store/SQLite.hs)); PostgreSQL pgcrypto `digest(..., 'md5')` in server and NTF schemas | 16 |
 | ChaChaDRG | Default | Keys, nonces, correlation IDs, random IDs, sntrup761 randomness | crypton `Crypto.Random`; `C.newRandom` seeds with `drgNew` from system entropy | n/a |
-| BBS+ over BLS12-381, SHA-256 suite | Restricted | Badge entitlement credentials and proofs ([Crypto/Entitlement.hs](../src/Simplex/Messaging/Crypto/Entitlement.hs)), XFTP storage-time extension | Vendored submodules libbbs and blst (C and assembly) via FFI; randomness from libbbs `getentropy`, `SecRandomCopyBytes` with the `commoncrypto` flag, `BCryptGenRandom` on Windows ([cbits/getentropy_win.c](../cbits/getentropy_win.c)) | sk 32, pk 96, sig 80, proof 272 + 32 per undisclosed message |
-| ECDSA with SHA-256 (ES256) | Restricted | APNS provider JWT ([Push/APNS.hs](../src/Simplex/Messaging/Notifications/Server/Push/APNS.hs)) | crypton `Crypto.PubKey.ECC.ECDSA.sign`; key read by cryptostore `Crypto.Store.PKCS8`; curve taken from the key file | signature DER `SEQUENCE {r, s}`, base64url |
-| TLS 1.3 / 1.2 | Restricted | SMP, XFTP, NTF, XRCP transport: `TLS_CHACHA20_POLY1305_SHA256` (1.3), `ECDHE_ECDSA_CHACHA20POLY1305_SHA256` (1.2), groups X448 and X25519, Ed448 and Ed25519 signatures (`defaultSupportedParams`) | `tls` 1.9 | n/a |
-| TLS for browsers | Restricted | XFTP server with HTTPS credentials (`defaultSupportedParamsHTTPS`: `ciphersuite_strong`, FFDHE, P-521, ECDSA and RSA signatures); SMP server HTTPS requires RSA-4096 (`checkHTTPSCredentials`) | `tls`, `warp-tls` | n/a |
-| X.509 | Restricted | Certificate chains, fingerprints, signed session keys (`C.signX509`, `C.verifyX509`) | `crypton-x509`, `crypton-x509-validation`, `cryptostore` | n/a |
+| BBS+ over BLS12-381, SHA-256 suite | Restricted | Badge entitlement credentials and proofs ([Crypto/Entitlement.hs](../src/Simplex/Messaging/Crypto/Entitlement.hs)), XFTP storage-time extension | Vendored submodules libbbs and blst (C and assembly) via FFI; randomness from libbbs: `getrandom(2)` through `syscall(2)` on Linux and Android, `/dev/urandom` where the kernel lacks it; `SecRandomCopyBytes` with the `commoncrypto` flag; `BCryptGenRandom` on Windows ([cbits/getentropy_win.c](../cbits/getentropy_win.c)); `getentropy` elsewhere | sk 32, pk 96, sig 80, proof 272 + 32 per undisclosed message |
+| ECDSA with SHA-256 (ES256) | Restricted | APNS provider JWT ([Push/APNS.hs](../src/Simplex/Messaging/Notifications/Server/Push/APNS.hs)) | crypton `Crypto.PubKey.ECC.ECDSA.sign`; key read by crypton-x509-store `Data.X509.File.readKeyFile`; curve taken from the key file | signature DER `SEQUENCE {r, s}`, base64url |
+| TLS 1.3 / 1.2 | Restricted | SMP, XFTP, NTF, XRCP transport: `TLS_CHACHA20_POLY1305_SHA256` (1.3), `ECDHE_ECDSA_CHACHA20POLY1305_SHA256` (1.2), groups X448 and X25519, Ed448 and Ed25519 signatures (`defaultSupportedParams`); a TLS 1.3 server takes the first group of this list with a key share of the client (`supportedGroupsTLS13`, one level) | `tls` 2.6 | n/a |
+| TLS for browsers | Restricted | All connections of an SMP server port shared with HTTPS and of an XFTP server with HTTPS credentials (`defaultSupportedParamsHTTPS`): `ciphersuite_strong` (TLS 1.2: ECDHE with AES-GCM, AES-CCM or ChaCha20-Poly1305; TLS 1.3: AES-GCM, AES-128-CCM or ChaCha20-Poly1305), groups X25519, X448, FFDHE4096, FFDHE6144, FFDHE8192 and P-521, the FFDHE groups in TLS 1.3 only, a TLS 1.3 server taking the first of them with a key share of the client (`supportedGroupsTLS13`, one level), Ed448, Ed25519, ECDSA and RSA signatures; the static site on its own HTTPS port (`runHTTPSServer`): warp-tls with groups X25519, P-256 and P-384, a TLS 1.3 server taking the first of them with a key share of the client (`onSelectKeyShare`); SMP server HTTPS requires RSA-4096 (`checkHTTPSCredentials`) | `tls`, `warp-tls` | n/a |
+| Key-pair check of reloaded web credentials (`checkKeyPair`) | Restricted | SMP and XFTP server web certificates reloaded from their files ([Transport/Server.hs](../src/Simplex/Messaging/Transport/Server.hs)): the public key of the leaf certificate is compared with a public key obtained from the private key file. RSA: the public fields stored with the private key; Ed25519 and Ed448: derived from the private key; ECDSA P-256: the base point multiplied by the private scalar (variable time), after the certificate point is decoded and validated and the curve names are found equal; other curves are rejected (`tlsSigningCurve`), as with tls 1.9, which signed with P-256 keys only, although tls 2.6 also signs with P-384 and P-521 keys | crypton `Crypto.PubKey.RSA.private_pub`, `Crypto.PubKey.Ed25519.toPublic`, `Crypto.PubKey.Ed448.toPublic`, `Crypto.PubKey.ECC.Prim.pointBaseMul`; crypton-x509 `Data.X509.EC.unserializePoint` | n/a |
+| X.509 | Restricted | Certificate chains, fingerprints, signed session keys (`C.signX509`, `C.verifyX509`) | `crypton-x509`, `crypton-x509-store`, `crypton-x509-validation` | n/a |
 | SQLCipher | Restricted | Agent SQLite database at rest (`PRAGMA key`); cipher parameters are SQLCipher defaults, not set in this repository | `direct-sqlcipher` (git dependency, [cabal.project](../cabal.project)) | n/a |
 
 ## SimpleX box constructions
@@ -151,11 +153,11 @@ Other derivations:
 
 | Source | Version or pin | Provides |
 |---|---|---|
-| crypton | 0.34 | Ed25519, Ed448, X25519, X448, XSalsa20, Poly1305, AES-GCM, HKDF, SHA-2, SHA-3, Keccak, MD5, ChaChaDRG, ECDSA |
-| tls, crypton-x509, crypton-x509-validation, cryptostore | 1.9.0, 1.7.6, 1.6.12, 0.3.0.1 | TLS, X.509, PKCS#8 |
-| [cbits/sntrup761.c](../cbits/sntrup761.c) | Copy of draft-josefsson-ntruprime-streamlined-00 ([cbits/README.md](../cbits/README.md)) | sntrup761 |
+| crypton | 2.3.0 | Ed25519, Ed448, X25519, X448, XSalsa20, Poly1305, AES-GCM, HKDF, SHA-2, SHA-3, Keccak, MD5, ChaChaDRG, ECDSA, EC point arithmetic |
+| tls, crypton-x509, crypton-x509-store, crypton-x509-validation | 2.6.4, 1.11.0, 1.10.2, 1.11.0 | TLS, X.509, PKCS#8 |
+| `cbits/libntruprime` submodule ([simplex-chat/libntruprime](https://github.com/simplex-chat/libntruprime)), folder `libntruprime-20260717` ([libntruprime](https://libntruprime.cr.yp.to)) | `bf8c0b10`: 20260717, the release tarball extracted unmodified; URL and SHA-256 in its SOURCE, verification in its README.md; portable code compiled through its folder `simplex_libntruprime`, generated from it ([cbits/README.md](../cbits/README.md)) | sntrup761 |
 | [cbits/sha512.c](../cbits/sha512.c) and system OpenSSL `libcrypto` | system | SHA-512 for sntrup761 |
-| `cbits/libbbs` submodule ([simplex-chat/libbbs](https://github.com/simplex-chat/libbbs)) | `59a0f4bf` | BBS+ (`bbs_sha256_ciphersuite`), SHA-256, SHAKE256 |
+| `cbits/libbbs` submodule ([simplex-chat/libbbs](https://github.com/simplex-chat/libbbs), branch `simplex`) | `5a51a430` | BBS+ (`bbs_sha256_ciphersuite`), SHA-256, SHAKE256 |
 | `cbits/blst` submodule ([supranational/blst](https://github.com/supranational/blst)) | `db3defd0` | BLS12-381 (C and `build/assembly.S`, `-D__BLST_PORTABLE__`) |
 | direct-sqlcipher | git `f814ee68` | SQLCipher |
 | `openssl` CLI | system | Server CA and certificate key generation (`createServerX509_`) |
@@ -176,14 +178,20 @@ Other derivations:
 
 ## Tests
 
-None of the tests below compares against published reference vectors (NIST, RFC 8032, RFC 7748, RFC 5869, NaCl, the sntrup761 draft or the BBS draft). Interoperability is tested between this repository's own implementations.
+Of the tests below, only the sntrup761 known-answer test compares against published reference vectors.
+They are the 100 known-answer tests of the NTRU Prime round 3 submission, ntruprime-20201007:
+[KAT/kem/sntrup761/kat_kem.rsp](https://ntruprime.cr.yp.to/nist/ntruprime-20201007/KAT/kem/sntrup761/kat_kem.rsp.html).
+The file is committed with its SHA-256 and regenerated with the NIST AES-256 CTR DRBG.
+The others compare against none (NIST, RFC 8032, RFC 7748, RFC 5869, NaCl or the BBS draft).
+Interoperability is tested between this repository's own implementations.
 
 | Area | Test module (hspec group) | Kind |
 |---|---|---|
-| Ed25519, Ed448, X25519 crypto_box, secretbox, lazy and tail-tag secretbox, AES-GCM 12-byte IV, X.509 key encoding, X.509 chains, sntrup761, BBS+, entitlements, padding | [tests/CoreTests/CryptoTests.hs](../tests/CoreTests/CryptoTests.hs) | Round-trip; fixed lengths for BBS+; fixed bytes for padding |
+| Ed25519, Ed448, X25519 crypto_box, secretbox, lazy and tail-tag secretbox, AES-GCM 12-byte IV, X.509 key encoding, X.509 chains, sntrup761, BBS+, entitlements, padding | [tests/CoreTests/CryptoTests.hs](../tests/CoreTests/CryptoTests.hs) | Round-trip; known-answer tests, fixtures ([tests/fixtures/sntrup761](../tests/fixtures/sntrup761)) and implicit rejection keys for sntrup761; fixed lengths for BBS+; fixed bytes for padding |
 | Double ratchet (X25519 and X448), PQ KEM agreement, AES-GCM 16-byte IV | [tests/AgentTests/DoubleRatchetTests.hs](../tests/AgentTests/DoubleRatchetTests.hs) | Round-trip; decoding of a stored v2 ratchet JSON |
 | Short links (HKDF info strings, SHA3-256 link key) | [tests/AgentTests/ShortLinkTests.hs](../tests/AgentTests/ShortLinkTests.hs) | Round-trip, tamper rejection |
 | File encryption | [tests/CoreTests/CryptoFileTests.hs](../tests/CoreTests/CryptoFileTests.hs) | Round-trip |
 | XRCP session (SHA3-256 hybrid, sb chain) | [tests/RemoteControl.hs](../tests/RemoteControl.hs) | End-to-end |
 | SMP authenticators, block encryption, `IdsHash` (MD5) | [tests/ServerTests.hs](../tests/ServerTests.hs) | End-to-end; with the PostgreSQL queue store this checks Haskell MD5 against pgcrypto |
+| Key-pair check of reloaded web credentials (RSA, ECDSA, Ed25519, Ed448) | [tests/ServerTests.hs](../tests/ServerTests.hs) (`Web credentials`) | Matching and mismatched fixture pairs, an EC point off its curve, a P-384 pair, a key on another curve, a DSA pair, an empty certificate file; end-to-end: a certificate with the previous key not served on the four listeners, a P-384 pair not served on xftp-server ([tests/XFTPServerTests.hs](../tests/XFTPServerTests.hs), [tests/CLITests.hs](../tests/CLITests.hs)) |
 | Haskell and xftp-web: SHA-256/512, Ed25519, Ed448 identity proof, X25519, DER keys, crypto_box, secretbox, tail-tag, authenticator, file encryption | [tests/XFTPWebTests.hs](../tests/XFTPWebTests.hs) (`XFTP Web Client`) | Byte-identical cross-language output |

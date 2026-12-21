@@ -40,11 +40,12 @@ module Simplex.Messaging.Agent.Protocol
   ( -- * Protocol parameters
     VersionSMPA,
     VersionRangeSMPA,
-    pattern VersionSMPA,
+    data VersionSMPA,
     ratchetOnConfSMPAgentVersion,
     rpcAddressSMPAgentVersion,
     currentSMPAgentVersion,
     supportedSMPAgentVRange,
+    minSMPClientVersion,
     e2eEncConnInfoLength,
     e2eEncAgentMsgLength,
 
@@ -90,8 +91,8 @@ module Simplex.Messaging.Agent.Protocol
     MsgReceiptStatus (..),
     SndQAddr,
     SMPServer,
-    pattern SMPServer,
-    pattern ProtoServerWithAuth,
+    data SMPServer,
+    data ProtoServerWithAuth,
     SMPServerWithAuth,
     SrvLoc (..),
     SMPQueue (..),
@@ -212,6 +213,8 @@ import qualified Data.ByteString.Base64.URL as B64
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy as LB
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Char (toLower, toUpper)
 import Data.Foldable (find)
 import Data.Functor (($>))
@@ -246,8 +249,8 @@ import Simplex.Messaging.Crypto.Ratchet
     RcvE2ERatchetParams,
     RcvE2ERatchetParamsUri,
     SndE2ERatchetParams,
-    pattern PQSupportOff,
-    pattern PQSupportOn,
+    data PQSupportOff,
+    data PQSupportOn,
   )
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
@@ -282,8 +285,8 @@ import Simplex.Messaging.Protocol
     shortLinksSMPClientVersion,
     sndAuthKeySMPClientVersion,
     srvHostnamesSMPClientVersion,
-    pattern ProtoServerWithAuth,
-    pattern SMPServer,
+    data ProtoServerWithAuth,
+    data SMPServer,
   )
 import qualified Simplex.Messaging.Protocol as SMP
 import Simplex.Messaging.ServiceScheme
@@ -333,6 +336,12 @@ currentSMPAgentVersion = VersionSMPA 8
 supportedSMPAgentVRange :: VersionRangeSMPA
 supportedSMPAgentVRange = mkVersionRange minSupportedSMPAgentVersion currentSMPAgentVersion
 
+minSMPClientVersion :: VersionSMPA -> VersionSMPC
+minSMPClientVersion v
+  | v >= rpcAddressSMPAgentVersion = shortLinksSMPClientVersion
+  | v >= ratchetOnConfSMPAgentVersion = sndAuthKeySMPClientVersion
+  | otherwise = initialSMPClientVersion
+
 -- it is shorter to allow all handshake headers,
 -- including E2E (double-ratchet) parameters and
 -- signing key of the sender for the server
@@ -353,9 +362,9 @@ type ATransmission = (ACorrId, AEntityId, AEvt)
 
 type UserId = Int64
 
-type AEntityId = ByteString
+type AEntityId = ShortByteString
 
-type ACorrId = ByteString
+type ACorrId = ShortByteString
 
 data AEntity = AEConn | AERcvFile | AESndFile | AENone
   deriving (Eq, Show)
@@ -431,6 +440,7 @@ data AEvent (e :: AEntity) where
   MSG :: MsgMeta -> MsgFlags -> MsgBody -> AEvent AEConn
   MSGNTF :: MsgId -> Maybe UTCTime -> AEvent AEConn
   RCVD :: MsgMeta -> NonEmpty MsgReceipt -> AEvent AEConn
+  MSGERR :: MsgMeta -> AEvent AEConn
   QCONT :: AEvent AEConn
   DEL_RCVQS :: NonEmpty (ConnId, SMPServer, SMP.RecipientId, Maybe AgentErrorType) -> AEvent AEConn
   DEL_CONNS :: NonEmpty ConnId -> AEvent AEConn
@@ -515,6 +525,7 @@ data AEventTag (e :: AEntity) where
   MSG_ :: AEventTag AEConn
   MSGNTF_ :: AEventTag AEConn
   RCVD_ :: AEventTag AEConn
+  MSGERR_ :: AEventTag AEConn
   QCONT_ :: AEventTag AEConn
   DEL_RCVQS_ :: AEventTag AEConn
   DEL_CONNS_ :: AEventTag AEConn
@@ -581,6 +592,7 @@ aEventTag = \case
   MSG {} -> MSG_
   MSGNTF {} -> MSGNTF_
   RCVD {} -> RCVD_
+  MSGERR _ -> MSGERR_
   QCONT -> QCONT_
   DEL_RCVQS _ -> DEL_RCVQS_
   DEL_CONNS _ -> DEL_CONNS_
@@ -829,7 +841,8 @@ data MsgMeta = MsgMeta
     recipient :: (AgentMsgId, UTCTime),
     broker :: (MsgId, UTCTime),
     sndMsgId :: AgentMsgId,
-    pqEncryption :: PQEncryption
+    pqEncryption :: PQEncryption,
+    redelivered :: Bool
   }
   deriving (Eq, Show)
 
@@ -1223,7 +1236,7 @@ instance ConnectionModeI m => StrEncoding (ConnectionRequestUri m) where
     where
       crEncode :: ByteString -> ConnReqUriData -> (Maybe (RcvE2ERatchetParamsUri 'C.X448), Maybe RatchetKeyId) -> ByteString
       crEncode crMode ConnReqUriData {crScheme, crAgentVRange, crSmpQueues, crClientData} (e2eParams, rk) =
-        strEncode crScheme <> "/" <> crMode <> "#/?" <> queryStr
+        strEncode crScheme <> crMode <> "#/?" <> queryStr
         where
           queryStr =
             strEncode . QSP QEscape $
@@ -1278,7 +1291,7 @@ instance StrEncoding AConnectionRequestUri where
 connReqUriP :: Maybe ServiceScheme -> Parser AConnectionRequestUri
 connReqUriP overrideScheme = do
   crScheme <- (`fromMaybe` overrideScheme) <$> strP -- always parse, but use the passed one if any
-  crMode <- A.char '/' *> crModeP <* optional (A.char '/') <* "#/?"
+  crMode <- crModeP <* optional (A.char '/') <* "#/?"
   query <- strP
   aVRange <- queryParam "v" query
   crSmpQueues <- queryParamParser queuesP "smp" query
@@ -1381,11 +1394,11 @@ connModeT = \case
   _ -> Nothing
 
 -- | SMP agent connection ID.
-type ConnId = ByteString
+type ConnId = ShortByteString
 
-type ConfirmationId = ByteString
+type ConfirmationId = ShortByteString
 
-type InvitationId = ByteString
+type InvitationId = ShortByteString
 
 data ConnVerifyCodes = ConnVerifyCodes
   { codeAD :: ByteString,
@@ -1726,18 +1739,18 @@ instance ConnectionModeI m => StrEncoding (ConnShortLink m) where
     CSLContact sch ct srv (LinkKey k) -> slEncode sch srv (toLower $ ctTypeChar ct) "" k
     where
       slEncode sch (SMPServer (h :| hs) port (C.KeyHash kh)) linkType lnkId k =
-        B.concat [authority, "/", B.singleton linkType, "#", lnkIdStr, B64.encodeUnpadded k, queryStr]
+        B.concat [strEncode baseUri, B.singleton linkType, "#", lnkIdStr, B64.encodeUnpadded k, queryStr]
         where
-          (authority, paramHosts) = case sch of
-            SLSSimplex -> ("simplex:", h : hs)
-            SLSServer -> ("https://" <> strEncode h, hs)
-          lnkIdStr = if B.null lnkId then "" else B64.encodeUnpadded lnkId <> "/"
+          (baseUri, paramHosts) = case sch of
+            SLSSimplex -> (SSSimplex, h : hs)
+            SLSServer -> (SSAppServer (SrvLoc h ""), hs)
+          lnkIdStr = if SB.null lnkId then "" else B64.encodeUnpadded (SB.fromShort lnkId) <> "/"
           queryStr = if B.null query then "" else "?" <> query
           query =
             strEncode . QSP QEscape $
               [("h", strEncode (TransportHosts_ paramHosts)) | not (null paramHosts)]
                 <> [("p", B.pack port) | not (null port)]
-                <> [("c", B64.encodeUnpadded kh) | not (B.null kh)]
+                <> [("c", B64.encodeUnpadded $ SB.fromShort kh) | not (SB.null kh)]
   strP = (\(ACSL _ l) -> checkConnMode l) <$?> strP
   {-# INLINE strP #-}
 
@@ -1745,23 +1758,24 @@ instance StrEncoding AConnShortLink where
   strEncode (ACSL _ l) = strEncode l
   {-# INLINE strEncode #-}
   strP = do
-    (sch, h_) <- authorityP <* A.char '/'
+    (sch, h_) <- baseUriP
     ct_ <- contactTypeP <* optional (A.char '/') <* A.char '#'
     case ct_ of
       Nothing -> do
         lnkId <- strP <* A.char '/'
         k <- strP
         srv <- serverQueryP h_
-        pure $ ACSL SCMInvitation $ CSLInvitation sch srv (SMP.EntityId lnkId) (LinkKey k)
+        pure $ ACSL SCMInvitation $ CSLInvitation sch srv lnkId (LinkKey k)
       Just ct -> do
         k <- strP
         srv <- serverQueryP h_
         pure $ ACSL SCMContact $ CSLContact sch ct srv (LinkKey k)
     where
-      authorityP =
-        "simplex:" $> (SLSSimplex, Nothing)
-          <|> "https://" *> ((SLSServer,) . Just <$> strP)
-          <|> fail "bad short link scheme"
+      baseUriP =
+        strP >>= \case
+          SSSimplex -> pure (SLSSimplex, Nothing)
+          SSAppServer (SrvLoc h "") -> pure (SLSServer, Just h)
+          SSAppServer _ -> fail "bad short link scheme"
       contactTypeP = do
         Just <$> (A.anyChar >>= ctTypeP . toUpper)
           <|> A.char 'i' $> Nothing
@@ -1834,11 +1848,8 @@ isPresetServer srv@(SMPServer hs p kh) presetSrvs = case findPresetServer srv pr
       && kh == kh'
   Nothing -> False
 
--- explicit bidirectional is used for ghc 8.10.7 compatibility, [h]/[] patterns are not reversible.
 pattern SMPServerOnlyHost :: TransportHost -> SMPServer
-pattern SMPServerOnlyHost h <- SMPServer [h] "" (C.KeyHash "")
-  where
-    SMPServerOnlyHost h = SMPServer [h] "" (C.KeyHash "")
+pattern SMPServerOnlyHost h = SMPServer [h] "" (C.KeyHash "")
 
 -- the servers passed to this function should be all preset servers, not servers configured by the user.
 restoreShortLink :: NonEmpty SMPServer -> ConnShortLink m -> ConnShortLink m
@@ -1907,7 +1918,7 @@ deriving instance Eq (ConnLinkData c)
 
 deriving instance Show (ConnLinkData c)
 
-newtype RatchetKeyId = RatchetKeyId ByteString
+newtype RatchetKeyId = RatchetKeyId ShortByteString
   deriving (Eq, Show)
   deriving newtype (Encoding, StrEncoding)
 
@@ -2322,7 +2333,7 @@ commandP binaryP =
       LSET_ -> s (LSET <$> strP <*> optional (A.space *> strP))
       LGET_ -> s (LGET <$> strP)
       JOIN_ -> s (JOIN <$> strP_ <*> (strP_ <|> pure SMP.SMSubscribe) <*> binaryP)
-      LET_ -> s (LET <$> A.takeTill (== ' ') <* A.space <*> binaryP)
+      LET_ -> s (LET . SB.toShort <$> A.takeTill (== ' ') <* A.space <*> binaryP)
       ACK_ -> s (ACK <$> A.decimal <*> optional (A.space *> binaryP))
       SWCH_ -> pure SWCH
       DEL_ -> pure DEL
@@ -2339,7 +2350,7 @@ serializeCommand = \case
   LSET uld cd_ -> s (LSET_, uld) <> maybe "" (B.cons ' ' . s) cd_
   LGET sl -> s (LGET_, sl)
   JOIN joinReq subMode cInfo -> s (JOIN_, joinReq, subMode, Str $ serializeBinary cInfo)
-  LET confId cInfo -> B.unwords [s LET_, confId, serializeBinary cInfo]
+  LET confId cInfo -> B.unwords [s LET_, SB.fromShort confId, serializeBinary cInfo]
   ACK mId rcptInfo_ -> s (ACK_, mId) <> maybe "" (B.cons ' ' . serializeBinary) rcptInfo_
   SWCH -> s SWCH_
   DEL -> s DEL_

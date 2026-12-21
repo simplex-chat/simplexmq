@@ -1,7 +1,7 @@
 {-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE LambdaCase #-}
-{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TupleSections #-}
 
@@ -47,23 +47,25 @@ import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
 import qualified Data.ByteString.Lazy.Internal as LB
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Composition ((.:.))
 import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty (..))
 import Foreign (sizeOf)
-import Simplex.Messaging.Crypto (CbNonce, CryptoError (..), DhSecret (..), DhSecretX25519, SbKey, SbKeyNonce, pattern CbNonce, pattern SbKey)
+import Simplex.Messaging.Crypto (CbNonce, CryptoError (..), DhSecret (..), DhSecretX25519, SbKey, SbKeyNonce, data CbNonce, data SbKey)
 import Simplex.Messaging.Crypto.SNTRUP761 (KEMHybridSecret (..))
 import Simplex.Messaging.Encoding
 
 type LazyByteString = LB.ByteString
 
 -- | SHA512 digest of a lazy bytestring.
-sha256Hash :: LazyByteString -> ByteString
-sha256Hash = BA.convert . (hashlazy :: LazyByteString -> Digest SHA256)
+sha256Hash :: LazyByteString -> ShortByteString
+sha256Hash = SB.toShort . BA.convert . (hashlazy :: LazyByteString -> Digest SHA256)
 
 -- | SHA512 digest of a lazy bytestring.
-sha512Hash :: LazyByteString -> ByteString
-sha512Hash = BA.convert . (hashlazy :: LazyByteString -> Digest SHA512)
+sha512Hash :: LazyByteString -> ShortByteString
+sha512Hash = SB.toShort . BA.convert . (hashlazy :: LazyByteString -> Digest SHA512)
 
 -- this function does not validate the length of the message to avoid consuming all chunks,
 -- but if the passed string is longer it will truncate it to specified length
@@ -208,7 +210,7 @@ kcbInit (KEMHybridSecret k) (CbNonce nonce) = sbInit_ k nonce
 {-# INLINE kcbInit #-}
 
 sbInit_ :: ByteArrayAccess key => key -> ByteString -> Either CryptoError SbState
-sbInit_ secret nonce = (state2,) <$> cryptoPassed (Poly1305.initialize rs)
+sbInit_ secret nonce = (state2,) . Poly1305.initialize <$> cryptoPassed (Poly1305.key rs)
   where
     zero = B.replicate 16 $ toEnum 0
     (iv0, iv1) = B.splitAt 8 nonce

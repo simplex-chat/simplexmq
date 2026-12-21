@@ -46,7 +46,7 @@ x509validate serviceID (X.CertificateChain certs)
       | length certs <= 2 = signedBy top top
       | otherwise = (\now -> XV.hookValidateTime XV.defaultHooks now $ X.getCertificate top) <$> dateCurrent
     signedBy cert issuer = XV.validate X.HashSHA256 XV.defaultHooks checks (XS.makeCertificateStore [issuer]) noCache serviceID (X.CertificateChain [cert])
-    checks = XV.defaultChecks {XV.checkFQHN = False}
+    checks = XV.defaultChecks {XV.checkFQHN = False, XV.checkCAConstraints = False}
     noCache = XV.ValidationCache (\_ _ _ -> pure XV.ValidationCacheUnknown) (\_ _ _ -> pure ())
     supportedKey = \case
       X.PubKeyEd25519 _ -> True

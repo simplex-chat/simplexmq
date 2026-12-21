@@ -1,6 +1,6 @@
 # Service RPC implementation plan
 
-RFC: [../rfcs/2026-07-11-service-rpc.md](../rfcs/2026-07-11-service-rpc.md)
+RFC: [../rfcs/done/2026-07-11-service-rpc.md](../rfcs/done/2026-07-11-service-rpc.md)
 
 Depends on: [2026-07-12-address-dr-implementation.md](2026-07-12-address-dr-implementation.md). RPC establishes the double ratchet from the address exactly as address-DR does; this is the RPC layer on top of it.
 

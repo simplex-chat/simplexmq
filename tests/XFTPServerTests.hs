@@ -1,9 +1,9 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedLists #-}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# OPTIONS_GHC -fno-warn-ambiguous-fields #-}
 
@@ -16,40 +16,43 @@ import Control.Monad
 import Control.Monad.Except
 import Control.Monad.IO.Unlift
 import qualified Crypto.PubKey.RSA as RSA
-import qualified Data.ByteString.Base64.URL as B64
+import Data.Bifunctor (first)
 import Data.ByteString.Builder (byteString)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
+import qualified Data.ByteString.Short as SB
 import qualified Data.CaseInsensitive as CI
+import Data.Either (isLeft)
 import Data.List (find, isInfixOf)
 import Data.List.NonEmpty (NonEmpty)
 import Data.Time.Clock (getCurrentTime)
 import qualified Data.X509 as X
-import Data.X509.Validation (Fingerprint (..), getFingerprint)
 import Network.HPACK.Token (tokenKey)
 import qualified Network.HTTP2.Client as H2
 import qualified Network.TLS as T
-import SMPClient (withStallingServerOn')
+import SMPClient (copyWebCredential, testCredentialCheckInterval, testWebCredentialReload, testWebCredentialReplaced, testWebCredentials, withStallingServerOn, withStallingServerOn')
 import ServerTests (logSize)
 import Simplex.FileTransfer.Client hiding (createXFTPChunk)
 import qualified Simplex.FileTransfer.Client as A
 import Simplex.FileTransfer.Description (kb)
 import Simplex.FileTransfer.Protocol (FileCmd (..), FileCommand (..), FileInfo (..), SFileParty (..), XFTPFileId, xftpBlockSize, xftpEncodeAuthTransmission)
 import Simplex.FileTransfer.Server.Env (AFStoreType, XFTPServerConfig (..))
-import Simplex.FileTransfer.Transport (XFTPClientHandshake (..), XFTPClientHello (..), XFTPErrorType (..), XFTPRcvChunkSpec (..), XFTPServerHandshake (..), pattern VersionXFTP)
+import Simplex.FileTransfer.Server.StoreLog (serverFileName)
+import Simplex.FileTransfer.Transport (XFTPClientHandshake (..), XFTPClientHello (..), XFTPErrorType (..), XFTPRcvChunkSpec (..), XFTPServerHandshake (..), receiveFile, data VersionXFTP)
 import Simplex.Messaging.Client (NetworkConfig (..), NetworkTimeout (..), ProtocolClientError (..), defaultNetworkConfig)
 import qualified Simplex.Messaging.Crypto as C
 import qualified Simplex.Messaging.Crypto.Lazy as LC
 import Simplex.Messaging.Encoding (smpDecode, smpEncode)
-import Simplex.Messaging.Protocol (BasicAuth, EntityId (..), RecipientId, SenderId, pattern NoEntity)
+import Simplex.Messaging.Protocol (BasicAuth, RecipientId, SenderId, data NoEntity)
 import Simplex.Messaging.Server.Expiration (ExpirationConfig (..))
-import Simplex.Messaging.Transport (CertChainPubKey (..), TLS (..), TransportPeer (..), defaultSupportedParams, defaultSupportedParamsHTTPS)
+import Simplex.Messaging.Transport (CertChainPubKey (..), TLS (..), TransportPeer (..), closeTLS, defaultSupportedParams, defaultSupportedParamsHTTPS)
 import Simplex.Messaging.Transport.Client (TransportClientConfig (..), TransportHost (..), defaultTransportClientConfig, runTLSTransportClient)
 import Simplex.Messaging.Transport.HTTP2 (HTTP2Body (..))
 import qualified Simplex.Messaging.Transport.HTTP2.Client as HC
-import Simplex.Messaging.Transport.Server (loadFileFingerprint)
+import Simplex.Messaging.Transport.Server (TransportServerConfig (..), loadFileFingerprint, loadServerCredential)
 import Simplex.Messaging.Transport.Shared (ChainCertificates (..), chainIdCaCerts)
+import Simplex.Messaging.Version (mkVersionRange)
 import System.Directory (listDirectory, removeFile)
 import System.FilePath ((</>))
 import Test.Hspec hiding (fit, it)
@@ -71,6 +74,9 @@ xftpServerTests = do
       it "should expire chunks after set interval" testFileChunkExpiration
       it "should disconnect inactive clients" testInactiveClientExpiration
       it "should close connection when connecting client is cancelled" $ \_ -> testCancelledClientConnect
+      it "should time out TLS handshake when TLS errors are logged" $ \_ -> testTLSHandshakeTimeout
+      it "should time out closing TLS connection" $ \_ -> testCloseTLSTimeout
+      it "should time out receiving file chunk" $ \_ -> testReceiveFileTimeout
       it "should not allow uploading chunks after specified storage quota" testFileStorageQuota
       it "should release storage of interrupted uploads" testInterruptedUploadStorage
       it "should store file records to log and restore them after server restart" testFileLog
@@ -84,9 +90,11 @@ xftpServerTests = do
       it "should not change content for uploaded and committed files" testFileSkipCommitted
       it "should close connection when handshake times out" testHandshakeTimeout
       it "should close connection when cancelled during handshake" testCancelledHandshake
+      it "should decode handshake of servers before v6.5.0 and refuse an invalid signature" testOldServerHandshake
     describe "XFTP SNI and CORS" $ beforeWith (const (pure ())) $ do
       it "should select web certificate when SNI is used" testSNICertSelection
       it "should select XFTP certificate when SNI is not used" testNoSNICertSelection
+      it "should serve the replaced RSA and ECDSA web certificates without restart when SNI is used" testSNICertReload
       it "should add CORS headers when SNI is used" testCORSHeaders
       it "should respond to OPTIONS preflight with CORS headers" testCORSPreflight
       it "should not add CORS headers without SNI" testNoCORSWithoutSNI
@@ -112,7 +120,7 @@ createXFTPChunk :: XFTPClient -> C.APrivateAuthKey -> FileInfo -> NonEmpty C.APu
 createXFTPChunk c spKey file rcps auth = (\(sId, rIds, _) -> (sId, rIds)) <$> A.createXFTPChunk c spKey file rcps auth Nothing
 
 readChunk :: HasTestEnv => XFTPFileId -> IO ByteString
-readChunk sId = B.readFile (xftpServerFiles </> B.unpack (B64.encode $ unEntityId sId))
+readChunk sId = B.readFile (xftpServerFiles </> serverFileName sId)
 
 testFileChunkDelivery :: HasTestEnv => AFStoreType -> Expectation
 testFileChunkDelivery = xftpTest $ \c -> runRight_ $ runTestFileChunkDelivery c c
@@ -244,12 +252,40 @@ testInactiveClientExpiration fsType = withXFTPServerConfigOn (updateXFTPCfg (cfg
 
 testCancelledClientConnect :: HasTestEnv => Expectation
 testCancelledClientConnect =
-  withStallingServerOn' xftpTestPort $ \accepted closed -> do
+  withStallingServerOn' xftpTestPort $ \accepted closed -> replicateM_ 1000 $ do
     ts <- getCurrentTime
     a <- async $ getXFTPClient (1, testXFTPServer, Nothing) testXFTPClientConfig [] ts (\_ -> pure Nothing) (\_ -> pure ())
     timeout 5000000 (atomically $ takeTMVar accepted) `shouldReturn` Just ()
-    cancel a
-    timeout 1000000 (atomically $ takeTMVar closed) `shouldReturn` Just ()
+    timeout 5000000 (cancel a) `shouldReturn` Just ()
+    timeout 5000000 (atomically $ takeTMVar closed) `shouldReturn` Just ()
+
+testTLSHandshakeTimeout :: HasTestEnv => Expectation
+testTLSHandshakeTimeout =
+  withStallingServerOn xftpTestPort $
+    timeout 1000000 (runTLSTransportClient defaultSupportedParams Nothing cfg Nothing "localhost" xftpTestPort Nothing $ \(_ :: TLS 'TClient) -> pure ())
+      `shouldReturn` Nothing
+  where
+    cfg :: TransportClientConfig
+    cfg = defaultTransportClientConfig {logTLSErrors = True}
+
+testCloseTLSTimeout :: Expectation
+testCloseTLSTimeout = do
+  closed <- newEmptyTMVarIO
+  ctx <- T.contextNew (backend closed) (T.defaultParamsClient "localhost" "")
+  timeout 100000 (closeTLS ctx) `shouldReturn` Nothing
+  atomically (tryReadTMVar closed) `shouldReturn` Just ()
+  where
+    backend closed =
+      T.Backend
+        { T.backendFlush = pure (),
+          T.backendClose = atomically $ putTMVar closed (),
+          T.backendSend = \_ -> threadDelay maxBound,
+          T.backendRecv = \_ -> pure ""
+        }
+
+testReceiveFileTimeout :: HasTestEnv => Expectation
+testReceiveFileTimeout =
+  timeout 100000 (runExceptT $ receiveFile (\_ -> "" <$ threadDelay maxBound) $ XFTPRcvChunkSpec testChunkPath chSize "") `shouldReturn` Nothing
 
 testFileStorageQuota :: HasTestEnv => AFStoreType -> Expectation
 testFileStorageQuota fsType = withXFTPServerConfigOn (updateXFTPCfg (cfgFS fsType) $ \c -> c {fileSizeQuota = Just $ chSize * 2}) $
@@ -435,6 +471,21 @@ testCancelledHandshake _ =
     cancel a
     timeout 1000000 (atomically $ takeTMVar closed) `shouldReturn` Just ()
 
+testOldServerHandshake :: HasTestEnv => AFStoreType -> Expectation
+testOldServerHandshake _ = do
+  (chain, pk) <- loadServerCredential xftpCredentials
+  signKey <- either error pure $ C.x509ToPrivate' pk
+  (k, _) :: C.KeyPairX25519 <- atomically . C.generateKeyPair =<< C.newRandom
+  let vr = mkVersionRange (VersionXFTP 1) (VersionXFTP 3)
+      key = CertChainPubKey chain (C.signX509 signKey $ C.publicToX509 k)
+      decode :: ByteString -> Either String XFTPServerHandshake
+      decode sig = smpDecode =<< first show (C.unPad =<< C.pad (smpEncode (vr, "session" :: ByteString, key) <> sig) xftpBlockSize)
+  XFTPServerHandshake {xftpVersionRange, sessionId, authPubKey, serverInfoBytes} <- either error pure $ decode ""
+  (xftpVersionRange, sessionId, authPubKey, serverInfoBytes) `shouldBe` (vr, "session", key, Nothing)
+  isLeft (decode $ smpEncode ("invalid" :: ByteString)) `shouldBe` True
+  where
+    XFTPServerConfig {xftpCredentials} = testXFTPServerConfig
+
 -- SNI and CORS tests
 
 lookupResponseHeader :: B.ByteString -> H2.Response -> Maybe B.ByteString
@@ -456,9 +507,8 @@ withH2Client tlsParams cfg caHash action =
 testSNICertSelection :: HasTestEnv => Expectation
 testSNICertSelection =
   withXFTPServerSNI $ \_ -> do
-    Fingerprint fpHTTP <- loadFileFingerprint "tests/fixtures/web_ca.crt"
-    let caHTTP = C.KeyHash fpHTTP
-        cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
+    caHTTP <- loadFileFingerprint "tests/fixtures/web_ca.crt"
+    let cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
     runTLSTransportClient defaultSupportedParamsHTTPS Nothing cfg Nothing "localhost" xftpTestPort (Just caHTTP) $ \(tls :: TLS 'TClient) -> do
       tlsALPN tls `shouldBe` Just "h2"
       case getCerts tls of
@@ -469,9 +519,8 @@ testSNICertSelection =
 testNoSNICertSelection :: HasTestEnv => Expectation
 testNoSNICertSelection =
   withXFTPServerSNI $ \_ -> do
-    Fingerprint fpXFTP <- loadFileFingerprint "tests/fixtures/ca.crt"
-    let caXFTP = C.KeyHash fpXFTP
-        cfg = defaultTransportClientConfig {clientALPN = Just ["xftp/1"], useSNI = False}
+    caXFTP <- loadFileFingerprint "tests/fixtures/ca.crt"
+    let cfg = defaultTransportClientConfig {clientALPN = Just ["xftp/1"], useSNI = False}
     runTLSTransportClient defaultSupportedParams Nothing cfg Nothing "localhost" xftpTestPort (Just caXFTP) $ \(tls :: TLS 'TClient) -> do
       tlsALPN tls `shouldBe` Just "xftp/1"
       case getCerts tls of
@@ -479,12 +528,26 @@ testNoSNICertSelection =
         leaf : _ -> expectationFailure $ "Expected Ed448 cert, got: " <> show (X.certPubKey leaf)
         [] -> expectationFailure "Empty certificate chain"
 
+testSNICertReload :: HasTestEnv => Expectation
+testSNICertReload = do
+  copyWebCredential "web"
+  withXFTPServerCfg cfg $ \_ -> do
+    testWebCredentialReload xftpTestPort
+    testWebCredentialReplaced xftpTestPort "web_ecdsa" "web_ecdsa"
+    testWebCredentialReplaced xftpTestPort "web_ecdsa384" "web_ecdsa"
+  where
+    XFTPServerConfig {transportConfig} = testXFTPServerConfigSNI
+    cfg =
+      testXFTPServerConfigSNI
+        { httpCredentials = Just testWebCredentials,
+          transportConfig = transportConfig {credentialCheckInterval = testCredentialCheckInterval}
+        }
+
 testCORSHeaders :: HasTestEnv => Expectation
 testCORSHeaders =
   withXFTPServerSNI $ \_ -> do
-    Fingerprint fpHTTP <- loadFileFingerprint "tests/fixtures/web_ca.crt"
-    let caHTTP = C.KeyHash fpHTTP
-        cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
+    caHTTP <- loadFileFingerprint "tests/fixtures/web_ca.crt"
+    let cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
     withH2Client defaultSupportedParamsHTTPS cfg caHTTP $ \h2 -> do
       let req = H2.requestNoBody "POST" "/" []
       HC.HTTP2Response {HC.response} <- either (error . show) pure =<< HC.sendRequest h2 req (Just 5000000)
@@ -494,9 +557,8 @@ testCORSHeaders =
 testCORSPreflight :: HasTestEnv => Expectation
 testCORSPreflight =
   withXFTPServerSNI $ \_ -> do
-    Fingerprint fpHTTP <- loadFileFingerprint "tests/fixtures/web_ca.crt"
-    let caHTTP = C.KeyHash fpHTTP
-        cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
+    caHTTP <- loadFileFingerprint "tests/fixtures/web_ca.crt"
+    let cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
     withH2Client defaultSupportedParamsHTTPS cfg caHTTP $ \h2 -> do
       let req = H2.requestNoBody "OPTIONS" "/" []
       HC.HTTP2Response {HC.response} <- either (error . show) pure =<< HC.sendRequest h2 req (Just 5000000)
@@ -508,9 +570,8 @@ testCORSPreflight =
 testNoCORSWithoutSNI :: HasTestEnv => Expectation
 testNoCORSWithoutSNI =
   withXFTPServerSNI $ \_ -> do
-    Fingerprint fpXFTP <- loadFileFingerprint "tests/fixtures/ca.crt"
-    let caXFTP = C.KeyHash fpXFTP
-        cfg = defaultTransportClientConfig {clientALPN = Just ["xftp/1"], useSNI = False}
+    caXFTP <- loadFileFingerprint "tests/fixtures/ca.crt"
+    let cfg = defaultTransportClientConfig {clientALPN = Just ["xftp/1"], useSNI = False}
     withH2Client defaultSupportedParams cfg caXFTP $ \h2 -> do
       let req = H2.requestNoBody "POST" "/" []
       HC.HTTP2Response {HC.response} <- either (error . show) pure =<< HC.sendRequest h2 req (Just 5000000)
@@ -523,11 +584,9 @@ testFileChunkDeliverySNI =
 testWebHandshake :: HasTestEnv => Expectation
 testWebHandshake =
   withXFTPServerSNI $ \_ -> do
-    Fingerprint fpWeb <- loadFileFingerprint "tests/fixtures/web_ca.crt"
-    Fingerprint fpXFTP <- loadFileFingerprint "tests/fixtures/ca.crt"
-    let webCaHash = C.KeyHash fpWeb
-        keyHash = C.KeyHash fpXFTP
-        cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
+    webCaHash <- loadFileFingerprint "tests/fixtures/web_ca.crt"
+    keyHash <- loadFileFingerprint "tests/fixtures/ca.crt"
+    let cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
     withH2Client defaultSupportedParamsHTTPS cfg webCaHash $ \h2 -> do
       -- Send web challenge as XFTPClientHello
       g <- C.newRandom
@@ -545,11 +604,10 @@ testWebHandshake =
       (leafCert, idCert) <- case chainIdCaCerts certChain of
         CCValid {leafCert, idCert} -> pure (leafCert, idCert)
         _ -> error "expected CCValid chain"
-      let Fingerprint idCertFP = getFingerprint idCert X.HashSHA256
-      C.KeyHash idCertFP `shouldBe` keyHash
+      C.certificateFingerprint idCert `shouldBe` keyHash
       -- Verify challenge signature (identity proof)
       leafPubKey <- either error pure $ C.x509ToPublic' $ X.certPubKey $ X.signedObject $ X.getSigned leafCert
-      C.verify leafPubKey sig (challenge <> sessionId) `shouldBe` True
+      C.verify leafPubKey sig (challenge <> SB.fromShort sessionId) `shouldBe` True
       -- Verify signedPubKey (DH key auth)
       void $ either error pure $ C.verifyX509 leafPubKey signedPubKey
       -- Send client handshake with echoed challenge
@@ -563,11 +621,9 @@ testWebHandshake =
 testWebReHandshake :: HasTestEnv => Expectation
 testWebReHandshake =
   withXFTPServerSNI $ \_ -> do
-    Fingerprint fpWeb <- loadFileFingerprint "tests/fixtures/web_ca.crt"
-    Fingerprint fpXFTP <- loadFileFingerprint "tests/fixtures/ca.crt"
-    let webCaHash = C.KeyHash fpWeb
-        keyHash = C.KeyHash fpXFTP
-        cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
+    webCaHash <- loadFileFingerprint "tests/fixtures/web_ca.crt"
+    keyHash <- loadFileFingerprint "tests/fixtures/ca.crt"
+    let cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
     withH2Client defaultSupportedParamsHTTPS cfg webCaHash $ \h2 -> do
       g <- C.newRandom
       -- First handshake
@@ -595,9 +651,8 @@ testWebReHandshake =
 testStaleWebSession :: HasTestEnv => Expectation
 testStaleWebSession =
   withXFTPServerSNI $ \_ -> do
-    Fingerprint fpWeb <- loadFileFingerprint "tests/fixtures/web_ca.crt"
-    let webCaHash = C.KeyHash fpWeb
-        cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
+    webCaHash <- loadFileFingerprint "tests/fixtures/web_ca.crt"
+    let cfg = defaultTransportClientConfig {clientALPN = Just ["h2"], useSNI = True}
     withH2Client defaultSupportedParamsHTTPS cfg webCaHash $ \h2 -> do
       -- Send a command on web connection without doing hello (no xftp-web-hello header)
       dummyBody <- either (error . show) pure $ C.pad "PING" xftpBlockSize

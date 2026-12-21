@@ -2,6 +2,7 @@
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE KindSignatures #-}
@@ -18,7 +19,7 @@ module Simplex.FileTransfer.Description
     RedirectFileInfo (..),
     AFileDescription (..),
     ValidFileDescription, -- constructor is not exported, use pattern
-    pattern ValidFileDescription,
+    data ValidFileDescription,
     AValidFileDescription (..),
     FileDigest (..),
     FileChunk (..),
@@ -56,13 +57,15 @@ import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.Bifunctor (first)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
+import Data.ByteString.Short (ShortByteString)
+import Data.Char (isHexDigit)
 import Data.Int (Int64)
-import Data.List (foldl', sortOn)
+import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.String
 import Data.Text (Text)
 import Data.Text.Encoding (encodeUtf8)
@@ -113,7 +116,7 @@ data AValidFileDescription = forall p. FilePartyI p => AVFD (ValidFileDescriptio
 fdSeparator :: IsString s => s
 fdSeparator = "################################\n"
 
-newtype FileDigest = FileDigest {unFileDigest :: ByteString}
+newtype FileDigest = FileDigest {unFileDigest :: ShortByteString}
   deriving (Eq, Show)
   deriving newtype (FromField)
 
@@ -219,19 +222,31 @@ instance StrEncoding AFileDescription where
   strEncode (AFD fd) = strEncode fd
   strDecode s
     | B.elem '*' s = Left "YAML aliases are not allowed"
+    | hasLongNumber s = Left "number too long in file description"
     | otherwise = decodeFileDescription =<< first show (Y.decodeEither' s)
+    where
+      hasLongNumber = go (0 :: Int)
+        where
+          go n bs = case B.uncons bs of
+            Just (c, bs')
+              | isHexDigit c -> n >= 64 || go (n + 1) bs'
+              | otherwise -> go 0 bs'
+            Nothing -> False
   strP = strDecode <$?> A.takeByteString
 
 validateFileDescription :: FileDescription p -> Either String (ValidFileDescription p)
-validateFileDescription fd@FileDescription {size, chunks}
+validateFileDescription fd@FileDescription {size, chunks, redirect}
   | chunkNos /= [1 .. length chunks] = Left "chunk numbers are not sequential"
   | chunksSize chunks /= unFileSize size = Left "chunks total size is different than file size"
+  | any incorrectChunkSize chunks = Left "incorrect chunk size"
   | any (> 16) replicaCounts = Left "too many chunk replicas"
   | sum replicaCounts > 131072 = Left "too many file replicas"
+  | isJust redirect && unFileSize size > fromIntegral chunkSize3 = Left "redirect file description is too large"
   | otherwise = Right $ ValidFD fd
   where
     chunkNos = map (\FileChunk {chunkNo} -> chunkNo) chunks
     chunksSize = foldl' (\(s :: Int64) FileChunk {chunkSize} -> s + fromIntegral (unFileSize chunkSize)) 0
+    incorrectChunkSize FileChunk {chunkSize} = unFileSize chunkSize `notElem` serverChunkSizes
     replicaCounts = map (\FileChunk {replicas} -> length replicas) chunks
 
 sharedDescriptionHash :: FileDescription p -> ByteString
@@ -267,13 +282,13 @@ fileDescriptionURI :: ValidFileDescription 'FRecipient -> FileDescriptionURI
 fileDescriptionURI vfd = FileDescriptionURI SSSimplex vfd mempty
 
 instance StrEncoding FileDescriptionURI where
-  strEncode FileDescriptionURI {scheme, description, clientData} = mconcat [strEncode scheme, "/file", "#/?", queryStr]
+  strEncode FileDescriptionURI {scheme, description, clientData} = mconcat [strEncode scheme, "file", "#/?", queryStr]
     where
       queryStr = strEncode $ QSP QEscape qs
       qs = ("desc", strEncode description) : maybe [] (\cd -> [("data", encodeUtf8 cd)]) clientData
   strP = do
     scheme <- strP
-    _ <- "/file" <* optional (A.char '/') <* "#/?"
+    _ <- "file" <* optional (A.char '/') <* "#/?"
     query <- strP
     description <- queryParam "desc" query
     let clientData = safeDecodeUtf8 <$> queryParamStr "data" query

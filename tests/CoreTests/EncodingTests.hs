@@ -9,10 +9,12 @@ import Data.Bits (shiftR)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Internal (w2c)
+import qualified Data.ByteString.Short as SB
 import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Time.Clock.System (SystemTime (..), getSystemTime, utcToSystemTime)
 import Data.Time.ISO8601 (parseISO8601)
+import Data.Word (Word8)
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (parseAll)
@@ -48,6 +50,13 @@ encodingTests = modifyMaxSuccess (const 1000) $ do
       testSystemTime t'
     it "parse(encode(SystemTime) should equal the same Int64" . property $
       \i -> parseAll smpP (smpEncode i) == Right (i :: Int64)
+  describe "Encoding ShortByteString" $ do
+    it "should have the binary encoding of ByteString" . property $ \(ws :: [Word8]) ->
+      let s = B.pack $ map w2c $ take 255 ws
+       in smpEncode (SB.toShort s) == smpEncode s && smpDecode (smpEncode s) == Right (SB.toShort s)
+    it "should have the string encoding of ByteString" . property $ \(ws :: [Word8]) ->
+      let s = B.pack $ map w2c ws
+       in strEncode (SB.toShort s) == strEncode s && strDecode (strEncode s) == Right (SB.toShort s)
   describe "Encoding transport hosts" $ do
     describe "domain name hosts" $ do
       it "should encode / decode domain name" $ THDomainName "smp.simplex.im" #==# "smp.simplex.im"
@@ -57,6 +66,8 @@ encodingTests = modifyMaxSuccess (const 1000) $ do
         shouldNotParse @TransportHost "smp#simplex.im" "endOfInput"
         shouldNotParse @TransportHost "smp simplex.im" "endOfInput"
         shouldNotParse @TransportHost "smp\nsimplex.im" "endOfInput"
+        shouldNotParse @TransportHost "smp\0simplex.im" "endOfInput"
+        shouldReject @TransportHost "\0"
     describe "onion hosts" $ do
       it "should encode / decode onion host" $ THOnionHost "beccx4yfxxbvyhqypaavemqurytl6hozr47wfc7uuecacjqdvwpw2xid.onion" #==# "beccx4yfxxbvyhqypaavemqurytl6hozr47wfc7uuecacjqdvwpw2xid.onion"
       it "should only allow latin letters and digits" $ do
@@ -80,12 +91,12 @@ encodingTests = modifyMaxSuccess (const 1000) $ do
         shouldReject @TransportHost "[smp.simplex.im]"
   describe "Encoding service locations" $ do
     it "should parse bracketed IPv6 host with port" $ do
-      strDecode @ServiceScheme "https://[2001:db8::1]:8443"
+      strDecode @ServiceScheme "https://[2001:db8::1]:8443/"
         `shouldBe` Right (SSAppServer $ SrvLoc "2001:db8::1" "8443")
       strEncode (SSAppServer $ SrvLoc "2001:db8::1" "8443")
-        `shouldBe` "https://[2001:db8::1]:8443"
+        `shouldBe` "https://[2001:db8::1]:8443/"
     it "should reject bracketed non-IPv6 host" $
-      shouldReject @ServiceScheme "https://[simplex.chat]:8443"
+      shouldReject @ServiceScheme "https://[simplex.chat]:8443/"
   describe "Encoding protocol servers" $ do
     it "should parse bracketed IPv6 server host with port" $
       case strDecode @XFTPServer "xftp://1234-w==@[2001:db8::1]:443" of

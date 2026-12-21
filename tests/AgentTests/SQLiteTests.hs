@@ -1,11 +1,11 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedLists #-}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE QuasiQuotes #-}
 {-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -20,11 +20,13 @@ import Control.Concurrent.Async (concurrently_)
 import Control.Concurrent.MVar
 import Control.Concurrent.STM
 import Control.Exception (SomeException)
-import Control.Monad (forM_, replicateM_)
+import Control.Monad (forM_, replicateM_, when)
 import Control.Monad.Trans.Except
 import Crypto.Random (ChaChaDRG)
 import Data.ByteArray (ScrubbedBytes)
 import Data.ByteString.Char8 (ByteString)
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
@@ -45,19 +47,20 @@ import Simplex.Messaging.Agent.Store
 import Simplex.Messaging.Agent.Store.AgentStore
 import Simplex.Messaging.Agent.Store.Migrations.App (appMigrations)
 import Simplex.Messaging.Agent.Store.SQLite
-import Simplex.Messaging.Agent.Store.SQLite.Common (DBStore (..), withTransaction')
+import Simplex.Messaging.Agent.Store.SQLite.Common (DBStore (..), withConnection', withTransaction')
 import qualified Simplex.Messaging.Agent.Store.SQLite.DB as DB
 import Simplex.Messaging.Agent.Store.Shared (MigrationConfig (..), MigrationConfirmation (..))
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.File (CryptoFile (..))
-import Simplex.Messaging.Crypto.Ratchet (pattern IKPQOn)
+import Simplex.Messaging.Crypto.Ratchet (data IKPQOn)
 import qualified Simplex.Messaging.Crypto.Ratchet as CR
 import Simplex.Messaging.Encoding (Encoding (..))
 import Simplex.Messaging.Encoding.String (StrEncoding (..))
-import Simplex.Messaging.Protocol (EntityId (..), QueueMode (..), SubscriptionMode (..), pattern VersionSMPC)
+import Simplex.Messaging.Protocol (EntityId (..), QueueMode (..), SubscriptionMode (..), data VersionSMPC)
 import qualified Simplex.Messaging.Protocol as SMP
 import Simplex.Messaging.Agent.Store.Entity
 import System.Random
+import System.Timeout (timeout)
 import Test.Hspec hiding (fit, it)
 import UnliftIO.Directory (removeFile)
 import Util
@@ -101,10 +104,17 @@ storeTests :: Spec
 storeTests = do
   withStore2 $ do
     describe "stress test" testConcurrentWrites
+    describe "busy commit" $ do
+      testBusyCommit
+      testBusyCommitBudget
   withStore $ do
     describe "db setup" $ do
       testCompiledThreadsafe
       testForeignKeysEnabled
+      testShortByteStringField
+    describe "execSQL" $ do
+      testExecSQL
+      testExecSQLInvalidUtf8
     describe "db methods" $ do
       describe "Queue and Connection management" $ do
         describe "create Rcv connection" $ do
@@ -171,6 +181,46 @@ testConcurrentWrites =
       let rcvMsgData = mkRcvMsgData internalId internalRcvId 0 "0" "hash_dummy"
       createRcvMsg db connId rq rcvMsgData
 
+testBusyCommit :: SpecWith (DBStore, DBStore)
+testBusyCommit =
+  it "should roll back busy commit and repeat transaction" $ \(s1, s2) -> do
+    reading <- newEmptyMVar
+    commits <- newTVarIO (0 :: Int)
+    attempts <- newTVarIO (0 :: Int)
+    withConnection' s1 $ \db -> SQL.setTrace db $ Just $ \q -> when ("COMMIT" `T.isPrefixOf` q) $ atomically $ modifyTVar' commits (+ 1)
+    let insert db = do
+          SQL.execute_ db "INSERT INTO users (user_id) VALUES (2)"
+          atomically $ modifyTVar' attempts (+ 1)
+    concurrently_
+      ( withConnection' s2 $ \db -> SQL.withTransaction db $ do
+          _ <- SQL.query_ db "SELECT user_id FROM users" :: IO [Only Int]
+          putMVar reading ()
+          timeout 5000000 (atomically $ readTVar commits >>= check . (> 1)) `shouldReturn` Just ()
+      )
+      (takeMVar reading >> withTransaction' s1 insert)
+    readTVarIO attempts >>= (`shouldSatisfy` (> 1))
+    withTransaction' s1 (`SQL.query_` "SELECT user_id FROM users") `shouldReturn` [Only (1 :: Int), Only 2]
+
+testBusyCommitBudget :: SpecWith (DBStore, DBStore)
+testBusyCommitBudget =
+  it "should roll back busy commit after retry budget and keep store usable" $ \(s1, s2) -> do
+    reading <- newEmptyMVar
+    failed <- newEmptyMVar
+    let insert db = SQL.execute_ db "INSERT INTO users (user_id) VALUES (2)"
+    concurrently_
+      ( withConnection' s2 $ \db -> SQL.withTransaction db $ do
+          _ <- SQL.query_ db "SELECT user_id FROM users" :: IO [Only Int]
+          putMVar reading ()
+          takeMVar failed
+      )
+      ( do
+          takeMVar reading
+          withTransaction' s1 insert `shouldThrow` (\e -> SQL.sqlError e == SQL.ErrorBusy)
+          putMVar failed ()
+      )
+    withTransaction' s1 insert
+    withConnection' s2 (`SQL.query_` "SELECT user_id FROM users") `shouldReturn` [Only (1 :: Int), Only 2]
+
 testCompiledThreadsafe :: SpecWith DBStore
 testCompiledThreadsafe =
   it "compiled sqlite library should be threadsafe" . withStoreTransaction $ \db -> do
@@ -179,6 +229,13 @@ testCompiledThreadsafe =
 
 withStoreTransaction :: (DB.Connection -> IO a) -> DBStore -> IO a
 withStoreTransaction = flip withTransaction
+
+testShortByteStringField :: SpecWith DBStore
+testShortByteStringField =
+  it "should store ShortByteString as ByteString" . withStoreTransaction $ \db -> do
+    let s = "\0\1\255short" :: ByteString
+    DB.query db "SELECT ?" (Only s) `shouldReturn` [Only (SB.toShort s)]
+    DB.query db "SELECT ?" (Only $ SB.toShort s) `shouldReturn` [Only s]
 
 testForeignKeysEnabled :: SpecWith DBStore
 testForeignKeysEnabled =
@@ -192,6 +249,20 @@ testForeignKeysEnabled =
           |]
     DB.execute_ db inconsistentQuery
       `shouldThrow` (\e -> SQL.sqlError e == SQL.ErrorConstraint)
+
+testExecSQL :: SpecWith DBStore
+testExecSQL =
+  it "should return column names and rows" . withStoreTransaction $ \db -> do
+    execSQL db "SELECT user_id, NULL AS n, 'текст' AS t FROM users" `shouldReturn` ["user_id|n|t", "1||текст"]
+    execSQL db "SELECT 1 AS a UNION ALL SELECT 2; SELECT 3 AS b WHERE 0; SELECT 4 AS c" `shouldReturn` ["a", "1", "2", "4"]
+    execSQL db "SELECT 1 WHERE 0" `shouldReturn` []
+    execSQL db "SELEC 1"
+      `shouldThrow` (\e -> SQL.sqlError e == SQL.ErrorError && "syntax error" `T.isInfixOf` SQL.sqlErrorDetails e)
+
+testExecSQLInvalidUtf8 :: SpecWith DBStore
+testExecSQLInvalidUtf8 =
+  it "should replace bytes that are not UTF-8 with ?" . withStoreTransaction $ \db ->
+    execSQL db "SELECT x'ff' AS b" `shouldReturn` ["b", "?"]
 
 cData1 :: ConnData
 cData1 =
@@ -532,7 +603,7 @@ hw = encodeUtf8 "Hello world!"
 ts :: UTCTime
 ts = UTCTime (fromGregorian 2021 02 24) (secondsToDiffTime 0)
 
-mkRcvMsgData :: InternalId -> InternalRcvId -> ExternalSndId -> ByteString -> MsgHash -> RcvMsgData
+mkRcvMsgData :: InternalId -> InternalRcvId -> ExternalSndId -> ShortByteString -> MsgHash -> RcvMsgData
 mkRcvMsgData internalId internalRcvId externalSndId brokerId internalHash =
   RcvMsgData
     { internalRcvId,
@@ -542,7 +613,8 @@ mkRcvMsgData internalId internalRcvId externalSndId brokerId internalHash =
             recipient = (unId internalId, ts),
             sndMsgId = externalSndId,
             broker = (SMP.unsafeMsgId $ mconcat (replicate 24 brokerId), ts),
-            pqEncryption = CR.PQEncOn
+            pqEncryption = CR.PQEncOn,
+            redelivered = False
           },
       msgType = AM_A_MSG_,
       msgFlags = SMP.noMsgFlags,

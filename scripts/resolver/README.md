@@ -1,7 +1,7 @@
 # Self-hosted SNRC stack
 
 One `docker compose up` runs the self-hosted SimpleX Namespace (SNRC) backend
-against **Ethereum mainnet** (where the `.testing` contracts live):
+against **Ethereum mainnet** (where the `.testing` and `.simplex` contracts are deployed):
 
 | # | Component | What it does |
 |---|---|---|
@@ -46,8 +46,10 @@ docker compose logs --tail=20 reth
 ```
 
 This is the long pole (~1 day on mainnet). Until reth is synced the resolver
-returns `502`. A TLD whose controller has a name policy then still answers `502`
-until `docker compose restart resolver` (see Configuring addresses).
+returns `502`. If the resolver started before the node reached block 26459168,
+where the `.simplex` controller's name policy was set, every lookup under
+`.simplex` then still returns `502` until `docker compose restart resolver` (see
+Configuring addresses).
 
 ## Verify
 
@@ -63,8 +65,9 @@ curl -s -X POST http://127.0.0.1:8545 \
 **2. resolver is healthy:**
 ```sh
 curl -s http://127.0.0.1:8000/health | jq
-# → {"ok": true, "rpc": "http://reth:8545", "registries": {"testing": "0x…", "simplex": ""},
-#    "blockNumber": 23400000, "chainLagSeconds": 12}
+# → {"ok": true, "rpc": "http://reth:8545", "registries": {"testing": "0x58fc46996d975c57883564648bda5206d1a0102b",
+#    "simplex": "0x3ce23ef6a00d89105299b52aadd72b92681414be"},
+#    "blockNumber": 26462784, "chainLagSeconds": 12}
 ```
 
 `chainLagSeconds` is how far the node is behind the wall clock. A resolver that
@@ -80,8 +83,18 @@ curl -s http://127.0.0.1:8000/resolve/foobar.testing | jq
 **4. the route your router will call** (check 3 passes on an older resolver too):
 ```sh
 curl -s http://127.0.0.1:8000/v2/resolve/foobar.testing | jq
-# → {"type":"registered","expires":1780000000,"graceUntil":…,"nameRecord":{…}}
+# → {"lastBlockTs":…,"registration":{"type":"registered","expires":1780000000,"graceUntil":…,"reservedReason_":…,"nameRecord":{…}}}
 ```
+
+**5. a reservation read from `.simplex`'s name policy:**
+```sh
+curl -s http://127.0.0.1:8000/v2/resolve/simplex.simplex | jq
+# → {"lastBlockTs":…,"registration":{"type":"reserved","reservedReason":"internal"}}
+```
+
+If check 5 returns `502` while check 4 passes, and the `listening` log line
+shows `simplex=-` in `name_policies`, run `docker compose restart resolver` once
+the node is synced.
 
 **Wire your smp-server:** in its `[NAMES]` section set
 `resolver_endpoint: http://127.0.0.1:8000` (no auth needed for loopback).
@@ -100,6 +113,13 @@ curl -s http://127.0.0.1:8000/v2/resolve/foobar.testing | jq
 
 - **All images track `:latest`** (reth, nimbus) — you get upstream fixes on each
   `docker compose pull`; re-run the verify checks after pulling.
+- The resolver image contains the script: after updating this directory, run
+  `docker compose up -d --build resolver`, then checks 2 and 5.
+- A `SNRC_*_SIMPLEX` setting added to `.env`, to `docker-compose.yml`, or to the
+  environment of a direct run, for the earlier `.simplex` deployment (registry
+  `0xa7f6497be2f1aa41aa2db55aba8a6e0145dff0d2`) overrides the defaults. Remove
+  all three; `docker compose exec resolver env | grep _SIMPLEX` then prints
+  nothing.
 - All ports bind to loopback; expose only what you put behind a TLS reverse proxy.
 
 ## Teardown
@@ -119,7 +139,7 @@ The resolver (`snrc-resolve.py`, host `127.0.0.1:8000`) is also runnable
 standalone for local dev (no Docker), via [`uv`](https://docs.astral.sh/uv/):
 
 ```sh
-uv run scripts/resolver/service/snrc-resolve.py  # defaults to local reth + mainnet .testing
+uv run scripts/resolver/service/snrc-resolve.py  # defaults to local reth + mainnet .testing and .simplex
 ```
 
 Tests and lint run from `scripts/resolver/service`:
@@ -173,7 +193,11 @@ label, so a hashed query cannot be answered with a name. See
 [Querying by labelhash](#querying-by-labelhash).
 
 A subname reports the expiry and grace of the 2LD above it, since that is what
-bounds its lifetime. A subname nobody created reports as not registered.
+bounds its lifetime. A subname is answered only while it is held: owned in the
+registry by the 2LD's holder, or by the subname registrar that the registrar's
+`subnameHook()` names, while its `ownerOf` names a holder. In both cases the
+record's `owner` is the 2LD's holder. Any other subname, created or not, reports
+as not registered.
 
 ### v1: `/resolve/<name>`
 
@@ -218,7 +242,7 @@ name already knows when it expires. Both timestamps are Unix seconds, and
 | `grace` | lapsed, but only the previous owner may renew it, until `graceEnds` |
 | `expired` | lapsed and past grace; anyone may register it |
 | `unregistered` | never registered, and free to take |
-| `unknown` | no `SNRC_REGISTRAR_<TLD>` configured, so status could not be read |
+| `unknown` | the resolver has no registrar for the TLD, so status could not be read |
 
 A reservation is orthogonal to the status: a name held back by the registry
 carries `reasonCode` and `reason` whether or not it is registered.
@@ -233,7 +257,8 @@ expiry is what separates *never registered* from *registered and since
 released*.
 
 A subname reports the status of the 2LD above it, which is only as good as the
-name it sits under. A subname nobody created answers 404 `unregistered`.
+name it sits under. A subname that is not held, as v2 defines it, answers 404
+`unregistered`; for a held one, `owner` is the 2LD's holder, as in v2.
 
 #### v1 errors
 
@@ -262,7 +287,7 @@ look free.
 
 | Status | Meaning |
 |---|---|
-| 200 | resolved (`status` is `registered` or `grace`, or `unknown` when no registrar is configured) |
+| 200 | resolved (`status` is `registered` or `grace`, or `unknown` when the resolver has no registrar for the TLD) |
 | 400 | TLD not configured, or not a fully-qualified name |
 | 404 | `unregistered` |
 | 410 | `expired`: lapsed and past grace, so anyone may take it |
@@ -330,9 +355,6 @@ per second, and charges a premium on a lapsed name that it does not expose. A
 quote from one is therefore only safe for a name that was never registered: an
 `expired` name gets no price rather than one below what the registrar charges.
 
-**Set `SNRC_CONTROLLER_<TLD>` wherever `SNRC_REGISTRAR_<TLD>` is.** Without a
-controller there is no oracle, so no name can be priced.
-
 **Upgrade this service before the routers that query it.** Routers from SMP v22
 call `/v2/resolve`, which an older resolver does not serve. Every name then
 answers `ERR NAME RESOLVER "HTTP 404"` until this service is upgraded, while
@@ -358,23 +380,21 @@ from before the enum stores a boolean, whose `true` decodes as 1, which is why
 
 ### Configuring addresses
 
-The resolver reads three contracts, each configured per TLD, and the name
-policy a controller names.
+The resolver reads three contracts, each configured per TLD, the name policy a
+controller names, and the subname registrar a registrar names.
 
 The **registry** answers who owns a node, and `/resolve` reads the records from
 it. The **registrar** (ERC-721) holds `nameExpires` and `GRACE_PERIOD`, which
 is where every expiry field comes from, and `labelOf`, which is how a hashed
 query is answered with a name. A name registered without recording its label
 cannot answer one, and `/v2/resolve` refuses it rather than answer with a name
-the client will reject. With no registrar for a TLD, `/resolve` still works and
-reports `"status": "unknown"`. The **controller** holds
-`reservedNames`, which is where `reasonCode` comes from. With no controller a
-held-back name reads as not reserved, and no name can be priced.
+the client will reject. Its `subnameHook()` names the subname registrar, whose
+`ownerOf` says who holds a subname it owns. The **controller** holds
+`reservedNames`, which is where `reasonCode` comes from.
 
-All three default to the mainnet `.testing` deployment. `.simplex` is unset
-until it is deployed.
+All three default to the mainnet deployments of `.testing` and `.simplex`.
 
-Newer contracts, which `.simplex` will run, keep `reservedNames` in a **name
+Newer contracts, which the `.simplex` deployment uses, keep `reservedNames` in a **name
 policy** (`SimplexNamePolicy`), with the same `Reason`, and their controller
 answers no `reservedNames` call. The resolver reads each controller's
 `namePolicy()` once at startup, before its workers start, and reads reservations
@@ -383,27 +403,39 @@ so the read reverts. A read that reverts, answers nothing, names no policy or
 fails with an RPC error is logged as `no_name_policy`, and reservations are read
 from the controller. For a controller that has a name policy, every lookup under
 its TLD then answers 502 until a restart: after an RPC error, or when the node
-has not yet reached the controller or its `setNamePolicy`. A node that
-does not answer stops the resolver, and the container restarts. After the
-controller's owner calls `setNamePolicy`, restart the resolver.
+has not yet reached the controller or its `setNamePolicy`. While the node
+does not answer, the resolver does not listen and reads again, waiting 1 s,
+then twice as long each time, up to 30 s. After the controller's owner calls
+`setNamePolicy`, restart the resolver.
 
-The controller default is the **proxy**, not `SimplexControllerImpl`. Storage
-lives in the proxy, so the implementation address answers nothing. The two
-deployment files use different names for that proxy:
-`deployments.mainnet.testing.json` records it under the ENS role name
-`ETHRegistrarController`, and `verification.mainnet.testing.json` calls it
-`SimplexControllerProxy`. Both are the same address, and it is the one used
-here.
+Each default is the address that `deployments.mainnet.<tld>.json` of
+[brenzi/simplex-namespace-contract](https://github.com/brenzi/simplex-namespace-contract/tree/2ecae1a77bd605dcc236ba3c3cd93e690345af2c)
+records, the **proxy** where the contract is upgradeable: the controller of
+`.testing` and all three of `.simplex`. The implementations, the entries named
+`<contract>@<address>` or `SimplexControllerImpl` in its
+`verification.mainnet.<tld>.json`, hold no names: a registrar implementation
+returns 0 from `nameExpires` for every name, so every unreserved name is
+answered as available. Each setting is the address of one entry of the deployments file:
+
+| Setting | Entry of `deployments.mainnet.<tld>.json` |
+|---|---|
+| `SNRC_REGISTRY_<TLD>` | `ENSRegistry` |
+| `SNRC_REGISTRAR_<TLD>` | `BaseRegistrarImplementation` |
+| `SNRC_CONTROLLER_<TLD>` | `ETHRegistrarController` |
 
 To override any of them, set `SNRC_REGISTRY_<TLD>`, `SNRC_REGISTRAR_<TLD>` or
 `SNRC_CONTROLLER_<TLD>` on the `resolver` service in `docker-compose.yml`, or
-as env vars when you run the script directly.
+as env vars when you run the script directly. With docker compose, the
+`.simplex` ones can be set in `.env`. An empty value is replaced by the
+default. Override the three settings of a TLD together: an unset setting is left
+at its mainnet default, which belongs to a different deployment.
 
 ### Load and scaling
 
 A lookup reads the chain in at most three rounds: the name's status and
 registry entries, then its record from its resolver, then prices for a name
-that is free. The node runs the calls of a JSON-RPC batch one after another,
+that is free. A subname owned by the subname registrar takes one more round, for
+its holder. The node runs the calls of a JSON-RPC batch one after another,
 so the contract reads of a round go to the chain as one `eth_call` to
 [Multicall3](https://github.com/mds1/multicall). A node that is slow for a
 moment therefore delays a lookup a few times, not once per read. Connections to
@@ -413,8 +445,8 @@ The resolver answers HTTP/1.1, so each smp-server keeps its connections to it
 open instead of connecting for every lookup. An idle connection is closed after
 60 s; the smp-server drops its own idle ones after 30 s, so it closes them first.
 
-Each access log line ends with how long the request took, so slow requests
-show up in `docker compose logs resolver`.
+Each request line ends with how long the request took, so with
+`SNRC_LOG_LEVEL=debug` slow requests show up in `docker compose logs resolver`.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -427,21 +459,24 @@ show up in `docker compose logs resolver`.
 Each event is one line: UTC time, level, event name, then `key=value` fields.
 
 ```
-2026-09-26T08:06:19.992Z INFO  request  client=203.0.113.7 worker=12 method=GET path=/v2/resolve/[4fdd…].testing status=200 bytes=701 ms=35
-2026-09-26T08:06:20.051Z WARN  upstream_error  name=foobar.testing error=ConnectionRefusedError message="[Errno 111] Connection refused"
+2026-09-26T08:06:20.051Z WARN  upstream_error  error=ConnectionRefusedError message="[Errno 111] Connection refused"
+2026-09-26T08:06:20.052Z WARN  request  worker=12 method=GET route=/v2/resolve status=502 bytes=116 ms=35
 ```
+
+The log omits client addresses and queried names. A request is logged at
+debug, unless it is answered with a 5xx status.
 
 | Event | Level | Meaning |
 |---|---|---|
-| `listening` | info | started: address, workers, RPC endpoint, registries, name policies, trusted proxies |
-| `request` | info | one answered request; `/health` only at debug |
+| `listening` | info | started: address, workers, RPC endpoint, registries, name policies |
+| `request` | debug, warn for 5xx | one answered request: its route without the query, status, size and duration |
 | `upstream_error` | warn | a read from the node failed; the caller got 502 |
 | `no_name_policy` | warn | at startup, a controller's `namePolicy()` named no policy (see Configuring addresses); its reservations are read from the controller |
 | `multicall_unavailable` | warn | Multicall3 did not answer; rounds are sent as plain batches |
 | `client_gone` | warn | the caller hung up before the answer, usually an smp-server past its timeout |
 | `http_error` | warn | a malformed request; idle keep-alive timeouts only at debug |
 | `request_failed` | error | a request failed unexpectedly, with its traceback |
-| `startup_failed` | error | the node did not answer the startup read of the name policies; the container restarts |
+| `node_unavailable` | warn | the node did not answer the startup read of the name policies; read again after `retry_s` |
 | `worker_exited`, `worker_failed` | error | a worker stopped; the others stop too, so the container restarts |
 | `stopping` | info | stopped by a signal |
 
@@ -449,38 +484,7 @@ Each event is one line: UTC time, level, event name, then `key=value` fields.
 |---|---|---|
 | `SNRC_LOG_FORMAT` | `text` | `text` (`key=value`) or `json`, one object per line |
 | `SNRC_LOG_COLOR` | `auto` | `auto` colours only a terminal, `always`, `never`. Docker output is no terminal, so set `always` for coloured `docker compose logs` |
-| `SNRC_LOG_LEVEL` | `info` | `debug` also logs health checks and idle connections closing |
-| `SNRC_TRUSTED_PROXIES` | none | addresses or CIDRs of reverse proxies whose `X-Forwarded-For` names the client |
+| `SNRC_LOG_LEVEL` | `info` | `debug` also logs each request and idle connections closing |
 
 With docker compose, set these, and those in "Load and scaling", in `.env`
 (`.env.example` lists them).
-
-Behind a reverse proxy such as Caddy on the host, the resolver sees the Docker
-network's gateway rather than the client. Trust that gateway, and the logged
-client is the last `X-Forwarded-For` address no trusted proxy added, so a caller
-through the proxy cannot claim another address. Everything else on the host that
-connects to `127.0.0.1:8000`, the smp-servers included, arrives through the same
-gateway and could set the logged address too; run the proxy in the compose network
-and trust only its address to avoid that.
-
-The gateway is
-`docker network inspect resolver_default --format '{{(index .IPAM.Config 0).Gateway}}'`,
-with the network named after the compose project. It changes when the network is
-recreated, as `docker compose down` does, so trust one of, in `.env`:
-
-- `SNRC_TRUSTED_PROXIES=172.16.0.0/12`: Docker's default pools for compose
-  networks, whatever subnet it picks. This also trusts every other container on the
-  host. Add the gateway too if Docker ever gives the network a `192.168.x.x` one.
-- a pinned subnet, so the gateway stays fixed, and only that gateway:
-
-  ```yaml
-  networks:
-    default:
-      ipam:
-        config:
-          - subnet: 172.30.0.0/24
-            gateway: 172.30.0.1
-  ```
-
-  in `docker-compose.yml`, with `SNRC_TRUSTED_PROXIES=172.30.0.1`, on a subnet no
-  other network on the host uses.
