@@ -1681,7 +1681,7 @@ getPendingServerCommand db connId srv_ = getWorkItem "command" getCmdId getComma
             [sql|
               SELECT command_id FROM commands
               WHERE conn_id = ? AND host IS NULL AND port IS NULL AND failed = 0
-              ORDER BY created_at ASC, command_id ASC
+              ORDER BY command_id ASC
               LIMIT 1
             |]
             (Only connId)
@@ -1691,7 +1691,7 @@ getPendingServerCommand db connId srv_ = getWorkItem "command" getCmdId getComma
             [sql|
               SELECT command_id FROM commands
               WHERE conn_id = ? AND host = ? AND port = ? AND failed = 0
-              ORDER BY created_at ASC, command_id ASC
+              ORDER BY command_id ASC
               LIMIT 1
             |]
             (connId, host, port)
