@@ -50,10 +50,10 @@ import qualified Data.ByteArray as BA
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
+import Data.Containers.ListUtils (nubOrd)
 import Data.Either (isRight, partitionEithers)
 import Data.Functor (($>))
 import Data.Int (Int64)
-import Data.List (nub)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
 import qualified Data.Map.Strict as M
@@ -529,17 +529,17 @@ withBody :: ByteString -> Request -> (ByteString -> IO Response) -> IO Response
 withBody contentType req action
   | not sameOrigin = pure $ responseLBS N.forbidden403 textHeaders "Forbidden"
   | (B.takeWhile (/= ';') <$> lookup "Content-Type" (requestHeaders req)) /= Just contentType = pure $ responseLBS N.unsupportedMediaType415 textHeaders "Unsupported media type"
-  | otherwise = readBody "" >>= maybe (pure $ responseLBS N.requestEntityTooLarge413 textHeaders "Request too large") action
+  | otherwise = readBody 0 [] >>= maybe (pure $ responseLBS N.requestEntityTooLarge413 textHeaders "Request too large") action
   where
     sameOrigin = case lookup "Origin" (requestHeaders req) of
       Nothing -> True
       Just origin -> (B.stripPrefix "https://" origin <|> B.stripPrefix "http://" origin) == requestHeaderHost req
-    readBody acc
-      | B.length acc > maxBodySize = pure Nothing
+    readBody size chunks
+      | size > maxBodySize = pure Nothing
       | otherwise =
           getRequestBodyChunk req >>= \case
-            "" -> pure $ Just acc
-            chunk -> readBody $ acc <> chunk
+            "" -> pure $ Just $ B.concat $ reverse chunks
+            chunk -> readBody (size + B.length chunk) (chunk : chunks)
 
 reportRequest :: [(ByteString, ByteString)] -> Either Text ReportRequest
 reportRequest form = do
@@ -549,7 +549,7 @@ reportRequest form = do
     then Left $ "The comment is longer than " <> tshow maxCommentLength <> " characters."
     else Right ReportRequest {links, reason, comment}
   where
-    linkLines = nub $ filter (not . T.null) $ map T.strip $ T.lines $ formField "links" form
+    linkLines = nubOrd $ filter (not . T.null) $ map T.strip $ T.lines $ formField "links" form
     parseLinks ls
       | L.length ls > maxReportLinks = Left $ "Up to " <> tshow maxReportLinks <> " links can be sent at once, there are " <> tshow (L.length ls) <> "."
       | otherwise = case partitionEithers $ map (\l -> first (const l) $ strDecode $ encodeUtf8 l) $ L.toList ls of
