@@ -596,7 +596,8 @@ withReportsServerCfg :: HasTestEnv => AStoreType -> (forall s. ServerConfig s ->
 withReportsServerCfg msType changeCfg test = case cfgMS msType of
   ASrvCfg _ _ cfg' -> do
     env <- newEnv $ changeCfg cfg' {transports = [(testPort, transport @TLS, False)], dailyBlockQueueQuota = 3, prometheusInterval = Just 1}
-    w <- newReportsWeb (reportsHtml embeddedContent) (Just testContacts) (Just $ encodeUtf8 testAdminPassword) (Just testPageToken)
+    serverStarted <- newTMVarIO True
+    w <- newReportsWeb serverStarted (reportsHtml embeddedContent) (Just testContacts) (Just $ encodeUtf8 testAdminPassword) (Just testPageToken)
     serverBracket (\started -> runSMPServerEnv started env Nothing) (threadDelay 10000) $ \_ -> test env w
 
 testContacts :: ServerContactAddress
@@ -1289,3 +1290,9 @@ testAdminPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -
     H1.responseStatus r `shouldBe` N.ok200
   withReportsApp env w {adminPassword = Nothing} $ \_ request ->
     request adminPath [] id >>= isStatic
+  serverStarted <- newEmptyTMVarIO
+  withReportsApp env w {serverStarted} $ \_ request -> do
+    forM_ [id, jsonBody $ ACLogin testAdminPassword] $ \changeRequest ->
+      request adminPath [jsonHeader] changeRequest >>= (`shouldBe` N.serviceUnavailable503) . H1.responseStatus
+    request "/admin" [] id >>= isStatic
+    request "/report" [] id >>= (`shouldBe` N.ok200) . H1.responseStatus

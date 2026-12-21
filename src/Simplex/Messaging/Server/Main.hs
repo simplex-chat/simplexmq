@@ -424,9 +424,10 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
                     basicAuthEnabled = isJust newQueueBasicAuth
                   }
           env <- newEnv cfg
-          let runSMP attachHTTP_ = newEmptyTMVarIO >>= \started -> runSMPServerEnv started env attachHTTP_
+          started <- newEmptyTMVarIO
+          let runSMP = runSMPServerEnv started env
           case webStaticPath' of
-            Just path -> withWebRoutes env $ \routes ->
+            Just path -> withWebRoutes started env $ \routes ->
               if sharedHTTP
                 then do
                   runWebServer path Nothing routes ServerInformation {config, information}
@@ -440,8 +441,8 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
               logWarn "No server static path set"
               runSMP Nothing
           logDebug "Bye"
-        withWebRoutes :: MsgStoreClass s => Env s -> (Middleware -> IO ()) -> IO ()
-        withWebRoutes env runWeb = case reportsHtml_ of
+        withWebRoutes :: MsgStoreClass s => TMVar Bool -> Env s -> (Middleware -> IO ()) -> IO ()
+        withWebRoutes started env runWeb = case reportsHtml_ of
           Nothing -> runWeb id
           Just pageHtml -> do
             adminPassword <- forM (eitherToMaybe $ lookupValue "WEB" "admin_password" ini) $ \p ->
@@ -452,7 +453,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
               if T.length t < minAdminPageTokenLength || T.any (not . pageTokenChar) t
                 then exitError $ "Error: [WEB] admin_page_token must have " <> show minAdminPageTokenLength <> " characters or more, only letters, digits, - and _"
                 else pure $ encodeUtf8 t
-            w <- newReportsWeb pageHtml operatorContacts adminPassword adminPageToken
+            w <- newReportsWeb started pageHtml operatorContacts adminPassword adminPageToken
             runWeb $ reportsMiddleware w env
         operatorContacts = serverPublicInfo ini >>= \ServerPublicInfo {adminContacts, complaintsContacts} -> complaintsContacts <|> adminContacts
         pageTokenChar ch = isAscii ch && isAlphaNum ch || ch == '-' || ch == '_'

@@ -88,7 +88,8 @@ import qualified Simplex.Messaging.TMap as TM
 import Simplex.Messaging.Util (bshow, eitherToMaybe, safeDecodeUtf8, tshow, ($>>=))
 
 data ReportsWeb = ReportsWeb
-  { pageHtml :: ByteString,
+  { serverStarted :: TMVar Bool,
+    pageHtml :: ByteString,
     contacts :: Maybe ServerContactAddress,
     adminPassword :: Maybe ByteString,
     adminPageToken :: Maybe ByteString,
@@ -194,13 +195,13 @@ $(JQ.deriveJSON (taggedObjectJSON $ dropPrefix "AE") ''AdminError)
 
 $(JQ.deriveJSON (taggedObjectJSON $ dropPrefix "AR") ''AdminResponse)
 
-newReportsWeb :: ByteString -> Maybe ServerContactAddress -> Maybe ByteString -> Maybe ByteString -> IO ReportsWeb
-newReportsWeb pageHtml contacts adminPassword adminPageToken = do
+newReportsWeb :: TMVar Bool -> ByteString -> Maybe ServerContactAddress -> Maybe ByteString -> Maybe ByteString -> IO ReportsWeb
+newReportsWeb serverStarted pageHtml contacts adminPassword adminPageToken = do
   sessions <- TM.emptyIO
   failedLogins <- newTVarIO (RoundedSystemTime 0, M.empty)
   recentReports <- newTVarIO (RoundedSystemTime 0, M.empty)
   reportsSalt <- atomically . C.randomBytes 32 =<< C.newRandom
-  pure ReportsWeb {pageHtml, contacts, adminPassword, adminPageToken, sessions, failedLogins, recentReports, reportsSalt}
+  pure ReportsWeb {serverStarted, pageHtml, contacts, adminPassword, adminPageToken, sessions, failedLogins, recentReports, reportsSalt}
 
 sessionTTL :: Int64
 sessionTTL = 43200
@@ -235,8 +236,12 @@ blockedPostLink = "https://simplex.chat/blog/20250114-simplex-network-large-grou
 reportsMiddleware :: MsgStoreClass s => ReportsWeb -> Env s -> Middleware
 reportsMiddleware w env app req respond = case pathInfo req of
   ["report"] -> respond =<< reportRoute w env req
-  ["admin"] | adminAllowed w req -> respond =<< adminRoute w env req
+  ["admin"] | adminAllowed w req -> do
+    started <- atomically $ tryReadTMVar $ serverStarted w
+    respond =<< if started == Just True then adminRoute w env req else pure serverStarting
   _ -> app req respond
+  where
+    serverStarting = responseLBS N.serviceUnavailable503 textHeaders "The server is starting, please try again later."
 
 reportRoute :: MsgStoreClass s => ReportsWeb -> Env s -> Request -> IO Response
 reportRoute w env req = case requestMethod req of

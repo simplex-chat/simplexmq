@@ -194,6 +194,7 @@ data AdminError = AELogin | AELoginLimit | AESession | AENotFound | AEList Repor
 | `GET /admin?token=` | the admin page |
 | `POST /admin?token=` | `AdminCommand` as JSON, then `AdminResponse` as JSON |
 | `/admin` with a wrong or missing token, or without `admin_password` | passed to the static site: 404 |
+| `/admin?token=` until the server is started | 503 |
 
 Form fields of `POST /report`:
 
