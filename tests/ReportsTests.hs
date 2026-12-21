@@ -53,11 +53,12 @@ import Network.Wai.Handler.Warp (testWithApplication)
 import SMPAgentClient (agentCfg, initAgentServers, testDB, testSMPServer)
 import SMPClient (AServerConfig (..), cfgMS, serverBracket, testKeyHash, testPort, testPrometheusMetricsFile)
 import Simplex.Messaging.Agent (AgentClient, createConnection)
-import Simplex.Messaging.Agent.Protocol (ConnReqUriData (..), ConnShortLink (..), ConnectionLink (..), ConnectionMode (..), ConnectionRequestUri (..), ContactConnType (..), CreatedConnLink (..), LinkKey (..), SConnectionMode (..), SMPQueueAddress (..), SMPQueueUri (..), ShortLinkScheme (..), UserConnLinkData (..), UserContactData (..), UserLinkData (..))
+import Simplex.Messaging.Agent.Protocol (ConnReqUriData (..), ConnShortLink (..), ConnectionLink (..), ConnectionMode (..), ConnectionRequestUri (..), ContactConnType (..), CreatedConnLink (..), LinkKey (..), SConnectionMode (..), SMPQueueAddress (..), SMPQueueUri (..), ShortLinkScheme (..), UserConnLinkData (..), UserContactData (..), UserLinkData (..), supportedSMPAgentVRange)
 import Simplex.Messaging.Client (data NRMInteractive)
 import Simplex.Messaging.Compression (compressionLevel)
 import qualified Simplex.Messaging.Crypto as C
 import qualified Simplex.Messaging.Crypto.Ratchet as CR
+import Simplex.Messaging.Crypto.ShortLink (contactShortLinkKdf, encodeSignLinkData, encryptLinkData, newOwnerAuth)
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Protocol (BlockingInfo (..), BlockingReason (..), BrokerMsg (..), EncDataBytes (..), EntityId (..), ErrorType (..), QueueMode (..), RecipientId, SMPServer, SParty (..), SenderId, SubscriptionMode (..), supportedSMPClientVRange, data NoCorrId, data NoEntity, data SMPServer)
@@ -94,6 +95,7 @@ reportsTests = do
   it "should encode and parse store log records" testRecordEncoding
   it "should encode and parse admin commands and responses" testAdminJSON
   it "should refuse one-time invitation links" testInvitationLinks
+  it "should limit the number of link owners" testLinkOwners
   it "should restore reports from store log after restart" testStoreLogRestart
   it "should restore concurrent reports from store log" testConcurrentReports
   it "should not accept reports when store log fails" testStoreLogFailure
@@ -712,6 +714,19 @@ testLinkContent msType = withReportsServer msType $ \env w -> withLinkAgent $ \a
   forM_ ["not json", "{}", twoProfiles, compressed $ contactData <> B.replicate 65536 ' '] $ \d ->
     (contentOf =<< createContactLink a d) >>= (`shouldSatisfy` \case [Just (Just (Left _))] -> True; _ -> False)
   contentOf (shortLink 1) `shouldReturn` [Nothing]
+
+testLinkOwners :: HasTestEnv => IO ()
+testLinkOwners = do
+  g <- C.newRandom
+  keys@(_, rootKey) <- atomically $ C.generateKeyPair @'C.Ed25519 g
+  allOwners <- forM [1 .. maxLinkOwners + 1] $ \i -> snd <$> newOwnerAuth g (bshow i) rootKey
+  let contentWith owners = do
+        let userData = UserContactLinkData UserContactData {direct = True, owners, relays = [], userData = UserLinkData contactData, ratchetKeys = Nothing}
+            (linkKey, linkData) = encodeSignLinkData keys supportedSMPAgentVRange (CRContactUri connReqData Nothing) Nothing userData
+        encData <- runRight $ encryptLinkData g (snd $ contactShortLinkKdf linkKey) linkData
+        pure $ linkContent (CSLContact SLSServer CCTContact testSMPServer linkKey) encData
+  contentWith (take maxLinkOwners allOwners) `shouldReturn` Right contactContent
+  contentWith allOwners `shouldReturn` Left "the link has more than 10 owners"
 
 linkQueue :: MsgStoreClass s => s -> ConnShortLink 'CMContact -> IO (StoreQueue s, QueueRec)
 linkQueue st = storeResult . getQueueRec st SSenderLink . shortLinkId

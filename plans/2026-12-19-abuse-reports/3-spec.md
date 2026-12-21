@@ -331,6 +331,7 @@ RDELETE <reported queue ID>
 | request body | 65536 bytes |
 | queues shown in a list | 100 |
 | profile image | 2048 pixels a side |
+| additional owners of a link with shown content | 10 |
 
 ## 7. Admin access
 
