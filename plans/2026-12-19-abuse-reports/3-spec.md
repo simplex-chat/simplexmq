@@ -113,7 +113,7 @@ data AdminCommand
 data SessionCommand
   = ACGetList ReportList
   | ACGetReports ReportedQueueId
-  | ACGetLinks (NonEmpty ContactLink)
+  | ACGetLinks [ContactLink]
   | ACAddLink ContactLink
   | ACReview ReportedQueueId
   | ACBlock RecipientId BlockingInfo

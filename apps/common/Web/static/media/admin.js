@@ -321,13 +321,13 @@
     } catch (e) {
       if (!(e instanceof BadCommand)) throw e
       const invalid = await invalidLinks(addedLinks)
-      const [counts] = await send("getList", "new")
+      const [counts] = await send("getLinks", [])
       return {counts, links: [], error: `${CONTACT_LINKS_ONLY}: ${invalid.join(", ")}`}
     }
   }
 
   const addView = async () => {
-    const {counts, links, error} = addedLinks.length > 0 ? await getAddedLinks() : {counts: (await send("getList", "new"))[0], links: [], error: null}
+    const {counts, links, error} = await getAddedLinks()
     const active = distinctQueues(links.filter(isActive))
     const field = h("textarea", {class: "reports-input reports-links", id: "links", rows: "3", required: "", "data-max-links": admin.dataset.maxLinks, "aria-describedby": "links-hint links-warning"})
     const shownField = document.getElementById("links")

@@ -124,7 +124,7 @@ data AdminCommand
 data SessionCommand
   = ACGetList ReportList
   | ACGetReports ReportedQueueId
-  | ACGetLinks (NonEmpty ContactLink)
+  | ACGetLinks [ContactLink]
   | ACAddLink ContactLink
   | ACReview ReportedQueueId
   | ACBlock RecipientId BlockingInfo
@@ -339,7 +339,7 @@ processAdminCommand w env addr token_ = \case
         rq <- reportedQueue rqId
         l <- storeResult $ reportedLink st rq
         ARReports l <$> storeResult (getQueueReports @(StoreQueue s) qs rqId)
-      ACGetLinks ls -> linksResponse =<< mapM adminLink (L.toList ls)
+      ACGetLinks ls -> linksResponse =<< mapM adminLink ls
       ACAddLink link ->
         liftIO (getContactQueue srvIdentity st link) >>= \case
           Right (q, _) -> do

@@ -264,7 +264,7 @@ testAdminJSON = do
       sessionCommands =
         [ (ACGetList RLReported, command "getList" ("reported" :: Text)),
           (ACGetReports 5, command "getReports" (5 :: Int)),
-          (ACGetLinks $ l :| [], command "getLinks" [linkStr]),
+          (ACGetLinks [l], command "getLinks" [linkStr]),
           (ACAddLink l, command "addLink" linkStr),
           (ACReview 5, command "review" (5 :: Int)),
           (ACBlock rId $ withoutNotice BRSpam, command "block" [J.toJSON rIdStr, J.object ["reason" .= ("spam" :: Text)]]),
@@ -662,7 +662,7 @@ adminLogin w env =
 
 adminLinks :: (SessionCommand -> IO AdminResponse) -> [ContactLink] -> IO [AdminLink]
 adminLinks cmd ls =
-  cmd (ACGetLinks $ L.fromList ls) >>= \case
+  cmd (ACGetLinks ls) >>= \case
     ARLinks _ links' -> pure links'
     r -> error $ "unexpected response: " <> show r
 
@@ -795,6 +795,7 @@ testAdminCommands msType = withReportsServer msType $ \env w -> withLinkAgent $ 
   Just contactRec <- reportedQueue st contactRq
   contactLink `shouldBe` AdminLink {link = CLShort contact, linkState = Just LinkState {queueId = contactId, queueMode = Just QMContact, queueStatus = EntityActive, content = Just $ Right contactContent}, reported = Just contactRec}
   cmd (ACGetList RLReview) `shouldReturn` ARLinks counts []
+  cmd (ACGetLinks []) `shouldReturn` ARLinks counts []
   ARReports contactLink' reports@((reportId, _) : _) <- cmd (ACGetReports contactRq)
   contactLink' `shouldBe` contactLink
   map (\(_, QueueReport {reason}) -> reason) reports `shouldBe` [Nothing, Just BRSpam]
