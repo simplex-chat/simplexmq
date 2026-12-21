@@ -200,6 +200,10 @@ html:not(.dark) .sun {
   align-items: flex-start;
 }
 
+.reports-content .reports-text + .reports-text {
+  margin-top: 8px;
+}
+
 .reports-content > div,
 .reports-link,
 .reports-comment {
@@ -317,6 +321,6 @@ html:not(.dark) .sun {
 .reports-dialog-buttons {
   display: flex;
   justify-content: flex-end;
-  gap: 12px 24px;
+  gap: 24px;
   margin-top: 20px;
 }
