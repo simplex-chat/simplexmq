@@ -22,6 +22,7 @@
   const title = document.querySelector("h1")
 
   let shownView = 0
+  let shownHash = null
   let addedLinks = []
 
   class AdminError extends Error {
@@ -147,7 +148,16 @@
     (await confirmStep({heading, text, label: "Continue"})) &&
     (await confirmStep({heading: "Delete permanently?", text: permanent, label, danger: true}))
 
+  const shownEntries = () => [...admin.querySelectorAll(".reports-entry")]
+
+  const focusAfterCommand = (entryIndex) => {
+    const entries = shownEntries()
+    const element = document.getElementById("password") || entries[Math.min(entryIndex, entries.length - 1)]
+    if (element) element.focus({preventScroll: true})
+  }
+
   const run = async (command) => {
+    const entryIndex = shownEntries().findIndex((e) => e.contains(document.activeElement))
     let error = null
     admin.inert = true
     try {
@@ -157,6 +167,7 @@
     }
     await show(error)
     admin.inert = false
+    focusAfterCommand(entryIndex)
   }
 
   const runForLinks = (links, command) =>
@@ -259,7 +270,7 @@
     const linkText = h("p", {class: "reports-link"}, link)
     if (!linkState && !reported) return h("article", {class: "reports-entry"}, linkText, meta(MISSING_LINK))
     const counts = reported && reportsText(reported.reportCount) + (reported.newReportCount > 0 ? `, ${reported.newReportCount} new` : "")
-    return h("article", {class: "reports-entry"},
+    return h("article", {class: "reports-entry", tabindex: "-1"},
       profileView(l),
       linkText,
       meta(queueText(linkState) + (reported ? ` · ${statusText(reported.reportStatus)} ${timeText(reported.statusAt)}` : "")),
@@ -387,8 +398,14 @@
     admin.replaceChildren(...(shownError ? [errorText(shownError.message)] : []), ...(session() ? content : loginView()))
     const links = document.getElementById("links")
     if (links) limitLinks(links)
+    if (shownError || location.hash !== shownHash) scrollTo({top: 0, behavior: "instant"})
+    shownHash = location.hash
   }
 
-  window.addEventListener("hashchange", () => show())
+  window.addEventListener("hashchange", () => {
+    const dialog = document.querySelector("dialog[open]")
+    if (dialog) dialog.close()
+    show()
+  })
   show()
 }
