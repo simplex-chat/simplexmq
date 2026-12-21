@@ -33,8 +33,7 @@
     mobileConnURIanchor.href = appURI
     console.log("app URI: ", appURI)
     connURIel.innerText = "/c " + connURI
-    const reportLink = document.getElementById("report_link")
-    if (reportLink && action.length == 1) reportLink.href = "/report?link=" + encodeURIComponent(connURI)
+    if (["contact", "a", "c", "g", "r"].includes(action)) showReportLinks("/report?link=" + encodeURIComponent(connURI))
     for (const connQRCode of connQRCodes) {
       try {
         await QRCode.toCanvas(connQRCode, connURI, {
@@ -45,6 +44,21 @@
         connQRCode.style.height = "320px";
       } catch (err) {
         console.error(err);
+      }
+    }
+
+    function showReportLinks(reportURI) {
+      const warning = document.getElementById("report_warning")
+      warning.addEventListener("close", () => {
+        if (warning.returnValue === "continue") document.location.href = reportURI
+      })
+      for (const reportLink of document.querySelectorAll(".report_link")) {
+        reportLink.hidden = false
+        reportLink.addEventListener("click", (e) => {
+          e.preventDefault()
+          warning.returnValue = ""
+          warning.showModal()
+        })
       }
     }
 

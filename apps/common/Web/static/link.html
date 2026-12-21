@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/media/swiper-bundle.min.css">
   <link rel="stylesheet" href="/media/tailwind.css">
   <link rel="stylesheet" href="/media/style.css">
+  <link rel="stylesheet" href="/media/reports.css">
 </head>
 
 <body class="bg-white dark:bg-[#0C0B13]">
@@ -162,6 +163,8 @@
               src="/media/testflight.png"></a><a target="_blank"
             href="https://github.com/simplex-chat/simplex-chat/releases/latest/download/simplex.apk"><img
               class="h-[40px] w-auto" src="/media/apk_icon.png"></a></div>
+        <a href="/report" hidden
+          class="report_link mt-10 text-[14px] leading-6 text-grey-black dark:text-white underline">Report this link to the server operator</a>
       </div>
       <div class="h-full pt-[30px] w-[630px] relative">
         <div class="relative h-full w-[inherit] flex items-center justify-center">
@@ -223,8 +226,8 @@
             <p class="text-base text-white font-bold leading-[36px]">3</p>
           </div>
         </div>
-        <a id="report_link" href="/report"
-          class="mt-8 text-[14px] leading-6 text-grey-black dark:text-white underline">Report this link to the server operator</a>
+        <a href="/report" hidden
+          class="report_link mt-10 text-[14px] leading-6 text-grey-black dark:text-white underline">Report this link to the server operator</a>
       </div>
     </div>
   </section>
@@ -519,6 +522,15 @@
       }
     }
   </script>
+
+  <dialog id="report_warning" class="reports-dialog" aria-labelledby="report_warning_title">
+    <h2 id="report_warning_title" class="reports-dialog-title">Report this link?</h2>
+    <p>Once you click Continue, the link will be sent to the server for verification.</p>
+    <form method="dialog" class="reports-dialog-buttons">
+      <button class="reports-button reports-secondary">Cancel</button>
+      <button class="reports-button" value="continue">Continue</button>
+    </form>
+  </dialog>
 
   <script src="/media/qrcode.js"></script>
   <script async="" defer="" src="/media/contact.js"></script>
