@@ -94,8 +94,6 @@ and their times.
   The first reply stores the reply connection, its blobs and the deletion of the stored request
   in one transaction, so a repeated first reply finds the connection and stores nothing again:
   it is taken as the same reply, also when two are made at once. A rejection keeps a connection ID of its own.
-- A synchronous reply that fails to send deletes nothing: the reply is stored,
-  and its connection is left to its repeat or to the cleanup.
 - A reply stores all its blobs in one transaction, or none.
 - The first reply secures the reply queue before any blob is delivered. The blobs of later replies are submitted
   after it, also when a later reply is made before the first one's network operations complete, and after a restart.

@@ -6,8 +6,6 @@ The RFC of this change: [2026-12-18-service-rpc-streamed-replies][rfc2].
 In the directory search plan of simplex-chat, `plans/2026-12-15-directory-search/`, search responses are sent
 in these replies.
 
-A rule with a question in its source is a proposal until that question is answered: it states the recommended option.
-
 Words:
 
 - *Service request*: one request to the contact address of a service, answered on a reply queue
@@ -18,7 +16,7 @@ Words:
 - *Exchange*: a request and the blobs of all its replies.
 - *Router*: an SMP server.
 
-Line numbers are of simplexmq master at b1b0efd7.
+Line numbers are of simplexmq master at b21bf10c.
 
 ## 1. Problem
 
@@ -29,9 +27,9 @@ the draft [#7939][pr7939] cuts a page to what fits one message, often one entry.
 | What | Today | Code |
 |---|---|---|
 | Reply message | one `AgentServiceResponse` body, the only message on the reply queue | [Protocol.hs:949-971][p947] |
-| Service | sends the reply as the queue's confirmation, then deletes the connection | [Agent.hs:1799-1813][a1798] |
-| Requester | waits for one reply, then deletes the reply queue | [Agent.hs:1856-1872][a1855] |
-| Requester's wait | one `TMVar` for each request | [Client.hs:401][c397] |
+| Service | sends the reply as the queue's confirmation, then deletes the connection | [Agent.hs:1714-1728][a1798] |
+| Requester | waits for one reply, then deletes the reply queue | [Agent.hs:1764-1780][a1855] |
+| Requester's wait | one `TMVar` for each request | [Client.hs:398][c397] |
 | Size | 11,106 bytes with PQ in a confirmation; 13,618 in a later message | [Protocol.hs:348-358][p346] |
 | Waits | the requester 30 s, set for each request; the service 180 s | [Env/SQLite.hs:238-239][e238] |
 | RFC | several reply messages, ending with `final = T` | [RFC:77-90][rfc77] |
@@ -136,8 +134,7 @@ sequenceDiagram
 - **R13** (U3; D10). At the service, an exchange is stored until its final blob is delivered.
   After a restart of the service, its stored blobs are delivered in order, and the service continues it
   with later replies, by the request's ID that it received with the request.
-  A repeated first reply is taken as the same reply and stores nothing again;
-  a failed one leaves the stored reply to its repeat.
+  A repeated first reply is taken as the same reply and stores nothing again.
 - **R14** (U3; D11). A reply queue keeps notifications off, as today:
   later blobs reach the app while it runs.
 
@@ -222,27 +219,27 @@ Design choices, each with its reason:
   so a service sends a response that is known at once in one call, and pieces known over time in later calls.
   Each blob is one message, so the agent neither cuts nor joins the service's bytes.
 - **One transaction for each call (D8).** The blobs of a call are stored in one transaction with `storeSentMsg`,
-  as the agent stores a batch of messages ([Agent.hs:2515-2521][a2514]). An error of any blob is thrown,
+  as the agent stores a batch of messages ([Agent.hs:2298-2302][a2514]). An error of any blob is thrown,
   so the transaction is rolled back, and a call stores all its blobs or none.
 - **The request's ID as the reply connection's ID.** The service has it from the request, before its first reply,
   and the first reply stores the connection, its blobs, its command and the deletion of the invitation at once.
   So a crash leaves the first reply made or not made, and a repeated first reply finds it and stores nothing again.
-- **The first call secures the queue.** The first call stores its blobs, then secures the reply queue
-  and submits them, as the one reply is today ([Agent.hs:1807-1813][a1806], [Agent.hs:2353-2356][a2352]).
+- **The first reply secures the queue.** The first call stores its blobs with a command that secures the reply queue
+  and submits them, as the one reply is today ([Agent.hs:1722-1728][a1806], [Agent.hs:2141-2144][a2352]).
   A later call stores its blobs and leaves their submission to a command processed after the first call's,
   and at a restart the delivery to a queue not yet secured waits for that command,
   so no blob is delivered before the queue is secured.
-- **Routers unchanged.** Every blob is an ordinary send to the secured reply queue ([Client.hs:2136-2140][c2132]).
+- **Routers unchanged.** Every blob is an ordinary send to the secured reply queue ([Client.hs:2120-2124][c2132]).
 - **The first blob in the confirmation.** The first blob is sent as the reply queue's confirmation,
   as the one reply is today. Later blobs are agent messages,
-  numbered and hash-chained in their header ([Agent.hs:2582-2586][a2581]).
+  numbered and hash-chained in their header ([Agent.hs:2363-2367][a2581]).
 - **The final mark.** The first blob's mark is its tag: a final first blob is the `P` message of today,
   so that an older requester reads it. In a later blob, the mark is a field.
 - **No agent version change.** A requester's version is agreed with the range in the fixed data
-  of the address's short link ([Agent.hs:1364-1366][a1363], [Agent.hs:1608-1615][a1607]).
+  of the address's short link ([Agent.hs:1278-1280][a1363], [Agent.hs:1523-1530][a1607]).
   The fixed data is signed when the short link is made, and kept on each update
-  ([Agent.hs:1282-1294][a1281], [Agent.hs:1273-1277][a1272]).
-  The range in the link's other data is signed again on each update ([Agent.hs:1279][a1278]), but requesters
+  ([Agent.hs:1205-1217][a1281], [Agent.hs:1196-1200][a1272]).
+  The range in the link's other data is signed again on each update ([Agent.hs:1202][a1278]), but requesters
   do not read it; reading it would need a fallback for addresses whose link data is older.
   So more than one blob depends on the request's protocol (R9).
 - **Events for later blobs (D3).** A later blob is an agent event of the reply connection, as a message is,
@@ -259,8 +256,8 @@ Design choices, each with its reason:
   and the service's first reply by 180 s, as today. Later blobs come when the service has them,
   as the steps of a purchase complete; the requester's app ends a wait with the cancel call.
 - **Exchanges stored (D10).** At the service, the first reply reads the stored invitation, as today
-  ([Agent.hs:1785-1791][a1784], called at [Agent.hs:1801][a1800]); a later reply reads the stored reply connection.
-  The blobs and the commands that submit them are stored and resumed at start ([Agent.hs:2014-2015][a2013]),
+  ([Agent.hs:1703-1709][a1784], called at [Agent.hs:1716][a1800]); a later reply reads the stored reply connection.
+  The blobs and the commands that submit them are stored and resumed at start ([Agent.hs:1828-1845][a2013]),
   so a service continues an exchange after its restart, by the request's ID, with nothing held in memory.
   At the requester, the reply connection is stored once the first blob is received, and its queue is subscribed
   at start as any other, so later blobs arrive after a restart too.
@@ -297,17 +294,12 @@ nextReplyBlobLength :: Int
 data AEvent e = ... | SREPLY :: ServiceBlob -> AEvent AEConn
 
 -- Agent.hs, the requester: the first blob, and the reply connection's ID when more follow
-sendServiceRequest ::
-  AgentClient -> NetworkRequestMode -> UserId -> ConnectionRequestUri 'CMContact -> Maybe NominalDiffTime ->
-  Maybe C.PrivateKeyEd25519 -> MsgBody -> AE (MsgBody, Maybe ConnId)
 sendServiceRequestAsync ::
   AgentClient -> UserId -> ConnectionRequestUri 'CMContact -> Maybe NominalDiffTime ->
   Maybe C.PrivateKeyEd25519 -> MsgBody -> AE (MsgBody, Maybe ConnId)
 cancelServiceRequest :: AgentClient -> ConnId -> AE ()
 
 -- Agent.hs, the service: the first reply; the request's invitation ID becomes the reply connection's ID
-sendServiceReply ::
-  AgentClient -> NetworkRequestMode -> UserId -> InvitationId -> ServiceReplyEnd -> NonEmpty MsgBody -> AE ()
 sendServiceReplyAsync ::
   AgentClient -> ACorrId -> UserId -> InvitationId -> ServiceReplyEnd -> NonEmpty MsgBody -> AE ()
 
@@ -325,22 +317,22 @@ sendServiceReplyNext :: AgentClient -> InvitationId -> ServiceReplyEnd -> NonEmp
 [pr7939]: https://github.com/simplex-chat/simplex-chat/pull/7939
 [p947]: ../../src/Simplex/Messaging/Agent/Protocol.hs#L949-L971
 [p346]: ../../src/Simplex/Messaging/Agent/Protocol.hs#L348-L358
-[a1272]: ../../src/Simplex/Messaging/Agent.hs#L1273-L1277
-[a1278]: ../../src/Simplex/Messaging/Agent.hs#L1279
-[a1281]: ../../src/Simplex/Messaging/Agent.hs#L1282-L1294
-[a1363]: ../../src/Simplex/Messaging/Agent.hs#L1364-L1366
-[a1607]: ../../src/Simplex/Messaging/Agent.hs#L1608-L1615
-[a1798]: ../../src/Simplex/Messaging/Agent.hs#L1799-L1813
-[a1806]: ../../src/Simplex/Messaging/Agent.hs#L1807-L1813
-[a1855]: ../../src/Simplex/Messaging/Agent.hs#L1856-L1872
-[a1784]: ../../src/Simplex/Messaging/Agent.hs#L1785-L1791
-[a1800]: ../../src/Simplex/Messaging/Agent.hs#L1801
-[a2013]: ../../src/Simplex/Messaging/Agent.hs#L2014-L2015
-[a2352]: ../../src/Simplex/Messaging/Agent.hs#L2353-L2356
-[a2514]: ../../src/Simplex/Messaging/Agent.hs#L2515-L2521
-[a2581]: ../../src/Simplex/Messaging/Agent.hs#L2582-L2586
-[c397]: ../../src/Simplex/Messaging/Agent/Client.hs#L401
-[c2132]: ../../src/Simplex/Messaging/Agent/Client.hs#L2136-L2140
+[a1272]: ../../src/Simplex/Messaging/Agent.hs#L1196-L1200
+[a1278]: ../../src/Simplex/Messaging/Agent.hs#L1202
+[a1281]: ../../src/Simplex/Messaging/Agent.hs#L1205-L1217
+[a1363]: ../../src/Simplex/Messaging/Agent.hs#L1278-L1280
+[a1607]: ../../src/Simplex/Messaging/Agent.hs#L1523-L1530
+[a1798]: ../../src/Simplex/Messaging/Agent.hs#L1714-L1728
+[a1806]: ../../src/Simplex/Messaging/Agent.hs#L1722-L1728
+[a1855]: ../../src/Simplex/Messaging/Agent.hs#L1764-L1780
+[a1784]: ../../src/Simplex/Messaging/Agent.hs#L1703-L1709
+[a1800]: ../../src/Simplex/Messaging/Agent.hs#L1716
+[a2013]: ../../src/Simplex/Messaging/Agent.hs#L1828-L1845
+[a2352]: ../../src/Simplex/Messaging/Agent.hs#L2141-L2144
+[a2514]: ../../src/Simplex/Messaging/Agent.hs#L2298-L2302
+[a2581]: ../../src/Simplex/Messaging/Agent.hs#L2363-L2367
+[c397]: ../../src/Simplex/Messaging/Agent/Client.hs#L398
+[c2132]: ../../src/Simplex/Messaging/Agent/Client.hs#L2120-L2124
 [e237]: ../../src/Simplex/Messaging/Agent/Env/SQLite.hs#L237
 [srv219]: ../../src/Simplex/Messaging/Server/Env/STM.hs#L219
 [e238]: ../../src/Simplex/Messaging/Agent/Env/SQLite.hs#L238-L239
