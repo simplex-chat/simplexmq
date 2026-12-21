@@ -18,6 +18,7 @@
     const action = path[len - (path[len - 1] == "" ? 2 : 1)]
     parsedURI.protocol = "https"
     parsedURI.pathname = "/" + action
+    parsedURI.search = ""
     connURI = parsedURI.toString()
     console.log("connection URI: ", connURI)
     const hash = parsedURI.hash
