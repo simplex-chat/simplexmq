@@ -330,7 +330,10 @@
       const [counts, links] = await send("getLinks", addedLinks)
       return {counts, links, error: null}
     } catch (e) {
-      if (!(e instanceof BadCommand)) throw e
+      if (!(e instanceof BadCommand)) {
+        if (session()) addedLinks = []
+        throw e
+      }
       const invalid = await invalidLinks(addedLinks)
       const [counts] = await send("getLinks", [])
       return {counts, links: [], error: `${CONTACT_LINKS_ONLY}: ${invalid.join(", ")}`}
