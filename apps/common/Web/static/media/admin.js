@@ -12,6 +12,7 @@
   const NOTICE_HINT = "Until the notice expires, the app of the link's owner will not create new addresses, group and channel links on this server."
   const NOTICES_ADD_UP = "The notices of several links of one owner are added up."
   const SESSION_KEY = "smp_admin_session"
+  const DOUBLE_CLICK_MS = 500
   const MISSING_LINK = "This link does not exist on this server."
   const CONTACT_LINKS_ONLY = "Only links of SimpleX addresses, groups and channels are accepted"
   const VERIFY_LINK = "The server does not know if this is an address or a one-time invitation. It is recommended to verify this link by connecting to it."
@@ -107,6 +108,10 @@
 
   const confirmStep = ({heading, text, warning, label, danger, fields = []}) =>
     new Promise((resolve) => {
+      const openedAt = performance.now()
+      const confirm = () => {
+        if (performance.now() - openedAt > DOUBLE_CLICK_MS) dialog.close("ok")
+      }
       const dialog = h("dialog", {class: "reports-dialog", "aria-labelledby": "confirm-title", "aria-describedby": "confirm-text", close: () => {
         dialog.remove()
         resolve(dialog.returnValue === "ok")
@@ -115,7 +120,7 @@
         h("p", {id: "confirm-text"}, text),
         warning ? h("p", {class: "reports-error reports-dialog-warning"}, warning) : null,
         fields,
-        h("div", {class: "reports-dialog-buttons"}, action("Cancel", () => dialog.close()), action(label, () => dialog.close("ok"), danger))
+        h("div", {class: "reports-dialog-buttons"}, action("Cancel", () => dialog.close()), action(label, confirm, danger))
       )
       document.body.append(dialog)
       dialog.showModal()
