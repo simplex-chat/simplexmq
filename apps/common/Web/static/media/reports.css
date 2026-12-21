@@ -54,7 +54,6 @@ html:not(.dark) .sun {
 
 .reports-form {
   display: flex;
-  flex-wrap: wrap;
   flex-direction: column;
   gap: 12px;
 }
@@ -185,6 +184,13 @@ html:not(.dark) .sun {
   display: flex;
   gap: 16px;
   align-items: flex-start;
+}
+
+.reports-content > div,
+.reports-link,
+.reports-comment {
+  max-height: 240px;
+  overflow: auto;
 }
 
 .reports-picture {
