@@ -52,9 +52,9 @@ data QueueReport = QueueReport
 
 data ReportStatus = RSNew | RSReview | RSBlocked BlockingReason | RSDismissed | RSUnblocked
 
-type ReportedQueueId = Int64
+newtype ReportedQueueId = ReportedQueueId Int64
 
-type QueueReportId = Int64
+newtype QueueReportId = QueueReportId Int64
 
 type ContactLink = ConnectionLink 'CMContact
 
@@ -107,7 +107,10 @@ Admin page:
 data AdminCommand
   = ACLogin Text
   | ACLogout
-  | ACGetList ReportList
+  | ACSession SessionCommand
+
+data SessionCommand
+  = ACGetList ReportList
   | ACGetReports ReportedQueueId
   | ACGetLinks (NonEmpty ContactLink)
   | ACAddLink ContactLink
@@ -197,7 +200,7 @@ The limit of 10 links is passed to `report.js` in the attribute `data-max-links`
 
 `POST /admin`:
 
-- `Authorization: Bearer <session token>`, for every command but login
+- `Authorization: Bearer <session token>`, for `ACLogout` and `ACSession`
 - HTTP status: 200 with `AdminResponse`, 400 for invalid JSON
 
 ```mermaid
