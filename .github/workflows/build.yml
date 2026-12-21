@@ -119,27 +119,32 @@ jobs:
             os_underscore: 22_04
             arch: x86-64
             runner: "ubuntu-22.04"
+            hash: "sha256:5c8b2c0a6c745bc177669abfaa716b4bc57d58e2ea3882fb5da67f4d59e3dda5"
             ghc: "9.14.2"
           - os: 24.04
             os_underscore: 24_04
             arch: x86-64
             runner: "ubuntu-24.04"
+            hash: "sha256:98ff7968124952e719a8a69bb3cccdd217f5fe758108ac4f21ad22e1df44d237"
             ghc: "9.14.2"
           - os: 24.04
             os_underscore: 24_04
             arch: x86-64
             runner: "ubuntu-24.04"
+            hash: "sha256:98ff7968124952e719a8a69bb3cccdd217f5fe758108ac4f21ad22e1df44d237"
             ghc: "9.14.2"
             client_postgres: true
           - os: 22.04
             os_underscore: 22_04
             arch: aarch64
             runner: "ubuntu-22.04-arm"
+            hash: "sha256:6a62a4157b8775eaf4959cb629e757d32d39d1f4c8ac1b0ddc2510b555cf72f3"
             ghc: "9.14.2"
           - os: 24.04
             os_underscore: 24_04
             arch: aarch64
             runner: "ubuntu-24.04-arm"
+            hash: "sha256:68434214381cb38287104e629fe8ee720167dd98cbb36ab1cbbab342515fa6ab"
             ghc: "9.14.2"
     steps: &build-steps
       - name: Clone project
@@ -184,6 +189,7 @@ jobs:
           tags: build/${{ matrix.os }}:latest
           build-args: |
             TAG=${{ matrix.os }}
+            HASH=${{ matrix.hash }}
             GHC=${{ matrix.ghc }}
           cache-from: ${{ env.release != 'true' && format('type=registry,ref={0}-{1}', env.image_cache, steps.week.outputs.week) || '' }}
           cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && format('type=registry,ref={0}-{1},mode=max,ignore-error=true', env.image_cache, steps.week.outputs.week) || '' }}
@@ -544,11 +550,13 @@ jobs:
             os_underscore: 24_04
             arch: x86-64
             runner: "ubuntu-24.04"
+            hash: "sha256:98ff7968124952e719a8a69bb3cccdd217f5fe758108ac4f21ad22e1df44d237"
             ghc: "9.14.2"
           - os: 24.04
             os_underscore: 24_04
             arch: x86-64
             runner: "ubuntu-24.04"
+            hash: "sha256:98ff7968124952e719a8a69bb3cccdd217f5fe758108ac4f21ad22e1df44d237"
             ghc: "9.14.2"
             client_postgres: true
     steps: *build-steps

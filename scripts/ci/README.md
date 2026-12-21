@@ -15,6 +15,8 @@ In the ubuntu-24.04 x86-64 entry without the PostgreSQL agent store, kat_kem.rsp
 when it, SOURCE or the script changed (section "sntrup761 fixture files").
 In both builds, the sntrup761 fixtures are also checked in C, in the ubuntu-24.04 x86-64 entry
 without the PostgreSQL agent store, after step "Check generated files" (section "sntrup761 fixtures in C").
+The files of the submodule cbits/libntruprime are checked, and libntruprime's own tests are run,
+in CI of [simplex-chat/libntruprime](https://github.com/simplex-chat/libntruprime) (its README.md, section "Checks").
 
 ## Required check
 
@@ -97,7 +99,8 @@ The checks are steps of the ubuntu-24.04 x86-64 entry of build.yml without the P
 tests/cbits/sntrup761_fixtures.c is compiled by gcc with `-O2`, the option of the platform, and:
 
 - the unconditional `include-dirs` and `cc-options` of the library stanza of simplexmq.cabal;
-- the unconditional `c-sources` of that stanza outside the submodules of .gitmodules, such as cbits/sntrup761.c;
+- the unconditional `c-sources` of that stanza outside the submodules of .gitmodules other than cbits/libntruprime,
+  such as cbits/sntrup761.c;
 - OpenSSL's libcrypto, for AES-256 and SHA-512.
 
 The program compares two texts with files of tests/fixtures/sntrup761, byte for byte:
@@ -106,3 +109,4 @@ The program compares two texts with files of tests/fixtures/sntrup761, byte for 
 - kat_kem.rsp: the known-answer tests, regenerated with the NIST AES-256 CTR DRBG.
 
 The step fails on a difference.
+In the Arm container, the 32-bit Arm assembly of cryptoint is compiled; in the Thumb container, its C code.

@@ -24,7 +24,7 @@ submodules=$(sed -n 's/^[[:space:]]*path = //p' .gitmodules)
 in_submodule() {
   local submodule
   for submodule in $submodules; do
-    [[ $1 == "$submodule"/* ]] && return 0
+    [[ $submodule != cbits/libntruprime && $1 == "$submodule"/* ]] && return 0
   done
   return 1
 }
