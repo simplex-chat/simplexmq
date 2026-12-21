@@ -61,6 +61,8 @@ type ContactLink = ConnectionLink 'CMContact
 data ReportedQueue = ReportedQueue
   { reportedQueueId :: ReportedQueueId,
     queueRecipientId :: Maybe RecipientId,
+    queueSenderId :: SenderId,
+    queueLinkId :: Maybe LinkId,
     link :: ContactLink,
     reportStatus :: ReportStatus,
     statusAt :: SystemSeconds,
@@ -73,6 +75,7 @@ data ReportList = RLNew | RLReview | RLReported | RLBlocked | RLProcessed
 class QueueStoreClass q s where
   addQueueReport :: s -> q -> ContactLink -> QueueReport -> IO (Either ErrorType ())
   addReviewedQueue :: s -> q -> ContactLink -> SystemSeconds -> IO (Either ErrorType ())
+  setReportedLink :: s -> ReportedQueueId -> ConnShortLink 'CMContact -> IO (Either ErrorType ())
   setReportStatus :: s -> ReportedQueueId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType ())
   getReportedQueues :: s -> ReportList -> Int -> IO (Either ErrorType [ReportedQueue])
   getReportedQueue :: s -> ReportedQueueId -> IO (Either ErrorType (Maybe ReportedQueue))
@@ -148,7 +151,7 @@ data AdminError = AELogin | AELoginLimit | AESession | AENotFound | AEList Repor
 ```
 
 - `ACGetList` and `ACGetLinks` both return `ARLinks`; a deleted link has only `reported`, found by its link ID or sender ID; a link that does not exist has neither.
-- "Review all" and "Block all" are sent as one command per link.
+- "Review all" and "Block all" are sent as one command per link; the errors are shown with their links after the last command.
 - `ContactLink` is a short or a full link; its parser accepts any domain and `simplex:`, and refuses invitation links.
 - The queue of a link is found by the IDs in the link, whatever its domain:
   - short link: by the link ID derived from its key;
@@ -157,7 +160,7 @@ data AdminError = AELogin | AELoginLimit | AESession | AENotFound | AEList Repor
 - The warning to verify a link is shown when the link is full and `queueMode` is `Nothing`.
 - `content` is `Nothing` for a full link.
 - Links of one request that have the same queue are stored as one report.
-- A stored full link is replaced when a short link of the same queue is reported or added and the link data is decrypted with its key.
+- A stored full link is replaced when a short link of the same queue is reported or added and a profile is read from its link data.
 
 ## 3. Lists
 
@@ -190,6 +193,8 @@ Form fields of `POST /report`:
 - `reason`: spam, content or other
 - `comment`
 
+The limit of 10 links is passed to `report.js` in the attribute `data-max-links` of the field, and to `admin.js` in the same attribute of `#admin`.
+
 `POST /admin`:
 
 - `Authorization: Bearer <session token>`, for every command but login
@@ -220,6 +225,7 @@ sequenceDiagram
 | dismiss | New, In review, Reported again | any | Dismissed |
 | block | any but Blocked, or no record | exists | Blocked |
 | unblock | Blocked, or no record | exists | Unblocked |
+| unblock | any other | blocked | Unblocked |
 | delete reports | Blocked | exists | Blocked, 0 reports |
 | delete reports | any other | any | no record |
 | delete report | New, the last report | any | no record |
@@ -289,15 +295,15 @@ Table `queue_reports`:
 Records of `smp-server-store.log`:
 
 ```
-RQUEUE <reported queue ID> <recipient ID, empty after deletion> <sender ID> <link ID, may be empty> <link> <status> <seconds>
+RQUEUE <reported queue ID> <recipient ID, empty after deletion> <sender ID> <link ID, may be empty> <link> <status> <seconds> <reports> <new reports>
 REPORT <reported queue ID> <report ID> <spam|content|other> <seconds> <JSON comment>
 RSTATUS <reported queue ID> <new|review|blocked=spam|blocked=content|dismissed|unblocked> <seconds> <reports> <new reports>
 RREMOVE <reported queue ID> <report ID>
 RDELETE <reported queue ID>
 ```
 
-- `RQUEUE` creates the reported queue; the first report writes `RQUEUE` and `REPORT`.
-- Compaction writes, per reported queue, `RQUEUE`, its stored reports oldest first, then `RSTATUS`.
+- `RQUEUE` creates the reported queue, or replaces all its fields and keeps its reports; the first report writes `RQUEUE` and `REPORT`, and `setReportedLink` writes `RQUEUE`.
+- Compaction writes, per reported queue, `RQUEUE` with counts 0, its stored reports oldest first, then `RSTATUS` with the counts.
 - Replay of the `DELETE` record of a queue removes the recipient ID from its reported queue.
 - The memory store numbers reported queues and reports from the highest restored IDs; `database import` numbers them anew.
 
@@ -306,7 +312,8 @@ RDELETE <reported queue ID>
 | stored reports per queue | 200 |
 | age of reports without a comment that are dropped first | 72 hours |
 | comment | 1000 characters |
-| links per report, and per request of Add links | 10 |
+| links per report | 10 |
+| links in Add links, checked by `admin.js` | 10 |
 | request body | 65536 bytes |
 | queues shown in a list | 100 |
 
@@ -320,7 +327,7 @@ RDELETE <reported queue ID>
 - Session token: 32 random bytes, kept in server memory for 12 hours; the admin page keeps it in `sessionStorage`. The page token stays in the address, and commands are sent to the same address. Log out and a restart of the server end the session.
 - `POST /report`: the Origin header, when sent, must match the Host header; the body must be a URL-encoded form.
 - `POST /admin`: the body must be JSON.
-- Headers of every response: `Content-Security-Policy` without inline scripts and styles, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`.
+- Headers of every response: `Content-Security-Policy` without inline scripts and styles, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, `Cache-Control: no-store`.
 - Text from links and reports is HTML-escaped on `/report` and set as text on `/admin`. Profile images are shown only as `data:image/` URIs.
 
 ## 8. Link content
