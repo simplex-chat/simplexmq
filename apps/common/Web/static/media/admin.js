@@ -39,7 +39,7 @@
 
   const session = () => sessionStorage.getItem(SESSION_KEY)
 
-  const send = async (type, data) => {
+  const sendCommand = async (type, data) => {
     const token = session()
     const response = await fetch(location.pathname + location.search, {
       method: "POST",
@@ -53,6 +53,8 @@
     if (result.data.type === "session") sessionStorage.removeItem(SESSION_KEY)
     throw new AdminError(result.data)
   }
+
+  const send = (type, data) => sendCommand("session", {type, data})
 
   const h = (tag, props, ...children) => {
     const element = document.createElement(tag)
@@ -317,7 +319,7 @@
     return [
       h("form", {class: "reports-form", submit: (e) => {
         e.preventDefault()
-        run(async () => sessionStorage.setItem(SESSION_KEY, await send("login", password.value)))
+        run(async () => sessionStorage.setItem(SESSION_KEY, await sendCommand("login", password.value)))
       }}, h("label", {class: "reports-label", for: "password"}, "Password"), password, submitButton("Log in"))
     ]
   }
@@ -325,7 +327,7 @@
   const logout = () =>
     run(async () => {
       try {
-        await send("logout")
+        await sendCommand("logout")
       } finally {
         sessionStorage.removeItem(SESSION_KEY)
         addedLinks = []

@@ -14,6 +14,7 @@
 module Simplex.Messaging.Server.Web.Reports
   ( ReportsWeb (..),
     AdminCommand (..),
+    SessionCommand (..),
     AdminResponse (..),
     AdminError (..),
     AdminLink (..),
@@ -110,7 +111,11 @@ data ClientNetwork
 data AdminCommand
   = ACLogin Text
   | ACLogout
-  | ACGetList ReportList
+  | ACSession SessionCommand
+  deriving (Eq, Show)
+
+data SessionCommand
+  = ACGetList ReportList
   | ACGetReports ReportedQueueId
   | ACGetLinks (NonEmpty ContactLink)
   | ACAddLink ContactLink
@@ -168,6 +173,8 @@ data ReportResponse
   | RRNotHosted
   | RRBusy
   deriving (Eq, Show)
+
+$(JQ.deriveJSON (taggedObjectJSON $ dropPrefix "AC") ''SessionCommand)
 
 $(JQ.deriveJSON (taggedObjectJSON $ dropPrefix "AC") ''AdminCommand)
 
@@ -287,7 +294,7 @@ processAdminCommand w env addr token_ = \case
   ACLogout -> do
     mapM_ (atomically . (`TM.delete` sessions w)) token_
     pure AROk
-  cmd ->
+  ACSession cmd ->
     validSession w token_ >>= \case
       False -> pure $ ARError AESession
       True -> either ARError id <$> runExceptT (sessionCommand cmd)
@@ -300,7 +307,7 @@ processAdminCommand w env addr token_ = \case
       now@(RoundedSystemTime t) <- getSystemSeconds
       atomically $ modifyTVar' (sessions w) $ M.insert token (RoundedSystemTime $ t + sessionTTL) . M.filter (> now)
       pure token
-    sessionCommand :: AdminCommand -> ExceptT AdminError IO AdminResponse
+    sessionCommand :: SessionCommand -> ExceptT AdminError IO AdminResponse
     sessionCommand = \case
       ACGetList list -> do
         rqs <- storeResult $ getReportedQueues @(StoreQueue s) qs list maxShownQueues
@@ -348,8 +355,6 @@ processAdminCommand w env addr token_ = \case
           _ -> pure AROk
       ACDeleteReport rqId rId -> storeResult (deleteQueueReport @(StoreQueue s) qs rqId rId) $> AROk
       ACDeleteReports rqId -> storeResult (deleteQueueReports @(StoreQueue s) qs rqId) $> AROk
-      ACLogin _ -> throwE AESession
-      ACLogout -> throwE AESession
     linksResponse ls = (`ARLinks` ls) <$> storeResult (getReportCounts @(StoreQueue s) qs)
     adminLink link =
       liftIO (getContactQueue st link) >>= \case
