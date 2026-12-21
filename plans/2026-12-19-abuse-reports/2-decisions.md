@@ -32,6 +32,7 @@ Admin page:
 - D37. "Deleted" is shown only to the operator, for links with reports. Everyone else sees that the link does not exist. 2026-12-21.
 - D36. The short description and the description are both shown. 2026-12-21.
 - D31. Block is confirmed once, Delete twice. 2026-12-21.
+- D40. A link is blocked with a notice of 1 day, 1 week, 1 month or 1 year, or without a notice; 1 week is the default. 2026-12-21.
 - D32. Each report can be deleted, and new reports are marked. 2026-12-21.
 - D33. Reports of blocked links can be deleted. 2026-12-21.
 

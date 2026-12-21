@@ -115,7 +115,7 @@ data SessionCommand
   | ACGetLinks (NonEmpty ContactLink)
   | ACAddLink ContactLink
   | ACReview ReportedQueueId
-  | ACBlock RecipientId BlockingReason
+  | ACBlock RecipientId BlockingInfo
   | ACUnblock RecipientId
   | ACDismiss ReportedQueueId
   | ACDeleteReport ReportedQueueId QueueReportId
@@ -155,6 +155,8 @@ data AdminError = AELogin | AELoginLimit | AESession | AENotFound | AEList Repor
 
 - `ACGetList` and `ACGetLinks` both return `ARLinks`; a deleted link has only `reported`, found by its link ID or sender ID; a link that does not exist has neither.
 - "Review all" and "Block all" are sent as one command per link; the errors are shown with their links after the last command.
+- `BlockingInfo` has the reason and an optional `ClientNotice` with its duration in seconds. It is stored with the queue status and sent to the owner's app in the `BLOCKED` error.
+- Until the notice expires, the owner's app refuses to create contact links on the server or, for a preset server, on all preset servers. The app adds up the durations of the notices.
 - `ContactLink` is a short or a full link; its parser accepts any domain and `simplex:`, and refuses invitation links.
 - The queue of a link is found by the IDs in the link, whatever its domain:
   - short link: by the link ID derived from its key;

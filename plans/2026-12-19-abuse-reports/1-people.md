@@ -39,7 +39,8 @@ Rules:
 - R10 (U3). The token stays in the address. After a reload, the operator is still logged in and sees the same view.
 - R3 (U9). One link per line. With more than 10 links, a warning is shown and "Send report" is disabled.
 - R4 (U10). The contacts are the complaints contacts of the server information, else the administrative contacts; without either, the section is left out.
-- R5 (U6). Block is confirmed once, with the reason chosen in the confirmation. Delete is confirmed twice.
+- R5 (U6). Block is confirmed once, with the reason and the notice chosen in the confirmation. Delete is confirmed twice.
+- R19 (U6). The notice is "No notice", 1 day, 1 week, 1 month or 1 year; 1 week is selected at first. The confirmation states that the app of the link's owner will not create new links on the server until the notice expires and, for several links, that the notices of one owner are added up.
 - R6 (U6). All actions of `/admin` look like links.
 - R11 (U4). Pictures are blurred. A picture is shown when the operator points to it, taps it or moves the keyboard focus to it.
 - R12 (U1, U9). A deleted link and a link that never existed are answered in the same way, and the answer to a report is the same with and without earlier reports.
