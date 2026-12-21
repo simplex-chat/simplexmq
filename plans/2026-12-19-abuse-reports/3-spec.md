@@ -5,6 +5,7 @@
 ```mermaid
 flowchart LR
   LP[Link page] -- "/report?link=" --> RW
+  AP[Admin page, admin.js] -- "POST /admin, JSON" --> RW
   subgraph smp-server
     RW[Web routes: /report, /admin]
     subgraph QS[Queue store]
@@ -28,14 +29,19 @@ flowchart LR
 | `Server/QueueStore/Types.hs` | report methods of `QueueStoreClass` |
 | `Server/QueueStore/STM.hs` | reports in memory, written to the store log |
 | `Server/QueueStore/Postgres.hs` | reports in tables `reported_queues` and `queue_reports` |
-| `Server/StoreLog.hs` | records `REPORT`, `RSTATUS`, `RDELETE` |
+| `Server/StoreLog.hs` | records `RQUEUE`, `REPORT`, `RSTATUS`, `RDELETE`, `RREMOVE` |
 | `Server/Reports.hs` | link content |
-| `Server/Web/Reports.hs` | routes, commands, pages |
+| `Server/Web/Reports.hs` | routes, commands and their JSON, `/report` |
 | `Server.hs` | `blockStoreQueue` and `unblockStoreQueue`, shared with the control port |
-| `Server/Main.hs` | `[WEB] admin_password`, routes; reports in `database import` and `database export` |
-| `apps/common/Web/static/reports.html` | page template |
+| `Server/Main.hs` | `[WEB] admin_password` and `admin_page_token`, contacts, routes; reports in `database import` and `database export` |
+| `apps/common/Web/static/reports.html` | template of `/report` and `/admin` |
+| `apps/common/Web/static/media/admin.js` | views of `/admin` |
+| `apps/common/Web/static/media/report.js` | link count on `/report` |
+| `apps/common/Web/static/link.html`, `media/contact.js` | report link and warning |
 
 ## 2. Types
+
+Store:
 
 ```haskell
 data QueueReport = QueueReport
@@ -47,6 +53,8 @@ data QueueReport = QueueReport
 data ReportStatus = RSNew | RSReview | RSBlocked BlockingReason | RSDismissed | RSUnblocked
 
 type ReportedQueueId = Int64
+
+type QueueReportId = Int64
 
 data ReportedQueue = ReportedQueue
   { reportedQueueId :: ReportedQueueId,
@@ -62,33 +70,73 @@ data ReportList = RLNew | RLReview | RLReported | RLBlocked | RLProcessed
 
 class QueueStoreClass q s where
   addQueueReport :: s -> q -> AConnShortLink -> QueueReport -> IO (Either ErrorType ())
+  addReviewedQueue :: s -> q -> AConnShortLink -> SystemSeconds -> IO (Either ErrorType ())
   setReportStatus :: s -> ReportedQueueId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType ())
   getReportedQueues :: s -> ReportList -> Int -> IO (Either ErrorType [ReportedQueue])
   getReportedQueue :: s -> ReportedQueueId -> IO (Either ErrorType (Maybe ReportedQueue))
   getRecipientReportedQueue :: s -> RecipientId -> IO (Either ErrorType (Maybe ReportedQueue))
-  getQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType [QueueReport])
+  getQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType [(QueueReportId, QueueReport)])
   getReportCounts :: s -> IO (Either ErrorType (Map ReportList Int))
+  deleteQueueReport :: s -> ReportedQueueId -> QueueReportId -> IO (Either ErrorType ())
   deleteQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType ())
+```
 
-data ReportRequest = ReportRequest {link :: AConnShortLink, reason :: Maybe BlockingReason, comment :: Text}
+Report page:
+
+```haskell
+data ReportRequest = ReportRequest
+  { links :: NonEmpty AConnShortLink,
+    reason :: Maybe BlockingReason,
+    comment :: Text
+  }
 
 data ReportResponse = RRAccepted | RRBlocked BlockingReason | RRNotHosted | RRBusy
 
+processReport :: MsgStoreClass s => s -> ReportRequest -> IO (NonEmpty (AConnShortLink, ReportResponse))
+```
+
+Admin page:
+
+```haskell
 data AdminCommand
-  = ACLogin ByteString
+  = ACLogin Text
   | ACLogout
+  | ACGetList ReportList
+  | ACGetReports ReportedQueueId
+  | ACGetLinks (NonEmpty AConnShortLink)
+  | ACAddLink AConnShortLink
   | ACReview ReportedQueueId
   | ACBlock RecipientId BlockingReason
   | ACUnblock RecipientId
   | ACDismiss ReportedQueueId
-  | ACDelete ReportedQueueId
+  | ACDeleteReport ReportedQueueId QueueReportId
+  | ACDeleteReports ReportedQueueId
 
-data AdminResponse = ARLoggedIn ByteString | ARLoggedOut | ARReportStatus ReportStatus | ARReportsDeleted | ARError AdminError
+data AdminResponse
+  = ARLoggedIn SessionToken
+  | ARLinks (Map ReportList Int) [AdminLink]
+  | ARReports AdminLink [(QueueReportId, QueueReport)]
+  | AROk
+  | ARError AdminError
 
-data AdminError = AELogin | AESession | AENotFound | AEList ReportList | AEQuota Int | AEStore ErrorType
+data AdminLink = AdminLink
+  { link :: AConnShortLink,
+    linkState :: Maybe LinkState,
+    reported :: Maybe ReportedQueue
+  }
+
+data LinkState = LinkState
+  { queueId :: RecipientId,
+    queueStatus :: ServerEntityStatus,
+    content :: Either String LinkContent
+  }
+
+data AdminError = AELogin | AELoginLimit | AESession | AENotFound | AEList ReportList | AEQuota Int | AEStore ErrorType
 ```
 
-The link ID of a contact link is derived from its key; the link ID of an invitation link is in the link. Only short links are accepted.
+- `ACGetList` and `ACGetLinks` both return `ARLinks`; a link that is not on the server has neither `linkState` nor `reported`.
+- "Review all" and "Block all" are sent as one command per link.
+- Only short links are accepted. The link ID of a contact link is derived from its key; the link ID of an invitation link is in the link.
 
 ## 3. Lists
 
@@ -108,37 +156,39 @@ The link ID of a contact link is derived from its key; the link ID of an invitat
 
 | Request | Result |
 |---|---|
-| `GET /report` | form with the link field |
-| `GET /report?link=` | form, blocked message, or not hosted; operator view with a session |
-| `POST /report` | `ReportRequest`, then thank you, blocked message, not hosted or busy |
-| `GET /admin` | login form, or `?list=new\|review\|reported\|blocked\|processed` |
-| `GET /admin?report=` | all stored reports of a reported queue: reason, comment, time |
-| `POST /admin` | `AdminCommand`, then 303 to `/admin?list=`, `/admin?report=` or `/report?link=` |
+| `GET /report` | form with the field for links and the contacts |
+| `GET /report?link=` | the form with the link, the blocked message, or not hosted |
+| `POST /report` | `ReportRequest` as a form, then the result for each link |
+| `GET /admin?token=` | the admin page |
+| `POST /admin` | `AdminCommand` as JSON, then `AdminResponse` as JSON |
+| `/admin` with a wrong or missing token, or without `admin_password` | passed to the static site: 404 |
 
-Form fields of `POST /admin`:
+Form fields of `POST /report`:
 
-- `command`: login, logout, review, block, unblock, dismiss or delete
-- `report`: reported queue ID, for review, dismiss and delete
-- `queue`: recipient ID, for block and unblock
-- `link`
-- `reason`: spam or content
-- `password`
-- `return`: a list name, `report` or `link`
+- `links`: one link per line, 1 to 10 different links
+- `reason`: spam, content or other
+- `comment`
 
-Command order:
+`POST /admin`:
+
+- `X-Page-Token: <page token>`, when `admin_page_token` is set
+- `Authorization: Bearer <session token>`, for every command but login
+- HTTP status: 200 with `AdminResponse`, 400 for invalid JSON
 
 ```mermaid
 sequenceDiagram
-  participant B as Browser
+  participant B as Admin page
   participant W as Web routes
   participant Q as Queue store
-  B->>W: POST /admin command=block
-  W->>W: session, Origin, form
+  B->>W: POST /admin, ACBlock
+  W->>W: page token, session, JSON
   W->>Q: getRecipientReportedQueue: current list
   W->>Q: getQueueRec by recipient ID
   W->>Q: blockStoreQueue (daily quota)
   Note over Q: blockStoreQueue: setReportStatus Blocked, if reported
-  W-->>B: 303 Location
+  W-->>B: AROk
+  B->>W: POST /admin, ACGetList
+  W-->>B: ARLinks
 ```
 
 ## 5. Transitions
@@ -146,38 +196,22 @@ sequenceDiagram
 | Command | From | Queue | To |
 |---|---|---|---|
 | review | New | exists | In review |
+| add link | New, Reported again, Processed, or no record | exists | In review |
 | dismiss | New, In review, Reported again | any | Dismissed |
 | block | any but Blocked, or no record | exists | Blocked |
 | unblock | Blocked, or no record | exists | Unblocked |
-| delete | any but Blocked | any | no record |
-| delete | Blocked | deleted | no record |
+| delete reports | Blocked | exists | Blocked, 0 reports |
+| delete reports | any other | any | no record |
+| delete report | New, the last report | any | no record |
+| delete report | any other | any | the same status, 1 report less |
 
-```mermaid
-stateDiagram-v2
-  [*] --> New: first report
-  New --> InReview: review
-  New --> Dismissed: dismiss
-  InReview --> Dismissed: dismiss
-  New --> Blocked: block
-  InReview --> Blocked: block
-  Dismissed --> Blocked: block
-  Unblocked --> Blocked: block
-  Blocked --> Unblocked: unblock
-  Unblocked --> Dismissed: dismiss, if reported again
-  Dismissed --> Dismissed: report, newReportCount + 1
-  Unblocked --> Unblocked: report, newReportCount + 1
-  New --> [*]: delete
-  InReview --> [*]: delete
-  Dismissed --> [*]: delete
-  Unblocked --> [*]: delete
-  Blocked --> [*]: delete, if the queue is deleted
-```
-
+- `newReportCount` is reduced by 1 when the deleted report is one of the newest `newReportCount` reports.
+- A link added by the operator has 0 reports and is not counted in the limit of pending queues when it is added.
 - A report about a blocked or deleted queue is not stored.
 - Block and unblock through the control port set the same statuses.
-- Block and unblock of a queue without reports change only the queue.
+- Block and unblock of a queue without a record change only the queue.
 - Reports are kept after the queue is deleted; the recipient ID of the reported queue is set to NULL.
-- A new report to the same queue after Delete creates a reported queue with a new ID.
+- A new report to the same queue after its record is deleted creates a reported queue with a new ID.
 
 ## 6. Store
 
@@ -225,35 +259,43 @@ Table `queue_reports`:
 Records of `smp-server-store.log`:
 
 ```
-REPORT <reported queue ID> <recipient ID, empty after deletion> <link> <spam|content|other> <seconds> <JSON comment>
-RSTATUS <reported queue ID> <new|review|blocked=spam|blocked=content|dismissed|unblocked> <seconds> <reports> <reports since the review>
+RQUEUE <reported queue ID> <recipient ID, empty after deletion> <link> <status> <seconds>
+REPORT <reported queue ID> <report ID> <spam|content|other> <seconds> <JSON comment>
+RSTATUS <reported queue ID> <new|review|blocked=spam|blocked=content|dismissed|unblocked> <seconds> <reports> <new reports>
+RREMOVE <reported queue ID> <report ID>
 RDELETE <reported queue ID>
 ```
 
-- Compaction writes, per reported queue, its stored reports oldest first, then `RSTATUS`.
+- `RQUEUE` creates the reported queue; the first report writes `RQUEUE` and `REPORT`.
+- Compaction writes, per reported queue, `RQUEUE`, its stored reports oldest first, then `RSTATUS`.
 - Replay of the `DELETE` record of a queue removes the recipient ID from its reported queue.
-- The memory store numbers reported queues from the highest restored ID; `database import` numbers them anew.
+- The memory store numbers reported queues and reports from the highest restored IDs; `database import` numbers them anew.
 
 | Limit | Value |
 |---|---|
 | queues in New and In review, for a queue reported the first time | 1000 |
 | stored reports per queue | 200 |
 | comment | 1000 characters |
-| form | 16384 bytes |
+| links per report, and per request of Add links | 10 |
+| request body | 16384 bytes |
 | queues shown in a list | 100 |
 
 ## 7. Admin access
 
-- `[WEB] admin_password`: 16 characters or more; a shorter one stops the server at start. Without it, `/admin` says that administration is not configured, and reports are accepted.
-- Login: the password is compared as SHA-256 hashes in constant time; a wrong password is answered after 1 second.
-- Session: 32 random bytes, kept in memory for 12 hours, in the cookie `smp_admin; Path=/; HttpOnly; Secure; SameSite=Strict`.
-- POST: the Origin header, when sent, must match the Host header; the body must be a URL-encoded form.
+- `[WEB] admin_password`: 16 characters or more; a shorter one stops the server at start.
+- `[WEB] admin_page_token`, optional: 16 characters or more, letters, digits, `-` and `_`; another value stops the server at start. Without it, `/admin` is opened without a token.
+- The page token and the password are compared as SHA-256 hashes in constant time.
+- Login limit: 3 wrong passwords an hour per network, IPv4 /24 or IPv6 /48 of the peer address of the connection; the limit of a network includes each of its addresses. Over it, every login is answered with `AELoginLimit`.
+- An attempt is counted before the password is compared, and a right password is not counted. The counts are kept in memory, for at most 32768 networks, in windows of one hour.
+- Session token: 32 random bytes, kept in server memory for 12 hours; the admin page keeps it in `sessionStorage`, with the page token. The page token is removed from the address with `history.replaceState` when the page is opened. Log out and a restart of the server end the session.
+- `POST /report`: the Origin header, when sent, must match the Host header; the body must be a URL-encoded form.
+- `POST /admin`: the body must be JSON.
 - Headers of every response: `Content-Security-Policy` without inline scripts and styles, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`.
-- All text from links and reports is HTML-escaped. Profile images are shown only as `data:image/` URIs.
+- Text from links and reports is HTML-escaped on `/report` and set as text on `/admin`. Profile images are shown only as `data:image/` URIs.
 
 ## 8. Link content
 
-The operator view decrypts the link data with the key in the link and reads, from the JSON of the app:
+The server decrypts the link data with the key in the link for the admin page and reads, from the JSON of the app:
 
 - `profile`, `groupProfile` or `relayProfile`: `displayName`, `fullName`, `shortDescr` or `description`, `image`;
 - `message.text`.
@@ -265,14 +307,17 @@ Data that starts with `X` is decompressed with zstd first.
 `tests/ReportsTests.hs`, with the memory store and with PostgreSQL:
 
 - log records: encoding and parsing;
-- store: lists, Reported again, counts, the 200-report limit, the pending limit, reports after the queue is deleted;
-- store log: restart and compaction;
-- server: link content of contact, invitation, group and compressed links; reports and every command, the daily quota, sessions;
-- HTTP: pages, login, cookie, Origin, content type, escaping, the reports of a queue, block from the link page.
+- store: lists, Reported again, counts, the 200-report limit, the pending limit, added links, deletion of one report and of all reports in each list, reports after the queue is deleted;
+- store log: restart and compaction, with queues without reports;
+- server: link content of contact, invitation, group and compressed links; reports and every command, the daily quota, sessions, the login limit;
+- JSON: every command and response, encoded and parsed;
+- HTTP: `/report` with one link, 10 links, 11 links and repeated links, contacts, Origin, content type, escaping; `/admin` with the right, a wrong and no token, login, and a command with and without a session; a wrong token has the same answer as an unknown address.
 
 `tests/CoreTests/StoreLogTests.hs`: report records through compaction, `database import` and `database export`.
 
 `tests/CLITests.hs`: `/report` and `/admin` of a server started from the command line.
+
+The scripts of the pages are checked in a browser before each review.
 
 ## 10. Throttling, after the MVP
 

@@ -1,27 +1,52 @@
 # Decisions
 
+Reports:
+
 - D1. A report goes only to the server that hosts the link. 2026-12-19.
-- D2. The pages are server-rendered forms, in the style of the server information page with its theme switch. 2026-12-20.
-- D3. `/report` and `/admin`, each with a page and a POST; `POST /admin` takes one command type and returns one response type. 2026-12-20.
 - D4. The reporter sees only the link; the operator also sees the link content. 2026-12-20.
-- D5. The reason is a `BlockingReason` or "Other". 2026-12-20.
-- D6. Lists: New, In review, Blocked and Processed; Processed holds dismissed and unblocked queues; Delete removes the reports of a queue. 2026-12-20.
+- D5. The reason is a `BlockingReason` or "Other". 2026-12-20. `BRContent` is shown as "Content" in the reasons and in `/admin`, and in full in the blocked message. 2026-12-21.
 - D7. Protocol and apps are unchanged. 2026-12-20.
-- D8. Haskell tests replace the mock server and the browser tests. 2026-12-20.
 - D9. Alerts about new reports in a chat follow as a separate change. 2026-12-20.
+- D20. Throttling of reports by IP address and by network follows after the MVP. 2026-12-20.
+- D22. Throttling as in the store service of simplex-chat: 5 reports a minute per address (IPv4, IPv6 /64), 30 per network (IPv4 /24, IPv6 /48). 2026-12-21.
+
+Public pages:
+
+- D2. `/report` is a server-rendered form, in the style of the server information page with its theme switch. 2026-12-20.
+- D23. The link page has the report link at all widths, and warns before `/report` is opened. 2026-12-21.
+- D24. Public pages have no admin scripts and are the same for the operator. 2026-12-21.
+- D25. A report has up to 10 links, one per line; with more, a warning is shown and "Send report" is disabled. 2026-12-21.
+- D26. The report page shows the operator's SimpleX address, email and GPG key: the complaints contacts, else the administrative contacts, else no section. 2026-12-21.
+
+Admin page:
+
+- D3. `POST /admin` takes one command type and returns one response type. 2026-12-20.
+- D27. `/admin` is a single-page application at one address; only the part after `#` changes. It uses no cookies. 2026-12-21.
+- D28. An optional page token in the ini file is required to open the page and in every admin request. The password is still required. The page keeps the token in the session and removes it from the address when it is opened. 2026-12-21.
+- D34. Password attempts are limited to 3 an hour per address and per network. 2026-12-21.
+- D6. Lists: New, In review, Blocked and Processed; Processed holds dismissed and unblocked queues. 2026-12-20.
+- D17. The operator sees reported queues with report counts and opens all reports of a queue. 2026-12-20.
+- D29. The operator adds links received elsewhere on a page of `/admin`, up to 10 at once, and sees their content before acting. 2026-12-21.
+- D30. All actions look like links; images are 48 px wide. 2026-12-21.
+- D31. Block is confirmed once, Delete twice. 2026-12-21.
+- D32. Each report can be deleted, and new reports are marked. 2026-12-21.
+- D33. Reports of blocked links can be deleted. 2026-12-21.
+
+Store:
+
 - D15. Reports are part of the queue store: tables with PostgreSQL, records of the store log with the memory store. 2026-12-20.
 - D16. Reports are kept after the queue is deleted. 2026-12-20.
-- D17. The operator sees reported queues with report counts and opens all reports of a queue. 2026-12-20.
 - D18. At most 200 reports are stored per queue. 2026-12-20.
 - D19. A queue has two report counts: total and since the last decision. A dismissed or unblocked queue keeps its status when reported again and is listed in Reported again. 2026-12-20.
-- D20. Throttling of reports by IP address and by network follows after the MVP. 2026-12-20.
 - D21. Reported queues have sequential IDs; the recipient ID is set to NULL when the queue is deleted, and the reported link is kept. 2026-12-21.
-- D22. Throttling as in the store service of simplex-chat: 5 reports a minute per address (IPv4, IPv6 /64), 30 per network (IPv4 /24, IPv6 /48). 2026-12-21.
+
+Tests:
+
+- D8. Haskell tests replace the mock server and the browser tests. 2026-12-20.
 
 Details:
 
 - D10. Only short links are accepted.
 - D11. Reports are accepted when `admin_password` is not set.
-- D12. A blocked queue is not deleted; it is unblocked first.
 - D13. One password for all operators of a server.
 - D14. The routes are served on every web port of the server.
