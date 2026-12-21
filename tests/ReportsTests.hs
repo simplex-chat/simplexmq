@@ -48,7 +48,7 @@ import Network.Socket (SockAddr (..), tupleToHostAddress, tupleToHostAddress6)
 import Network.Wai (responseLBS)
 import Network.Wai.Handler.Warp (testWithApplication)
 import SMPAgentClient (agentCfg, initAgentServers, testDB, testSMPServer)
-import SMPClient (AServerConfig (..), cfgMS, serverBracket, testPort, testPrometheusMetricsFile)
+import SMPClient (AServerConfig (..), cfgMS, serverBracket, testKeyHash, testPort, testPrometheusMetricsFile)
 import Simplex.Messaging.Agent (AgentClient, createConnection)
 import Simplex.Messaging.Agent.Protocol (ConnReqUriData (..), ConnShortLink (..), ConnectionLink (..), ConnectionMode (..), ConnectionRequestUri (..), ContactConnType (..), CreatedConnLink (..), LinkKey (..), SConnectionMode (..), SMPQueueAddress (..), SMPQueueUri (..), ShortLinkScheme (..), UserConnLinkData (..), UserContactData (..), UserLinkData (..))
 import Simplex.Messaging.Client (data NRMInteractive)
@@ -654,7 +654,7 @@ queueIdOf st l = recipientId . fst <$> linkQueue st l
 
 sendReports :: MsgStoreClass s => s -> Maybe BlockingReason -> [ContactLink] -> IO [ReportResponse]
 sendReports st reason ls = do
-  rs <- processReport st ReportRequest {links = L.fromList ls, reason, comment = "comment"}
+  rs <- processReport testKeyHash st ReportRequest {links = L.fromList ls, reason, comment = "comment"}
   map fst (L.toList rs) `shouldBe` ls
   pure $ map snd $ L.toList rs
 

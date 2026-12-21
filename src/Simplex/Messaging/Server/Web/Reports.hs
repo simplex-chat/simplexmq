@@ -241,7 +241,7 @@ reportRoute w env req = case requestMethod req of
       let form = [("links", s)]
        in case strDecode s of
             Left _ -> pure $ formPage N.badRequest400 (Just $ contactLinksOnlyText <> ".") form
-            Right l -> either (responsePage form) (const $ formPage N.ok200 Nothing form) . activeQueue <$> getContactQueue st l
+            Right l -> either (responsePage form) (const $ formPage N.ok200 Nothing form) . activeQueue <$> getContactQueue (serverIdentity env) st l
   "POST" -> withBody formContentType req $ \body -> do
     let form = N.parseSimpleQuery body
     case reportRequest form of
@@ -250,7 +250,7 @@ reportRoute w env req = case requestMethod req of
         allowReport w (remoteHost req) >>= \case
           False -> pure $ mapResponseHeaders (("Retry-After", "60") :) $ formPage N.tooManyRequests429 (Just tooManyReportsText) form
           True ->
-            processReport st r >>= \case
+            processReport (serverIdentity env) st r >>= \case
               (_, response) :| [] -> pure $ responsePage form response
               responses -> pure $ responsesPage responses
   _ -> pure methodNotAllowed
@@ -319,6 +319,7 @@ processAdminCommand w env addr token_ = \case
   where
     st = msgStore env
     qs = queueStore st
+    srvIdentity = serverIdentity env
     network = fst $ clientAddress addr
     newSession = do
       token <- SessionToken <$> atomically (C.randomBytes 32 $ random env)
@@ -336,7 +337,7 @@ processAdminCommand w env addr token_ = \case
         ARReports l <$> storeResult (getQueueReports @(StoreQueue s) qs rqId)
       ACGetLinks ls -> linksResponse =<< mapM adminLink (L.toList ls)
       ACAddLink link ->
-        liftIO (getContactQueue st link) >>= \case
+        liftIO (getContactQueue srvIdentity st link) >>= \case
           Right (q, QueueRec {status}) -> do
             list_ <- fmap reportList <$> recipientReportedQueue (recipientId q)
             when (isBlocked status || list_ == Just RLBlocked) $ throwE $ AEList RLBlocked
@@ -346,7 +347,7 @@ processAdminCommand w env addr token_ = \case
             storeResult $ replaceFullLink st q link
             pure AROk
           Left AUTH ->
-            storeResult (getLinkReportedQueue @(StoreQueue s) qs link) >>= \case
+            linkReportedQueue link >>= \case
               Just rq | isJust (queueRecipientId rq) -> transition rq [RLNew, RLReported, RLProcessed] RSReview
               _ -> throwE AENotFound
           Left e -> throwE $ AEStore e
@@ -375,12 +376,12 @@ processAdminCommand w env addr token_ = \case
       ACDeleteReports rqId -> storeResult (deleteQueueReports @(StoreQueue s) qs rqId) $> AROk
     linksResponse ls = (`ARLinks` ls) <$> storeResult (getReportCounts @(StoreQueue s) qs)
     adminLink link =
-      liftIO (getContactQueue st link) >>= \case
+      liftIO (getContactQueue srvIdentity st link) >>= \case
         Right (q, qr) -> do
           state <- liftIO $ getLinkState st link (q, qr)
           AdminLink link (Just state) <$> recipientReportedQueue (recipientId q)
         Left AUTH ->
-          storeResult (getLinkReportedQueue @(StoreQueue s) qs link) >>= \case
+          linkReportedQueue link >>= \case
             Just rq -> do
               AdminLink {linkState, reported} <- liftIO $ reportedLink st rq
               pure AdminLink {link, linkState, reported}
@@ -391,6 +392,9 @@ processAdminCommand w env addr token_ = \case
       _ -> False
     reportedQueue rqId = storeResult (getReportedQueue @(StoreQueue s) qs rqId) >>= maybe (throwE AENotFound) pure
     recipientReportedQueue = storeResult . getRecipientReportedQueue @(StoreQueue s) qs
+    linkReportedQueue link
+      | isServerLink srvIdentity link = storeResult $ getLinkReportedQueue @(StoreQueue s) qs link
+      | otherwise = pure Nothing
     transition rq from status
       | l `elem` from = setStatus rq status
       | otherwise = throwE $ AEList l
@@ -444,12 +448,12 @@ validSession w = \case
     now <- getSystemSeconds
     maybe False (> now) <$> TM.lookupIO token (sessions w)
 
-processReport :: forall s. MsgStoreClass s => s -> ReportRequest -> IO (NonEmpty (ContactLink, ReportResponse))
-processReport st ReportRequest {links, reason, comment} =
+processReport :: MsgStoreClass s => C.KeyHash -> s -> ReportRequest -> IO (NonEmpty (ContactLink, ReportResponse))
+processReport srvIdentity st ReportRequest {links, reason, comment} =
   evalStateT (forM links $ \l -> (l,) <$> reportLink l) M.empty
   where
     reportLink l =
-      lift (activeQueue <$> getContactQueue st l) >>= \case
+      lift (activeQueue <$> getContactQueue srvIdentity st l) >>= \case
         Left response -> pure response
         Right q -> do
           let rId = recipientId q
@@ -476,15 +480,11 @@ activeQueue = \case
   Left AUTH -> Left RRNotHosted
   Left _ -> Left RRBusy
 
-getContactQueue :: MsgStoreClass s => s -> ContactLink -> IO (Either ErrorType (StoreQueue s, QueueRec))
-getContactQueue st link = case contactLinkQueueIds link of
-  Left lnkId -> contactQueue <$> getQueueRec st SSenderLink lnkId
-  Right sIds -> foldr firstQueue (pure $ Left AUTH) sIds
+getContactQueue :: MsgStoreClass s => C.KeyHash -> s -> ContactLink -> IO (Either ErrorType (StoreQueue s, QueueRec))
+getContactQueue srvIdentity st link
+  | isServerLink srvIdentity link = contactQueue <$> either (getQueueRec st SSenderLink) (getQueueRec st SSender) (contactLinkQueueId link)
+  | otherwise = pure $ Left AUTH
   where
-    firstQueue sId next =
-      contactQueue <$> getQueueRec st SSender sId >>= \case
-        Left AUTH -> next
-        r -> pure r
     contactQueue r = r >>= \(q, qr) -> if isContactQueue qr then Right (q, qr) else Left AUTH
 
 replaceFullLink :: forall s. MsgStoreClass s => s -> StoreQueue s -> ContactLink -> IO (Either ErrorType ())

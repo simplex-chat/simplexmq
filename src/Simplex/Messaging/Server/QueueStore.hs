@@ -35,7 +35,8 @@ module Simplex.Messaging.Server.QueueStore
     subtractReport,
     addStoredReport,
     shortLinkId,
-    contactLinkQueueIds,
+    contactLinkQueueId,
+    isServerLink,
     maxQueueReports,
     oldReportAge,
   ) where
@@ -51,15 +52,15 @@ import qualified Data.ByteString.Lazy.Char8 as LB
 import Data.Functor (($>))
 import Data.Int (Int64)
 import Data.List (find)
-import Data.List.NonEmpty (NonEmpty)
-import qualified Data.List.NonEmpty as L
+import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (isJust, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.X509 as X
 import qualified Data.X509.Validation as XV
 import GHC.Generics (Generic)
-import Simplex.Messaging.Agent.Protocol (ConnReqUriData (..), ConnShortLink (..), ConnectionLink (..), ConnectionMode (..), ConnectionRequestUri (..), queueId)
+import Simplex.Messaging.Agent.Protocol (ConnReqUriData (..), ConnShortLink (..), ConnectionLink (..), ConnectionMode (..), ConnectionRequestUri (..), SMPQueue (..))
+import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.ShortLink (contactShortLinkKdf)
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
@@ -239,10 +240,15 @@ addStoredReport r@(_, QueueReport {reportedAt = RoundedSystemTime t}) rs
 shortLinkId :: ConnShortLink 'CMContact -> LinkId
 shortLinkId (CSLContact _ _ _ k) = fst $ contactShortLinkKdf k
 
-contactLinkQueueIds :: ContactLink -> Either LinkId (NonEmpty SenderId)
-contactLinkQueueIds = \case
+contactLinkQueueId :: ContactLink -> Either LinkId SenderId
+contactLinkQueueId = \case
   CLShort l -> Left $ shortLinkId l
-  CLFull (CRContactUri ConnReqUriData {crSmpQueues} _) -> Right $ L.map queueId crSmpQueues
+  CLFull (CRContactUri ConnReqUriData {crSmpQueues = q :| _} _) -> Right $ queueId q
+
+isServerLink :: C.KeyHash -> ContactLink -> Bool
+isServerLink serverIdentity = \case
+  CLShort _ -> True
+  CLFull (CRContactUri ConnReqUriData {crSmpQueues = q :| _} _) -> keyHash (qServer q) == serverIdentity
 
 maxQueueReports :: Int
 maxQueueReports = 200

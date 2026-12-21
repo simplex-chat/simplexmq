@@ -531,9 +531,9 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
   getLinkReportedQueue :: PostgresQueueStore q -> ContactLink -> IO (Either ErrorType (Maybe ReportedQueue))
   getLinkReportedQueue st link =
     E.uninterruptibleMask_ $ runExceptT $ withDB' "getLinkReportedQueue" st $ \db ->
-      maybeFirstRow id $ case contactLinkQueueIds link of
+      maybeFirstRow id $ case contactLinkQueueId link of
         Left lnkId -> DB.query db (reportedQueueQuery <> " WHERE link_id = ?" <> latest) (Only lnkId)
-        Right sIds -> DB.query db (reportedQueueQuery <> " WHERE sender_id IN ?" <> latest) (Only $ In $ toList sIds)
+        Right sId -> DB.query db (reportedQueueQuery <> " WHERE sender_id = ?" <> latest) (Only sId)
     where
       latest = " ORDER BY reported_queue_id DESC LIMIT 1"
 
