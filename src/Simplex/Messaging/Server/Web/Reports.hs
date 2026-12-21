@@ -482,7 +482,8 @@ activeQueue = \case
 
 getContactQueue :: MsgStoreClass s => C.KeyHash -> s -> ContactLink -> IO (Either ErrorType (StoreQueue s, QueueRec))
 getContactQueue srvIdentity st link
-  | isServerLink srvIdentity link = contactQueue <$> either (getQueueRec st SSenderLink) (getQueueRec st SSender) (contactLinkQueueId link)
+  | isServerLink srvIdentity link && strDecode (strEncode link) == Right link =
+      contactQueue <$> either (getQueueRec st SSenderLink) (getQueueRec st SSender) (contactLinkQueueId link)
   | otherwise = pure $ Left AUTH
   where
     contactQueue r = r >>= \(q, qr) -> if isContactQueue qr then Right (q, qr) else Left AUTH

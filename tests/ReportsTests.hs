@@ -687,6 +687,10 @@ testReportedLinks msType = withReportsServer msType $ \env w -> withLinkAgent $ 
       otherDomain = CLShort $ CSLContact SLSServer ct otherServer k
       simplexLink = CLShort $ CSLContact SLSSimplex ct srv k
       otherServerLink = serverFullLink otherServer [senderId]
+      changedByEncoding = map (`serverFullLink` [senderId]) [SMPServer "[1:2:3:4:5:6:7:8]" "5223" testKeyHash, SMPServer "[::1]" "5223" testKeyHash, SMPServer "localhost" "-1" testKeyHash]
+  forM_ changedByEncoding $ \l -> strDecode (strEncode l) `shouldNotBe` Right l
+  sendReports st Nothing changedByEncoding `shouldReturn` replicate 3 RRNotHosted
+  recipientReportedQueue st contactId `shouldReturn` Nothing
   sendReports st Nothing [full] `shouldReturn` [RRAccepted]
   reportedLinkOf contactId `shouldReturn` Just (full, 1)
   sendReports st Nothing [fullLink [EntityId "unknown", senderId], otherServerLink, full] `shouldReturn` [RRNotHosted, RRNotHosted, RRAccepted]
