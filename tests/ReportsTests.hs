@@ -1205,10 +1205,17 @@ testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
     H1.responseStatus tooMany `shouldBe` N.badRequest400
     tooMany `bodyContains` "Up to 10 links can be sent at once, there are 11."
     let shortLines = take 16000 $ B.pack <$> replicateM 3 ['a' .. 'z']
-        manyLinks req = req {H1.method = "POST", H1.requestBody = H1.RequestBodyBS $ "links=" <> B.unlines shortLines}
-    manyLines <- timeout 500000 $ request "/report" [("Content-Type", "application/x-www-form-urlencoded")] manyLinks
+        largeForm links = timeout 500000 $ request "/report" [("Content-Type", "application/x-www-form-urlencoded")] $ \req ->
+          req {H1.method = "POST", H1.requestBody = H1.RequestBodyBS $ "links=" <> links}
+    manyLines <- largeForm $ B.unlines shortLines
     (H1.responseStatus <$> manyLines) `shouldBe` Just N.badRequest400
     forM_ manyLines (`bodyContains` "Up to 10 links can be sent at once, there are 16000.")
+    notText <- largeForm $ B.replicate 65000 '\255'
+    (H1.responseStatus <$> notText) `shouldBe` Just N.badRequest400
+    forM_ notText (`bodyContains` "The report is not valid UTF-8 text.")
+    commentNotText <- post [("links", linkStr), ("reason", "spam"), ("comment", "\255")]
+    H1.responseStatus commentNotText `shouldBe` N.badRequest400
+    commentNotText `bodyContains` (html linkStr <> "</textarea>")
     longComment <- post [("links", linkStr), ("reason", "spam"), ("comment", B.replicate (maxCommentLength + 1) 'a')]
     H1.responseStatus longComment `shouldBe` N.badRequest400
     recipientReportedQueue st contactId `shouldReturn` Nothing

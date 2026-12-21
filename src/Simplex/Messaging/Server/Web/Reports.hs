@@ -53,7 +53,7 @@ import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
 import Data.Containers.ListUtils (nubOrd)
-import Data.Either (isRight, partitionEithers)
+import Data.Either (fromRight, isRight, partitionEithers)
 import Data.Functor (($>))
 import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty (..))
@@ -62,7 +62,7 @@ import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as T
-import Data.Text.Encoding (encodeUtf8)
+import Data.Text.Encoding (decodeUtf8', encodeUtf8)
 import Data.Word (Word16, Word8)
 import GHC.TypeLits (KnownNat)
 import qualified Network.HTTP.Types as N
@@ -557,6 +557,7 @@ withBody contentType req action
 
 reportRequest :: [(ByteString, ByteString)] -> Either Text ReportRequest
 reportRequest form = do
+  unless (all (isRight . decodeUtf8' . snd) form) $ Left "The report is not valid UTF-8 text."
   links <- maybe (Left "Enter a link.") parseLinks $ L.nonEmpty linkLines
   reason <- maybe (Left "Choose a reason.") reasonP $ lookup "reason" form
   if T.length comment > maxCommentLength
@@ -575,7 +576,7 @@ reportRequest form = do
       s -> first (const "Choose a reason.") $ Just <$> strDecode s
 
 formField :: ByteString -> [(ByteString, ByteString)] -> Text
-formField name = safeDecodeUtf8 . fromMaybe "" . lookup name
+formField name = fromRight "" . decodeUtf8' . fromMaybe "" . lookup name
 
 methodNotAllowed :: Response
 methodNotAllowed = responseLBS N.methodNotAllowed405 textHeaders "Method not allowed"
