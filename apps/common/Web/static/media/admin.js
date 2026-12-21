@@ -216,7 +216,10 @@
     }
   }
 
-  const distinctQueues = (links) => [...new Map(links.map((l) => [l.linkState.queueId, l])).values()]
+  const distinctQueues = (links) => {
+    const fullLinksFirst = [...links.filter((l) => !l.linkState.content), ...links.filter((l) => l.linkState.content)]
+    return [...new Map(fullLinksFirst.map((l) => [l.linkState.queueId, l])).values()]
+  }
 
   const reviewAll = (links) =>
     runForLinks(links.filter(({reported}) => !reported || listOf(reported) !== "review"), ({link}) => send("addLink", link))
