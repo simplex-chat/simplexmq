@@ -348,7 +348,7 @@ RDELETE <reported queue ID>
 
 The server decrypts the link data with the key in the short link for the admin page and reads, from the JSON of the app:
 
-- `profile`, `groupProfile` or `relayProfile`: `displayName`, `fullName`, `shortDescr`, `description`, `image`;
+- exactly one of `profile`, `groupProfile` and `relayProfile`: `displayName`, `fullName`, `shortDescr`, `description`, `image`;
 - `message.text`.
 
 Data that starts with `X` is decompressed with zstd first, up to 65536 bytes, as in the apps.

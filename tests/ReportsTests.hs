@@ -704,7 +704,8 @@ testLinkContent msType = withReportsServer msType $ \env w -> withLinkAgent $ \a
       "data:image/png;base64,not base64"
     ]
     $ \uri -> shownImage uri `shouldReturn` [Just $ Just $ Right $ Just LINotShown]
-  forM_ ["not json", compressed $ contactData <> B.replicate 65536 ' '] $ \d ->
+  let twoProfiles = "{\"profile\":{\"displayName\":\"alice\"},\"groupProfile\":{\"displayName\":\"team\"}}"
+  forM_ ["not json", "{}", twoProfiles, compressed $ contactData <> B.replicate 65536 ' '] $ \d ->
     (contentOf =<< createContactLink a d) >>= (`shouldSatisfy` \case [Just (Just (Left _))] -> True; _ -> False)
   contentOf (shortLink 1) `shouldReturn` [Nothing]
 

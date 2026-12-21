@@ -23,7 +23,7 @@ import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.Bifunctor (first)
 import qualified Data.ByteString.Base64 as B64
 import qualified Data.ByteString.Char8 as B
-import Data.Maybe (mapMaybe)
+import Data.Maybe (catMaybes, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
@@ -64,7 +64,10 @@ linkContent (CSLContact _ _ _ k) d = do
   J.eitherDecodeStrict s' >>= JT.parseEither contentP
   where
     contentP = J.withObject "link data" $ \o -> do
-      profile <- o .: "profile" <|> o .: "groupProfile" <|> o .: "relayProfile"
+      profiles <- catMaybes <$> mapM (o .:?) ["profile", "groupProfile", "relayProfile"]
+      profile <- case profiles of
+        [p] -> pure p
+        _ -> fail $ "expected one profile, there are " <> show (length profiles)
       message <- o .:? "message" >>= fmap join . mapM (.:? "text")
       J.withObject "profile" (profileP message) profile
     profileP message p = do
