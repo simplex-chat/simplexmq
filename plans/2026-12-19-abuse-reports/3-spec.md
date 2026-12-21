@@ -244,6 +244,7 @@ sequenceDiagram
 - `RRBusy` is returned only when the store fails.
 - A link added by the operator has 0 reports.
 - A report about a blocked or deleted queue is not stored.
+- The day of the count of blocks is kept with the count. A block on a later day, in UTC, sets the count to 0 before the quota is checked.
 - Block and unblock through the control port set the same statuses.
 - Block and unblock of a queue without a record change only the queue.
 - Reports are kept after the queue is deleted; the recipient ID of the reported queue is set to NULL.
@@ -352,7 +353,7 @@ Data that starts with `X` is decompressed with zstd first.
 - log records: encoding and parsing;
 - store: lists, Reported again, counts, the 200-report limit with old and recent reports, with and without comments, and its counts, added links, deletion of one report and of all reports in each list, reports after the queue is deleted;
 - store log: restart and compaction, with queues without reports;
-- server: short and full links with a server domain, another domain and `simplex:`, two links of one queue; invitation links, and contact links with the sender ID of a messaging queue, and of queues without a mode, secured and not; link content of contact, group, relay and compressed links; reports and every command, the daily quota, sessions, the login limit, the limits of reports, the metric after a report and after each decision;
+- server: short and full links with a server domain, another domain and `simplex:`, two links of one queue; invitation links, and contact links with the sender ID of a messaging queue, and of queues without a mode, secured and not; link content of contact, group, relay and compressed links; reports and every command, the daily quota and its reset, sessions, the login limit, the limits of reports, the metric after a report and after each decision;
 - JSON: every command and response, encoded and parsed;
 - HTTP: `/report` with one link, 10 links, 11 links and repeated links, contacts, Origin, content type, escaping; `/admin` with the right, a wrong and no token, login, and a command with and without a session; a wrong token has the same answer as an unknown address.
 
