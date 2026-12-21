@@ -569,7 +569,7 @@ jobs:
 # above and runs independently of it.
 
   resolver-test:
-    name: "resolver (python)"
+    name: "resolver and oracle (python)"
     runs-on: ubuntu-latest
     steps:
       - name: Clone project
@@ -585,6 +585,14 @@ jobs:
 
       - name: Test
         working-directory: scripts/resolver/service
+        run: uv run --frozen pytest -v
+
+      - name: Lint oracle
+        working-directory: scripts/oracle/service
+        run: uv run --frozen ruff check .
+
+      - name: Test oracle
+        working-directory: scripts/oracle/service
         run: uv run --frozen pytest -v
 
   all-ok:
