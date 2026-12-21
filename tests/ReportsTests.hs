@@ -626,11 +626,11 @@ testContacts =
 withLinkAgent :: HasTestEnv => (AgentClient -> IO a) -> IO a
 withLinkAgent = withAgent 1 agentCfg initAgentServers testDB
 
-createContactLinks :: AgentClient -> ByteString -> IO (ConnReqUriData, ConnShortLink 'CMContact)
+createContactLinks :: AgentClient -> ByteString -> IO (ContactLink, ConnShortLink 'CMContact)
 createContactLinks a d = do
   let linkData = UserContactLinkData UserContactData {direct = True, owners = [], relays = [], userData = UserLinkData d, ratchetKeys = Nothing}
-  (_, CCLink (CRContactUri crData _) (Just sl)) <- runRight $ createConnection a NRMInteractive 1 True True SCMContact (Just linkData) Nothing CR.IKPQOn False SMSubscribe
-  pure (crData, sl)
+  (_, CCLink connReq (Just sl)) <- runRight $ createConnection a NRMInteractive 1 True True SCMContact (Just linkData) Nothing CR.IKUsePQ True SMSubscribe
+  pure (CLFull connReq, sl)
 
 createContactLink :: AgentClient -> ByteString -> IO (ConnShortLink 'CMContact)
 createContactLink a d = snd <$> createContactLinks a d
@@ -763,11 +763,10 @@ testReportedLinks msType = withReportsServer msType $ \env w -> withLinkAgent $ 
         let qr'@QueueRec {senderId} = changeQueue qr
         void $ storeResult $ addQueue st rId qr'
         pure (rId, senderId)
-  (crData, contact@(CSLContact _ ct srv k)) <- createContactLinks a contactData
+  (full, contact@(CSLContact _ ct srv k)) <- createContactLinks a contactData
   contactId <- queueIdOf st contact
   (_, QueueRec {senderId}) <- linkQueue st contact
-  let full = CLFull $ CRContactUri crData Nothing
-      otherDomain = CLShort $ CSLContact SLSServer ct otherServer k
+  let otherDomain = CLShort $ CSLContact SLSServer ct otherServer k
       simplexLink = CLShort $ CSLContact SLSSimplex ct srv k
       otherServerLink = serverFullLink otherServer [senderId]
       changedByEncoding = map (`serverFullLink` [senderId]) [SMPServer "[1:2:3:4:5:6:7:8]" "5223" testKeyHash, SMPServer "[::1]" "5223" testKeyHash, SMPServer "localhost" "-1" testKeyHash]
@@ -787,9 +786,9 @@ testReportedLinks msType = withReportsServer msType $ \env w -> withLinkAgent $ 
   sendReports st Nothing [simplexLink] `shouldReturn` [RRAccepted]
   reportedLinkOf contactId `shouldReturn` Just (CLShort contact, 5)
 
-  (groupReqData, group) <- createContactLinks a groupData
+  (groupFull, group) <- createContactLinks a groupData
   (groupQ, _) <- linkQueue st group
-  sendReports st Nothing [CLFull $ CRContactUri groupReqData Nothing, CLShort group] `shouldReturn` [RRAccepted, RRAccepted]
+  sendReports st Nothing [groupFull, CLShort group] `shouldReturn` [RRAccepted, RRAccepted]
   reportedLinkOf (recipientId groupQ) `shouldReturn` Just (CLShort group, 1)
   relay <- createContactLink a compressedData
   (relayQ, _) <- linkQueue st relay
@@ -978,12 +977,11 @@ testAddLinks :: HasTestEnv => AStoreType -> IO ()
 testAddLinks msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do
   cmd <- adminLogin w env
   let st = msgStore env
-  (crData, contact) <- createContactLinks a contactData
+  (full, contact) <- createContactLinks a contactData
   group <- createContactLink a groupData
   contactId <- queueIdOf st contact
   groupId <- queueIdOf st group
-  let full = CLFull $ CRContactUri crData Nothing
-      reportedOf rId = fmap (\rq@ReportedQueue {link, reportCount} -> (link, reportList rq, reportCount)) <$> recipientReportedQueue st rId
+  let reportedOf rId = fmap (\rq@ReportedQueue {link, reportCount} -> (link, reportList rq, reportCount)) <$> recipientReportedQueue st rId
   cmd (ACAddLink $ testLink 1) `shouldReturn` ARError AENotFound
   cmd (ACAddLink full) `shouldReturn` AROk
   reportedOf contactId `shouldReturn` Just (full, RLReview, 0)
@@ -1167,12 +1165,12 @@ bodyLacks r s = when (s `B.isInfixOf` responseText r) $ expectationFailure $ "un
 
 testReportPage :: HasTestEnv => AStoreType -> IO ()
 testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do
-  (crData, contact) <- createContactLinks a contactData
+  (full, contact) <- createContactLinks a contactData
   group <- createContactLink a groupData
   let st = msgStore env
       linkStr = strEncode contact
       groupStr = strEncode group
-      fullStr = strEncode (CLFull $ CRContactUri crData Nothing :: ContactLink)
+      fullStr = strEncode full
       longStr = strEncode $ linkWithData $ T.replicate maxLinkLength "a"
       missingStr = strEncode $ testLink 1
       html = encodeUtf8 . escapeHtml . safeDecodeUtf8
