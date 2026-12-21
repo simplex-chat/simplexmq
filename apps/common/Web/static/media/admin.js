@@ -172,7 +172,7 @@
   }
 
   const run = async (command) => {
-    const hash = location.hash
+    const hash = shownHash
     const entryIndex = shownEntries().findLastIndex((e) => e.contains(document.activeElement))
     const startedAt = performance.now()
     admin.inert = true
@@ -302,7 +302,7 @@
   const adminBar = (counts, current) => {
     const tab = (id, text) =>
       h("a", {class: "reports-tab" + (id === current ? " reports-tab-current" : ""), href: "#" + id, "aria-current": id === current ? "page" : undefined, click: () => {
-        if (location.hash === "#" + id) showAndFocus()
+        if (location.hash === "#" + id) run(async () => {})
       }}, text)
     return h("div", {class: "reports-admin-bar"},
       h("nav", {class: "reports-tabs"}, LISTS.map((l) => tab(l, `${LIST_TITLES[l]} (${counts[l] || 0})`)), tab("add", "Add links")),
