@@ -1086,20 +1086,17 @@ blockStoreQueue info@BlockingInfo {reason} (q, QueueRec {status}) = do
     else do
       st <- asks msgStore
       Server {subscribers} <- asks server
-      r <- liftIO $ runExceptT $ do
+      fmap (first BQEStore) $ liftIO $ runExceptT $ do
         let rId = recipientId q
         when (status /= EntityBlocked info) $ do
           ExceptT $ blockQueue (queueStore st) q info
+          when (status == EntityActive) $ incStat $ qBlocked stats
           liftIO $
             getSubscribedClient rId (queueSubscribers subscribers)
               $>>= readTVarIO
               >>= mapM_ (\c -> atomically (writeTBQueue (sndQ c) ([(NoCorrId, rId, ERR $ BLOCKED info)], [])))
         ExceptT $ setQueueReportStatus st rId $ RSBlocked reason
         pure status
-      case r of
-        Right EntityActive -> incStat $ qBlocked stats
-        _ -> pure ()
-      pure $ first BQEStore r
 
 unblockSenderQueue :: MsgStoreClass s => QueueId -> M s (Either ErrorType (Either Bool BlockingInfo))
 unblockSenderQueue qId = do
