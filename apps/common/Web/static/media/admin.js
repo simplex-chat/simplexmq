@@ -130,8 +130,7 @@
         resolve(dialog.returnValue === "ok")
       }},
         h("h2", {id: "confirm-title", class: "reports-dialog-title"}, heading),
-        h("p", {id: "confirm-text"}, text),
-        warning ? h("p", {class: "reports-error reports-dialog-warning"}, warning) : null,
+        h("div", {id: "confirm-text"}, h("p", {}, text), warning ? h("p", {class: "reports-error reports-dialog-warning"}, warning) : null),
         fields,
         h("div", {class: "reports-dialog-buttons"}, action("Cancel", () => dialog.close()), action(label, confirm, danger))
       )
