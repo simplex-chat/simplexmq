@@ -95,6 +95,7 @@ reportsTests = do
   it "should encode and parse store log records" testRecordEncoding
   it "should encode and parse admin commands and responses" testAdminJSON
   it "should refuse one-time invitation links" testInvitationLinks
+  it "should limit the length of encoded links" testLinkLength
   it "should limit the number of link owners" testLinkOwners
   it "should restore reports from store log after restart" testStoreLogRestart
   it "should restore concurrent reports from store log" testConcurrentReports
@@ -157,7 +158,13 @@ fullLink :: HasTestEnv => [SenderId] -> ContactLink
 fullLink = serverFullLink testSMPServer
 
 serverFullLink :: SMPServer -> [SenderId] -> ContactLink
-serverFullLink smpServer sIds = CLFull $ CRContactUri connReqData {crSmpQueues = L.fromList $ map queueUri sIds} Nothing
+serverFullLink smpServer sIds = CLFull $ CRContactUri (serverLinkData smpServer sIds) Nothing
+
+linkWithData :: HasTestEnv => Text -> ContactLink
+linkWithData clientData = CLFull $ CRContactUri (serverLinkData testSMPServer [EntityId "sender id"]) {crClientData = Just clientData} Nothing
+
+serverLinkData :: SMPServer -> [SenderId] -> ConnReqUriData
+serverLinkData smpServer sIds = connReqData {crSmpQueues = L.fromList $ map queueUri sIds}
   where
     queueUri sId = SMPQueueUri supportedSMPClientVRange (queueAddr {smpServer, senderId = sId, queueMode = Nothing} :: SMPQueueAddress)
 
@@ -331,6 +338,11 @@ testInvitationLinks = do
   strDecode (strEncode invitation) `shouldBe` Right invitation
   (strDecode (strEncode invitation) :: Either String ContactLink) `shouldSatisfy` isLeft
   forM_ [testLink 1, fullLink [EntityId "sender id"]] $ \l -> strDecode (strEncode l) `shouldBe` Right l
+
+testLinkLength :: HasTestEnv => IO ()
+testLinkLength =
+  forM_ [("{\"groupLinkId\":\"1\"}", True), (T.replicate (maxLinkLength `div` 2) "{", False)] $ \(clientData, accepted) ->
+    isServerLink testKeyHash (linkWithData clientData) `shouldBe` accepted
 
 testReportLists :: forall s. (HasTestEnv, MsgStoreClass s) => s -> IO ()
 testReportLists st = do
@@ -619,9 +631,6 @@ createContactLinks a d = do
   let linkData = UserContactLinkData UserContactData {direct = True, owners = [], relays = [], userData = UserLinkData d, ratchetKeys = Nothing}
   (_, CCLink (CRContactUri crData _) (Just sl)) <- runRight $ createConnection a NRMInteractive 1 True True SCMContact (Just linkData) Nothing CR.IKPQOn False SMSubscribe
   pure (crData, sl)
-
-longLinkOf :: ConnReqUriData -> ContactLink
-longLinkOf crData = CLFull $ CRContactUri crData {crClientData = Just $ T.replicate maxLinkLength "a"} Nothing
 
 createContactLink :: AgentClient -> ByteString -> IO (ConnShortLink 'CMContact)
 createContactLink a d = snd <$> createContactLinks a d
@@ -1164,7 +1173,7 @@ testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
       linkStr = strEncode contact
       groupStr = strEncode group
       fullStr = strEncode (CLFull $ CRContactUri crData Nothing :: ContactLink)
-      longStr = strEncode $ longLinkOf crData
+      longStr = strEncode $ linkWithData $ T.replicate maxLinkLength "a"
       missingStr = strEncode $ testLink 1
       html = encodeUtf8 . escapeHtml . safeDecodeUtf8
       linkQuery l = "/report?link=" <> N.urlEncode True l
@@ -1314,7 +1323,7 @@ testAdminPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -
       responseText withBody `shouldNotBe` ""
     badCommand <- request adminPath [jsonHeader] $ \req -> req {H1.method = "POST", H1.requestBody = H1.RequestBodyBS "{\"type\":\"unknown\"}"}
     H1.responseStatus badCommand `shouldBe` N.badRequest400
-    longLinkCommand <- request adminPath [jsonHeader] $ jsonBody $ ACSession $ ACGetLinks [longLinkOf connReqData]
+    longLinkCommand <- request adminPath [jsonHeader] $ jsonBody $ ACSession $ ACGetLinks [linkWithData $ T.replicate maxLinkLength "a"]
     H1.responseStatus longLinkCommand `shouldBe` N.badRequest400
     formCommand <- request adminPath [] $ H1.urlEncodedBody [("command", "login")]
     H1.responseStatus formCommand `shouldBe` N.unsupportedMediaType415

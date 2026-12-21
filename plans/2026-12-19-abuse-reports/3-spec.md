@@ -327,7 +327,7 @@ RDELETE <reported queue ID>
 | comment | 1000 characters |
 | links per report | 10 |
 | links in Add links, checked by `admin.js` | 10 |
-| link in a report or in a command | 4096 bytes |
+| link in a report or in a command, as sent and as encoded by the server | 4096 characters |
 | request body | 65536 bytes |
 | queues shown in a list | 100 |
 | profile image | 2048 pixels a side |

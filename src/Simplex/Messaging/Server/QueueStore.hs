@@ -37,6 +37,7 @@ module Simplex.Messaging.Server.QueueStore
     shortLinkId,
     contactLinkQueueId,
     isServerLink,
+    maxLinkLength,
     maxQueueReports,
     oldReportAge,
   ) where
@@ -252,9 +253,14 @@ contactLinkQueueId = \case
 
 isServerLink :: C.KeyHash -> ContactLink -> Bool
 isServerLink serverIdentity link =
-  strDecode (strEncode link) == Right link && case link of
+  B.length s <= maxLinkLength && strDecode s == Right link && case link of
     CLShort _ -> True
     CLFull (CRContactUri ConnReqUriData {crSmpQueues = q :| _} _) -> keyHash (qServer q) == serverIdentity
+  where
+    s = strEncode link
+
+maxLinkLength :: Int
+maxLinkLength = 4096
 
 maxQueueReports :: Int
 maxQueueReports = 200
