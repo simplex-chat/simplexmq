@@ -32,6 +32,7 @@ module Simplex.Messaging.Server.Web.Reports
     maxFailedLogins,
     maxAddressReports,
     maxNetworkReports,
+    maxCountedClients,
     escapeHtml,
   ) where
 

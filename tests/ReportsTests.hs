@@ -75,7 +75,7 @@ import Simplex.Messaging.Server.Web (EmbeddedContent (..))
 import Simplex.Messaging.Server.Web.Reports
 import Simplex.Messaging.SystemTime
 import Simplex.Messaging.Transport (TLS, transport)
-import Simplex.Messaging.Util (safeDecodeUtf8, tshow)
+import Simplex.Messaging.Util (bshow, safeDecodeUtf8, tshow)
 import System.Timeout (timeout)
 import Test.Hspec hiding (fit, it)
 import UnliftIO.Async (forConcurrently_)
@@ -345,6 +345,7 @@ testReportLists st = do
   rq2 <- reportedQueueIdOf st rId2
   rq2 `shouldSatisfy` (> rq1)
   reportLists st `shouldReturn` [(RLNew, [rq2, rq1])]
+  map (\ReportedQueue {reportedQueueId} -> reportedQueueId) <$> storeResult (getReportedQueues @(StoreQueue s) qs RLNew 1) `shouldReturn` [rq2]
   let reported1 = (newReportedQueue rq1 rId1 qr1 l1 RSNew $ seconds 1000) {reportCount = 2, newReportCount = 2}
   reportedQueue st rq1 `shouldReturn` Just reported1
   recipientReportedQueue st rId1 `shouldReturn` Just reported1
@@ -969,6 +970,15 @@ testLoginLimit msType = withReportsServer msType $ \env w -> do
   wrongPasswords $ ipv6 (0x2001, 0xdb8, 1, 1, 0, 0, 0, 1)
   limited $ ipv6 (0x2001, 0xdb8, 1, 2, 0, 0, 0, 1)
   allowed $ ipv6 (0x2001, 0xdb8, 2, 1, 0, 0, 0, 1)
+  atomically $ modifyTVar' (failedLogins w) $ first $ secondsAgo 3600
+  allowed $ ipv4 (10, 0, 0, 1)
+  cmd <- adminLogin w env
+  cmd (ACGetList RLNew) `shouldReturn` ARLinks M.empty []
+  atomically $ modifyTVar' (sessions w) $ M.map $ secondsAgo 43200
+  cmd (ACGetList RLNew) `shouldReturn` ARError AESession
+
+secondsAgo :: Int64 -> RoundedSystemTime t -> RoundedSystemTime t
+secondsAgo n (RoundedSystemTime t) = RoundedSystemTime $ t - n
 
 testReportsPerMinute :: HasTestEnv => AStoreType -> IO ()
 testReportsPerMinute msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do
@@ -999,6 +1009,13 @@ testReportsPerMinute msType = withReportsServer msType $ \env w -> withLinkAgent
     recipientReportedQueue (msgStore env) contactId `shouldReturn` Nothing
     post "" >>= (`shouldBe` N.badRequest400) . H1.responseStatus
     request "/report" [] id >>= (`shouldBe` N.ok200) . H1.responseStatus
+  limited testAddr
+  atomically $ modifyTVar' (recentReports w) $ first $ secondsAgo 60
+  sends 1 testAddr
+  window <- getRoundedSystemTime
+  atomically $ writeTVar (recentReports w) (window, M.fromList [(bshow n, 1) | n <- [1 .. maxCountedClients]])
+  sends 1 testAddr
+  M.size . snd <$> readTVarIO (recentReports w) >>= (`shouldSatisfy` (<= maxCountedClients))
 
 testControlPort :: HasTestEnv => AStoreType -> IO ()
 testControlPort msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do
