@@ -15,6 +15,7 @@ module Simplex.Messaging.Server.QueueStore
     ServerEntityStatus (..),
     QueueReport (..),
     ReportStatus (..),
+    ReportedQueueId,
     ReportedQueue (..),
     ReportList (..),
     isSecuredMsgQueue,
@@ -32,6 +33,7 @@ import qualified Data.Attoparsec.ByteString.Char8 as A
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
 import Data.Functor (($>))
+import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty)
 import Data.Maybe (isJust)
 import Data.Text (Text)
@@ -148,8 +150,11 @@ data ReportStatus
   | RSUnblocked
   deriving (Eq, Show)
 
+type ReportedQueueId = Int64
+
 data ReportedQueue = ReportedQueue
-  { reportedQueueId :: RecipientId,
+  { reportedQueueId :: ReportedQueueId,
+    queueRecipientId :: Maybe RecipientId,
     link :: AConnShortLink,
     reportStatus :: ReportStatus,
     statusAt :: SystemSeconds,

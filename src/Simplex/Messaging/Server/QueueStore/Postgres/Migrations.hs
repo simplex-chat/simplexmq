@@ -1242,32 +1242,32 @@ m20261220_queue_reports :: Text
 m20261220_queue_reports =
   [r|
 CREATE TABLE reported_queues(
-  recipient_id BYTEA NOT NULL,
+  reported_queue_id BIGINT NOT NULL PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  recipient_id BYTEA UNIQUE,
   short_link BYTEA NOT NULL,
   report_status TEXT NOT NULL,
   status_at BIGINT NOT NULL,
   report_count BIGINT NOT NULL,
-  new_report_count BIGINT NOT NULL,
-  PRIMARY KEY (recipient_id)
+  new_report_count BIGINT NOT NULL
 );
 
 CREATE INDEX idx_reported_queues_report_status ON reported_queues(report_status, status_at);
 
 CREATE TABLE queue_reports(
   queue_report_id BIGINT NOT NULL PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
-  recipient_id BYTEA NOT NULL REFERENCES reported_queues ON DELETE CASCADE,
+  reported_queue_id BIGINT NOT NULL REFERENCES reported_queues ON DELETE CASCADE,
   reason TEXT,
   comment TEXT NOT NULL,
   reported_at BIGINT NOT NULL
 );
 
-CREATE INDEX idx_queue_reports_recipient_id ON queue_reports(recipient_id, queue_report_id);
+CREATE INDEX idx_queue_reports_reported_queue_id ON queue_reports(reported_queue_id, queue_report_id);
     |]
 
 down_m20261220_queue_reports :: Text
 down_m20261220_queue_reports =
   [r|
-DROP INDEX idx_queue_reports_recipient_id;
+DROP INDEX idx_queue_reports_reported_queue_id;
 DROP TABLE queue_reports;
 DROP INDEX idx_reported_queues_report_status;
 DROP TABLE reported_queues;

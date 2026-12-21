@@ -139,19 +139,19 @@ storeLogTests =
           },
         SLTC
           { name = "add reports, dismiss and report again",
-            saved = [CreateQueue rId qr, AddReport rId testShortLink r1, AddReport rId testShortLink r2, SetReportStatus rId RSDismissed (RoundedSystemTime 1002) 2 0, AddReport rId testShortLink r3],
-            compacted = [CreateQueue rId qr, AddReport rId testShortLink r1, AddReport rId testShortLink r2, AddReport rId testShortLink r3, SetReportStatus rId RSDismissed (RoundedSystemTime 1002) 3 1],
+            saved = [CreateQueue rId qr, AddReport 1 (Just rId) testShortLink r1, AddReport 1 (Just rId) testShortLink r2, SetReportStatus 1 RSDismissed (RoundedSystemTime 1002) 2 0, AddReport 1 (Just rId) testShortLink r3],
+            compacted = [CreateQueue rId qr, AddReport 1 (Just rId) testShortLink r1, AddReport 1 (Just rId) testShortLink r2, AddReport 1 (Just rId) testShortLink r3, SetReportStatus 1 RSDismissed (RoundedSystemTime 1002) 3 1],
             state = M.fromList [(rId, qr)]
           },
         SLTC
-          { name = "keep reports of deleted queue",
-            saved = [CreateQueue rId qr, AddReport rId testShortLink r1, DeleteQueue rId],
-            compacted = [AddReport rId testShortLink r1, SetReportStatus rId RSNew (RoundedSystemTime 1000) 1 1],
+          { name = "keep reports of deleted queue without its ID",
+            saved = [CreateQueue rId qr, AddReport 1 (Just rId) testShortLink r1, DeleteQueue rId],
+            compacted = [AddReport 1 Nothing testShortLink r1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 1 1],
             state = M.fromList []
           },
         SLTC
           { name = "delete reports",
-            saved = [CreateQueue rId qr, AddReport rId testShortLink r1, SetReportStatus rId (RSBlocked BRSpam) (RoundedSystemTime 1002) 1 0, DeleteReports rId],
+            saved = [CreateQueue rId qr, AddReport 1 (Just rId) testShortLink r1, SetReportStatus 1 (RSBlocked BRSpam) (RoundedSystemTime 1002) 1 0, DeleteReports 1],
             compacted = [CreateQueue rId qr],
             state = M.fromList [(rId, qr)]
           },

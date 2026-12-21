@@ -1111,9 +1111,9 @@ unblockStoreQueue st (q, QueueRec {status}) = case status of
 
 setQueueReportStatus :: forall s. MsgStoreClass s => s -> RecipientId -> ReportStatus -> IO (Either ErrorType ())
 setQueueReportStatus st rId status =
-  getSystemSeconds >>= setReportStatus @(StoreQueue s) (queueStore st) rId status >>= \case
-    Left AUTH -> pure $ Right ()
-    r -> pure r
+  getRecipientReportedQueue @(StoreQueue s) (queueStore st) rId >>= \case
+    Right (Just ReportedQueue {reportedQueueId}) -> getSystemSeconds >>= setReportStatus @(StoreQueue s) (queueStore st) reportedQueueId status
+    r -> pure $ () <$ r
 
 clientDisconnected :: forall s. Client s -> M s ()
 clientDisconnected c@Client {clientId, subscriptions, ntfSubscriptions, serviceSubsCount, ntfServiceSubsCount, connected, clientTHParams = THandleParams {sessionId, thAuth}, endThreads} = do

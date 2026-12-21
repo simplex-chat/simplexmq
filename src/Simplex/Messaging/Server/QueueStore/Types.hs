@@ -51,12 +51,13 @@ class StoreQueueClass q => QueueStoreClass q s where
   getQueueNtfServices :: s -> [(NotifierId, a)] -> IO (Either ErrorType ([(Maybe ServiceId, [(NotifierId, a)])], [(NotifierId, a)]))
   getServiceQueueCountHash :: (PartyI p, ServiceParty p) => s -> SParty p -> ServiceId -> IO (Either ErrorType (Int64, IdsHash))
   addQueueReport :: s -> q -> AConnShortLink -> QueueReport -> IO (Either ErrorType ())
-  setReportStatus :: s -> RecipientId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType ())
+  setReportStatus :: s -> ReportedQueueId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType ())
   getReportedQueues :: s -> ReportList -> Int -> IO (Either ErrorType [ReportedQueue])
-  getReportedQueue :: s -> RecipientId -> IO (Either ErrorType (Maybe ReportedQueue))
-  getQueueReports :: s -> RecipientId -> IO (Either ErrorType [QueueReport])
+  getReportedQueue :: s -> ReportedQueueId -> IO (Either ErrorType (Maybe ReportedQueue))
+  getRecipientReportedQueue :: s -> RecipientId -> IO (Either ErrorType (Maybe ReportedQueue))
+  getQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType [QueueReport])
   getReportCounts :: s -> IO (Either ErrorType (Map ReportList Int))
-  deleteQueueReports :: s -> RecipientId -> IO (Either ErrorType ())
+  deleteQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType ())
 
 data EntityCounts = EntityCounts
   { queueCount :: Int,

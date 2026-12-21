@@ -82,9 +82,9 @@ data StoreLogRecord
   | UpdateTime QueueId SystemDate
   | NewService ServiceRec
   | QueueService RecipientId ASubscriberParty (Maybe ServiceId)
-  | AddReport RecipientId AConnShortLink QueueReport
-  | SetReportStatus RecipientId ReportStatus SystemSeconds Int Int
-  | DeleteReports RecipientId
+  | AddReport ReportedQueueId (Maybe RecipientId) AConnShortLink QueueReport
+  | SetReportStatus ReportedQueueId ReportStatus SystemSeconds Int Int
+  | DeleteReports ReportedQueueId
   deriving (Show)
 
 data SLRTag
@@ -217,9 +217,9 @@ instance StrEncoding StoreLogRecord where
     UpdateTime rId t ->  strEncode (UpdateTime_, rId, t)
     NewService sr -> strEncode (NewService_, sr)
     QueueService rId party serviceId -> strEncode (QueueService_, rId, party, serviceId)
-    AddReport rId link r -> strEncode (AddReport_, rId, link, r)
-    SetReportStatus rId status ts n n' -> strEncode (SetReportStatus_, rId, status, ts, n, n')
-    DeleteReports rId -> strEncode (DeleteReports_, rId)
+    AddReport rqId rId_ link r -> strEncode (AddReport_, rqId, rId_, link, r)
+    SetReportStatus rqId status ts n n' -> strEncode (SetReportStatus_, rqId, status, ts, n, n')
+    DeleteReports rqId -> strEncode (DeleteReports_, rqId)
 
   strP =
     strP_ >>= \case
@@ -237,7 +237,7 @@ instance StrEncoding StoreLogRecord where
       UpdateTime_ -> UpdateTime <$> strP_ <*> strP
       NewService_ -> NewService <$> strP
       QueueService_ -> QueueService <$> strP_ <*> strP_ <*> strP
-      AddReport_ -> AddReport <$> strP_ <*> strP_ <*> strP
+      AddReport_ -> AddReport <$> strP_ <*> strP_ <*> strP_ <*> strP
       SetReportStatus_ -> SetReportStatus <$> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP
       DeleteReports_ -> DeleteReports <$> strP
 
@@ -311,13 +311,13 @@ logNewService s  = writeStoreLogRecord s . NewService
 logQueueService :: (PartyI p, ServiceParty p) => StoreLog 'WriteMode -> RecipientId -> SParty p -> Maybe ServiceId -> IO ()
 logQueueService s rId party = writeStoreLogRecord s . QueueService rId (ASP party)
 
-logAddReport :: StoreLog 'WriteMode -> RecipientId -> AConnShortLink -> QueueReport -> IO ()
-logAddReport s rId link r = writeStoreLogRecord s $ AddReport rId link r
+logAddReport :: StoreLog 'WriteMode -> ReportedQueueId -> Maybe RecipientId -> AConnShortLink -> QueueReport -> IO ()
+logAddReport s rqId rId_ link r = writeStoreLogRecord s $ AddReport rqId rId_ link r
 
-logReportStatus :: StoreLog 'WriteMode -> RecipientId -> ReportStatus -> SystemSeconds -> Int -> Int -> IO ()
-logReportStatus s rId status ts n n' = writeStoreLogRecord s $ SetReportStatus rId status ts n n'
+logReportStatus :: StoreLog 'WriteMode -> ReportedQueueId -> ReportStatus -> SystemSeconds -> Int -> Int -> IO ()
+logReportStatus s rqId status ts n n' = writeStoreLogRecord s $ SetReportStatus rqId status ts n n'
 
-logDeleteReports :: StoreLog 'WriteMode -> RecipientId -> IO ()
+logDeleteReports :: StoreLog 'WriteMode -> ReportedQueueId -> IO ()
 logDeleteReports s = writeStoreLogRecord s . DeleteReports
 
 readWriteStoreLog :: (FilePath -> s -> IO ()) -> (StoreLog 'WriteMode -> s -> IO ()) -> FilePath -> s -> IO (StoreLog 'WriteMode)
