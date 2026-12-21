@@ -442,7 +442,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
               runSMP Nothing
           logDebug "Bye"
         withWebRoutes :: MsgStoreClass s => TMVar Bool -> Env s -> (Middleware -> IO ()) -> IO ()
-        withWebRoutes started env runWeb = case reportsHtml_ of
+        withWebRoutes started env@Env {config = ServerConfig {information}} runWeb = case reportsHtml_ of
           Nothing -> runWeb id
           Just pageHtml -> do
             adminPassword <- forM (eitherToMaybe $ lookupValue "WEB" "admin_password" ini) $ \p ->
@@ -453,9 +453,9 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
               if T.length t < minAdminPageTokenLength || T.any (not . pageTokenChar) t
                 then exitError $ "Error: [WEB] admin_page_token must have " <> show minAdminPageTokenLength <> " characters or more, only letters, digits, - and _"
                 else pure $ encodeUtf8 t
-            w <- newReportsWeb started pageHtml operatorContacts adminPassword adminPageToken
+            w <- newReportsWeb started pageHtml (operatorContacts =<< information) adminPassword adminPageToken
             runWeb $ reportsMiddleware w env
-        operatorContacts = serverPublicInfo ini >>= \ServerPublicInfo {adminContacts, complaintsContacts} -> complaintsContacts <|> adminContacts
+        operatorContacts ServerPublicInfo {adminContacts, complaintsContacts} = complaintsContacts <|> adminContacts
         pageTokenChar ch = isAscii ch && isAlphaNum ch || ch == '-' || ch == '_'
         logStats = settingIsOn "STORE_LOG" "log_stats" ini
         c = combine cfgPath . ($ defaultX509Config)
