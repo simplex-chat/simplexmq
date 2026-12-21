@@ -29,7 +29,7 @@ Views of `/admin`:
 | View | Shows |
 |---|---|
 | `#new`, `#review`, `#reported`, `#blocked`, `#processed` | the links of one list |
-| `#report=<reported queue ID>` | the profile, the status, all stored reports and the actions |
+| `#reports=<reported queue ID>` | the profile, the status, all stored reports and the actions |
 | `#add` | the field for links, then each link with its profile, status and actions |
 
 Rules:
@@ -45,6 +45,7 @@ Rules:
 - R12 (U1, U9). A deleted link and a link that never existed are answered in the same way, and the answer to a report is the same with and without earlier reports.
 - R13 (U7). In Add links, a deleted link with reports is shown as Deleted, with its reports; without reports, it is shown as a link that does not exist.
 - R14 (U7). Review all moves the active links to In review, except those already there; Block all blocks the active links. Blocked, deleted and missing links are skipped.
+- R15 (U1, U5). A report about an active link is always accepted. Above 200 stored reports of a link, old ones are dropped, those without a comment first; the counts of reports are not reduced.
 - R7 (U5). A report is new when it was received after the operator's last decision about the link.
 - R8 (U6). A blocked link stays in Blocked when its reports are deleted.
 - R9 (U3). After 3 wrong passwords in an hour from one network, login from it is refused until the hour ends.

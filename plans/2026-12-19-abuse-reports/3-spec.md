@@ -205,8 +205,12 @@ sequenceDiagram
 | delete report | New, the last report | any | no record |
 | delete report | any other | any | the same status, 1 report less |
 
-- `newReportCount` is reduced by 1 when the deleted report is one of the newest `newReportCount` reports.
-- A link added by the operator has 0 reports and is not counted in the limit of pending queues when it is added.
+- A stored report is new when the status is New, or when `reportedAt` is later than `statusAt`.
+- When the operator deletes a report, `reportCount` is reduced by 1, and `newReportCount` too when the report is new.
+- When a report is added to a queue with 200 stored reports, one is dropped: the oldest without a comment among those received more than 72 hours before the added one, else the oldest. `reportCount` and `newReportCount` are not reduced.
+- The store log has no record of a dropped report: on replay, the same reports are dropped, as the rule depends only on the times of reports.
+- `RRBusy` is returned only when the store fails.
+- A link added by the operator has 0 reports.
 - A report about a blocked or deleted queue is not stored.
 - Block and unblock through the control port set the same statuses.
 - Block and unblock of a queue without a record change only the queue.
@@ -276,8 +280,8 @@ RDELETE <reported queue ID>
 
 | Limit | Value |
 |---|---|
-| queues in New and In review; at the limit, `RRBusy` is returned for every active link | 1000 |
 | stored reports per queue | 200 |
+| age of reports without a comment that are dropped first | 72 hours |
 | comment | 1000 characters |
 | links per report, and per request of Add links | 10 |
 | request body | 16384 bytes |
@@ -310,7 +314,7 @@ Data that starts with `X` is decompressed with zstd first.
 `tests/ReportsTests.hs`, with the memory store and with PostgreSQL:
 
 - log records: encoding and parsing;
-- store: lists, Reported again, counts, the 200-report limit, the pending limit for new and for reported links, added links, deletion of one report and of all reports in each list, reports after the queue is deleted;
+- store: lists, Reported again, counts, the 200-report limit with old and recent reports, with and without comments, and its counts, added links, deletion of one report and of all reports in each list, reports after the queue is deleted;
 - store log: restart and compaction, with queues without reports;
 - server: link content of contact, invitation, group and compressed links; reports and every command, the daily quota, sessions, the login limit;
 - JSON: every command and response, encoded and parsed;
