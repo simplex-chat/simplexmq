@@ -1089,10 +1089,9 @@ blockStoreQueue info@BlockingInfo {reason} (q, QueueRec {status}) = do
         ExceptT $ setQueueReportStatus st rId $ RSBlocked reason
         pure status
   where
-    sendBlocked c@Client {sndQ} rId =
-      unlessM (atomically $ tryWriteTBQueue sndQ t) $
-        forkClient c "blockStoreQueue.sendBlocked" $
-          atomically $ writeTBQueue sndQ t
+    sendBlocked c@Client {sndQ} rId = do
+      sent <- atomically $ tryWriteTBQueue sndQ t
+      unless sent $ forkClient c "blockStoreQueue.sendBlocked" $ atomically $ writeTBQueue sndQ t
       where
         t = ([(NoCorrId, rId, ERR $ BLOCKED info)], [])
 

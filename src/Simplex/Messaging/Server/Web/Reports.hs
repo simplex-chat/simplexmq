@@ -496,11 +496,12 @@ updateReportedLink st q = \case
   CLFull _ -> pure $ Right ()
   CLShort l ->
     getRecipientReportedQueue @(StoreQueue s) qs (recipientId q) $>>= \case
-      Just ReportedQueue {reportedQueueId, link} | contactLinkQueueId link /= Left (shortLinkId l) ->
-        getQueueLinkData qs q (shortLinkId l) $>>= \d ->
-          if isRight $ linkContent l d
-            then setReportedLink @(StoreQueue s) qs reportedQueueId l
-            else pure $ Right ()
+      Just ReportedQueue {reportedQueueId, link}
+        | contactLinkQueueId link /= Left (shortLinkId l) ->
+            getQueueLinkData qs q (shortLinkId l) $>>= \d ->
+              if isRight $ linkContent l d
+                then setReportedLink @(StoreQueue s) qs reportedQueueId l
+                else pure $ Right ()
       _ -> pure $ Right ()
   where
     qs = queueStore st
