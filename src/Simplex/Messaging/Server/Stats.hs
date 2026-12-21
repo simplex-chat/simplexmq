@@ -61,6 +61,7 @@ import qualified Data.IntSet as IS
 import Data.Set (Set)
 import qualified Data.Set as S
 import Data.Text (Text)
+import Data.Time.Calendar (Day)
 import Data.Time.Calendar.Month (data MonthDay)
 import Data.Time.Calendar.OrdinalDate (mondayStartWeek)
 import Data.Time.Clock (UTCTime (..))
@@ -79,6 +80,7 @@ data ServerStats = ServerStats
     qDeletedNew :: IORef Int,
     qDeletedSecured :: IORef Int,
     qBlocked :: IORef Int,
+    qBlockedDay :: IORef Day,
     qSub :: IORef Int, -- only includes subscriptions when there were pending messages
     -- qSubNoMsg :: IORef Int, -- this stat creates too many STM transactions
     qSubAllB :: IORef Int, -- count of all subscription batches (with and without pending messages)
@@ -224,6 +226,7 @@ newServerStats ts = do
   qDeletedNew <- newIORef 0
   qDeletedSecured <- newIORef 0
   qBlocked <- newIORef 0
+  qBlockedDay <- newIORef $! utctDay ts
   qSub <- newIORef 0
   qSubAllB <- newIORef 0
   qSubAuth <- newIORef 0
@@ -293,6 +296,7 @@ newServerStats ts = do
         qDeletedNew,
         qDeletedSecured,
         qBlocked,
+        qBlockedDay,
         qSub,
         qSubAllB,
         qSubAuth,
@@ -505,6 +509,7 @@ setServerStats s d = do
   writeIORef (qDeletedNew s) $! _qDeletedNew d
   writeIORef (qDeletedSecured s) $! _qDeletedSecured d
   writeIORef (qBlocked s) $! _qBlocked d
+  writeIORef (qBlockedDay s) $! utctDay (_fromTime d)
   writeIORef (qSub s) $! _qSub d
   writeIORef (qSubAllB s) $! _qSubAllB d
   writeIORef (qSubAuth s) $! _qSubAuth d

@@ -31,6 +31,7 @@ import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
 import Data.Either (isLeft, isRight)
+import Data.IORef (writeIORef)
 import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
@@ -39,6 +40,7 @@ import Data.Maybe (isJust)
 import qualified Data.Set as S
 import Data.Text (Text)
 import Data.Text.Encoding (encodeUtf8)
+import Data.Time.Clock (UTCTime (..), addUTCTime, getCurrentTime, nominalDay)
 import Data.Word (Word16, Word8)
 import qualified Network.HTTP.Client as H1
 import qualified Network.HTTP.Types as N
@@ -57,7 +59,7 @@ import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Protocol (BlockingInfo (..), BlockingReason (..), EncDataBytes (..), EntityId (..), ErrorType (..), QueueMode (..), RecipientId, SParty (..), SenderId, SubscriptionMode (..), supportedSMPClientVRange, data SMPServer)
 import Simplex.Messaging.Protocol.Types (ClientNotice (..))
 import Simplex.Messaging.Server (BlockQueueError (..), blockSenderQueue, runSMPServerEnv, unblockSenderQueue)
-import Simplex.Messaging.Server.Env.STM (AStoreType (..), Env, ServerConfig (..), msgStore, newEnv, readWriteQueueStore)
+import Simplex.Messaging.Server.Env.STM (AStoreType (..), Env (serverStats), ServerConfig (..), msgStore, newEnv, readWriteQueueStore)
 import Simplex.Messaging.Server.Information (PGPKey (..), ServerContactAddress (..))
 import Simplex.Messaging.Server.MsgStore.STM (STMMsgStore)
 import Simplex.Messaging.Server.MsgStore.Types
@@ -65,6 +67,7 @@ import Simplex.Messaging.Server.QueueStore
 import Simplex.Messaging.Server.QueueStore.STM (STMQueueStore (..), setStoreLog)
 import Simplex.Messaging.Server.QueueStore.Types
 import Simplex.Messaging.Server.Reports
+import Simplex.Messaging.Server.Stats (ServerStats (qBlockedDay), ServerStatsData (_fromTime), getServerStatsData, setServerStats)
 import Simplex.Messaging.Server.StoreLog (StoreLogRecord (..), closeStoreLog)
 import Simplex.Messaging.Server.Web (EmbeddedContent (..))
 import Simplex.Messaging.Server.Web.Reports
@@ -110,6 +113,7 @@ reportsTests = do
       it "should find queues of short and full links" $ testReportedLinks msType
       it "should accept reports and process admin commands" $ testAdminCommands msType
       it "should unblock switched off queues and blocked queues with new reports" $ testUnblock msType
+      it "should start a new block quota on the next day and after a restart on the next day" $ testBlockQuota msType
       it "should add links to review" $ testAddLinks msType
       it "should limit wrong passwords per network" $ testLoginLimit msType
       it "should limit reports per address and network" $ testReportsPerMinute msType
@@ -789,6 +793,26 @@ testUnblock msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> 
   cmd (ACUnblock $ recipientId groupQ) `shouldReturn` AROk
   queueStatusOf st group `shouldReturn` EntityActive
   listOf groupRq `shouldReturn` Just RLProcessed
+
+testBlockQuota :: HasTestEnv => AStoreType -> IO ()
+testBlockQuota msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do
+  cmd <- adminLogin w env
+  contact <- createContactLink a contactData
+  contactId <- queueIdOf (msgStore env) contact
+  yesterday <- addUTCTime (-nominalDay) <$> getCurrentTime
+  let stats = serverStats env
+      block = cmd $ ACBlock contactId $ withoutNotice BRSpam
+      useQuota = do
+        replicateM_ 3 $ do
+          block `shouldReturn` AROk
+          cmd (ACUnblock contactId) `shouldReturn` AROk
+        block `shouldReturn` ARError (AEQuota 3)
+  useQuota
+  writeIORef (qBlockedDay stats) $ utctDay yesterday
+  useQuota
+  d <- getServerStatsData stats
+  setServerStats stats d {_fromTime = yesterday}
+  useQuota
 
 testAddLinks :: HasTestEnv => AStoreType -> IO ()
 testAddLinks msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do
