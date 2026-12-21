@@ -351,7 +351,7 @@ Data that starts with `X` is decompressed with zstd first.
 - log records: encoding and parsing;
 - store: lists, Reported again, counts, the 200-report limit with old and recent reports, with and without comments, and its counts, added links, deletion of one report and of all reports in each list, reports after the queue is deleted;
 - store log: restart and compaction, with queues without reports;
-- server: short and full links with a server domain, another domain and `simplex:`, two links of one queue; invitation links, and contact links with the sender ID of a messaging queue, and of queues without a mode, secured and not; link content of contact, group, relay and compressed links; reports and every command, the daily quota, sessions, the login limit;
+- server: short and full links with a server domain, another domain and `simplex:`, two links of one queue; invitation links, and contact links with the sender ID of a messaging queue, and of queues without a mode, secured and not; link content of contact, group, relay and compressed links; reports and every command, the daily quota, sessions, the login limit, the limits of reports;
 - JSON: every command and response, encoded and parsed;
 - HTTP: `/report` with one link, 10 links, 11 links and repeated links, contacts, Origin, content type, escaping; `/admin` with the right, a wrong and no token, login, and a command with and without a session; a wrong token has the same answer as an unknown address.
 
@@ -361,17 +361,17 @@ Data that starts with `X` is decompressed with zstd first.
 
 The scripts of the pages are checked in a browser before each review.
 
-## 10. Throttling, after the MVP
+## 10. Throttling
 
-- Limits of `POST /report`: 5 reports a minute per address, 30 per network.
+- Limits of `POST /report`: 5 reports a minute per address, 30 per network. A report with several links is counted once; a form with an error is not counted.
 - Address: IPv4 address or IPv6 /64; network: IPv4 /24 or IPv6 /48; both from the peer address of the connection.
 - Key: SHA-256 of a random salt, made at each start, and the address or network.
 - Counts: fixed one-minute windows in memory, at most 32768 keys.
-- Over the limit: `429` with `Retry-After`.
+- Over the limit: `429` with `Retry-After: 60` and the filled form; the report is neither stored nor counted.
 
 ```mermaid
 flowchart LR
-  P[POST /report] --> A{address key: under 5 this minute}
+  P[POST /report, valid form] --> A{address key: under 5 this minute}
   A -- no --> T[429, Retry-After]
   A -- yes --> N{network key: under 30 this minute}
   N -- no --> T

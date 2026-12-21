@@ -46,7 +46,8 @@ Rules:
 - R12 (U1, U9). A deleted link and a link that never existed are answered in the same way, and the answer to a report is the same with and without earlier reports.
 - R13 (U7). In Add links, a deleted link with reports is shown as Deleted, with its reports; without reports, it is shown as a link that does not exist.
 - R14 (U7). Review all moves the active links to In review, except those already there; Block all blocks the active links. Blocked, deleted and missing links are skipped.
-- R15 (U1, U5). A report about an active link is always accepted. Above 200 stored reports of a link, old ones are dropped, those without a comment first; the counts of reports are not reduced.
+- R20 (U1, U9). After 5 reports in a minute from one address, or 30 from one network, the form is shown again with its text and "Too many reports were sent from your network, please try again in a minute."
+- R15 (U1, U5). Within the limits of R20, a report about an active link is always accepted. Above 200 stored reports of a link, old ones are dropped, those without a comment first; the counts of reports are not reduced.
 - R16 (U1, U7, U9). Short and full links of addresses, groups, channels and relays are accepted, with any domain and with `simplex:`. One-time invitation links are not accepted, and their link pages have no report link. Links of the same queue have one entry in the lists.
 - R17 (U4). A full link has no profile on the server; the operator sees the link, its status and reports.
 - R18 (U4, U6, U7). For a full link of a queue without a recorded mode, a red warning is shown in the entry of the link and in the confirmation of Block: "The server does not know if this is an address or a one-time invitation. It is recommended to verify this link by connecting to it."
