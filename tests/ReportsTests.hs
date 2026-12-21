@@ -436,6 +436,17 @@ testDeleteReports st = do
   deleteReport rq second' `shouldReturn` Left AUTH
   deleteReports rq `shouldReturn` Left AUTH
 
+  forM_ [(RSReview, RLReview, RLReview), (RSDismissed, RLProcessed, RLReported)] $ \(status, list, listAfterReport) -> do
+    report "only" 1002
+    rqId <- reportedQueueIdOf st rId
+    setStatus st rqId status 1003
+    reportIdOf rqId "only" >>= deleteReport rqId >>= (`shouldBe` Right ())
+    reportCounts st rqId `shouldReturn` Just (list, 0, 0)
+    report "after status" 1004
+    reportCounts st rqId `shouldReturn` Just (listAfterReport, 1, 1)
+    deleteReports rqId `shouldReturn` Right ()
+    reportedQueue st rqId `shouldReturn` Nothing
+
   report "before review" 1010
   rq' <- reportedQueueIdOf st rId
   setStatus st rq' RSDismissed 1020
