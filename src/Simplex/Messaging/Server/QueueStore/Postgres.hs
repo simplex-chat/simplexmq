@@ -540,9 +540,8 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
   getQueueReports :: PostgresQueueStore q -> ReportedQueueId -> IO (Either ErrorType [(QueueReportId, QueueReport)])
   getQueueReports st rqId =
     E.uninterruptibleMask_ $ runExceptT $ withDB' "getQueueReports" st $ \db ->
-      map toReport <$> DB.query db "SELECT queue_report_id, reason, comment, reported_at FROM queue_reports WHERE reported_queue_id = ? ORDER BY queue_report_id DESC" (Only rqId)
-    where
-      toReport (rId, reason, comment, reportedAt) = (rId, QueueReport {reason, comment, reportedAt})
+      map (\(Only rId :. r) -> (rId, r))
+        <$> DB.query db "SELECT queue_report_id, reason, comment, reported_at FROM queue_reports WHERE reported_queue_id = ? ORDER BY queue_report_id DESC" (Only rqId)
 
   getReportCounts :: PostgresQueueStore q -> IO (Either ErrorType (M.Map ReportList Int))
   getReportCounts st =
@@ -557,7 +556,7 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
         rq <- ExceptT $ lockReportedQueue db rqId
         r <-
           ExceptT
-            $ firstRow (\(reason, comment, reportedAt) -> QueueReport {reason, comment, reportedAt}) AUTH
+            $ firstRow id AUTH
             $ DB.query db "DELETE FROM queue_reports WHERE reported_queue_id = ? AND queue_report_id = ? RETURNING reason, comment, reported_at" (rqId, rId)
         [Only hasReports] <- liftIO $ DB.query db "SELECT EXISTS (SELECT 1 FROM queue_reports WHERE reported_queue_id = ?)" (Only rqId)
         liftIO $
@@ -622,6 +621,11 @@ instance FromRow ReportedQueue where
     (reportedQueueId, queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, reportCount, newReportCount) <- fromRow
     pure ReportedQueue {reportedQueueId, queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, reportCount, newReportCount}
 
+instance FromRow QueueReport where
+  fromRow = do
+    (reason, comment, reportedAt) <- fromRow
+    pure QueueReport {reason, comment, reportedAt}
+
 batchInsertServices :: [STMService] -> PostgresQueueStore q -> IO Int64
 batchInsertServices services' toStore =
   withTransaction (dbStore toStore) $ \db ->
@@ -643,7 +647,7 @@ getAllQueueReports st =
   withTransaction (dbStore st) $ \db -> do
     rqs <- DB.query_ db (reportedQueueQuery <> " ORDER BY reported_queue_id")
     rs <- DB.query_ db "SELECT reported_queue_id, queue_report_id, reason, comment, reported_at FROM queue_reports ORDER BY queue_report_id DESC"
-    let reports = M.fromListWith (flip (<>)) $ map (\(rqId, rId, reason, comment, reportedAt) -> (rqId, [(rId, QueueReport {reason, comment, reportedAt})])) rs
+    let reports = M.fromListWith (flip (<>)) $ map (\((rqId, rId) :. r) -> (rqId, [(rId, r)])) rs
     pure $ map (\rq@ReportedQueue {reportedQueueId} -> (rq, M.findWithDefault [] reportedQueueId reports)) rqs
 
 batchInsertQueues :: StoreQueueClass q => Bool -> M.Map RecipientId q -> PostgresQueueStore q' -> IO Int64
