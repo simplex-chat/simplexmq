@@ -61,7 +61,7 @@
     if (!response.ok) throw new Error(`Server error: ${response.status}.`)
     const result = await response.json()
     if (result.type !== "error") return result.data
-    if (result.data.type === "session") sessionStorage.removeItem(SESSION_KEY)
+    if (result.data.type === "session" && session() === token) sessionStorage.removeItem(SESSION_KEY)
     throw new AdminError(result.data)
   }
 
