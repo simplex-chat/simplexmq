@@ -15,6 +15,10 @@ document.addEventListener("input", (e) => {
   if (e.target.id === "links") limitLinks(e.target)
 })
 
+document.addEventListener("submit", (e) => {
+  if (!e.defaultPrevented) e.target.querySelector("button[type=submit]").disabled = true
+})
+
 window.addEventListener("pageshow", () => {
   const field = document.getElementById("links")
   if (field) limitLinks(field)
