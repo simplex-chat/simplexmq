@@ -391,33 +391,31 @@
     return listView(LISTS.includes(view) ? view : "new")
   }
 
-  const failedView = async (error) => {
-    if (error.type === "notFound") return [errorText(error.message), h("p", {class: "reports-text"}, h("a", {href: "#new"}, "Back to the list"))]
-    return [errorText(error.message), h("p", {}, action("Try again", () => showAndFocus()))]
-  }
+  const failedView = ({type}) =>
+    type === "notFound" ? [h("p", {class: "reports-text"}, h("a", {href: "#new"}, "Back to the list"))] : [h("p", {}, action("Try again", () => showAndFocus()))]
 
   const show = async () => {
     const view = ++shownView
-    let sessionError = null
+    let viewError = null
     let content = null
     if (session()) {
       try {
         content = await currentView()
       } catch (e) {
-        if (session()) content = await failedView(e)
-        else sessionError = e
+        viewError = e
+        content = failedView(e)
       }
     }
     if (view !== shownView) return
-    const shownError = sessionError || commandError
+    const errors = new Set([commandError, viewError].filter(Boolean).map((e) => e.message))
     commandError = null
     const heading = session() ? "Reports" : "Log in"
     title.textContent = heading
     document.title = "SimpleX Chat - " + heading
-    admin.replaceChildren(...(shownError ? [errorText(shownError.message)] : []), ...(session() ? content : loginView()))
+    admin.replaceChildren(...[...errors].map(errorText), ...(session() ? content : loginView()))
     const links = document.getElementById("links")
     if (links) limitLinks(links)
-    if (shownError || location.hash !== shownHash) scrollTo({top: 0, behavior: "instant"})
+    if (errors.size > 0 || location.hash !== shownHash) scrollTo({top: 0, behavior: "instant"})
     shownHash = location.hash
   }
 
