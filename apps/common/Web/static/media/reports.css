@@ -52,6 +52,10 @@ html:not(.dark) .sun {
   overflow-wrap: anywhere;
 }
 
+.reports-text {
+  white-space: pre-line;
+}
+
 .reports-name {
   font-weight: 600;
 }
