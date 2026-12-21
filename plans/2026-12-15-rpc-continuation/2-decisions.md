@@ -97,3 +97,13 @@ The owner's decisions, each with its date and place.
 - Date: 2026-12-18
 - Place: the SimpleX group of the cc Claude Code session, the owner's messages on restarts.
 - Shapes: R11, R13
+
+## Notifications
+
+### D11 (Q11). Notifications off for reply queues
+
+- Decision: reply queues keep notifications off for now, as today, also while they wait for later blobs.
+  Later blobs are received when the app runs.
+- Date: 2026-12-21
+- Place: the open questions page of the cc Claude Code session, question Q11, option C.
+- Shapes: R14

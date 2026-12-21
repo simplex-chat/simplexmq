@@ -28,9 +28,8 @@ Two services need more:
 2. The agent does not read the replies. Their encoding, and how the blobs of an exchange relate, are decided
    by the service and the client application.
 3. The security objectives of the service RPC RFC hold for every reply message.
-4. A client waits for later replies at the cost of an open reply queue, in the background too,
-   and an exchange continues across restarts of both agents. For apps that receive in the background
-   through push notifications, the reply queue gets notifications (open question Q11 of the plan).
+4. A client waits for later replies at the cost of an open reply queue, and receives them while it runs.
+   An exchange continues across restarts of both agents.
 5. Clients of today keep working: a reply of one message is the reply message of today.
 
 ## Solution
@@ -50,7 +49,7 @@ The application cancels an exchange by its connection's ID, which deletes the re
 
 Both agents store an exchange after its first blob. The service's agent accepts later replies,
 and delivers the stored blobs in order, also after its restart. The client's reply queue is subscribed
-as any other queue, so later blobs arrive after a restart and while the application is in the background.
+as any other queue, so later blobs arrive while the application runs, also after a restart.
 Only the client's wait for the first blob is held in memory, by the call.
 
 The directory sends all blobs of a page in one reply. The name service sends a reply at each step of a purchase.
@@ -125,8 +124,7 @@ and their times.
 - After the first blob, the agent sets no time limit for the exchange. The application decides how long it waits,
   and cancels. The agent deletes a reply connection only as a leak guard, 23 days after its last blob:
   the 2 days of the service's cleanup and the 21 days for which a router keeps an undelivered message.
-- Proposed, pending the plan's question Q11: once a first blob with more arrives, the agent turns notifications on
-  for the reply queue, so that later blobs reach an application in the background through push notifications.
+- The reply queue keeps notifications off, as today: later blobs arrive while the application runs.
 
 ### Clients of today
 

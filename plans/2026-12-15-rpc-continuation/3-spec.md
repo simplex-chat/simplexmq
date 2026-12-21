@@ -96,8 +96,7 @@ The requester's agent, for one request (`serviceRequests` and the reply connecti
 ```text
 Waiting   + confirmation P (final)          -> Done:      the call returns (blob, Nothing); delete
 Waiting   + confirmation Q (more)           -> Receiving: store the ratchet, the queue's DH secret, the message hash,
-                                                          the cleanup time; notifications on (Q11);
-                                                          the call returns (blob, Just connId)
+                                                          the cleanup time; the call returns (blob, Just connId)
 Waiting   + confirmation J (rejection)      -> Failed:    the call fails with ASERejected
 Waiting   + the call's timeout              -> Failed:    the call fails with ASETimeout; delete
 Waiting   + a confirmation without an entry -> Failed:    ERR ASENoPendingRequest, as today;
@@ -115,6 +114,7 @@ Only Waiting is held in memory, by the call. A Receiving reply connection is ide
 a receiving connection with `service_request_expires_at` and its confirmation processed.
 Its queue is subscribed at start as any other,
 so its blobs arrive as events after a restart and after a stop of the agent too.
+By D11, its notifications stay off, as at its creation ([Agent.hs:1861][a1861]).
 
 Receiving has no time limit for the exchange: the app ends the wait with `cancelServiceRequest`.
 The agent deletes an abandoned reply connection only as a leak guard, 23 days after its last blob:
@@ -388,8 +388,7 @@ Agent.hs, the requester:
 - The `JOIN` worker puts its error into the call's `TMVar` ([Agent.hs:2296-2308][a2295]).
 - `processConnInfo` ([Agent.hs:3984-4002][a3983]): for `AgentServiceResponse` with `SRMore`,
   stores the ratchet, the queue's DH secret and the message hash, as `processConf` and `AgentConnInfo` do
-  ([Agent.hs:4012-4019][a4011], [Agent.hs:4032-4034][a4031]), and the cleanup time; turns notifications on,
-  as `toggleConnectionNtfs` does ([Agent.hs:3357-3373][a3356]), pending Q11; then fills the `TMVar`.
+  ([Agent.hs:4012-4019][a4011], [Agent.hs:4032-4034][a4031]), and the cleanup time; then fills the `TMVar`.
   A confirmation without an entry is `ERR ASENoPendingRequest`, as today ([Agent.hs:3998-4002][a3997]).
 - `processSMP` ([Agent.hs:3692-3881][a3691]), on a receiving connection with `serviceRequestExpiresAt`:
   - `A_SRV_REPLY` with integrity `MsgOk` is notified as `SREPLY`, and the cleanup time is moved;
@@ -450,7 +449,6 @@ In tests/AgentTests/FunctionalAPITests.hs, beside the tests of today ([Functiona
 | R13 | an async first reply of 2 blobs with the reply router down and a restart before `ICReply`: both delivered |
 | R13 | the same: neither `AUTH` nor `MERR` at the service |
 | R13 | the service's agent restarted between two replies: a later reply by the invitation's ID is delivered |
-| R14 | a first blob with more turns notifications on for the reply queue; the final blob or cancel deletes them |
 | R5 | a message other than `A_SRV_REPLY` on a reply connection is prohibited, and no `SREPLY` is notified |
 | — | `SSENT` after the final blob only |
 
@@ -471,7 +469,7 @@ One pull request in simplexmq, from branch `ep/rpc-continuation`:
 3. The requester's side:
    - the call's result and the confirmation that more follow;
    - later blobs as events, and errors;
-   - cancel, notifications (Q11), and the cleanup time of the reply connection.
+   - cancel, and the cleanup time of the reply connection.
 4. The functional tests of section 7, then the RFC, the implementation plan and protocol/agent-protocol.md.
 
 simplex-chat calls `sendServiceReplyAsync` once ([Commands.hs:1580][cm1580])
@@ -519,6 +517,7 @@ and `sendServiceRequestAsync` once ([Commands.hs:6573][cm6573]). When it updates
 [a1806]: ../../src/Simplex/Messaging/Agent.hs#L1807-L1813
 [a1814]: ../../src/Simplex/Messaging/Agent.hs#L1815-L1829
 [a1855]: ../../src/Simplex/Messaging/Agent.hs#L1856-L1872
+[a1861]: ../../src/Simplex/Messaging/Agent.hs#L1861
 [a2013]: ../../src/Simplex/Messaging/Agent.hs#L2014-L2015
 [a2072]: ../../src/Simplex/Messaging/Agent.hs#L2073-L2076
 [a2220]: ../../src/Simplex/Messaging/Agent.hs#L2221-L2224
@@ -533,7 +532,6 @@ and `sendServiceRequestAsync` once ([Commands.hs:6573][cm6573]). When it updates
 [a1812]: ../../src/Simplex/Messaging/Agent.hs#L1813
 [a1581]: ../../src/Simplex/Messaging/Agent.hs#L1582-L1589
 [a3050]: ../../src/Simplex/Messaging/Agent.hs#L3051
-[a3356]: ../../src/Simplex/Messaging/Agent.hs#L3357-L3373
 [a3997]: ../../src/Simplex/Messaging/Agent.hs#L3998-L4002
 [a2662]: ../../src/Simplex/Messaging/Agent.hs#L2663-L2674
 [a2697]: ../../src/Simplex/Messaging/Agent.hs#L2698

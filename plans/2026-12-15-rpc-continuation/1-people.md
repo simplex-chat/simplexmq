@@ -49,8 +49,8 @@ the draft [#7939][pr7939] cuts a page to what fits one message, often one entry.
 
 The directory sends all blobs of a page in one reply (U1).
 A name service sends a reply at each step of a purchase, commit and then reveal (U3).
-A purchase can take several hours in the worst case; the app waits for its replies, also in the background
-with notifications (R14, Q11), and it can still send a new request later.
+A purchase can take several hours in the worst case. The app waits for its replies and receives them while it runs
+(R14); it can still send a new request later.
 
 ## 3. Product surface
 
@@ -138,8 +138,8 @@ sequenceDiagram
   with later replies, by the request's ID that it received with the request.
   A repeated first reply is taken as the same reply and stores nothing again;
   a failed one leaves the stored reply to its repeat.
-- **R14** (U3; Q11). Once a first blob with more arrives, the requester's agent turns notifications on
-  for the reply queue, so that later blobs reach an app in the background.
+- **R14** (U3; D11). A reply queue keeps notifications off, as today:
+  later blobs reach the app while it runs.
 
 ## 6. System design
 
@@ -250,7 +250,7 @@ Design choices, each with its reason:
   The app matches the events by the connection's ID that the call returned; an app that routes them to callbacks
   keeps its own map from IDs to callbacks, as for directory search.
   For a name purchase that takes hours, the open reply queue costs only messages, without a new connection;
-  the app waits in the background instead of polling, with notifications for the reply queue (Q11).
+  the app waits instead of polling, and receives later blobs while it runs (D11).
   An app keeps the events of an ID it does not know until its pending request calls return;
   a reply connection that none of them returns is one the app does not know, and the app cancels it.
 - **Cancel by the reply connection.** The call returns the reply connection's ID with a first blob
