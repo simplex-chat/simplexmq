@@ -118,6 +118,7 @@ stateDiagram-v2
   InReview --> [*]: Delete all reports
   Dismissed --> [*]: Delete all reports
   Unblocked --> [*]: Delete all reports
+  Blocked --> [*]: Delete all reports, if the queue is deleted
 ```
 
 Lists:

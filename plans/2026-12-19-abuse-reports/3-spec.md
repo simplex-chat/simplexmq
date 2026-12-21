@@ -37,7 +37,9 @@ flowchart LR
 | `Server/Main.hs` | `[WEB] admin_password` and `admin_page_token`, contacts, routes; reports in `database import` and `database export` |
 | `apps/common/Web/static/reports.html` | template of `/report` and `/admin` |
 | `apps/common/Web/static/media/admin.js` | views of `/admin` |
-| `apps/common/Web/static/media/report.js` | link count on `/report` |
+| `apps/common/Web/static/media/report.js` | limit of links and one submit, on `/report` and `/admin` |
+| `apps/common/Web/static/media/theme.js` | light and dark theme of `/report` and `/admin` |
+| `apps/common/Web/static/media/reports.css` | styles of `/report`, `/admin` and the warning on the link page |
 | `apps/common/Web/static/link.html`, `media/contact.js` | report link on the pages of contact links, with the short or full link filled in, and warning |
 
 ## 2. Types
@@ -337,8 +339,8 @@ RDELETE <reported queue ID>
 - Login limit: 3 wrong passwords an hour per network, IPv4 /24 or IPv6 /48 of the peer address of the connection; the limit of a network includes each of its addresses. Over it, every login is answered with `AELoginLimit`.
 - An attempt is counted before the password is compared, and a right password is not counted. The counts are kept in memory, for at most 32768 networks, in windows of one hour.
 - Session token: 32 random bytes, kept in server memory for 12 hours; the admin page keeps it in `sessionStorage`. The page token stays in the address, and commands are sent to the same address. Log out and a restart of the server end the session.
-- `POST /report`: the Origin header, when sent, must match the Host header; the body must be a URL-encoded form.
-- `POST /admin`: the body must be JSON.
+- `POST /report` and `POST /admin`: the Origin header, when sent, must match the Host header.
+- The body of `POST /report` must be a URL-encoded form, and the body of `POST /admin` must be JSON.
 - Headers of every response: `Content-Security-Policy` without inline scripts and styles, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, `Cache-Control: no-store`.
 - Text from links and reports is HTML-escaped on `/report` and set as text on `/admin`. Profile images are shown only as the `data:` URIs of the apps: `image/png` and `image/jpg` in base64, with a PNG or sequential JPEG image of at most 2048 pixels a side. For any other image, the page says that the picture is not shown.
 
