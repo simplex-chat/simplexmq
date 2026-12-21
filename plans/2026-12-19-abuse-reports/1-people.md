@@ -46,6 +46,8 @@ Rules:
 - R13 (U7). In Add links, a deleted link with reports is shown as Deleted, with its reports; without reports, it is shown as a link that does not exist.
 - R14 (U7). Review all moves the active links to In review, except those already there; Block all blocks the active links. Blocked, deleted and missing links are skipped.
 - R15 (U1, U5). A report about an active link is always accepted. Above 200 stored reports of a link, old ones are dropped, those without a comment first; the counts of reports are not reduced.
+- R16 (U1, U7, U9). Short and full links are accepted, with any domain and with `simplex:`. Links of the same queue have one entry in the lists.
+- R17 (U4). A full link has no profile on the server; the operator sees the link, its status and reports.
 - R7 (U5). A report is new when it was received after the operator's last decision about the link.
 - R8 (U6). A blocked link stays in Blocked when its reports are deleted.
 - R9 (U3). After 3 wrong passwords in an hour from one network, login from it is refused until the hour ends.

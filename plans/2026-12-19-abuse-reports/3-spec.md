@@ -37,7 +37,7 @@ flowchart LR
 | `apps/common/Web/static/reports.html` | template of `/report` and `/admin` |
 | `apps/common/Web/static/media/admin.js` | views of `/admin` |
 | `apps/common/Web/static/media/report.js` | link count on `/report` |
-| `apps/common/Web/static/link.html`, `media/contact.js` | report link and warning |
+| `apps/common/Web/static/link.html`, `media/contact.js` | report link with the short or full link filled in, and warning |
 
 ## 2. Types
 
@@ -59,7 +59,7 @@ type QueueReportId = Int64
 data ReportedQueue = ReportedQueue
   { reportedQueueId :: ReportedQueueId,
     queueRecipientId :: Maybe RecipientId,
-    link :: AConnShortLink,
+    link :: AConnectionLink,
     reportStatus :: ReportStatus,
     statusAt :: SystemSeconds,
     reportCount :: Int,
@@ -69,13 +69,13 @@ data ReportedQueue = ReportedQueue
 data ReportList = RLNew | RLReview | RLReported | RLBlocked | RLProcessed
 
 class QueueStoreClass q s where
-  addQueueReport :: s -> q -> AConnShortLink -> QueueReport -> IO (Either ErrorType ())
-  addReviewedQueue :: s -> q -> AConnShortLink -> SystemSeconds -> IO (Either ErrorType ())
+  addQueueReport :: s -> q -> AConnectionLink -> QueueReport -> IO (Either ErrorType ())
+  addReviewedQueue :: s -> q -> AConnectionLink -> SystemSeconds -> IO (Either ErrorType ())
   setReportStatus :: s -> ReportedQueueId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType ())
   getReportedQueues :: s -> ReportList -> Int -> IO (Either ErrorType [ReportedQueue])
   getReportedQueue :: s -> ReportedQueueId -> IO (Either ErrorType (Maybe ReportedQueue))
   getRecipientReportedQueue :: s -> RecipientId -> IO (Either ErrorType (Maybe ReportedQueue))
-  getLinkReportedQueue :: s -> LinkId -> IO (Either ErrorType (Maybe ReportedQueue))
+  getLinkReportedQueue :: s -> AConnectionLink -> IO (Either ErrorType (Maybe ReportedQueue))
   getQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType [(QueueReportId, QueueReport)])
   getReportCounts :: s -> IO (Either ErrorType (Map ReportList Int))
   deleteQueueReport :: s -> ReportedQueueId -> QueueReportId -> IO (Either ErrorType ())
@@ -86,14 +86,14 @@ Report page:
 
 ```haskell
 data ReportRequest = ReportRequest
-  { links :: NonEmpty AConnShortLink,
+  { links :: NonEmpty AConnectionLink,
     reason :: Maybe BlockingReason,
     comment :: Text
   }
 
 data ReportResponse = RRAccepted | RRBlocked BlockingReason | RRNotHosted | RRBusy
 
-processReport :: MsgStoreClass s => s -> ReportRequest -> IO (NonEmpty (AConnShortLink, ReportResponse))
+processReport :: MsgStoreClass s => s -> ReportRequest -> IO (NonEmpty (AConnectionLink, ReportResponse))
 ```
 
 Admin page:
@@ -104,8 +104,8 @@ data AdminCommand
   | ACLogout
   | ACGetList ReportList
   | ACGetReports ReportedQueueId
-  | ACGetLinks (NonEmpty AConnShortLink)
-  | ACAddLink AConnShortLink
+  | ACGetLinks (NonEmpty AConnectionLink)
+  | ACAddLink AConnectionLink
   | ACReview ReportedQueueId
   | ACBlock RecipientId BlockingReason
   | ACUnblock RecipientId
@@ -121,7 +121,7 @@ data AdminResponse
   | ARError AdminError
 
 data AdminLink = AdminLink
-  { link :: AConnShortLink,
+  { link :: AConnectionLink,
     linkState :: Maybe LinkState,
     reported :: Maybe ReportedQueue
   }
@@ -129,15 +129,22 @@ data AdminLink = AdminLink
 data LinkState = LinkState
   { queueId :: RecipientId,
     queueStatus :: ServerEntityStatus,
-    content :: Either String LinkContent
+    content :: Maybe (Either String LinkContent)
   }
 
 data AdminError = AELogin | AELoginLimit | AESession | AENotFound | AEList ReportList | AEQuota Int | AEStore ErrorType
 ```
 
-- `ACGetList` and `ACGetLinks` both return `ARLinks`; a deleted link has only `reported`, found by its link ID; a link that does not exist has neither.
+- `ACGetList` and `ACGetLinks` both return `ARLinks`; a deleted link has only `reported`, found by its link ID or sender ID; a link that does not exist has neither.
 - "Review all" and "Block all" are sent as one command per link.
-- Only short links are accepted. The link ID of a contact link is derived from its key; the link ID of an invitation link is in the link.
+- `AConnectionLink` is a short or a full link; its parser accepts any domain and `simplex:`.
+- The queue of a link is found by the IDs in the link, whatever its domain:
+  - short contact link: by the link ID derived from its key;
+  - short invitation link: by the link ID in the link;
+  - full link: by the sender IDs of its queues, the first queue found on this server.
+- `content` is `Nothing` for a full link.
+- Links of one request that have the same queue are stored as one report.
+- A stored full link is replaced when a short link of the same queue is reported or added and the link data is decrypted with its key.
 
 ## 3. Lists
 
@@ -225,8 +232,9 @@ erDiagram
   reported_queues {
     BIGINT reported_queue_id PK
     BYTEA recipient_id "UNIQUE, NULL after the queue is deleted"
+    BYTEA sender_id
     BYTEA link_id
-    BYTEA short_link
+    BYTEA link
     TEXT report_status
     BIGINT status_at
     BIGINT report_count
@@ -245,13 +253,15 @@ Table `reported_queues`:
 
 - `reported_queue_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`
 - `recipient_id BYTEA UNIQUE`, NULL after the queue is deleted
-- `link_id BYTEA NOT NULL`
-- `short_link BYTEA NOT NULL`
+- `sender_id BYTEA NOT NULL`
+- `link_id BYTEA`, NULL for a queue without a short link
+- `link BYTEA NOT NULL`, as reported
 - `report_status TEXT NOT NULL`
 - `status_at BIGINT NOT NULL`
 - `report_count BIGINT NOT NULL`
 - `new_report_count BIGINT NOT NULL`
 - index `(report_status, status_at)`
+- index `sender_id`
 - index `link_id`
 
 Table `queue_reports`:
@@ -266,7 +276,7 @@ Table `queue_reports`:
 Records of `smp-server-store.log`:
 
 ```
-RQUEUE <reported queue ID> <recipient ID, empty after deletion> <link> <status> <seconds>
+RQUEUE <reported queue ID> <recipient ID, empty after deletion> <sender ID> <link ID, may be empty> <link> <status> <seconds>
 REPORT <reported queue ID> <report ID> <spam|content|other> <seconds> <JSON comment>
 RSTATUS <reported queue ID> <new|review|blocked=spam|blocked=content|dismissed|unblocked> <seconds> <reports> <new reports>
 RREMOVE <reported queue ID> <report ID>
@@ -284,7 +294,7 @@ RDELETE <reported queue ID>
 | age of reports without a comment that are dropped first | 72 hours |
 | comment | 1000 characters |
 | links per report, and per request of Add links | 10 |
-| request body | 16384 bytes |
+| request body | 65536 bytes |
 | queues shown in a list | 100 |
 
 ## 7. Admin access
@@ -302,7 +312,7 @@ RDELETE <reported queue ID>
 
 ## 8. Link content
 
-The server decrypts the link data with the key in the link for the admin page and reads, from the JSON of the app:
+The server decrypts the link data with the key in the short link for the admin page and reads, from the JSON of the app:
 
 - `profile`, `groupProfile` or `relayProfile`: `displayName`, `fullName`, `shortDescr`, `description`, `image`;
 - `message.text`.
@@ -316,7 +326,7 @@ Data that starts with `X` is decompressed with zstd first.
 - log records: encoding and parsing;
 - store: lists, Reported again, counts, the 200-report limit with old and recent reports, with and without comments, and its counts, added links, deletion of one report and of all reports in each list, reports after the queue is deleted;
 - store log: restart and compaction, with queues without reports;
-- server: link content of contact, invitation, group and compressed links; reports and every command, the daily quota, sessions, the login limit;
+- server: short and full links with a server domain, another domain and `simplex:`, two links of one queue; link content of contact, invitation, group and compressed links; reports and every command, the daily quota, sessions, the login limit;
 - JSON: every command and response, encoded and parsed;
 - HTTP: `/report` with one link, 10 links, 11 links and repeated links, contacts, Origin, content type, escaping; `/admin` with the right, a wrong and no token, login, and a command with and without a session; a wrong token has the same answer as an unknown address.
 
