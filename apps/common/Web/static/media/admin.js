@@ -13,6 +13,7 @@
   const NOTICES_ADD_UP = "The notices of several links of one owner are added up."
   const SESSION_KEY = "smp_admin_session"
   const DOUBLE_CLICK_MS = 500
+  const MAX_SHOWN_TEXT = 1000
   const MISSING_LINK = "This link does not exist on this server."
   const IMAGE_NOT_SHOWN = "The profile picture is not shown: it is too large, or its format is not supported."
   const CONTACT_LINKS_ONLY = "Only links of SimpleX addresses, groups and channels are accepted"
@@ -82,6 +83,14 @@
   const errorText = (text) => h("p", {class: "reports-error", role: "alert"}, text)
   const meta = (...content) => h("p", {class: "reports-meta"}, ...content)
   const action = (label, click, danger = false) => h("button", {type: "button", class: "reports-action" + (danger ? " reports-action-danger" : ""), click}, label)
+  const profileText = (cls, text) => {
+    if (text.length <= MAX_SHOWN_TEXT) return h("p", {class: cls}, text)
+    const shown = h("p", {class: cls, tabindex: "-1"}, text.slice(0, MAX_SHOWN_TEXT) + "… ", action("Show all", () => {
+      shown.replaceChildren(text)
+      shown.focus({preventScroll: true})
+    }))
+    return shown
+  }
   const submitButton = (label) => h("div", {}, h("button", {type: "submit", class: "reports-action"}, label))
 
   const timeText = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC"
@@ -248,7 +257,7 @@
     return [
       h("div", {class: "reports-content"},
         c.image && c.image.type === "picture" ? h("span", {class: "reports-picture", tabindex: "0", role: "img", "aria-label": "Blurred picture"}, h("img", {class: "reports-image", alt: "", src: c.image.data})) : null,
-        h("div", {}, h("p", {class: "reports-name"}, name), [c.shortDescr, c.description, c.message].filter(Boolean).map(par), c.image && c.image.type === "notShown" ? meta(IMAGE_NOT_SHOWN) : null))
+        h("div", {}, profileText("reports-name", name), [c.shortDescr, c.description, c.message].filter(Boolean).map((text) => profileText("reports-text", text)), c.image && c.image.type === "notShown" ? meta(IMAGE_NOT_SHOWN) : null))
     ]
   }
 

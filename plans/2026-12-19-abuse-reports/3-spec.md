@@ -353,6 +353,8 @@ The server decrypts the link data with the key in the short link for the admin p
 - exactly one of `profile`, `groupProfile` and `relayProfile`: `displayName`, `fullName`, `shortDescr`, `description`, `image`;
 - `message.text`.
 
+Of a name, description or message of more than 1000 characters, the page shows the first 1000 and "Show all", which shows the rest.
+
 Data that starts with `X` is decompressed with zstd first, up to 65536 bytes, as in the apps.
 
 ## 9. Tests
