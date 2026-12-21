@@ -256,7 +256,7 @@
     const {link, linkState, reported} = l
     const list = reported ? listOf(reported) : null
     const id = reported && reported.reportedQueueId
-    const review = action("Review", () => run(() => (list === "new" ? send("review", id) : send("addLink", link))))
+    const review = action("Review", () => run(() => (addView ? send("addLink", link) : send("review", id))))
     const canReview = linkState && !isBlocked(l) && (list === "new" || (addView && list !== "review"))
     const queueAction = !linkState ? null : isBlocked(l) ? action("Unblock", () => run(() => send("unblock", linkState.queueId))) : action("Block", () => blockLink(l), true)
     const canDismiss = list === "new" || list === "review" || list === "reported"
