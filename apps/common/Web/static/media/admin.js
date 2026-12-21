@@ -40,7 +40,7 @@
       case "session": return "Log in again."
       case "notFound": return "This link or its reports are not on this server."
       case "list": return `This action is not available for a link in the list ${LIST_TITLES[data]}.`
-      case "quota": return `The daily limit of ${data} blocked links is reached.`
+      case "quota": return data < 0 ? "Blocking is prohibited in the server settings." : `The daily limit of ${data} blocked links is reached.`
       default: return `Server error: ${JSON.stringify(data)}.`
     }
   }
@@ -166,8 +166,9 @@
         try {
           await command(l)
         } catch (e) {
-          if (!(e instanceof AdminError) || e.type === "session") throw e
+          if (e.type === "session") throw e
           errors.push(`${l.link}: ${e.message}`)
+          if (!(e instanceof AdminError)) break
         }
       }
       if (errors.length > 0) throw new Error(errors.join("\n"))
