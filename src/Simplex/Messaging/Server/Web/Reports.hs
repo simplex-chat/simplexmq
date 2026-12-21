@@ -330,10 +330,10 @@ processAdminCommand w env addr token_ = \case
     sessionCommand = \case
       ACGetList list -> do
         rqs <- storeResult $ getReportedQueues @(StoreQueue s) qs list maxShownQueues
-        linksResponse =<< mapM (liftIO . reportedLink st) rqs
+        linksResponse =<< mapM (storeResult . reportedLink st) rqs
       ACGetReports rqId -> do
         rq <- reportedQueue rqId
-        l <- liftIO $ reportedLink st rq
+        l <- storeResult $ reportedLink st rq
         ARReports l <$> storeResult (getQueueReports @(StoreQueue s) qs rqId)
       ACGetLinks ls -> linksResponse =<< mapM adminLink (L.toList ls)
       ACAddLink link ->
@@ -383,7 +383,7 @@ processAdminCommand w env addr token_ = \case
         Left AUTH ->
           linkReportedQueue link >>= \case
             Just rq -> do
-              AdminLink {linkState, reported} <- liftIO $ reportedLink st rq
+              AdminLink {linkState, reported} <- storeResult $ reportedLink st rq
               pure AdminLink {link, linkState, reported}
             Nothing -> pure AdminLink {link, linkState = Nothing, reported = Nothing}
         Left e -> throwE $ AEStore e
@@ -502,11 +502,12 @@ replaceFullLink st q = \case
   where
     qs = queueStore st
 
-reportedLink :: MsgStoreClass s => s -> ReportedQueue -> IO AdminLink
-reportedLink st rq@ReportedQueue {queueRecipientId, link} = do
-  linkState <- fmap join $ forM queueRecipientId $ \rId ->
-    getQueueRec st SRecipient rId >>= mapM (getLinkState st link) . eitherToMaybe
-  pure AdminLink {link, linkState, reported = Just rq}
+reportedLink :: MsgStoreClass s => s -> ReportedQueue -> IO (Either ErrorType AdminLink)
+reportedLink st rq@ReportedQueue {queueRecipientId, link} =
+  maybe (pure $ Left AUTH) (getQueueRec st SRecipient) queueRecipientId >>= \case
+    Right q -> (\state -> Right AdminLink {link, linkState = Just state, reported = Just rq}) <$> getLinkState st link q
+    Left AUTH -> pure $ Right AdminLink {link, linkState = Nothing, reported = Just rq}
+    Left e -> pure $ Left e
 
 getLinkState :: MsgStoreClass s => s -> ContactLink -> (StoreQueue s, QueueRec) -> IO LinkState
 getLinkState st link (q, QueueRec {queueMode, status}) = do
