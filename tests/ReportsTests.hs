@@ -702,6 +702,7 @@ testReportedLinks msType = withReportsServer msType $ \env w -> withLinkAgent $ 
   recipientReportedQueue st contactId `shouldReturn` Nothing
   sendReports st Nothing [full] `shouldReturn` [RRAccepted]
   reportedLinkOf contactId `shouldReturn` Just (full, 1)
+  adminLinks cmd changedByEncoding `shouldReturn` map (\link -> AdminLink {link, linkState = Nothing, reported = Nothing}) changedByEncoding
   sendReports st Nothing [fullLink [EntityId "unknown", senderId], otherServerLink, full] `shouldReturn` [RRNotHosted, RRNotHosted, RRAccepted]
   reportedLinkOf contactId `shouldReturn` Just (full, 2)
   adminLinks cmd [otherServerLink] `shouldReturn` [AdminLink {link = otherServerLink, linkState = Nothing, reported = Nothing}]

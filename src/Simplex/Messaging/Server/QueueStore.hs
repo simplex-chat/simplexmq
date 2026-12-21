@@ -252,9 +252,10 @@ contactLinkQueueId = \case
   CLFull (CRContactUri ConnReqUriData {crSmpQueues = q :| _} _) -> Right $ queueId q
 
 isServerLink :: C.KeyHash -> ContactLink -> Bool
-isServerLink serverIdentity = \case
-  CLShort _ -> True
-  CLFull (CRContactUri ConnReqUriData {crSmpQueues = q :| _} _) -> keyHash (qServer q) == serverIdentity
+isServerLink serverIdentity link =
+  strDecode (strEncode link) == Right link && case link of
+    CLShort _ -> True
+    CLFull (CRContactUri ConnReqUriData {crSmpQueues = q :| _} _) -> keyHash (qServer q) == serverIdentity
 
 maxQueueReports :: Int
 maxQueueReports = 200
