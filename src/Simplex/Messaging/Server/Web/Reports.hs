@@ -199,7 +199,7 @@ adminRoute w env req = case adminPassword w of
           ARReportsDeleted -> redirect (listPath RLNew) []
           ARError AELogin -> page w N.forbidden403 "Log in" $ loginForm (Just "Wrong password.")
           ARError AESession -> redirect "/admin" []
-          ARError e -> page w N.conflict409 "Reports" $ errorText (adminErrorText e) <> par (anchor (safeDecodeUtf8 $ returnPath form) "Back")
+          ARError e -> page w N.conflict409 "Reports" $ errorText (adminErrorText e) <> el "p" "reports-text" (anchor (safeDecodeUtf8 $ returnPath form) "Back")
     _ -> pure methodNotAllowed
   where
     st = msgStore env
@@ -216,7 +216,7 @@ adminRoute w env req = case adminPassword w of
           reports <- ExceptT $ getQueueReports @(StoreQueue s) qs rqId
           state_ <- liftIO $ getQueueState st rq
           pure $ page w N.ok200 "Reports" $ queueReportsPage rq state_ reports
-    noReportsPage = page w N.notFound404 "Reports" $ par "This queue has no reports." <> par (anchor (safeDecodeUtf8 $ listPath RLNew) "Back")
+    noReportsPage = page w N.notFound404 "Reports" $ par "This queue has no reports." <> el "p" "reports-text" (anchor (safeDecodeUtf8 $ listPath RLNew) "Back")
     withStoreError = fmap (either (page w N.internalServerError500 "Reports" . errorText . adminErrorText . AEStore) id) . runExceptT
 
 processAdminCommand :: forall s. MsgStoreClass s => ReportsWeb -> Env s -> Maybe ByteString -> AdminCommand -> IO AdminResponse

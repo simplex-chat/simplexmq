@@ -569,6 +569,7 @@ testPages msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do
     unknownQueue <- get "/admin?report=999999" cookie
     H1.responseStatus unknownQueue `shouldBe` N.notFound404
     unknownQueue `bodyContains` "This queue has no reports."
+    unknownQueue `bodyContains` "<a href=\"/admin?list=new\">Back</a>"
 
     r10 <- get linkQuery cookie
     r10 `bodyContains` "alice (Alice &lt;A&gt;)"
@@ -578,6 +579,9 @@ testPages msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do
     H1.responseStatus block `shouldBe` N.seeOther303
     lookup "Location" (H1.responseHeaders block) `shouldBe` Just linkQuery
     queueStatusOf st contact `shouldReturn` EntityBlocked BlockingInfo {reason = BRContent, notice = Nothing}
+    blockAgain <- post "/admin" cookie [("command", "block"), ("queue", queueStr), ("report", reportStr), ("reason", "content"), ("return", "report")]
+    H1.responseStatus blockAgain `shouldBe` N.conflict409
+    blockAgain `bodyContains` ("<a href=\"" <> reportQuery <> "\">Back</a>")
 
     r11 <- get linkQuery Nothing
     H1.responseStatus r11 `shouldBe` N.ok200
