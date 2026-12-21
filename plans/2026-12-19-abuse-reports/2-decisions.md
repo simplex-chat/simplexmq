@@ -29,6 +29,7 @@ Admin page:
 - D29. The operator adds links received elsewhere on a page of `/admin`, up to 10 at once, and sees their content before acting. 2026-12-21.
 - D30. All actions look like links; images are 48 px wide. 2026-12-21.
 - D35. Pictures of links are blurred until pointed to. 2026-12-21.
+- D37. "Deleted" is shown only to the operator, for links with reports. Everyone else sees that the link does not exist. 2026-12-21.
 - D36. The short description and the description are both shown. 2026-12-21.
 - D31. Block is confirmed once, Delete twice. 2026-12-21.
 - D32. Each report can be deleted, and new reports are marked. 2026-12-21.

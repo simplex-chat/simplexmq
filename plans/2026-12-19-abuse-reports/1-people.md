@@ -42,6 +42,9 @@ Rules:
 - R5 (U6). Block is confirmed once, with the reason chosen in the confirmation. Delete is confirmed twice.
 - R6 (U6). All actions of `/admin` look like links.
 - R11 (U4). Pictures are blurred. A picture is shown when the operator points to it, taps it or moves the keyboard focus to it.
+- R12 (U1, U9). A deleted link and a link that never existed are answered in the same way, and the answer to a report is the same with and without earlier reports.
+- R13 (U7). In Add links, a deleted link with reports is shown as Deleted, with its reports; without reports, it is shown as a link that does not exist.
+- R14 (U7). Review all moves the active links to In review, except those already there; Block all blocks the active links. Blocked, deleted and missing links are skipped.
 - R7 (U5). A report is new when it was received after the operator's last decision about the link.
 - R8 (U6). A blocked link stays in Blocked when its reports are deleted.
 - R9 (U3). After 3 wrong passwords in an hour from one network, login from it is refused until the hour ends.
@@ -56,6 +59,7 @@ Texts:
 
 - Warning: "Once you click Continue, the link will be sent to the server for verification."
 - Blocked link: "Connection is already blocked by server operator: Content violates conditions of use.", with the link "How it works" to the blog post on server abuse.
+- Missing link: "This link does not exist on this server."
 - After a report: "Thank you for your report, we will review it and act as appropriate."
 
 ## 3. Flows
@@ -70,7 +74,7 @@ flowchart LR
   B --> C{Queue status}
   C -- active --> D[Form, up to 10 links] --> E[POST /report] --> F[Result for each link]
   C -- blocked --> G[Already blocked]
-  C -- not on this server --> H[Not hosted]
+  C -- not on this server --> H[Does not exist]
 ```
 
 Operator:

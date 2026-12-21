@@ -75,6 +75,7 @@ class QueueStoreClass q s where
   getReportedQueues :: s -> ReportList -> Int -> IO (Either ErrorType [ReportedQueue])
   getReportedQueue :: s -> ReportedQueueId -> IO (Either ErrorType (Maybe ReportedQueue))
   getRecipientReportedQueue :: s -> RecipientId -> IO (Either ErrorType (Maybe ReportedQueue))
+  getLinkReportedQueue :: s -> LinkId -> IO (Either ErrorType (Maybe ReportedQueue))
   getQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType [(QueueReportId, QueueReport)])
   getReportCounts :: s -> IO (Either ErrorType (Map ReportList Int))
   deleteQueueReport :: s -> ReportedQueueId -> QueueReportId -> IO (Either ErrorType ())
@@ -134,7 +135,7 @@ data LinkState = LinkState
 data AdminError = AELogin | AELoginLimit | AESession | AENotFound | AEList ReportList | AEQuota Int | AEStore ErrorType
 ```
 
-- `ACGetList` and `ACGetLinks` both return `ARLinks`; a link that is not on the server has neither `linkState` nor `reported`.
+- `ACGetList` and `ACGetLinks` both return `ARLinks`; a deleted link has only `reported`, found by its link ID; a link that does not exist has neither.
 - "Review all" and "Block all" are sent as one command per link.
 - Only short links are accepted. The link ID of a contact link is derived from its key; the link ID of an invitation link is in the link.
 
@@ -157,7 +158,7 @@ data AdminError = AELogin | AELoginLimit | AESession | AENotFound | AEList Repor
 | Request | Result |
 |---|---|
 | `GET /report` | form with the field for links and the contacts |
-| `GET /report?link=` | the form with the link, the blocked message, or not hosted |
+| `GET /report?link=` | the form with the link, the blocked message, or that it does not exist |
 | `POST /report` | `ReportRequest` as a form, then the result for each link |
 | `GET /admin?token=` | the admin page |
 | `POST /admin?token=` | `AdminCommand` as JSON, then `AdminResponse` as JSON |
@@ -220,6 +221,7 @@ erDiagram
   reported_queues {
     BIGINT reported_queue_id PK
     BYTEA recipient_id "UNIQUE, NULL after the queue is deleted"
+    BYTEA link_id
     BYTEA short_link
     TEXT report_status
     BIGINT status_at
@@ -239,12 +241,14 @@ Table `reported_queues`:
 
 - `reported_queue_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`
 - `recipient_id BYTEA UNIQUE`, NULL after the queue is deleted
+- `link_id BYTEA NOT NULL`
 - `short_link BYTEA NOT NULL`
 - `report_status TEXT NOT NULL`
 - `status_at BIGINT NOT NULL`
 - `report_count BIGINT NOT NULL`
 - `new_report_count BIGINT NOT NULL`
 - index `(report_status, status_at)`
+- index `link_id`
 
 Table `queue_reports`:
 
@@ -272,7 +276,7 @@ RDELETE <reported queue ID>
 
 | Limit | Value |
 |---|---|
-| queues in New and In review, for a queue reported the first time | 1000 |
+| queues in New and In review; at the limit, `RRBusy` is returned for every active link | 1000 |
 | stored reports per queue | 200 |
 | comment | 1000 characters |
 | links per report, and per request of Add links | 10 |
@@ -306,7 +310,7 @@ Data that starts with `X` is decompressed with zstd first.
 `tests/ReportsTests.hs`, with the memory store and with PostgreSQL:
 
 - log records: encoding and parsing;
-- store: lists, Reported again, counts, the 200-report limit, the pending limit, added links, deletion of one report and of all reports in each list, reports after the queue is deleted;
+- store: lists, Reported again, counts, the 200-report limit, the pending limit for new and for reported links, added links, deletion of one report and of all reports in each list, reports after the queue is deleted;
 - store log: restart and compaction, with queues without reports;
 - server: link content of contact, invitation, group and compressed links; reports and every command, the daily quota, sessions, the login limit;
 - JSON: every command and response, encoded and parsed;
