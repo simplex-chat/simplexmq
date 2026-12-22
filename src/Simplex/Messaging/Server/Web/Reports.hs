@@ -378,10 +378,10 @@ processAdminCommand w env addr token_ = \case
         qr@(_, QueueRec {status}) <- storeResult $ getQueueRec st SRecipient rId
         rq_ <- recipientReportedQueue rId
         forM_ (reportList <$> rq_) $ \l -> unless (l == RLBlocked || isBlocked status) $ throwE $ AEList l
-        unblocked <- isRight <$> storeResult (unblockStoreQueue st qr)
-        case rq_ of
-          Just rq | not unblocked -> setStatus rq RSUnblocked
-          _ -> pure AROk
+        case (status, rq_) of
+          (EntityBlocked _, _) -> storeResult (unblockStoreQueue st qr) $> AROk
+          (_, Just rq) -> setStatus rq RSUnblocked
+          (_, Nothing) -> pure AROk
       ACDeleteReport rqId rId -> storeResult (deleteQueueReport @(StoreQueue s) qs rqId rId) $> AROk
       ACDeleteReports rqId -> storeResult (deleteQueueReports @(StoreQueue s) qs rqId) $> AROk
     linksResponse ls = (`ARLinks` ls) <$> storeResult (getReportCounts @(StoreQueue s) qs)
