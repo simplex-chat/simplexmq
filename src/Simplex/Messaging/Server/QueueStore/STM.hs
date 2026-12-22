@@ -452,9 +452,9 @@ instance StoreQueueClass q => QueueStoreClass q (STMQueueStore q) where
   getLinkReportedQueue :: STMQueueStore q -> ContactLink -> IO (Either ErrorType (Maybe ReportedQueue))
   getLinkReportedQueue st link = Right . find sameQueue . map (fst . snd) . M.toDescList <$> readTVarIO (reports st)
     where
-      sameQueue ReportedQueue {queueSenderId, queueLinkId} = case contactLinkQueueId link of
-        Left lnkId -> queueLinkId == Just lnkId
-        Right sId -> queueSenderId == sId
+      sameQueue = case contactLinkQueueId link of
+        Left lnkId -> \ReportedQueue {queueLinkId} -> queueLinkId == Just lnkId
+        Right sId -> \ReportedQueue {queueSenderId} -> queueSenderId == sId
 
   getQueueReports :: STMQueueStore q -> ReportedQueueId -> IO (Either ErrorType [(QueueReportId, QueueReport)])
   getQueueReports st rqId = Right . maybe [] snd <$> TM.lookupIO rqId (reports st)

@@ -1115,7 +1115,8 @@ setQueueReportStatus :: forall s. MsgStoreClass s => s -> RecipientId -> ReportS
 setQueueReportStatus st rId status =
   getRecipientReportedQueue @(StoreQueue s) (queueStore st) rId >>= \case
     Right (Just ReportedQueue {reportedQueueId}) -> getSystemSeconds >>= setReportStatus @(StoreQueue s) (queueStore st) reportedQueueId status
-    r -> pure $ () <$ r
+    Right Nothing -> pure $ Right ()
+    Left e -> pure $ Left e
 
 clientDisconnected :: forall s. Client s -> M s ()
 clientDisconnected c@Client {clientId, subscriptions, ntfSubscriptions, serviceSubsCount, ntfServiceSubsCount, connected, clientTHParams = THandleParams {sessionId, thAuth}, endThreads} = do
