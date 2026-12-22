@@ -1,0 +1,346 @@
+# Verified handshake: end-to-end encryption version 4, the messaging library: specification
+
+Part 3 of the plan, for the agents who implement the change and for code reviewers. The protocol is defined in [the RFC](../../rfcs/2026-12-22-e2e-v4-verified-handshake.md): transcripts, derivations, labels, the version check, codes and `ratchetInfo`. This part states how the agent implements it, on the recommended option of every open question of [questions.md](questions.md) and of the RFC's open points. Rules R1-R17 are those of [part 1](1-people.md).
+
+Code references are to simplexmq master 8fb4e2f35. Module aliases: `CR` = Crypto/Ratchet.hs, `C` = Crypto.hs, `A` = Agent.hs, `AC` = Agent/Client.hs, `AP` = Agent/Protocol.hs, `AS` = Agent/Store/AgentStore.hs, `E` = Agent/Env/SQLite.hs.
+
+## 1. Types
+
+### Versions (CR)
+
+```haskell
+pqRatchetE2EEncryptVersion :: VersionE2E -- renamed from _pqRatchetE2EEncryptVersion, now exported
+pqRatchetE2EEncryptVersion = VersionE2E 3
+
+transcriptE2EEncryptVersion :: VersionE2E -- new
+transcriptE2EEncryptVersion = VersionE2E 4
+
+currentE2EEncryptVersion :: VersionE2E
+currentE2EEncryptVersion = VersionE2E 4 -- was 3
+
+-- supportedE2EEncryptVRange = 3..4: the versions the agent understands; the default of AgentConfig.e2eEncryptVRange
+```
+
+### Switches (AP, AC)
+
+```haskell
+data E2EVersionSwitches = E2EVersionSwitches
+  { version4On :: Bool,
+    refuseVersion3 :: Bool -- R13: implies version 4 on
+  }
+
+-- the range offered in new offers, key sets and ratchet key messages, and the maximum of choices (R9, R10, R13)
+offeredE2EVRange :: VersionRangeE2E -> E2EVersionSwitches -> VersionRangeE2E
+offeredE2EVRange supported E2EVersionSwitches {version4On, refuseVersion3}
+  | refuseVersion3 = 4..4
+  | version4On = supported -- 3..4
+  | otherwise = 3..3
+```
+
+`AgentClient` gets `e2eVersionSwitches :: TVar E2EVersionSwitches`, both off at start (RFC open point 3, a). `AgentConfig.e2eEncryptVRange` stays the supported range: it is used to accept replies, headers and key messages (R10: setups started with version 4 on are completed), and `offeredE2EVRange` everywhere an offer, a key set, a choice or a ratchet key message is made.
+
+### Transcript (CR)
+
+```haskell
+data E2ESuite = SuiteX448 | SuiteX448SNTRUP761
+
+newtype TranscriptHash = TranscriptHash ByteString -- SHA3-256 of the transcript, 32 bytes
+
+-- the derivation of a ratchet, by its creation version (R8)
+data RatchetDerivation = RDerivationV3 | RDerivationV4 TranscriptHash
+```
+
+The transcript encoding of the RFC is built in the agent, as the offer is a connection request (AP), and only its hash is passed to CR. Types in AP:
+
+```haskell
+data TranscriptQueue = TranscriptQueue
+  { tqMaxVersion :: VersionSMPC,
+    tqKeyHash :: C.KeyHash,
+    tqSenderId :: SMP.SenderId,
+    tqDhKey :: C.PublicKeyX25519,
+    tqQueueMode :: Maybe QueueMode
+  }
+
+data TranscriptOffer
+  = TOInvitation (NonEmpty TranscriptQueue) (Maybe ByteString) (CR.RcvE2ERatchetParams 'C.X448) -- paths 1, 2: version field = offer's maximum
+  | TOAddress (NonEmpty TranscriptQueue) (Maybe ByteString) RatchetKeyId (CR.RcvE2ERatchetParams 'C.X448) -- path 3
+
+data SetupTranscript
+  = ConnectTranscript CR.E2ESuite TranscriptOffer (CR.SndE2ERatchetParams 'C.X448) -- reply: chosen version, keys, KEM
+  | RenegotiationTranscript RatchetKeyMessage RatchetKeyMessage -- the offering party's, then the replying party's
+
+data RatchetKeyMessage = RatchetKeyMessage (CR.RcvE2ERatchetParams 'C.X448) CR.VersionE2E -- keys and the sender's maximum
+
+transcriptOffer :: ConnectionRequestUri c -> Maybe AddressRatchetKeys -> TranscriptOffer -- the canonical form: key hash, maxima, scheme and agent range left out
+transcriptHash :: SetupTranscript -> CR.TranscriptHash
+```
+
+`Encoding` instances follow the RFC's ABNF: `smpEncode (suite, 'O', offer, 'R', reply)`, a suite as its label string, `TOInvitation` as `('I', queues, clientData, e2e)`, `TOAddress` as `('C', queues, clientData, ratchetKeyId, e2e)`, a queue as `(maxVersion, keyHash, senderId, dhKey, queueMode)`. The transcript is encoded only to be hashed: it has no parser.
+
+### Kept offers and replies (AP, stored in AS) (R5)
+
+```haskell
+data KeptOffer
+  = KOInvitation (ConnectionRequestUri 'CMInvitation) -- paths 1, 2: as created, its e2e range and KEM key included
+  | KOKeyMessage RatchetKeyMessage -- path 4: own ratchet key message and own maximum
+```
+
+`KeptOffer` is stored with tags `'I'` and `'R'`; an invitation in the binary form of link data (`BCRInvitationUri`: agent range, queues, client data, e2e parameters with their range).
+
+A key set of an address is kept with its offer in `address_ratchet_keys` (section 5): its range, the address request as published with it, and its record of publication. A prepared reply keeps its chosen version and its maximum in the ratchet's `rcVersion` (`current`, `maxSupported`), set at preparation from the offered range of that time.
+
+### Ratchet (CR)
+
+```haskell
+data RatchetInitParams = RatchetInitParams
+  { ..., -- as today
+    rcTranscriptCode :: Maybe Str -- new: SHA3-256("SimpleXTranscriptCode" || th), version 4 only
+  }
+
+data Ratchet a = Ratchet
+  { ..., -- as today
+    rcCreatedVersion :: Maybe VersionE2E, -- new: Just 4 for a version-4 ratchet; absent: 3 (R8, R17)
+    rcTranscriptCode :: Maybe Str, -- new: version-4 ratchets (R12)
+    rcPeerMaxVersion :: Maybe VersionE2E -- new: maxVersion of the last header decrypted with this ratchet; absent: 3 (R12, R17)
+  }
+
+data RatchetKEMStep = RatchetKEMStep {stepKemKey :: KEMPublicKey, stepKemCt :: KEMCiphertext, stepKemSS :: KEMSharedKey}
+
+data RootStep = SendingChain | ReceivingChain
+```
+
+The new fields are `Maybe` and skipped by earlier releases (`defaultJSON`, `omitNothingFields`).
+
+### Codes (AP)
+
+```haskell
+data ConnVerifyCodes = ConnVerifyCodes
+  { codeAD :: ByteString,
+    codePQ :: Maybe ByteString,
+    codeTranscript :: Maybe ByteString, -- new
+    upgradeVersion4 :: Bool -- new: created at version 3, version 4 on, and the other agent's last header maximum at least 4
+  }
+```
+
+### Renegotiation info (AP) (R14)
+
+```haskell
+data RatchetInfo = RatchetInfo
+  { answeredKeyHash :: Maybe ByteString,
+    infoMaxVersion :: Maybe CR.VersionE2E -- new: absent or unparsed: 3
+  }
+```
+
+`smpEncode` writes `(answeredKeyHash, maxVersion)`; `smpP` reads `answeredKeyHash <- smpP <|> pure Nothing`, then `infoMaxVersion <- optional smpP`, then `A.takeByteString`.
+
+## 2. State machines
+
+### Ratchet synchronization (R14, R16)
+
+| State | Event | Action | Next state |
+|---|---|---|---|
+| Ok, Allowed, Required | ratchet key message, no answered hash | reply key at the lower maximum, ratchet replaced | Agreed |
+| Started | ratchet key message answering own keys | ratchet replaced at the lower maximum | Agreed |
+| Agreed | first message under the new ratchet, `agreed >= min(ownMax, headerMax)` | message processed | Ok |
+| Agreed | first message under the new ratchet, `agreed < min(ownMax, headerMax)` (new) | ratchet marked refused, `RSYNC RSRequired`, error `A_CRYPTO RATCHET_SYNC` | Required |
+| Required, ratchet refused (new) | any message under the refused ratchet | not decrypted, error `A_CRYPTO RATCHET_SYNC` | Required |
+| Required | "Fix connection" (`synchronizeRatchet`) | own ratchet key message | Started |
+
+Other transitions are unchanged (`cryptoErrToSyncState`, `resetRatchetSync`). The "first message under the new ratchet" is the first message decrypted with a ratchet whose `rcPeerMaxVersion` is `Nothing` and whose `rcRcv` was `Nothing` before decryption.
+
+```
+onDecrypted(conn, rc, rc') =
+  if rc.rcRcv == Nothing && rc.rcPeerMaxVersion == Nothing && syncState conn == Agreed
+    then let agreed = current (rcVersion rc); headerMax = fromJust (rcPeerMaxVersion rc')
+         in if agreed < min (ownMax rc) headerMax then refuse else accept
+    else accept
+```
+
+`ownMax rc` is `maxSupported (rcVersion rc)` at the creation of the ratchet, the maximum sent in own `ratchetInfo`.
+
+### Key set of an address (R15)
+
+| State | Event | Next state |
+|---|---|---|
+| created | sent for publication (`LSET`, `LNEW` with link data) | sent |
+| sent | the router accepts the link data | published (`published_at` set) |
+| sent, published | three newer key sets published | removed |
+
+Pseudocode of a publication:
+
+```
+publishLinkData(conn, userData, rotate) =
+  newest = getNewestKeySet conn
+  keySet = if rotate || newest == Nothing || range newest /= offeredRange
+             then createKeySet conn (kem = rotate || hasKem newest || pqInitKeys == IKUsePQ) offeredRange request
+             else newest
+  setLinkData conn (userData with keySet)
+  markPublished keySet
+  deleteKeySetsWithThreeNewerPublished conn
+```
+
+## 3. Flows
+
+### Path 1, both agents with version 4 on
+
+```mermaid
+sequenceDiagram
+  participant O as Offering agent
+  participant R as Replying agent
+  Note over O: keys, KeptOffer (KOInvitation) stored with them
+  O->>R: link or short link data: invitation, range 3..4, KEM key in both forms
+  Note over R: reply keys; version = min(4, 4); th = SHA3-256(transcript of parsed offer + reply)<br/>ratchet RDerivationV4 th; rcVersion {current 4, maxSupported 4}
+  R->>O: agentConfirmation: reply params, encConnInfo with header maxVersion 4
+  Note over O: th from KeptOffer + reply; ratchet RDerivationV4 th<br/>decrypt encConnInfo; check agreed >= min(4, 4)<br/>store ratchet, codes, confirmation
+  O->>R: agentConfirmation without params: agentConnInfo
+```
+
+On path 2 the requester is the offering agent with `KOInvitation` of its own invitation; on path 3 the owner is the offering agent with the key set row, and the check is made in `smpContactRequest`.
+
+### Renegotiation (path 4)
+
+```mermaid
+sequenceDiagram
+  participant L as Agent with the lower key hash (offering)
+  participant H as Agent with the greater key hash (replying)
+  L->>H: agentRatchetKey: keys at version 3, ratchetInfo maxVersion = own max
+  H->>L: agentRatchetKey: keys at version 3, ratchetInfo answered hash, maxVersion = own max
+  Note over L,H: each: version = min(ownMax, peerMax); th from both key messages; ratchet replaced
+  H->>L: EREADY, header maxVersion = own max
+  Note over L: version check of the first message under the new ratchet (R16)
+  L->>H: EREADY
+  Note over H: version check of the first message under the new ratchet (R16)
+```
+
+## 4. Protocol and API
+
+Protocol: as the RFC states. Agent API:
+
+| Function | Change |
+|---|---|
+| `setE2EVersionSwitches :: AgentClient -> E2EVersionSwitches -> IO ()` | new: sets the TVar; applies to offers, choices, key sets and ratchet key messages made after it (R10) |
+| `getConnectionVerifyCodes`, `getConnectionsVerifyCodes` | return `codeTranscript` and `upgradeVersion4` |
+| `addressKeySetOutdated :: AgentClient -> ConnId -> AE Bool` | new: True when the newest key set's range differs from the offered range, or it has no record of publication (R15; the apps plan's R13 calls it at each start and at a change of the option) |
+| `setConnShortLink`, `setConnShortLinkAsync`, `createConnectionForLink`, `createConnection` with `UseRatchetKeys` | key sets created with the offered range, chosen and recorded as in section 2 |
+| `prepareConnectionToJoin`, `prepareConnectionToAccept` | the reply's version and maximum fixed at preparation (R5) |
+| `getConnShortLink` | refuses a link whose server key hash differs from that of the first queue in its link data (R1) |
+| errors | as the RFC's Errors table |
+
+## 5. Database
+
+One migration, `M20261222_e2e_v4`, SQLite and PostgreSQL (in PostgreSQL: `BYTEA` for `BLOB`, `TIMESTAMPTZ` for `TEXT` timestamps, `SMALLINT` for the flag, as in M20260712_address_dr_rpc), with a down migration, registered in both `App.hs` and in simplexmq.cabal:
+
+```sql
+ALTER TABLE ratchets ADD COLUMN e2e_offer BLOB;                    -- KeptOffer, while the setup is not completed
+ALTER TABLE ratchets ADD COLUMN rc_verify_code_transcript BLOB;     -- cached codeTranscript
+ALTER TABLE ratchets ADD COLUMN rc_peer_max_version INTEGER;        -- cached rcPeerMaxVersion
+ALTER TABLE ratchets ADD COLUMN rc_refused INTEGER NOT NULL DEFAULT 0; -- R16
+
+ALTER TABLE address_ratchet_keys ADD COLUMN conn_req BLOB;          -- the address request as published with the key set
+ALTER TABLE address_ratchet_keys ADD COLUMN e2e_min_version INTEGER;
+ALTER TABLE address_ratchet_keys ADD COLUMN e2e_max_version INTEGER;
+ALTER TABLE address_ratchet_keys ADD COLUMN published_at TEXT;
+```
+
+Down: the columns dropped in reverse order. Absent values are read as R17 states: no range 3..3, no `published_at` unpublished, no `conn_req` or `e2e_offer` completed at version 3 without a transcript, `rc_peer_max_version` NULL as 3. `createSndRatchet` and `createRatchet` (AS) set `e2e_offer` and `rc_refused` to their defaults in their `ON CONFLICT` updates, as they clear the X3DH keys today; `updateRatchet` writes `rc_peer_max_version` with `ratchet_state`. Schema dumps and the down-migration test are updated by the tests.
+
+## 6. Changes by module
+
+### Crypto/Ratchet.hs
+
+- Versions as section 1; `supportedE2EEncryptVRange` 3..4.
+- `pqX3dhSnd`, `pqX3dhRcv`: an argument `RatchetDerivation`; results in `Either CryptoError` / `ExceptT`; `pqX3dh` checks `dh1`, `dh2`, `dh3` for all-zero output (R7, the check of simplexmq#1921), and with `RDerivationV4 th` derives with info `"SimpleXX3DHv4" <> th` and sets `rcTranscriptCode`.
+- `rootKdf :: (AlgorithmI a, DhAlgorithm a) => Maybe VersionE2E -> RootStep -> RatchetKey -> PublicKey a -> PrivateKey a -> Maybe RatchetKEMStep -> Either CryptoError (RatchetKey, RatchetKey, Key)`, its first argument the ratchet's `rcCreatedVersion`: all-zero check; version 3 as today; version 4 with the label and `SHA3-256(stepContext)` of the RFC, `dhSnd`/`dhRcv` ordered by `RootStep`. Its three call sites: `initSndRatchet` (sending), `ratchetStep` receiving and sending.
+- `pqRatchetStep` returns `RatchetKEMStep` values: receiving: own `rcPQRs` public key, the header's ciphertext, the decapsulated secret; sending: `rcPQRr`, `rcPQRct`, `rcPQRss`.
+- `initSndRatchet`, `initRcvRatchet`: return `Either CryptoError`; set `rcCreatedVersion`, `rcTranscriptCode`.
+- `rcEncryptHeader`: the third argument is the header maximum, computed by the agent (section "Agent.hs"); `maxSupported` is set to it.
+- `rcDecrypt`: sets `rcPeerMaxVersion = Just msgMaxVersion` when a header is decrypted with the current or the next header key; skipped-key messages leave it unchanged.
+- An all-zero output is reported as `CERatchetHeader`, which the agent reports as `A_CRYPTO RATCHET_HEADER` (RFC Errors).
+
+### Agent/Protocol.hs
+
+- `E2EVersionSwitches`, `offeredE2EVRange`, the transcript types and `Encoding` instances, `KeptOffer` with its `Encoding` (binary connection request, key message), `RatchetInfo` with `infoMaxVersion`, `ConnVerifyCodes` fields.
+- `transcriptOffer`: from a parsed invitation, or a contact request with its key set: each queue by its server's key hash, SMP client maximum, sender ID, DH key and mode; the client data; the e2e parameters with the range's maximum as version.
+
+### Agent/Client.hs
+
+- `e2eVersionSwitches` TVar, initialized off.
+
+### Agent.hs
+
+Offers and choices (R5, R9, R10, R13):
+- `createConnReq`, `prepareLinkData`, `prepareInvitationLink'`, `mkJoinInvitation`, `newConnToJoin`: the offered range from the switches; the invitation as created stored as `KOInvitation` in `ratchets.e2e_offer` in the transaction that stores its keys.
+- `connReqWithShortLink`: with `IKPQOn`, the KEM key is removed from the full link only when the offered range's maximum is 3 (R1).
+- `compatibleInvitationUri`, `compatibleContactUri`: compatible version against the offered range; with the refusal on, an offer whose maximum is below 4 is refused with `A_VERSION`.
+- `createRatchet_`: `maxSupported` = offered maximum; with version 4 chosen, `th` from `transcriptOffer` of the parsed offer and the reply parameters, `RDerivationV4 th`.
+- `getSndRatchet` callers (A:1466, A:1481, A:1588): the version of a prepared reply is read from the stored ratchet, not recomputed at join (R5).
+
+Offering side (R1, R4, R5):
+- `initRcvRatchet_`: the reply version checked against the kept offer's range (paths 1, 2) or the key set's range (path 3), else `A_VERSION`; with version 4, `th` from the `KeptOffer` (or the key set row) and the reply, `RDerivationV4 th`.
+- `processConnInfo` (paths 1, 2) and `smpContactRequest` (path 3): after `decryptConnInfo`, the version check with `rcPeerMaxVersion` of the decrypted ratchet, before the ratchet is stored; path 3 uses the newest key set recorded as published and its KEM rule. A refusal: `A_VERSION`, nothing stored.
+
+Header maximum (R5, R10): `agentRatchetEncryptHeader` computes it from the ratchet and the switches:
+
+```haskell
+headerMaxVersion :: E2EVersionSwitches -> VersionRangeE2E -> RatchetX448 -> VersionE2E
+headerMaxVersion sw supported rc
+  | isNothing (rcRcv rc) && rcNs rc == 0 = maxSupported (rcVersion rc) -- the first message of a setup or renegotiation: the kept maximum
+  | rcCreatedVersion rc >= Just transcriptE2EEncryptVersion = transcriptE2EEncryptVersion
+  | otherwise = maxVersion (offeredE2EVRange supported sw)
+```
+
+Renegotiation (R14, R16):
+- `synchronizeRatchet'`, `sendReplyKey`: keys at version 3; `ratchetInfo` with own maximum; own key message stored as `KOKeyMessage`.
+- `newRatchetKey`: the other maximum from `infoMaxVersion` (3 when absent); version = `min ownMax peerMax`; with version 4, `th` of `RenegotiationTranscript` ordered by key hash; `RDerivationV4 th`.
+- `agentRatchetDecrypt'`: with `rc_refused` set, a message is not decrypted (`A_CRYPTO RATCHET_SYNC`); the version check of section 2 on the first message under a ratchet in Agreed; a refusal sets `rc_refused`, the state Required and `RSYNC`.
+
+Codes (R12): `getRatchetVerifyCodes` (AS) reads `rc_verify_code_transcript` and `rc_peer_max_version` with the cached codes; `upgradeVersion4 = isNothing codeTranscript && peerMax >= 4 && version4On`.
+
+Key sets (R15): `generateAddressRatchetKeys` takes the offered range and the KEM rule; `setConnShortLink'`, `createConnectionForLink'`, `newRcvConnSrv`, NEW and LSET follow the pseudocode of section 2; `published_at` is set after the router accepts the link data (`addQueueLink`, `createRcvQueue` with link data, LSET); `deleteOldAddressRatchetKeys` removes key sets with three newer published ones; a retried NEW reuses the key set stored with the command (RFC open point 6); a request with a removed key set is refused as today.
+
+Short links (R1): `getConnShortLink'` adds `keyHash srv == keyHash srv'` to its check.
+
+### Agent/Store/AgentStore.hs
+
+Functions for the new columns: `setKeptOffer`, `getKeptOffer`, `getNewestPublishedAddressKeys`, `getAddressKeysRow` (range, request, publication), `markAddressKeysPublished`, `setRatchetRefused`; changes of `createSndRatchet`, `createRatchet`, `updateRatchet`, `getRatchetVerifyCodes`, `deleteOldAddressRatchetKeys`, `createAddressRatchetKeys`.
+
+### Protocol documents
+
+- protocol/pqdr.md: version 4: the transcript, the X3DH and root step derivations of both versions, the labels.
+- protocol/agent-protocol.md: `ratchetInfo` with `maxVersion`; the version check; key sets with ranges and publication; the short link key hash.
+- protocol/crypto-registry.md: the six strings; X448 and AES-256-GCM listed for version 4 with the justification and review of D7.
+
+## 7. Tests
+
+| Rule | Test | Module |
+|---|---|---|
+| R1, R2 | equal initial keys and transcript codes for one setup, at version 4; different keys when one field of the offer differs (each queue field, client data, range maximum, KEM key) or the reply differs; suite label with and without a KEM secret | DoubleRatchetTests, a transcript module test |
+| R1 | the full link of a version-4 invitation with `IKPQOn` has the KEM key | FunctionalAPITests, short links |
+| R1 | a short link whose key hash differs from its link data is refused with `A_LINK` | FunctionalAPITests, short links |
+| R3 | each root derivation at version 4 depends on the step's DH keys, KEM key and ciphertext (a changed input gives other keys); version-3 ratchets derive as today (vectors from master) | DoubleRatchetTests |
+| R4 | path 1, 2, 3: a lowered offer range (link edited to 3..3) between version-4 agents is refused with `A_VERSION`; path 3: a request through an older key set without a KEM key while the newest has one, with a KEM key proposed, is refused | FunctionalAPITests |
+| R5 | a connection prepared with version 4 on and joined after the switch is turned off is set up at version 4; prepared with version 4 off, joined with it on: version 3 | FunctionalAPITests |
+| R7 | low-order keys refused in X3DH and in ratchet steps, versions 3 and 4 (the tests of simplexmq#1921) | DoubleRatchetTests |
+| R8 | a version-3 ratchet whose current version is raised to 4 keeps the version-3 derivation (messages decrypt both ways) | DoubleRatchetTests |
+| R9, R10 | the version matrix: off/off, off/on, on/off, on/on on paths 1-4 gives 3, 3, 3, 4; switching off keeps version-4 connections working; headers of version-3 ratchets carry maximum 3 with version 4 off | FunctionalAPITests |
+| R11 | existing version-3 connections stay at version 3 after the switch is turned on, until renegotiation | FunctionalAPITests |
+| R12 | `codeTranscript` equal on both sides of a version-4 connection, absent at version 3; `upgradeVersion4` true only for a version-3 connection with both agents on | FunctionalAPITests |
+| R13 | with the refusal on: offers 4..4; an offer with maximum 3 is refused with `A_VERSION`; renegotiation with a version-3 agent is made at version 3 (Q3 a) | FunctionalAPITests |
+| R14 | `ratchetInfo` encodings with and without `maxVersion`, and its parse by today's parser (trailing bytes skipped); renegotiation at the lower maximum in the matrix | ConnectionRequestTests, FunctionalAPITests |
+| R15 | key sets created with the offered range; republication when the range changes; `published_at` set after acceptance; three newer published key sets remove an older one; `addressKeySetOutdated` | FunctionalAPITests |
+| R16 | a renegotiation whose first message is refused leaves the state Required, and messages under that ratchet are not decrypted | FunctionalAPITests |
+| R17 | the migration's up and down (schema dump, down-migration test); a ratchet JSON without the new fields decodes with them absent; an agent with the earlier configuration keeps version-3 connections | SchemaDump, DoubleRatchetTests, FunctionalAPITests |
+
+The agents of earlier releases are tested with `appVersionsCfg` and an e2e range of 3..3, as in "Connections with apps of earlier versions".
+
+## 8. Order of work
+
+The commits of simplexmq#2169, each built and tested in the fork's reduced build:
+
+1. Ratchet: versions, derivations of version 4, the all-zero check in both versions, `rcPeerMaxVersion`, tests R3, R7, R8 (crypto only; agents still offer 3..3, as the switches are off).
+2. Storage: the migration, store functions, schema dumps, R17 tests.
+3. Agent setups: switches, kept offers, transcripts, the version check, the header maximum, codes; tests R1, R2, R4, R5, R9-R12.
+4. Renegotiation: `ratchetInfo` maximum, transcript, refusal; tests R14, R16.
+5. Key sets and links: ranges, publication, the API for the start step, the short link key hash, the KEM key in full links; tests R1, R15.
+6. The refusal of version 3 (switch off by default); tests R13.
+7. Protocol documents and the registry.
