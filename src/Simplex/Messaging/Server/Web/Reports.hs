@@ -514,11 +514,15 @@ updateReportedLink st q = \case
     qs = queueStore st
 
 reportedLink :: MsgStoreClass s => s -> ReportedQueue -> IO (Either ErrorType AdminLink)
-reportedLink st rq@ReportedQueue {queueRecipientId, link} =
-  maybe (pure $ Left AUTH) (getQueueRec st SRecipient) queueRecipientId >>= \case
-    Right q -> (\state -> Right AdminLink {link, linkState = Just state, reported = Just rq}) <$> getLinkState st link q
-    Left AUTH -> pure $ Right AdminLink {link, linkState = Nothing, reported = Just rq}
-    Left e -> pure $ Left e
+reportedLink st rq@ReportedQueue {queueRecipientId, link} = case queueRecipientId of
+  Nothing -> pure $ Right removedLink
+  Just rId ->
+    getQueueRec st SRecipient rId >>= \case
+      Right q -> (\state -> Right AdminLink {link, linkState = Just state, reported = Just rq}) <$> getLinkState st link q
+      Left AUTH -> pure $ Right removedLink
+      Left e -> pure $ Left e
+  where
+    removedLink = AdminLink {link, linkState = Nothing, reported = Just rq}
 
 getLinkState :: MsgStoreClass s => s -> ContactLink -> (StoreQueue s, QueueRec) -> IO LinkState
 getLinkState st link (q, QueueRec {queueMode, status}) = do
