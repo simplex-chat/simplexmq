@@ -7,7 +7,7 @@ Protocol: pqdr (e2e encryption version 4), agent protocol v8
 
 ## Problem
 
-The [Trail of Bits review of SimpleX Chat and simplexmq](https://github.com/simplex-chat/simplex-chat/blob/master/docs/SimpleX_Chat_Code_Review_2026_Final_Report_with_Fix_Review.pdf) (report of 9 November 2026, with its fix review) lists these findings in the end-to-end handshake, the double ratchet and their key derivations. Our comments on every finding are in the [published response](https://github.com/simplex-chat/simplex-chat/blob/master/blog/20261123-trail-of-bits-security-audit-2026-findings.md). In that response, a new version of the protocol is named as the fix of the first two findings; this RFC is that version.
+The [Trail of Bits review of SimpleX Chat and simplexmq](https://github.com/simplex-chat/simplex-chat/blob/master/docs/SimpleX_Chat_Code_Review_2026_Final_Report_with_Fix_Review.pdf) (report of 9 November 2026, with its fix review) lists these findings in the end-to-end handshake, the double ratchet and their key derivations. Our comments on every finding are in the [published response](https://github.com/simplex-chat/simplex-chat/blob/master/blog/20261123-trail-of-bits-security-audit-2026-findings.md). In that response, a protocol version upgrade is named as the fix of TOB-SMPLXCHAT-1, and security codes over the post-quantum handshake parameters as the fix of TOB-SMPLXCHAT-2; this RFC is both.
 
 Severity, the report's recommendations (quoted) and the fix-review status:
 
@@ -42,7 +42,7 @@ Informational. Fix review: unresolved; [simplexmq#1921](https://github.com/simpl
 
 - Recommendation: "Include Diffie-Hellman secret keys in the key derivation to bind them to the root key."
 
-### Related findings that this change also addresses in part
+### Related findings
 
 | Finding | Severity | Fix review | Recommendations |
 |---|---|---|---|
@@ -52,7 +52,7 @@ Informational. Fix review: unresolved; [simplexmq#1921](https://github.com/simpl
 | TOB-SMPLXCHAT-12. Protocol role names and prekey framing are inconsistent | Informational | Partially resolved in [simplexmq#1912](https://github.com/simplex-chat/simplexmq/pull/1912) | "Replace Alice/Bob naming with role-specific names." |
 | TOB-SMPLXCHAT-4. Expired AgentRatchetKey replay forces stale ratchet resync | Low | Resolved in [simplexmq#1893](https://github.com/simplex-chat/simplexmq/pull/1893) | Short term: "require that each AgentRatchetKey is authenticated by the peer. Additionally, changes due to AgentRatchetKey should not be committed until the peer proves liveness by sending a confirmation encrypted under the newly derived ratchet." Long term: "ensure that all operations leading to state changes are fully authenticated." |
 | TOB-SMPLXCHAT-15. KEM state transitions are more permissive than the protocol table | Informational | Unresolved, accepted | Short term: "reject KEM combinations that the transition table marks invalid, including proposed-only replies where an accepted KEM ciphertext is required and proposed-only ratchet headers after an active PQ epoch." Long term: "make the transition table executable through exhaustive tests for the initial handshake and established ratchet." |
-| TOB-SMPLXCHAT-66. Large cryptographic primitive surface increases attack surface and maintenance burden | Informational | Partially resolved in [simplexmq#1913](https://github.com/simplex-chat/simplexmq/pull/1913) | "Create a crypto primitive registry that defines, for each primitive: Approved purpose and protocol version; Implementation source and ownership; Key, nonce, IV, tag, and output lengths; Domain-separation strings and KDF inputs; ... Prefer one default primitive per purpose for new code, and require explicit review justification for exceptions." |
+| TOB-SMPLXCHAT-66. Large cryptographic primitive surface increases attack surface and maintenance burden | Informational | Partially resolved in [simplexmq#1913](https://github.com/simplex-chat/simplexmq/pull/1913) | "Create a crypto primitive registry that defines, for each primitive:" the approved purpose and protocol version, the implementation source and ownership, the key, nonce, IV, tag and output lengths, the domain-separation strings and KDF inputs, whether the primitive is approved for new code or legacy-only, and the required test vectors and interoperability tests. "Prefer one default primitive per purpose for new code, and require explicit review justification for exceptions." |
 | TOB-SMPLXCHAT-67. Double-ratchet AEAD uses non-standard 16-byte GCM IV | Informational | Unresolved after [simplexmq#1914](https://github.com/simplex-chat/simplexmq/pull/1914), accepted | Short term: "add an inline comment to encryptAEAD, decryptAEAD, and initAEAD explicitly stating that the 16-byte IV is intentional, non-standard, and not compatible with NIST SP 800-38D or WebCrypto ..." Long term: "ensure any non-standard use of cryptographic primitives is justified by a rigorous analysis." |
 
 Findings in the same area outside this change: TOB-SMPLXCHAT-3, 5, 7, 13, 14, 16, 17, 18, 60 and 68. They are listed with the reason in [the mapping](#mapping-to-the-reports-recommendations).
@@ -114,6 +114,7 @@ suiteX448Sntrup761 = %s"SimpleXE2Ev4X448SNTRUP761" ; a setup with a KEM shared s
 offer = invitationOffer / addressOffer
 invitationOffer = %s"I" offerQueues offerClientData offerE2E ; paths 1 and 2
 addressOffer = %s"C" offerQueues offerClientData ratchetKeyId offerE2E ; path 3
+ratchetKeyId = shortString ; the ID of the address key set, as in link data
 offerQueues = length 1*offerQueue
 offerQueue = smpClientMaxVersion serverKeyHash senderId smpDhPublicKey optQueueMode
 smpClientMaxVersion = version
@@ -188,7 +189,7 @@ version 4: stepContext = pub(dhSnd) || pub(dhRcv) [|| pub(kemKey) || kemCipherte
 | Post-quantum code | `rcVCPQ` | ratchets that have it, as today |
 | Transcript code | `SHA3-256("SimpleXTranscriptCode" \|\| th)`, 32 bytes | version-4 connections |
 
-Both parties of one setup compute one transcript code. The apps show the transcript code of a version-4 connection and the current code of other connections; badges and link signatures stay bound to the current code (the apps' plan, simplex-chat#8648).
+Both parties of one setup compute one transcript code. The apps show the transcript code of a version-4 connection and the current code of other connections; badges and link signatures stay bound to the current code (the apps' plan, simplex-chat#8648). With the codes, the agent returns to the app whether a version-3 connection can be upgraded to version 4: the agent has version 4 on, and the maximum in the header of the other party's last message is 4 or higher. The app then offers to renegotiate the connection.
 
 ### Version check
 
@@ -229,12 +230,13 @@ A `ratchetInfo` that cannot be parsed is read as one without `answeredKeyHash`, 
 
 ### Errors
 
-| Case | Error |
-|---|---|
-| Version check, kept range | `A_VERSION`, as an incompatible version today |
-| Transcripts differ between the two parties | the first message under the new keys cannot be decrypted: the setup is reported as failing to decrypt, as today |
-| All-zero DH output in a setup | the setup is reported as failing to decrypt |
-| All-zero DH output in a ratchet step, refused renegotiation | `A_CRYPTO`, a message that cannot be decrypted |
+| Case | Error | Synchronization state |
+|---|---|---|
+| Version check, kept range | `A_VERSION`, as an incompatible version today | unchanged |
+| Transcripts differ between the two parties | `A_CRYPTO RATCHET_HEADER`: the header of the first message under the new keys cannot be decrypted, as a setup that fails to decrypt today | the setup is not completed |
+| All-zero DH output in a setup | `A_CRYPTO RATCHET_HEADER` | the setup is not completed |
+| All-zero DH output in a ratchet step | `A_CRYPTO RATCHET_HEADER`: a message that cannot be decrypted | Required, in which "Fix connection" is offered |
+| Refused renegotiation (R16) | `A_CRYPTO RATCHET_SYNC` | Required |
 
 ### Compatibility with version 3
 
@@ -252,19 +254,20 @@ A `ratchetInfo` that cannot be parsed is read as one without `answeredKeyHash`, 
 | 2 | Short term: code from a domain-separated transcript hash with versions, KEM key, ciphertext, KEM state, role strings and other context | Transcript code over the suite, role labels, the offer's queues, client data, versions, keys and KEM parameters with their state tag, and the reply | Follows |
 | 2 | Long term: formalize the security goals and prove them | The security properties are stated in this RFC | Deviates: a formal proof is future work (see Alternatives) |
 | 9 | Short term: a cipher-suite prefix in the KDF | The suite label is the first field of the transcript, with sntrup761 in it when the setup has a KEM secret; the ratchet step labels differ with and without a KEM secret | Follows |
-| 9 | Long term: domain separation of all key operations | Five new strings, each unique and registered | Follows for this change |
+| 9 | Long term: domain separation of all key operations | Six new strings, each unique and registered: `SimpleXE2Ev4X448`, `SimpleXE2Ev4X448SNTRUP761`, `SimpleXX3DHv4`, `SimpleXRootRatchetv4`, `SimpleXRootRatchetKEMv4`, `SimpleXTranscriptCode` | Follows for this change |
 | 69 | Bind the DH values in the key derivation | The DH public keys are in the transcript (setup) and in the context of each ratchet step; all-zero outputs are refused in versions 3 and 4 | Follows |
-| 6 | Long term: queue version and sender-auth capability in the handshake transcript and the user-visible state | The offer's queues are in the transcript and the code, each with its SMP client version and queue mode | Follows for the offer's queues; the reply's queues are sent under the new keys. The short-term fix is in simplexmq#2053 |
+| 6 | Long term: queue version and sender-auth capability in the handshake transcript and the user-visible state | The offer's queues are in the transcript and the code, each with its SMP client version and queue mode | Follows in part: the offer's queues, with their versions and queue modes, are in the transcript and the code; the version in the confirmation's plaintext header is outside it and is checked as in simplexmq#2053 |
 | 10 | Formal proof of the multi-DH design | The three DH outputs of version 3 are kept | Deviates: the multi-DH design is kept for future handshakes with optional identity keys, as stated in the published response; a proof is future work |
 | 11 | Short term: document trust on first use; long term: bind more setup material into the code, or identity keys | In the threat model below, the code comparison is stated as the authentication step; the transcript code is computed over the whole setup | Follows the long-term option of a code over more setup material; identity keys are not added (see Alternatives) |
 | 12 | Role-specific names | The parties are named by their roles in this RFC: the offering party and the replying party | Follows in this document |
-| 4 | Authenticate `AgentRatchetKey` by the peer, and commit only after a confirmation under the new ratchet | The key messages and both maxima are in the renegotiation transcript; the first message under the new ratchet is checked before the ratchet is used (R16) | Deviates in part: the key message is not authenticated by the current ratchet, because a renegotiation exists for a current ratchet that cannot decrypt. The replay is resolved in simplexmq#1893 |
+| 4 | Authenticate `AgentRatchetKey` by the peer, and commit only after a confirmation under the new ratchet | The key messages and both maxima are in the renegotiation transcript. The ratchet is replaced when the key message is processed, as today. A new ratchet whose other party's first message is refused by the version check is used neither to decrypt nor to send (R16) | Deviates: the key message is not authenticated by the current ratchet, as a renegotiation is used when the current ratchet cannot decrypt, and the replacement is not deferred to a confirmation under the new ratchet; the replay is resolved in simplexmq#1893 |
 | 15 | Reject KEM combinations that the table marks invalid | Transitions unchanged; the ratchet step labels differ with and without a KEM secret | Out of scope: accepted in the published response; the KEM keys and ciphertexts of each step are bound in its KDF |
 | 66 | Registry of primitives, domain-separation strings | The new strings and the use of X448 and AES-256-GCM in version 4 are added to [crypto-registry.md](../protocol/crypto-registry.md), with the justification and review required by the registry | Follows |
 | 67 | Justify the non-standard 16-byte GCM IV by analysis | The AEAD of version 3 is kept, with the 16-byte IV (plan decision D7) | Deviates: kept to limit version 4 to key derivation; the IV construction is documented in pqdr.md and the registry |
-| 3, 7, 60 | Limits and atomicity of skipped keys and receive updates | Unchanged | Out of scope: resolved in simplexmq#1903, simplexmq#1892 and simplex-chat#7622 |
+| 3, 7 | Limits of skipped keys, atomicity of receive updates | Unchanged | Out of scope: resolved in simplexmq#1903 and simplexmq#1892 |
+| 60 | Limit of the skipped keys of remote access (desktop and mobile) | Unchanged: remote access is outside the e2e ratchet | Out of scope: resolved in simplex-chat#7622 |
 | 5, 17 | Resync state handling and atomic replay guard | Unchanged, beyond the refusal of R16 | Out of scope: resolved in simplexmq#1923 |
-| 13 | Delivery-scoped impersonation in the threat model | Unchanged | Out of scope: threat model updated in simplexmq#1902 |
+| 13 | Delivery-scoped impersonation in the threat model | Unchanged | Out of scope: partially resolved, threat model updated in simplexmq#1902 |
 | 14 | Plaintext `ehVersion` and the header parser | Unchanged: one header encoding in both versions | Out of scope: resolved in simplexmq#1841 |
 | 16 | KEM ciphertext without a key in links | Unchanged | Out of scope: resolved in simplexmq#1901 |
 | 18 | Store ciphertexts of pending sends | Unchanged | Out of scope: intended, as stated in the published response |
@@ -290,7 +293,7 @@ An unverified connection is trusted on first use: the comparison of security cod
 - **Formal proofs** (TOB-SMPLXCHAT-1, 2, 10, long term). Not part of this change: the derivations are stated here exactly, so that a proof can follow.
 - **A KEM with proven binding properties, such as ML-KEM** (TOB-SMPLXCHAT-1). Not taken: with the KEM key and ciphertext as KDF inputs, other keys are derived from another KEM key or ciphertext with the same shared secret, and sntrup761 is kept for the reasons in pqdr.md.
 - **One DH output in place of three** (TOB-SMPLXCHAT-10). Not taken: the three outputs are kept for handshakes with optional identity keys.
-- **Authenticating ratchet key messages with the current ratchet** (TOB-SMPLXCHAT-4). Not taken: renegotiation is used when the current ratchet cannot decrypt.
+- **Authenticating ratchet key messages with the current ratchet, and replacing the ratchet only after a confirmation under the new one** (TOB-SMPLXCHAT-4). Not taken: renegotiation is used when the current ratchet cannot decrypt, and the ratchet is replaced when the key message is processed, as today.
 - **XSalsa20-Poly1305, the registry's default AEAD, in version 4** (TOB-SMPLXCHAT-67). Not taken (plan decision D7): it would change the encryption of every message.
 - **Automatic renegotiation of existing connections to version 4.** Not taken (plan decision D5): existing connections and their verifications are kept until the user renegotiates.
 
@@ -306,16 +309,17 @@ These points of the implementation are open, each with the recommended option.
 6. **The queue versions in the transcript.** Only the maximum of its range is kept with the receiving queue, and it is overwritten after the confirmation. Recommended: the transcript is computed from the offer kept with the keys, before that write.
 7. **Key sets of a retried queue creation.** When the creation of an address queue is retried, a key set is created in each attempt. Recommended: the key set of the first attempt is kept with the command and used by its retries.
 
-Questions for the project lead that bear on the protocol are in the plan's [questions.md](../plans/2026-12-03-e2e-v4-bound-handshake/questions.md): when version 4 is turned on (Q1), when the refusal of version 3 for new connections is turned on (Q2), renegotiation with older apps once it is on (Q3), what users see on a refusal (Q4), and which full links with a key set are answered (Q7).
+Questions for the project lead that bear on the protocol are in the plan's [questions.md](../plans/2026-12-03-e2e-v4-bound-handshake/questions.md): what users see on a refusal (Q4), and through which full links with a key set requests are answered (Q7).
 
 ## Implementation notes
 
 Rollout:
 
 - Agents of the first release support version 4 and use version 3: they understand version 4 in offers, replies, headers and key messages, and offer and choose version 3. They also make the version check and the check of DH results.
-- An option in Developer tools turns version 4 on for testing: the agent then offers and chooses version 4.
-- A later release turns version 4 on in every app, and a release after it the refusal of version 3 for new connections, which is built in the first release and turned off. With the refusal on, an agent offers only version 4 and refuses to reply to an offer whose maximum is below 4; renegotiation with older apps is as decided in the plan's Q3.
-- The reason: a user can go back one release and keep every connection, as the release before the one that turns version 4 on understands version-4 ratchets.
+- Testers turn version 4 on with an option in Developer tools: the agent then offers and chooses version 4.
+- Version 4 is turned on in every app in a later release, and the refusal of version 3 for new connections in a release after it; the refusal is built in the first release and turned off. With the refusal on, an agent offers only version 4 and refuses to reply to an offer whose maximum is below 4; renegotiation with older apps is as decided in the plan's Q3.
+- The reason: a user can go back one release and keep every connection, as version-4 ratchets are understood by agents of the release before the one in which version 4 is turned on.
+- The rollout questions are in the plan's [questions.md](../plans/2026-12-03-e2e-v4-bound-handshake/questions.md): when version 4 is turned on (Q1), when the refusal of version 3 for new connections is turned on (Q2), and renegotiation with older apps once it is on (Q3).
 
 Storage, added in the first release so that it is kept when version 4 is turned off:
 
