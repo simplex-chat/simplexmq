@@ -454,10 +454,7 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
   addQueueReport st sq link r@QueueReport {reason, comment, reportedAt = RoundedSystemTime t} =
     withQueueRec sq $ \qr -> do
       (rqId, rq_, rId) <- withNotBlockedQueueDB "addQueueReport" st sq $ \db -> do
-        (rqId, rq_) <-
-          insertReportedQueue db (recipientId sq) qr link RSNew (RoundedSystemTime t) >>= \case
-            Right rq -> pure (reportedQueueId rq, Just rq)
-            Left rqId -> pure (rqId, Nothing)
+        (rqId, rq_) <- insertReportedQueue db (recipientId sq) qr link RSNew (RoundedSystemTime t)
         void $ DB.execute db "UPDATE reported_queues SET report_count = report_count + 1, new_report_count = new_report_count + 1 WHERE reported_queue_id = ?" (Only rqId)
         dropOldReport db rqId
         [Only rId] <- DB.query db "INSERT INTO queue_reports (reported_queue_id, reason, comment, reported_at) VALUES (?, ?, ?, ?) RETURNING queue_report_id" (rqId, reason, comment, t)
@@ -484,8 +481,8 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
   addReviewedQueue st sq link ts =
     withQueueRec sq $ \qr ->
       withNotBlockedQueueDB "addReviewedQueue" st sq (\db -> insertReportedQueue db (recipientId sq) qr link RSReview ts) >>= \case
-        Right rq -> withLog "addReviewedQueue" st (`logReportedQueue` rq)
-        Left rqId -> ExceptT $ setReportStatus @q st rqId RSReview ts
+        (_, Just rq) -> withLog "addReviewedQueue" st (`logReportedQueue` rq)
+        (rqId, Nothing) -> ExceptT $ setReportStatus @q st rqId RSReview ts
 
   setReportedLink :: PostgresQueueStore q -> ReportedQueueId -> ConnShortLink 'CMContact -> IO (Either ErrorType ())
   setReportedLink st rqId l =
@@ -575,13 +572,13 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
             else deleteReportedQueue db rqId
       withLog "deleteQueueReports" st (`logDeleteReports` rqId)
 
-insertReportedQueue :: DB.Connection -> RecipientId -> QueueRec -> ContactLink -> ReportStatus -> SystemSeconds -> IO (Either ReportedQueueId ReportedQueue)
+insertReportedQueue :: DB.Connection -> RecipientId -> QueueRec -> ContactLink -> ReportStatus -> SystemSeconds -> IO (ReportedQueueId, Maybe ReportedQueue)
 insertReportedQueue db rId qr link status ts =
   DB.query db "SELECT reported_queue_id FROM reported_queues WHERE recipient_id = ? FOR UPDATE" (Only rId) >>= \case
-    Only rqId : _ -> pure $ Left rqId
+    Only rqId : _ -> pure (rqId, Nothing)
     [] -> do
       [Only rqId] <- DB.query db (insertReportedQueueQuery <> " RETURNING reported_queue_id") (reportedQueueToRow rq)
-      pure $ Right rq {reportedQueueId = rqId}
+      pure (rqId, Just rq {reportedQueueId = rqId})
   where
     rq = newReportedQueue 0 rId qr link status ts
 
