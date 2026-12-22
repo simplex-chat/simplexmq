@@ -37,7 +37,7 @@ offeredE2EVRange supported E2EVersionSwitches {version4On, refuseVersion3}
   | otherwise = 3..3
 ```
 
-`AgentClient` gets `e2eVersionSwitches :: TVar E2EVersionSwitches`, both off at start (RFC open point 3, a). `AgentConfig.e2eEncryptVRange` stays the supported range: it is used to accept replies, headers and key messages (R10: setups started with version 4 on are completed), and `offeredE2EVRange` everywhere an offer, a key set, a choice or a ratchet key message is made.
+`AgentClient` gets `e2eVersionSwitches :: TVar E2EVersionSwitches`, both off at start, so that a change of the option applies at once, without a restart. `AgentConfig.e2eEncryptVRange` stays the supported range: it is used to accept replies, headers and key messages (R10: setups started with version 4 on are completed), and `offeredE2EVRange` everywhere an offer, a key set, a choice or a ratchet key message is made.
 
 ### Transcript (CR)
 
@@ -309,7 +309,7 @@ Renegotiation (R14, R16):
 
 Codes (R12): `createSndRatchet` and `createRatchet` (AS:1474-1532) write `rc_verify_code_transcript` and `rc_peer_max_version` in their `INSERT` and `ON CONFLICT` updates; `ratchetVerifyCodes` and `verifyCodesRow` include the transcript code; `getRatchetVerifyCodes :: DB.Connection -> CR.VersionE2E -> [ConnId] -> IO (Map ConnId ConnVerifyCodes)` (AS:1534-1567) reads both columns with the cached codes and takes the offered maximum, passed by the agent (A:2902-2907) as `maxVersion (offeredE2EVRange supported switches)`; it sets `upgradeVersion4 = isNothing codeTranscript && peerMax >= 4 && offeredMax >= 4`, as the refusal alone also offers version 4.
 
-Key sets (R15): `generateAddressRatchetKeys` takes the offered range and the KEM rule; `setConnShortLink'`, `createConnectionForLink'`, `newRcvConnSrv`, NEW and LSET follow the pseudocode of section 2; `published_at` is set after the router accepts the link data (`addQueueLink`, `createRcvQueue` with link data, LSET); `deleteOldAddressRatchetKeys` removes key sets with three newer published ones; a retried NEW keeps its connection ID, so the newest key set, whose range is the offered range, is reused, and the stored command is unchanged (RFC open point 6); a request with a removed key set is refused as today.
+Key sets (R15): `generateAddressRatchetKeys` takes the offered range and the KEM rule; `setConnShortLink'`, `createConnectionForLink'`, `newRcvConnSrv`, NEW and LSET follow the pseudocode of section 2; `published_at` is set after the router accepts the link data (`addQueueLink`, `createRcvQueue` with link data, LSET); `deleteOldAddressRatchetKeys` removes key sets with three newer published ones; a retried NEW keeps its connection ID, so the newest key set, whose range is the offered range, is reused, and the stored command is unchanged; a request with a removed key set is refused as today.
 
 Short links (R1): `getConnShortLink'` adds `keyHash srv == keyHash srv'` to its check.
 
