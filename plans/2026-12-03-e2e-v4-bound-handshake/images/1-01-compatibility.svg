@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="490" viewBox="0 0 1060 490">
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
+    .t { font-size: 18px; font-weight: 600; }
+    .h { font-size: 15px; font-weight: 600; }
+    .s { font-size: 12px; fill: #57606a; }
+    .hd { fill: #f6f8fa; stroke: #d0d7de; }
+    .l1 { font-size: 13px; font-weight: 600; }
+    .l2 { font-size: 11px; fill: #57606a; }
+    .m { text-anchor: middle; }
+    .v4 { fill: #dafbe1; stroke: #1a7f37; }
+    .v3 { fill: #fff8c5; stroke: #9a6700; }
+    .rf { fill: #eaeef2; stroke: #8c959f; }
+    .q { stroke-dasharray: 5 3; stroke-width: 2; }
+    .c { font-size: 16px; font-weight: 700; text-anchor: middle; }
+    .c4 { fill: #116329; }
+    .c3 { fill: #7d4e00; }
+    .cr { fill: #57606a; font-size: 14px; }
+    .cq { font-size: 10px; text-anchor: middle; fill: #57606a; }
+  </style>
+  <rect width="1060" height="490" fill="#ffffff"/>
+  <text class="t" x="20" y="32">E2E encryption version of a new ratchet, by what the two apps have on</text>
+
+  <text class="h" x="20" y="66">New connection: one-time link or address</text>
+  <text class="s" x="20" y="86">row: the app that offers · column: the app that replies · version 4 of each app</text>
+  <rect class="hd" x="20" y="100" width="128" height="44"/>
+  <text class="l2" x="30" y="126">offers \ replies</text>
+  <rect class="hd" x="150" y="100" width="88" height="44"/>
+  <text class="l1 m" x="194" y="119">earlier</text>
+  <text class="l2 m" x="194" y="135">release</text>
+  <rect class="hd" x="240" y="100" width="88" height="44"/>
+  <text class="l1 m" x="284" y="119">off</text>
+  <text class="l2 m" x="284" y="135">first release</text>
+  <rect class="hd" x="330" y="100" width="88" height="44"/>
+  <text class="l1 m" x="374" y="119">on</text>
+  <text class="l2 m" x="374" y="135">option, Q1</text>
+  <rect class="hd" x="420" y="100" width="88" height="44"/>
+  <text class="l1 m" x="464" y="119">refusal on</text>
+  <text class="l2 m" x="464" y="135">later (Q2)</text>
+
+  <rect class="hd" x="20" y="146" width="128" height="42"/>
+  <text class="l1" x="30" y="172">earlier release</text>
+  <rect class="hd" x="20" y="190" width="128" height="42"/>
+  <text class="l1" x="30" y="216">version 4 off</text>
+  <rect class="hd" x="20" y="234" width="128" height="42"/>
+  <text class="l1" x="30" y="260">version 4 on</text>
+  <rect class="hd" x="20" y="278" width="128" height="42"/>
+  <text class="l1" x="30" y="304">refusal on</text>
+
+  <rect class="v3" x="150" y="146" width="88" height="42"/><text class="c c3" x="194" y="173">3</text>
+  <rect class="v3" x="240" y="146" width="88" height="42"/><text class="c c3" x="284" y="173">3</text>
+  <rect class="v3" x="330" y="146" width="88" height="42"/><text class="c c3" x="374" y="173">3</text>
+  <rect class="rf q" x="420" y="146" width="88" height="42"/><text class="c cr" x="464" y="167">refused</text><text class="cq" x="464" y="181">Q2</text>
+
+  <rect class="v3" x="150" y="190" width="88" height="42"/><text class="c c3" x="194" y="217">3</text>
+  <rect class="v3" x="240" y="190" width="88" height="42"/><text class="c c3" x="284" y="217">3</text>
+  <rect class="v3" x="330" y="190" width="88" height="42"/><text class="c c3" x="374" y="217">3</text>
+  <rect class="rf q" x="420" y="190" width="88" height="42"/><text class="c cr" x="464" y="211">refused</text><text class="cq" x="464" y="225">Q2</text>
+
+  <rect class="v3" x="150" y="234" width="88" height="42"/><text class="c c3" x="194" y="261">3</text>
+  <rect class="v3" x="240" y="234" width="88" height="42"/><text class="c c3" x="284" y="261">3</text>
+  <rect class="v4" x="330" y="234" width="88" height="42"/><text class="c c4" x="374" y="261">4</text>
+  <rect class="v4" x="420" y="234" width="88" height="42"/><text class="c c4" x="464" y="261">4</text>
+
+  <rect class="rf q" x="150" y="278" width="88" height="42"/><text class="c cr" x="194" y="299">refused</text><text class="cq" x="194" y="313">Q2</text>
+  <rect class="rf q" x="240" y="278" width="88" height="42"/><text class="c cr" x="284" y="299">refused</text><text class="cq" x="284" y="313">Q2</text>
+  <rect class="v4" x="330" y="278" width="88" height="42"/><text class="c c4" x="374" y="305">4</text>
+  <rect class="v4" x="420" y="278" width="88" height="42"/><text class="c c4" x="464" y="305">4</text>
+
+  <text class="h" x="540" y="66">Renegotiation: either app starts, or both</text>
+  <text class="s" x="540" y="86">the lower of the two maxima, for both apps (R14)</text>
+  <rect class="hd" x="540" y="100" width="128" height="44"/>
+  <text class="l2" x="550" y="126">app \ app</text>
+  <rect class="hd" x="670" y="100" width="88" height="44"/>
+  <text class="l1 m" x="714" y="119">earlier</text>
+  <text class="l2 m" x="714" y="135">release</text>
+  <rect class="hd" x="760" y="100" width="88" height="44"/>
+  <text class="l1 m" x="804" y="119">off</text>
+  <text class="l2 m" x="804" y="135">first release</text>
+  <rect class="hd" x="850" y="100" width="88" height="44"/>
+  <text class="l1 m" x="894" y="119">on</text>
+  <text class="l2 m" x="894" y="135">option, Q1</text>
+  <rect class="hd" x="940" y="100" width="88" height="44"/>
+  <text class="l1 m" x="984" y="119">refusal on</text>
+  <text class="l2 m" x="984" y="135">later (Q2)</text>
+
+  <rect class="hd" x="540" y="146" width="128" height="42"/>
+  <text class="l1" x="550" y="172">earlier release</text>
+  <rect class="hd" x="540" y="190" width="128" height="42"/>
+  <text class="l1" x="550" y="216">version 4 off</text>
+  <rect class="hd" x="540" y="234" width="128" height="42"/>
+  <text class="l1" x="550" y="260">version 4 on</text>
+  <rect class="hd" x="540" y="278" width="128" height="42"/>
+  <text class="l1" x="550" y="304">refusal on</text>
+
+  <rect class="v3" x="670" y="146" width="88" height="42"/><text class="c c3" x="714" y="173">3</text>
+  <rect class="v3" x="760" y="146" width="88" height="42"/><text class="c c3" x="804" y="173">3</text>
+  <rect class="v3" x="850" y="146" width="88" height="42"/><text class="c c3" x="894" y="173">3</text>
+  <rect class="v3 q" x="940" y="146" width="88" height="42"/><text class="c c3" x="984" y="167">3</text><text class="cq" x="984" y="181">Q3</text>
+
+  <rect class="v3" x="670" y="190" width="88" height="42"/><text class="c c3" x="714" y="217">3</text>
+  <rect class="v3" x="760" y="190" width="88" height="42"/><text class="c c3" x="804" y="217">3</text>
+  <rect class="v3" x="850" y="190" width="88" height="42"/><text class="c c3" x="894" y="217">3</text>
+  <rect class="v3 q" x="940" y="190" width="88" height="42"/><text class="c c3" x="984" y="211">3</text><text class="cq" x="984" y="225">Q3</text>
+
+  <rect class="v3" x="670" y="234" width="88" height="42"/><text class="c c3" x="714" y="261">3</text>
+  <rect class="v3" x="760" y="234" width="88" height="42"/><text class="c c3" x="804" y="261">3</text>
+  <rect class="v4" x="850" y="234" width="88" height="42"/><text class="c c4" x="894" y="261">4</text>
+  <rect class="v4" x="940" y="234" width="88" height="42"/><text class="c c4" x="984" y="261">4</text>
+
+  <rect class="v3 q" x="670" y="278" width="88" height="42"/><text class="c c3" x="714" y="299">3</text><text class="cq" x="714" y="313">Q3</text>
+  <rect class="v3 q" x="760" y="278" width="88" height="42"/><text class="c c3" x="804" y="299">3</text><text class="cq" x="804" y="313">Q3</text>
+  <rect class="v4" x="850" y="278" width="88" height="42"/><text class="c c4" x="894" y="305">4</text>
+  <rect class="v4" x="940" y="278" width="88" height="42"/><text class="c c4" x="984" y="305">4</text>
+
+  <rect class="v4" x="20" y="346" width="28" height="20"/>
+  <text class="s" x="56" y="361">version 4</text>
+  <rect class="v3" x="150" y="346" width="28" height="20"/>
+  <text class="s" x="186" y="361">version 3</text>
+  <rect class="rf" x="280" y="346" width="28" height="20"/>
+  <text class="s" x="316" y="361">refused</text>
+  <rect class="rf q" x="400" y="346" width="28" height="20" style="fill: #ffffff;"/>
+  <text class="s" x="436" y="361">depends on an open question: Q2 (the refusal), Q3 (repair with older apps); recommended answers shown</text>
+  <text class="s" x="20" y="392">Version 4 is off in the first release, unless it is turned on with the option in Developer tools; it is turned on in a later release (Q1), and the refusal in a later one (Q2).</text>
+  <text class="s" x="20" y="412">Version 4 is used when the offer and the choice are both made by apps with version 4 on (R9, R14).</text>
+  <text class="s" x="20" y="432">A user who turns version 4 off keeps every version-4 connection (R10); a return across the groups plan's changes in how post-quantum keys are answered is as stated in that plan.</text>
+  <text class="s" x="20" y="452">Connections made at version 3 are kept at version 3 until they are renegotiated (R11; apps plan Q1).</text>
+</svg>
