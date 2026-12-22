@@ -400,23 +400,20 @@ instance StoreQueueClass q => QueueStoreClass q (STMQueueStore q) where
         $>>= \(rqId, rq_, rId) -> withLog "addQueueReport" st $ \s -> mapM_ (logReportedQueue s) rq_ >> logAddReport s rqId rId r
     where
       add qr = do
-        (rqId, rq_) <-
-          TM.lookup (recipientId sq) (reportedQueues st) >>= \case
-            Just rqId -> pure (rqId, Nothing)
-            Nothing -> (\rq -> (reportedQueueId rq, Just rq)) <$> createReportedQueue st sq qr link RSNew reportedAt
+        (rqId, rq_) <- createReportedQueue st sq qr link RSNew reportedAt
         rId <- (+ 1) <$> readTVar (lastQueueReportId st)
         restoreReport st rqId rId r
         pure (rqId, rq_, rId)
 
   addReviewedQueue :: STMQueueStore q -> q -> ContactLink -> SystemSeconds -> IO (Either ErrorType ())
   addReviewedQueue st sq link ts =
-    withLock' (reportsLock st) "addReviewedQueue" (withNotBlockedQueue (queueRec sq) add $>>= logAdded)
-      $>>= maybe (pure $ Right ()) (\rqId -> setReportStatus @q st rqId RSReview ts)
+    withLock' (reportsLock st) "addReviewedQueue" create $>>= \case
+      (rqId, Nothing) -> setReportStatus @q st rqId RSReview ts
+      (_, Just _) -> pure $ Right ()
     where
-      logAdded = \case
-        Left rqId -> pure $ Right $ Just rqId
-        Right rq -> withLog "addReviewedQueue" st (`logReportedQueue` rq) $>> pure (Right Nothing)
-      add qr = TM.lookup (recipientId sq) (reportedQueues st) >>= maybe (Right <$> createReportedQueue st sq qr link RSReview ts) (pure . Left)
+      create =
+        withNotBlockedQueue (queueRec sq) (\qr -> createReportedQueue st sq qr link RSReview ts)
+          $>>= \r@(_, rq_) -> withLog "addReviewedQueue" st (\s -> mapM_ (logReportedQueue s) rq_) $>> pure (Right r)
 
   setReportedLink :: STMQueueStore q -> ReportedQueueId -> ConnShortLink 'CMContact -> IO (Either ErrorType ())
   setReportedLink st rqId l =
@@ -455,15 +452,22 @@ instance StoreQueueClass q => QueueStoreClass q (STMQueueStore q) where
   getLinkReportedQueue :: STMQueueStore q -> ContactLink -> IO (Either ErrorType (Maybe ReportedQueue))
   getLinkReportedQueue st link = Right . find sameQueue . map (fst . snd) . M.toDescList <$> readTVarIO (reports st)
     where
-      sameQueue ReportedQueue {queueSenderId, queueLinkId} = case contactLinkQueueId link of
-        Left lnkId -> queueLinkId == Just lnkId
-        Right sId -> queueSenderId == sId
+      sameQueue = case contactLinkQueueId link of
+        Left lnkId -> \ReportedQueue {queueLinkId} -> queueLinkId == Just lnkId
+        Right sId -> \ReportedQueue {queueSenderId} -> queueSenderId == sId
 
   getQueueReports :: STMQueueStore q -> ReportedQueueId -> IO (Either ErrorType [(QueueReportId, QueueReport)])
   getQueueReports st rqId = Right . maybe [] snd <$> TM.lookupIO rqId (reports st)
 
-  getReportCounts :: STMQueueStore q -> IO (Either ErrorType (M.Map ReportList Int))
-  getReportCounts st = Right . M.fromListWith (+) . map ((,1) . reportList . fst) . M.elems <$> readTVarIO (reports st)
+  getReportCounts :: STMQueueStore q -> IO (Either ErrorType ReportCounts)
+  getReportCounts st = Right . foldl' addReportCount noReportCounts . map (reportList . fst) . M.elems <$> readTVarIO (reports st)
+    where
+      addReportCount c = \case
+        RLNew -> c {countNew = countNew c + 1}
+        RLReview -> c {countReview = countReview c + 1}
+        RLReported -> c {countReported = countReported c + 1}
+        RLBlocked -> c {countBlocked = countBlocked c + 1}
+        RLProcessed -> c {countProcessed = countProcessed c + 1}
 
   deleteQueueReport :: STMQueueStore q -> ReportedQueueId -> QueueReportId -> IO (Either ErrorType ())
   deleteQueueReport st rqId rId =
@@ -477,11 +481,14 @@ instance StoreQueueClass q => QueueStoreClass q (STMQueueStore q) where
       atomically (removeReports st rqId)
         $>> withLog "deleteQueueReports" st (`logDeleteReports` rqId)
 
-createReportedQueue :: StoreQueueClass q => STMQueueStore q -> q -> QueueRec -> ContactLink -> ReportStatus -> SystemSeconds -> STM ReportedQueue
-createReportedQueue st sq qr link status ts = do
-  rqId <- (+ 1) <$> readTVar (lastReportedQueueId st)
-  let rq = newReportedQueue rqId (recipientId sq) qr link status ts
-  rq <$ restoreReportedQueue st rq
+createReportedQueue :: StoreQueueClass q => STMQueueStore q -> q -> QueueRec -> ContactLink -> ReportStatus -> SystemSeconds -> STM (ReportedQueueId, Maybe ReportedQueue)
+createReportedQueue st sq qr link status ts =
+  TM.lookup (recipientId sq) (reportedQueues st) >>= \case
+    Just rqId -> pure (rqId, Nothing)
+    Nothing -> do
+      rqId <- (+ 1) <$> readTVar (lastReportedQueueId st)
+      let rq = newReportedQueue rqId (recipientId sq) qr link status ts
+      (rqId, Just rq) <$ restoreReportedQueue st rq
 
 restoreReportedQueue :: STMQueueStore q -> ReportedQueue -> STM ()
 restoreReportedQueue st rq@ReportedQueue {reportedQueueId = rqId, queueRecipientId} = do
@@ -514,9 +521,12 @@ removeReport st rqId rId =
 removeReports :: STMQueueStore q -> ReportedQueueId -> STM (Either ErrorType ())
 removeReports st rqId =
   TM.lookup rqId (reports st) >>= \case
-    Just (rq, _)
-      | isBlockedQueue rq -> Right <$> TM.insert rqId (rq {reportCount = 0, newReportCount = 0}, []) (reports st)
-      | otherwise -> Right <$> removeReportedQueue st rq
+    Just (rq@ReportedQueue {queueRecipientId}, _) -> do
+      queueExists <- maybe (pure False) (`TM.member` queues st) queueRecipientId
+      Right
+        <$> if isBlockedQueue queueExists rq
+          then TM.insert rqId (rq {reportCount = 0, newReportCount = 0}, []) (reports st)
+          else removeReportedQueue st rq
     Nothing -> pure $ Left AUTH
 
 removeReportedQueue :: STMQueueStore q -> ReportedQueue -> STM ()

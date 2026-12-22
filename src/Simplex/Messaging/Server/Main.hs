@@ -425,25 +425,23 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
                   }
           env <- newEnv cfg
           started <- newEmptyTMVarIO
-          let runSMP = runSMPServerEnv started env
+          routes <- webRoutes started env
           case webStaticPath' of
-            Just path -> withWebRoutes started env $ \routes ->
-              if sharedHTTP
-                then do
-                  runWebServer path Nothing routes ServerInformation {config, information}
-                  attachStaticFiles path routes $ \attachHTTP -> do
-                    logDebug "Allocated web server resources"
-                    runSMP (Just attachHTTP) `finally` logDebug "Releasing web server resources..."
-                else do
-                  runWebServer path webHttpsParams' routes ServerInformation {config, information}
-                  runSMP Nothing
+            Just path | sharedHTTP -> do
+              runWebServer path Nothing routes ServerInformation {config, information}
+              attachStaticFiles path routes $ \attachHTTP -> do
+                logDebug "Allocated web server resources"
+                runSMPServerEnv started env (Just attachHTTP) `finally` logDebug "Releasing web server resources..."
+            Just path -> do
+              runWebServer path webHttpsParams' routes ServerInformation {config, information}
+              runSMPServerEnv started env Nothing
             Nothing -> do
               logWarn "No server static path set"
-              runSMP Nothing
+              runSMPServerEnv started env Nothing
           logDebug "Bye"
-        withWebRoutes :: MsgStoreClass s => TMVar Bool -> Env s -> (Middleware -> IO ()) -> IO ()
-        withWebRoutes started env@Env {config = ServerConfig {information}} runWeb = case reportsHtml_ of
-          Nothing -> runWeb id
+        webRoutes :: MsgStoreClass s => TMVar Bool -> Env s -> IO Middleware
+        webRoutes started env@Env {config = ServerConfig {information}} = case reportsHtml_ of
+          Nothing -> pure id
           Just pageHtml -> do
             adminPassword <- forM (eitherToMaybe $ lookupValue "WEB" "admin_password" ini) $ \p ->
               if T.length p < minAdminPasswordLength
@@ -454,7 +452,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
                 then exitError $ "Error: [WEB] admin_page_token must have " <> show minAdminPageTokenLength <> " characters or more, only letters, digits, - and _"
                 else pure $ encodeUtf8 t
             w <- newReportsWeb started pageHtml (operatorContacts =<< information) adminPassword adminPageToken
-            runWeb $ reportsMiddleware w env
+            pure $ reportsMiddleware w env
         operatorContacts ServerPublicInfo {adminContacts, complaintsContacts} = complaintsContacts <|> adminContacts
         pageTokenChar ch = isAscii ch && isAlphaNum ch || ch == '-' || ch == '_'
         logStats = settingIsOn "STORE_LOG" "log_stats" ini

@@ -351,7 +351,7 @@
         if (location.hash === "#" + id) run(async () => {})
       }}, text)
     return h("div", {class: "reports-admin-bar"},
-      h("nav", {class: "reports-tabs"}, LISTS.map((l) => tab(l, `${LIST_TITLES[l]} (${counts[l] || 0})`)), tab("add", "Add links")),
+      h("nav", {class: "reports-tabs"}, LISTS.map((l) => tab(l, `${LIST_TITLES[l]} (${counts[l]})`)), tab("add", "Add links")),
       h("div", {class: "reports-actions"}, blocksLeft === null ? null : h("span", {class: "reports-meta"}, blocksLeftText()), action("Log out", logout)))
   }
 
@@ -360,7 +360,7 @@
     blocksLeft = left
     const blockable = links.filter(canBlock)
     const selection = blockable.length > 0 ? selectionView(blockable) : null
-    const total = counts[list] || 0
+    const total = counts[list]
     const more = links.length >= listSize && total > links.length
       ? h("div", {class: "reports-actions"}, h("span", {class: "reports-label"}, `${links.length} of ${total} links are shown`), action(`Show ${Math.min(LIST_PAGE, total - links.length)} more`, () => run(async () => {
           listSize += LIST_PAGE

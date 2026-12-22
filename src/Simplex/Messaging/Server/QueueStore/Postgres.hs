@@ -351,10 +351,8 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
   deleteStoreQueue st sq = E.uninterruptibleMask_ $ runExceptT $ do
     q <- ExceptT $ readQueueRecIO qr
     RoundedSystemTime ts <- liftIO getSystemDate
-    assertUpdated $ withDB' "deleteStoreQueue" st $ \db -> do
-      n <- DB.execute db "UPDATE msg_queues SET deleted_at = ? WHERE recipient_id = ? AND deleted_at IS NULL" (ts, rId)
-      void $ DB.execute db "UPDATE reported_queues SET recipient_id = NULL WHERE recipient_id = ?" (Only rId)
-      pure n
+    assertUpdated $ withDB' "deleteStoreQueue" st $ \db ->
+      DB.execute db "UPDATE msg_queues SET deleted_at = ? WHERE recipient_id = ? AND deleted_at IS NULL" (ts, rId)
     atomically $ writeTVar qr Nothing
     withLog "deleteStoreQueue" st (`logDeleteQueue` rId)
     pure q
@@ -456,10 +454,7 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
   addQueueReport st sq link r@QueueReport {reason, comment, reportedAt = RoundedSystemTime t} =
     withQueueRec sq $ \qr -> do
       (rqId, rq_, rId) <- withNotBlockedQueueDB "addQueueReport" st sq $ \db -> do
-        (rqId, rq_) <-
-          insertReportedQueue db (recipientId sq) qr link RSNew (RoundedSystemTime t) >>= \case
-            Right rq -> pure (reportedQueueId rq, Just rq)
-            Left rqId -> pure (rqId, Nothing)
+        (rqId, rq_) <- insertReportedQueue db (recipientId sq) qr link RSNew (RoundedSystemTime t)
         void $ DB.execute db "UPDATE reported_queues SET report_count = report_count + 1, new_report_count = new_report_count + 1 WHERE reported_queue_id = ?" (Only rqId)
         dropOldReport db rqId
         [Only rId] <- DB.query db "INSERT INTO queue_reports (reported_queue_id, reason, comment, reported_at) VALUES (?, ?, ?, ?) RETURNING queue_report_id" (rqId, reason, comment, t)
@@ -486,8 +481,8 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
   addReviewedQueue st sq link ts =
     withQueueRec sq $ \qr ->
       withNotBlockedQueueDB "addReviewedQueue" st sq (\db -> insertReportedQueue db (recipientId sq) qr link RSReview ts) >>= \case
-        Right rq -> withLog "addReviewedQueue" st (`logReportedQueue` rq)
-        Left rqId -> ExceptT $ setReportStatus @q st rqId RSReview ts
+        (_, Just rq) -> withLog "addReviewedQueue" st (`logReportedQueue` rq)
+        (rqId, Nothing) -> ExceptT $ setReportStatus @q st rqId RSReview ts
 
   setReportedLink :: PostgresQueueStore q -> ReportedQueueId -> ConnShortLink 'CMContact -> IO (Either ErrorType ())
   setReportedLink st rqId l =
@@ -507,16 +502,14 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
 
   getReportedQueues :: PostgresQueueStore q -> ReportList -> Int -> IO (Either ErrorType [ReportedQueue])
   getReportedQueues st list n =
-    E.uninterruptibleMask_ $ runExceptT $ withDB' "getReportedQueues" st $ \db ->
-      DB.query db (reportedQueueQuery <> " WHERE report_status IN ?" <> reviewedCondition <> " ORDER BY status_at DESC LIMIT ?") (In statuses, n)
+    E.uninterruptibleMask_ $ runExceptT $ withDB' "getReportedQueues" st $ \db -> case list of
+      RLNew -> DB.query db (listQuery "report_status = ?") (RSNew, n)
+      RLReview -> DB.query db (listQuery "report_status = ?") (RSReview, n)
+      RLReported -> DB.query db (listQuery "report_status IN (?, ?) AND new_report_count > 0") (RSDismissed, RSUnblocked, n)
+      RLBlocked -> DB.query db (listQuery "report_status IN (?, ?)") (RSBlocked BRSpam, RSBlocked BRContent, n)
+      RLProcessed -> DB.query db (listQuery "report_status IN (?, ?) AND new_report_count = 0") (RSDismissed, RSUnblocked, n)
     where
-      reviewed = [RSDismissed, RSUnblocked]
-      (statuses, reviewedCondition) = case list of
-        RLNew -> ([RSNew], "")
-        RLReview -> ([RSReview], "")
-        RLReported -> (reviewed, " AND new_report_count > 0")
-        RLBlocked -> ([RSBlocked BRSpam, RSBlocked BRContent], "")
-        RLProcessed -> (reviewed, " AND new_report_count = 0")
+      listQuery cond = reportedQueueQuery <> " WHERE " <> cond <> " ORDER BY status_at DESC LIMIT ?"
 
   getReportedQueue :: PostgresQueueStore q -> ReportedQueueId -> IO (Either ErrorType (Maybe ReportedQueue))
   getReportedQueue st rqId =
@@ -543,11 +536,23 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
       map (\(Only rId :. r) -> (rId, r))
         <$> DB.query db "SELECT queue_report_id, reason, comment, reported_at FROM queue_reports WHERE reported_queue_id = ? ORDER BY queue_report_id DESC" (Only rqId)
 
-  getReportCounts :: PostgresQueueStore q -> IO (Either ErrorType (M.Map ReportList Int))
+  getReportCounts :: PostgresQueueStore q -> IO (Either ErrorType ReportCounts)
   getReportCounts st =
-    E.uninterruptibleMask_ $ runExceptT $ withDB' "getReportCounts" st $ \db ->
-      M.fromListWith (+) . map (\(status, newReports, n) -> (statusReportList status newReports, n))
-        <$> DB.query_ db "SELECT report_status, LEAST(new_report_count, 1)::INT, COUNT(1)::INT FROM reported_queues GROUP BY 1, 2"
+    E.uninterruptibleMask_ $ runExceptT $ withDB' "getReportCounts" st $ \db -> do
+      [(countNew, countReview, countReported, countBlocked, countProcessed)] <-
+        DB.query
+          db
+          [sql|
+            SELECT
+              COUNT(1) FILTER (WHERE report_status = ?),
+              COUNT(1) FILTER (WHERE report_status = ?),
+              COUNT(1) FILTER (WHERE report_status IN (?, ?) AND new_report_count > 0),
+              COUNT(1) FILTER (WHERE report_status IN (?, ?)),
+              COUNT(1) FILTER (WHERE report_status IN (?, ?) AND new_report_count = 0)
+            FROM reported_queues
+          |]
+          (RSNew, RSReview, RSDismissed, RSUnblocked, RSBlocked BRSpam, RSBlocked BRContent, RSDismissed, RSUnblocked)
+      pure ReportCounts {countNew, countReview, countReported, countBlocked, countProcessed}
 
   deleteQueueReport :: PostgresQueueStore q -> ReportedQueueId -> QueueReportId -> IO (Either ErrorType ())
   deleteQueueReport st rqId rId =
@@ -569,23 +574,23 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
   deleteQueueReports st rqId =
     E.uninterruptibleMask_ $ runExceptT $ do
       withDB "deleteQueueReports" st $ \db -> runExceptT $ do
-        rq <- ExceptT $ lockReportedQueue db rqId
+        rq@ReportedQueue {queueRecipientId} <- ExceptT $ lockReportedQueue db rqId
+        [Only queueExists] <- liftIO $ DB.query db "SELECT EXISTS (SELECT 1 FROM msg_queues WHERE recipient_id = ? AND deleted_at IS NULL)" (Only queueRecipientId)
         liftIO $
-          if isBlockedQueue rq
+          if isBlockedQueue queueExists rq
             then do
               void $ DB.execute db "DELETE FROM queue_reports WHERE reported_queue_id = ?" (Only rqId)
               setReportCounts db rq {reportCount = 0, newReportCount = 0}
             else deleteReportedQueue db rqId
       withLog "deleteQueueReports" st (`logDeleteReports` rqId)
 
-insertReportedQueue :: DB.Connection -> RecipientId -> QueueRec -> ContactLink -> ReportStatus -> SystemSeconds -> IO (Either ReportedQueueId ReportedQueue)
+insertReportedQueue :: DB.Connection -> RecipientId -> QueueRec -> ContactLink -> ReportStatus -> SystemSeconds -> IO (ReportedQueueId, Maybe ReportedQueue)
 insertReportedQueue db rId qr link status ts =
-  DB.query db (insertReportedQueueQuery <> " ON CONFLICT (recipient_id) DO NOTHING RETURNING reported_queue_id") (reportedQueueToRow rq) >>= \case
-    Only rqId : _ -> pure $ Right rq {reportedQueueId = rqId}
-    [] ->
-      DB.query db "SELECT reported_queue_id FROM reported_queues WHERE recipient_id = ? FOR UPDATE" (Only rId) >>= \case
-        Only rqId : _ -> pure $ Left rqId
-        [] -> insertReportedQueue db rId qr link status ts
+  DB.query db "SELECT reported_queue_id FROM reported_queues WHERE recipient_id = ? FOR UPDATE" (Only rId) >>= \case
+    Only rqId : _ -> pure (rqId, Nothing)
+    [] -> do
+      [Only rqId] <- DB.query db (insertReportedQueueQuery <> " RETURNING reported_queue_id") (reportedQueueToRow rq)
+      pure (rqId, Just rq {reportedQueueId = rqId})
   where
     rq = newReportedQueue 0 rId qr link status ts
 
@@ -646,7 +651,15 @@ batchInsertReports reports toStore = do
 getAllQueueReports :: PostgresQueueStore q -> IO [(ReportedQueue, [(QueueReportId, QueueReport)])]
 getAllQueueReports st =
   withTransaction (dbStore st) $ \db -> do
-    rqs <- DB.query_ db (reportedQueueQuery <> " ORDER BY reported_queue_id")
+    rqs <-
+      DB.query_
+        db
+        [sql|
+          SELECT r.reported_queue_id, q.recipient_id, r.sender_id, r.link_id, r.link, r.report_status, r.status_at, r.report_count, r.new_report_count
+          FROM reported_queues r
+          LEFT JOIN msg_queues q ON q.recipient_id = r.recipient_id AND q.deleted_at IS NULL
+          ORDER BY r.reported_queue_id
+        |]
     rs <- DB.query_ db "SELECT reported_queue_id, queue_report_id, reason, comment, reported_at FROM queue_reports ORDER BY queue_report_id DESC"
     let reports = M.fromListWith (flip (<>)) $ map (\((rqId, rId) :. r) -> (rqId, [(rId, r)])) rs
     pure $ map (\rq@ReportedQueue {reportedQueueId} -> (rq, M.findWithDefault [] reportedQueueId reports)) rqs
@@ -852,7 +865,7 @@ withNotBlockedQueueDB :: StoreQueueClass q => Text -> PostgresQueueStore q -> q 
 withNotBlockedQueueDB op st sq action = withDB op st $ \db -> lockQueue db $>> (Right <$> action db)
   where
     lockQueue :: DB.Connection -> IO (Either ErrorType ())
-    lockQueue db = firstRow' (checkNotBlocked . fromOnly) AUTH $ DB.query db "SELECT status FROM msg_queues WHERE recipient_id = ? AND deleted_at IS NULL FOR SHARE" (Only $ recipientId sq)
+    lockQueue db = firstRow' (checkNotBlocked . fromOnly) AUTH $ DB.query db "SELECT status FROM msg_queues WHERE recipient_id = ? AND deleted_at IS NULL FOR NO KEY UPDATE" (Only $ recipientId sq)
 
 withDB' :: Text -> PostgresQueueStore q -> (DB.Connection -> IO a) -> ExceptT ErrorType IO a
 withDB' op st action = withDB op st $ fmap Right . action

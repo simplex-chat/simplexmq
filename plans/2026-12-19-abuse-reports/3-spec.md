@@ -75,6 +75,14 @@ data ReportedQueue = ReportedQueue
 
 data ReportList = RLNew | RLReview | RLReported | RLBlocked | RLProcessed
 
+data ReportCounts = ReportCounts
+  { countNew :: Int,
+    countReview :: Int,
+    countReported :: Int,
+    countBlocked :: Int,
+    countProcessed :: Int
+  }
+
 class QueueStoreClass q s where
   addQueueReport :: s -> q -> ContactLink -> QueueReport -> IO (Either ErrorType ())
   addReviewedQueue :: s -> q -> ContactLink -> SystemSeconds -> IO (Either ErrorType ())
@@ -85,7 +93,7 @@ class QueueStoreClass q s where
   getRecipientReportedQueue :: s -> RecipientId -> IO (Either ErrorType (Maybe ReportedQueue))
   getLinkReportedQueue :: s -> ContactLink -> IO (Either ErrorType (Maybe ReportedQueue))
   getQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType [(QueueReportId, QueueReport)])
-  getReportCounts :: s -> IO (Either ErrorType (Map ReportList Int))
+  getReportCounts :: s -> IO (Either ErrorType ReportCounts)
   deleteQueueReport :: s -> ReportedQueueId -> QueueReportId -> IO (Either ErrorType ())
   deleteQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType ())
 ```
@@ -126,7 +134,7 @@ data SessionCommand
 
 data AdminResponse
   = ARLoggedIn SessionToken
-  | ARLinks (Map ReportList Int) [AdminLink] (Maybe Int)
+  | ARLinks ReportCounts [AdminLink] (Maybe Int)
   | ARReports AdminLink [(QueueReportId, QueueReport)] (Maybe Int)
   | AROk
   | ARError AdminError
@@ -252,10 +260,13 @@ sequenceDiagram
 - `RRBusy` is returned only when the store fails.
 - A link added by the operator has 0 reports.
 - A report about a blocked or deleted queue is not stored.
+- In PostgreSQL, a report and an added link lock the queue row `FOR NO KEY UPDATE`, so the reported queue of a queue is created once.
 - The day of the count of blocks is kept with the count, also in the saved statistics (`qBlockedDay`). On a later day, in UTC, the count is set to 0 by the first block, before the quota is checked, or by the daily statistics log.
 - Block and unblock through the control port set the same statuses.
 - Block and unblock of a queue without a record change only the queue.
-- Reports are kept after the queue is deleted; the recipient ID of the reported queue is set to NULL.
+- Reports are kept after the queue is deleted.
+- The queue of a reported queue is read by its recipient ID; a deleted queue is not found.
+- The recipient ID is set to NULL when the queue record is removed: in PostgreSQL by the foreign key, `db_deleted_ttl` after deletion; in the memory store at deletion.
 - A new report to the same queue after its record is deleted creates a reported queue with a new ID.
 
 ## 6. Store
@@ -265,7 +276,7 @@ erDiagram
   reported_queues ||--o{ queue_reports : reported_queue_id
   reported_queues {
     BIGINT reported_queue_id PK
-    BYTEA recipient_id "UNIQUE, NULL after the queue is deleted"
+    BYTEA recipient_id "UNIQUE, FK msg_queues ON DELETE SET NULL"
     BYTEA sender_id
     BYTEA link_id
     BYTEA link
@@ -286,7 +297,7 @@ erDiagram
 Table `reported_queues`:
 
 - `reported_queue_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`
-- `recipient_id BYTEA UNIQUE`, NULL after the queue is deleted
+- `recipient_id BYTEA UNIQUE REFERENCES msg_queues ON DELETE SET NULL ON UPDATE RESTRICT`
 - `sender_id BYTEA NOT NULL`
 - `link_id BYTEA`, NULL for a queue without a short link
 - `link BYTEA NOT NULL`, as reported
@@ -397,7 +408,7 @@ flowchart LR
 - Gauge `simplex_smp_reported_queues` in `smp-server-metrics.txt`: the number of reported queues in each list, from `getReportCounts`.
 - Label `list`: `new`, `review`, `reported`, `blocked` or `processed`. All five are written, with 0 for an empty list.
 - It is written every `prometheus_interval`; without this setting, metrics are not saved.
-- When the store fails, the metric is left out until the next successful update.
+- When the store fails, the metrics file is not written, as for the other counts read from the store; the previous file is kept.
 
 Alert rule, in the operator's Prometheus:
 

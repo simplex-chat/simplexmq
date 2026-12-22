@@ -26,7 +26,7 @@ import CoreTests.MsgStoreTests (testNewQueueRecData, testSMTStoreConfig, withMsg
 import Crypto.Random (ChaChaDRG)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as J
-import Data.Bifunctor (first, second)
+import Data.Bifunctor (first)
 import qualified Data.ByteString.Base64 as B64
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
@@ -86,8 +86,11 @@ import UnliftIO.Exception (bracket)
 import Util
 import Web.Embedded (embeddedContent)
 #if defined(dbServerPostgres)
-import CoreTests.MsgStoreTests (testPostgresStoreConfig)
+import CoreTests.MsgStoreTests (testPostgresStoreCfg, testPostgresStoreConfig)
 import SMPClient (postgresStoreType)
+import Simplex.Messaging.Server.MsgStore.Postgres (PostgresMsgStoreCfg (..), PostgresQueue)
+import Simplex.Messaging.Server.QueueStore.Postgres (getAllQueueReports)
+import Simplex.Messaging.Server.QueueStore.Postgres.Config (PostgresStoreCfg (..))
 #endif
 
 reportsTests :: Spec
@@ -106,6 +109,7 @@ reportsTests = do
 #if defined(dbServerPostgres)
   describe "postgres store" $ do
     storeTests testPostgresStoreConfig
+    it "should export reports of deleted queues and keep them when queues are removed" testRemovedQueueReports
     serverTests postgresStoreType
 #endif
   where
@@ -215,9 +219,9 @@ reportLists :: forall s. MsgStoreClass s => s -> IO [(ReportList, [ReportedQueue
 reportLists st = do
   lists <- forM [minBound .. maxBound] $ \l -> (l,) . map (\ReportedQueue {reportedQueueId} -> reportedQueueId) <$> storeResult (getReportedQueues @(StoreQueue s) (queueStore st) l 100)
   counts <- storeResult $ getReportCounts @(StoreQueue s) (queueStore st)
-  let lists' = filter (not . null . snd) lists
-  map (second length) lists' `shouldBe` M.toList counts
-  pure lists'
+  let listLength l = maybe 0 length $ lookup l lists
+  counts `shouldBe` ReportCounts {countNew = listLength RLNew, countReview = listLength RLReview, countReported = listLength RLReported, countBlocked = listLength RLBlocked, countProcessed = listLength RLProcessed}
+  pure $ filter (not . null . snd) lists
 
 setStatus :: forall s. MsgStoreClass s => s -> ReportedQueueId -> ReportStatus -> Int64 -> IO ()
 setStatus st rqId status t = storeResult $ setReportStatus @(StoreQueue s) (queueStore st) rqId status (seconds t)
@@ -317,12 +321,12 @@ testAdminJSON = do
               "newReportCount" .= (1 :: Int)
             ]
       ]
-  J.toJSON (ARLinks (M.fromList [(RLNew, 1), (RLReview, 2)]) [] (Just 3)) `shouldBe` command "links" (J.toJSON [J.object ["new" .= (1 :: Int), "review" .= (2 :: Int)], J.toJSON ([] :: [Int]), J.toJSON (3 :: Int)])
-  J.toJSON (ARLinks M.empty [] Nothing) `shouldBe` command "links" (J.toJSON [J.object [], J.toJSON ([] :: [Int]), J.Null])
+  J.toJSON (ARLinks noReportCounts {countNew = 1, countReview = 2} [] (Just 3)) `shouldBe` command "links" (J.toJSON [J.object ["new" .= (1 :: Int), "review" .= (2 :: Int), "reported" .= (0 :: Int), "blocked" .= (0 :: Int), "processed" .= (0 :: Int)], J.toJSON ([] :: [Int]), J.toJSON (3 :: Int)])
+  J.toJSON (ARLinks noReportCounts [] Nothing) `shouldBe` command "links" (J.toJSON [J.object ["new" .= (0 :: Int), "review" .= (0 :: Int), "reported" .= (0 :: Int), "blocked" .= (0 :: Int), "processed" .= (0 :: Int)], J.toJSON ([] :: [Int]), J.Null])
   forM_
     [ ARLoggedIn $ SessionToken "token",
-      ARLinks (M.fromList [(RLNew, 1), (RLProcessed, 2)]) [adminLink, AdminLink {link = l', linkState = Just state {queueMode = Nothing, queueStatus = EntityActive, content = Nothing}, reported = Nothing}, AdminLink {link = l', linkState = Nothing, reported = Nothing}] (Just 0),
-      ARLinks M.empty [] Nothing,
+      ARLinks noReportCounts {countNew = 1, countProcessed = 2} [adminLink, AdminLink {link = l', linkState = Just state {queueMode = Nothing, queueStatus = EntityActive, content = Nothing}, reported = Nothing}, AdminLink {link = l', linkState = Nothing, reported = Nothing}] (Just 0),
+      ARLinks noReportCounts [] Nothing,
       ARReports adminLink [(7, queueReport (Just BRSpam) "comment" 1000), (6, queueReport Nothing "" 999)] (Just 20),
       ARReports adminLink [] Nothing,
       AROk,
@@ -384,8 +388,8 @@ testReportLists st = do
   reportedQueue st rq1 `shouldReturn` Just reported1 {reportStatus = RSDismissed, statusAt = seconds 1040, reportCount = 3, newReportCount = 0}
   reportLists st `shouldReturn` [(RLProcessed, [rq1, rq2])]
   void $ storeResult $ deleteQueue st q2
-  reportedQueue st rq2 `shouldReturn` Just (newReportedQueue rq2 rId2 qr2 l2 RSUnblocked $ seconds 1021) {queueRecipientId = Nothing, reportCount = 1}
-  recipientReportedQueue st rId2 `shouldReturn` Nothing
+  let reported2 = (newReportedQueue rq2 rId2 qr2 l2 RSUnblocked $ seconds 1021) {queueRecipientId = Nothing, reportCount = 1}
+  fmap (\rq -> rq {queueRecipientId = Nothing}) <$> reportedQueue st rq2 `shouldReturn` Just reported2
   reportComments <$> queueReports st rq2 `shouldReturn` [""]
   storeResult $ deleteQueueReports @(StoreQueue s) qs rq1
   reportedQueue st rq1 `shouldReturn` Nothing
@@ -591,6 +595,21 @@ testStoreLogRestart = do
     let restored = [reportId | (_, _, rs) <- expected, (reportId, _) <- rs]
     rqId `shouldSatisfy` (> maximum [rqId' | (rqId', _, _) <- expected])
     map fst <$> queueReports st rqId >>= (`shouldSatisfy` all (> maximum restored))
+
+#if defined(dbServerPostgres)
+testRemovedQueueReports :: HasTestEnv => IO ()
+testRemovedQueueReports = withMsgStore testPostgresStoreConfig {queueStoreCfg = testPostgresStoreCfg {deletedTTL = 0}} $ \st -> do
+  g <- C.newRandom
+  (q, qr) <- newQueue st g 1
+  storeResult $ addQueueReport (queueStore st) q (testLink 1) $ queueReport Nothing "removed queue" 1000
+  rqId <- reportedQueueIdOf st $ recipientId q
+  void $ storeResult $ deleteQueue st q
+  map (\(ReportedQueue {queueRecipientId}, _) -> queueRecipientId) <$> getAllQueueReports (queueStore st) `shouldReturn` [Nothing]
+  compactQueues @PostgresQueue (queueStore st) `shouldReturn` 1
+  let removedQueue = (newReportedQueue rqId (recipientId q) qr (testLink 1) RSNew $ seconds 1000) {queueRecipientId = Nothing, reportCount = 1, newReportCount = 1}
+  reportedQueue st rqId `shouldReturn` Just removedQueue
+  reportComments <$> queueReports st rqId `shouldReturn` ["removed queue"]
+#endif
 
 withStoreLog :: HasTestEnv => (STMMsgStore -> IO a) -> IO a
 withStoreLog action = bracket (newMsgStore testSMTStoreConfig) closeMsgStore $ \st -> do
@@ -849,7 +868,7 @@ testAdminCommands msType = withReportsServer msType $ \env w -> withLinkAgent $ 
   ARLoggedIn token <- admin Nothing (ACLogin testAdminPassword)
   let cmd = admin (Just token) . ACSession
   ARLinks counts [contactLink] (Just 3) <- cmd (ACGetList RLNew 100)
-  counts `shouldBe` M.fromList [(RLNew, 1)]
+  counts `shouldBe` noReportCounts {countNew = 1}
   forM_ [0, -1] $ \n -> cmd (ACGetList RLNew n) `shouldReturn` ARLinks counts [] (Just 3)
   Just contactRec <- reportedQueue st contactRq
   contactLink `shouldBe` AdminLink {link = CLShort contact, linkState = Just LinkState {queueId = contactId, queueMode = Just QMContact, queueStatus = EntityActive, content = Just $ Right contactContent}, reported = Just contactRec}
@@ -897,7 +916,7 @@ testAdminCommands msType = withReportsServer msType $ \env w -> withLinkAgent $ 
   sendReport group (Just BRSpam) `shouldReturn` [RRAccepted]
   groupRq <- reportedQueueIdOf st groupId
   void $ storeResult . deleteQueue st . fst =<< linkQueue st group
-  reportedQueue st groupRq >>= (`shouldSatisfy` \case Just ReportedQueue {queueRecipientId = Nothing, reportStatus = RSNew, reportCount = 1} -> True; _ -> False)
+  reportedQueue st groupRq >>= (`shouldSatisfy` \case Just ReportedQueue {reportStatus = RSNew, reportCount = 1} -> True; _ -> False)
   cmd (ACReview groupRq) `shouldReturn` ARError AENotFound
   cmd (ACBlock groupId $ withoutNotice BRSpam) `shouldReturn` ARError AENotFound
   cmd (ACUnblock groupId) `shouldReturn` ARError AENotFound
@@ -1063,7 +1082,7 @@ testLoginLimit msType = withReportsServer msType $ \env w -> do
   atomically $ modifyTVar' (failedLogins w) $ first $ secondsAgo 3600
   allowed $ ipv4 (10, 0, 0, 1)
   cmd <- adminLogin w env
-  cmd (ACGetList RLNew 100) `shouldReturn` ARLinks M.empty [] (Just 3)
+  cmd (ACGetList RLNew 100) `shouldReturn` ARLinks noReportCounts [] (Just 3)
   atomically $ modifyTVar' (sessions w) $ M.map $ secondsAgo 43200
   cmd (ACGetList RLNew 100) `shouldReturn` ARError AESession
 
@@ -1114,7 +1133,8 @@ testControlPort msType = withReportsServer msType $ \env w -> withLinkAgent $ \a
       info = withoutNotice BRSpam
       block l = blockResult <$> runReaderT (blockSenderQueue (shortLinkId l) info) env
       unblock l = runReaderT (unblockSenderQueue $ shortLinkId l) env
-      statusOf rqId = fmap (\rq@ReportedQueue {queueRecipientId, reportStatus} -> (isJust queueRecipientId, reportStatus, reportList rq)) <$> reportedQueue st rqId
+      statusOf rqId = reportedQueue st rqId >>= mapM (\rq@ReportedQueue {queueRecipientId, reportStatus} -> (,reportStatus,reportList rq) <$> queueExists queueRecipientId)
+      queueExists = maybe (pure False) (fmap isRight . getQueueRec st SRecipient)
       deleteQueueOf rId = storeResult (getQueueRec st SRecipient rId) >>= void . storeResult . deleteQueue st . fst
   contact <- createContactLink a contactData
   group <- createContactLink a groupData
@@ -1371,7 +1391,7 @@ testAdminPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -
     let authorization = [("Authorization", "Bearer " <> strEncode token)]
         cmd = post authorization . ACSession
     ARLinks counts [AdminLink {link}] (Just 3) <- cmd $ ACGetList RLNew 100
-    (counts, link) `shouldBe` (M.fromList [(RLNew, 1)], CLShort contact)
+    (counts, link) `shouldBe` (noReportCounts {countNew = 1}, CLShort contact)
     post [] (ACSession $ ACBlock contactId $ withWeekNotice BRSpam) `shouldReturn` ARError AESession
     queueStatusOf st contact `shouldReturn` EntityActive
     cmd (ACBlock contactId $ withWeekNotice BRSpam) `shouldReturn` AROk

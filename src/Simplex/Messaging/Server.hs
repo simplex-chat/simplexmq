@@ -682,8 +682,8 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
       let ps = periodStatDataCounts $ _activeQueues d
           psNtf = periodStatDataCounts $ _activeQueuesNtf d
       entityCounts <- getEntityCounts @(StoreQueue s) $ queueStore st
-      reportListCounts <- eitherToMaybe <$> getReportCounts @(StoreQueue s) (queueStore st)
-      pure ServerMetrics {statsData = d, activeQueueCounts = ps, activeNtfCounts = psNtf, entityCounts, reportListCounts, rtsOptions}
+      reportCounts <- either (throwIO . userError . ("getReportCounts: " <>) . show) pure =<< getReportCounts @(StoreQueue s) (queueStore st)
+      pure ServerMetrics {statsData = d, activeQueueCounts = ps, activeNtfCounts = psNtf, entityCounts, reportCounts, rtsOptions}
 
     getRealTimeMetrics :: Env s -> IO RealTimeMetrics
     getRealTimeMetrics Env {sockets, msgStore_ = ms, server = srv@Server {subscribers, ntfSubscribers}} = do
@@ -1123,7 +1123,8 @@ setQueueReportStatus :: forall s. MsgStoreClass s => s -> RecipientId -> ReportS
 setQueueReportStatus st rId status =
   getRecipientReportedQueue @(StoreQueue s) (queueStore st) rId >>= \case
     Right (Just ReportedQueue {reportedQueueId}) -> getSystemSeconds >>= setReportStatus @(StoreQueue s) (queueStore st) reportedQueueId status
-    r -> pure $ () <$ r
+    Right Nothing -> pure $ Right ()
+    Left e -> pure $ Left e
 
 clientDisconnected :: forall s. Client s -> M s ()
 clientDisconnected c@Client {clientId, subscriptions, ntfSubscriptions, serviceSubsCount, ntfServiceSubsCount, connected, clientTHParams = THandleParams {sessionId, thAuth}, endThreads} = do

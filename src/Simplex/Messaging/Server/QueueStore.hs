@@ -1,6 +1,5 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE DataKinds #-}
-{-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE GADTs #-}
@@ -26,11 +25,12 @@ module Simplex.Messaging.Server.QueueStore
     ContactLink,
     ReportedQueue (..),
     ReportList (..),
+    ReportCounts (..),
+    noReportCounts,
     isSecuredMsgQueue,
     checkNotBlocked,
     newReportedQueue,
     reportList,
-    statusReportList,
     isBlockedQueue,
     subtractReport,
     addStoredReport,
@@ -59,7 +59,6 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.X509 as X
 import qualified Data.X509.Validation as XV
-import GHC.Generics (Generic)
 import Simplex.Messaging.Agent.Protocol (ConnReqUriData (..), ConnShortLink (..), ConnectionLink (..), ConnectionMode (..), ConnectionRequestUri (..), SMPQueue (..))
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.ShortLink (contactShortLinkKdf)
@@ -198,13 +197,22 @@ data ReportedQueue = ReportedQueue
   deriving (Eq, Show)
 
 data ReportList = RLNew | RLReview | RLReported | RLBlocked | RLProcessed
-  deriving (Eq, Ord, Show, Enum, Bounded, Generic)
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+data ReportCounts = ReportCounts
+  { countNew :: Int,
+    countReview :: Int,
+    countReported :: Int,
+    countBlocked :: Int,
+    countProcessed :: Int
+  }
+  deriving (Eq, Show)
+
+noReportCounts :: ReportCounts
+noReportCounts = ReportCounts 0 0 0 0 0
 
 reportList :: ReportedQueue -> ReportList
-reportList ReportedQueue {reportStatus, newReportCount} = statusReportList reportStatus newReportCount
-
-statusReportList :: ReportStatus -> Int -> ReportList
-statusReportList status newReportCount = case status of
+reportList ReportedQueue {reportStatus, newReportCount} = case reportStatus of
   RSNew -> RLNew
   RSReview -> RLReview
   RSBlocked _ -> RLBlocked
@@ -225,8 +233,8 @@ newReportedQueue reportedQueueId rId QueueRec {senderId, queueData} link reportS
 isNewReport :: ReportedQueue -> QueueReport -> Bool
 isNewReport ReportedQueue {reportStatus, statusAt} QueueReport {reportedAt} = reportStatus == RSNew || reportedAt > statusAt
 
-isBlockedQueue :: ReportedQueue -> Bool
-isBlockedQueue rq@ReportedQueue {queueRecipientId} = reportList rq == RLBlocked && isJust queueRecipientId
+isBlockedQueue :: Bool -> ReportedQueue -> Bool
+isBlockedQueue queueExists rq = queueExists && reportList rq == RLBlocked
 
 subtractReport :: QueueReport -> ReportedQueue -> ReportedQueue
 subtractReport r rq@ReportedQueue {reportCount, newReportCount} = rq {reportCount = n, newReportCount = min n n'}
@@ -237,10 +245,11 @@ subtractReport r rq@ReportedQueue {reportCount, newReportCount} = rq {reportCoun
 addStoredReport :: (QueueReportId, QueueReport) -> [(QueueReportId, QueueReport)] -> [(QueueReportId, QueueReport)]
 addStoredReport r@(_, QueueReport {reportedAt = RoundedSystemTime t}) rs
   | length rs < maxQueueReports = r : rs
-  | otherwise = r : filter ((/= dropped) . Just . fst) rs
+  | otherwise = case find (isOld . snd) oldestFirst <|> listToMaybe oldestFirst of
+      Just (dropped, _) -> r : filter ((/= dropped) . fst) rs
+      Nothing -> r : rs
   where
     oldestFirst = reverse rs
-    dropped = fst <$> (find (isOld . snd) oldestFirst <|> listToMaybe oldestFirst)
     isOld QueueReport {comment, reportedAt} = T.null comment && reportedAt < RoundedSystemTime (t - oldReportAge)
 
 shortLinkId :: ConnShortLink 'CMContact -> LinkId
@@ -328,12 +337,7 @@ $(JQ.deriveJSON defaultJSON ''ReportedQueue)
 
 $(JQ.deriveJSON (enumJSON $ dropPrefix "RL") ''ReportList)
 
-instance J.ToJSONKey ReportList where toJSONKey = J.genericToJSONKey reportListKeyOptions
-
-instance J.FromJSONKey ReportList where fromJSONKey = J.genericFromJSONKey reportListKeyOptions
-
-reportListKeyOptions :: J.JSONKeyOptions
-reportListKeyOptions = J.defaultJSONKeyOptions {J.keyModifier = dropPrefix "RL"}
+$(JQ.deriveJSON defaultJSON {J.fieldLabelModifier = dropPrefix "count"} ''ReportCounts)
 
 #if defined(dbServerPostgres)
 deriving newtype instance FromField ReportedQueueId

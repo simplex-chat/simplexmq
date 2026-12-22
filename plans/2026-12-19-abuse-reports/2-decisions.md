@@ -47,7 +47,7 @@ Store:
 - D18. At most 200 reports are stored per queue. Above it, the oldest report without a comment that is older than 72 hours is dropped, else the oldest report. Both report counts stay. 2026-12-21.
 - D38. Reports are accepted for any number of links. 2026-12-21.
 - D19. A queue has two report counts: total and since the last decision. A dismissed or unblocked queue keeps its status when reported again and is listed in Reported again. 2026-12-20.
-- D21. Reported queues have sequential IDs; the recipient ID is set to NULL when the queue is deleted, and the reported link is kept. 2026-12-21.
+- D21. Reported queues have sequential IDs; the recipient ID is set to NULL when the queue record is removed, and the reported link is kept. 2026-12-21; foreign key 2026-12-22.
 
 Tests:
 

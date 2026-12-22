@@ -59,7 +59,7 @@ class StoreQueueClass q => QueueStoreClass q s where
   getRecipientReportedQueue :: s -> RecipientId -> IO (Either ErrorType (Maybe ReportedQueue))
   getLinkReportedQueue :: s -> ContactLink -> IO (Either ErrorType (Maybe ReportedQueue))
   getQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType [(QueueReportId, QueueReport)])
-  getReportCounts :: s -> IO (Either ErrorType (Map ReportList Int))
+  getReportCounts :: s -> IO (Either ErrorType ReportCounts)
   deleteQueueReport :: s -> ReportedQueueId -> QueueReportId -> IO (Either ErrorType ())
   deleteQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType ())
 
