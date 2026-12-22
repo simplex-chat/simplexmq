@@ -327,6 +327,7 @@ Storage, added in the first release so that it is kept when version 4 is turned 
 
 - the creation version of version-4 ratchets, in a field that earlier releases skip; a ratchet without it was created at version 3;
 - the maximum in the header of the other party's last message, per ratchet, in such a field; read as 3 when absent;
+- the refusal mark of a ratchet (R16); absent: not refused;
 - the offer as created, with its range, and the versions of a prepared reply, kept with their keys;
 - the version range and the record of publication of each address key set;
 - the transcript code of version-4 connections, beside the codes of today.
