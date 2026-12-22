@@ -209,7 +209,7 @@ An all-zero X448 output is refused (R7): each of `dh1`, `dh2`, `dh3`, and `dh` o
 
 ### Links and address key sets
 
-- A short link is refused when the key hash of its server differs from that of the server of the first queue in its link data, as a link with another host or sender ID is refused today (R1).
+- A short link is refused when the key hash of its server differs from that of the server of the first queue in its link data, as a link with another host or sender ID is refused today (R1). A short link whose server is shortened to its host is completed from the preset servers before it is resolved, as today.
 - When a KEM key is offered in a version-4 invitation, the key is in the full link and in the short link data (R1).
 - `addressRatchetKeys` and the full link's `e2e` and `rk` are encoded as today. A key set is published with the version range of its creation, kept with its keys (R15).
 - Key sets are ordered by creation. A key set is recorded as published when the router accepts the link data that contains it. The owner's agent keeps every key set sent for publication until three newer ones are recorded as published, answers a request made with any kept key set, and refuses a request made with a removed one.
@@ -220,6 +220,8 @@ An all-zero X448 output is refused (R7): each of `dh1`, `dh2`, `dh3`, and `dh` o
 ratchetInfo = [answeredKeyHash [maxVersion]] *OCTET
 maxVersion = version ; the sender's maximum e2e version; absent: 3
 ```
+
+A `ratchetInfo` that cannot be parsed is read as one without `answeredKeyHash`, as today, and with maximum 3.
 
 - The keys in `agentRatchetKey` keep version 3 in `rcvE2EEncryptionParams`, which agents of earlier releases accept; the sender's maximum is in `ratchetInfo`, which they skip (R14).
 - Each party creates the new ratchet at the lower of its own maximum and the other party's maximum.
