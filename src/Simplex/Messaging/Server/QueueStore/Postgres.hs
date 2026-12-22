@@ -506,15 +506,14 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
   getReportedQueues :: PostgresQueueStore q -> ReportList -> Int -> IO (Either ErrorType [ReportedQueue])
   getReportedQueues st list n =
     E.uninterruptibleMask_ $ runExceptT $ withDB' "getReportedQueues" st $ \db ->
-      DB.query db (reportedQueueQuery <> " WHERE report_status IN ?" <> reviewedCondition <> " ORDER BY status_at DESC LIMIT ?") (In statuses, n)
+      DB.query db (reportedQueueQuery <> " WHERE " <> listCondition <> " ORDER BY status_at DESC LIMIT ?") (Only n)
     where
-      reviewed = [RSDismissed, RSUnblocked]
-      (statuses, reviewedCondition) = case list of
-        RLNew -> ([RSNew], "")
-        RLReview -> ([RSReview], "")
-        RLReported -> (reviewed, " AND new_report_count > 0")
-        RLBlocked -> ([RSBlocked BRSpam, RSBlocked BRContent], "")
-        RLProcessed -> (reviewed, " AND new_report_count = 0")
+      listCondition = case list of
+        RLNew -> "report_status = 'new'"
+        RLReview -> "report_status = 'review'"
+        RLReported -> "report_status IN ('dismissed', 'unblocked') AND new_report_count > 0"
+        RLBlocked -> "report_status IN ('blocked=spam', 'blocked=content')"
+        RLProcessed -> "report_status IN ('dismissed', 'unblocked') AND new_report_count = 0"
 
   getReportedQueue :: PostgresQueueStore q -> ReportedQueueId -> IO (Either ErrorType (Maybe ReportedQueue))
   getReportedQueue st rqId =
