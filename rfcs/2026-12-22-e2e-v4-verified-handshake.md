@@ -7,17 +7,28 @@ Protocol: pqdr (e2e encryption version 4), agent protocol v8
 
 ## Problem
 
-The security code that users compare is the SHA-256 hash of the ratchet's associated data, which is one X448 public key of each party. The initial keys are derived from the three X448 DH outputs and the KEM shared secret. The KEM key and ciphertext, the version range of the offer and the queues of the invitation are inputs of neither. So a party that can alter an invitation on its way to the joining party can remove its KEM key, or, when the offer includes a later version, lower its version range. The connection still works: finding no KEM key, a joining party with post-quantum encryption on only proposes one, so the messages it sends before it receives one from the other party, its profile included, are encrypted without a post-quantum secret, and both codes still match. Comparing codes does not show that the setup was changed, which undermines the protection of those messages against traffic recorded now and decrypted later. The Trail of Bits review reported the same issue (TOB-SMPLXCHAT-1, TOB-SMPLXCHAT-2).
+The security code that users compare is the SHA-256 hash of the ratchet's associated data, which is one X448 public key of each party. The initial keys are derived from the three X448 DH outputs and the KEM shared secret. The KEM key and ciphertext, the version range of the offer and the queues of the invitation are inputs of neither. So a party that can alter an invitation on its way to the joining party can remove its KEM key, or, when the offer includes a later version, lower its version range. The connection still works: finding no KEM key, a joining party with post-quantum encryption on only proposes one, so the messages it sends before it receives one from the other party, its profile included, are encrypted without a post-quantum secret, while both codes still match. Users who compare the codes do not see that the setup was changed, and those messages lose their protection against traffic recorded now and decrypted later.
+
+The key derivations have three further properties:
+
+- The KEM key and ciphertext are inputs of no key derivation, of the setup or of a ratchet step, so the keys depend on a binding property of the KEM: they are equal for another KEM key or ciphertext with the same shared secret.
+- The derivations with and without a KEM secret differ only by the length of their input.
+- X448 outputs are not checked, so a party can send a key whose DH output is all zero, and that DH output is then not a secret input of the keys.
+
+The Trail of Bits review reported these issues (TOB-SMPLXCHAT-1, 2, 9 and 69).
 
 ## Solution
 
 In version 4, the key derivations and the security code of a connection depend on its whole setup:
 
-- the initial keys are derived with the hash of a setup transcript as context: the offer as created, with its queues, versions, X448 keys and KEM key, and the reply, with the chosen version, X448 keys and KEM parameters. A change of either in transit gives the two parties different keys, so the setup fails instead of losing its post-quantum secret;
-- a second security code is computed from the same hash, so equal codes confirm the whole setup, post-quantum keys included;
-- each derivation of the root key also depends on the DH public keys of its step and, with a KEM secret, on the KEM key and ciphertext.
+- The initial keys are derived with the hash of a setup transcript as context: the offer as created, with its queues, versions, X448 keys and KEM key, and the reply, with the chosen version, X448 keys and KEM parameters. When either is changed in transit, the two parties derive different keys, so the setup fails instead of losing its post-quantum secret.
+- A second security code is computed from the same hash, so users who compare equal codes confirm the whole setup, post-quantum keys included.
+- Each derivation of the root key also depends on the DH public keys of its step and, with a KEM secret, on the KEM key and ciphertext, so the keys differ for another KEM key or ciphertext, whatever the binding properties of the KEM.
+- The first field of the transcript is a label of the cipher suite, and the label of each step differs with and without a KEM secret, so the two kinds of derivation are separated by their labels.
+- An all-zero X448 output is refused, in versions 3 and 4, so each accepted DH output is a secret input of the keys.
+- The offering party refuses a setup agreed below the lower of the two parties' maximum versions, so a setup between parties that both have version 4 on is not made at version 3.
 
-The offering party refuses a setup agreed below the lower of the two parties' maximum versions, and both parties refuse an all-zero X448 output. The messages, the ratchet algorithm, the header and body encryption, X448 and sntrup761 are unchanged. Version 4 is negotiated as other versions are; setups with earlier releases are made at version 3, and existing connections are kept at version 3 until the user renegotiates them.
+The messages, the ratchet algorithm, the header and body encryption, X448 and sntrup761 are unchanged. Version 4 is negotiated as other versions are; setups with earlier releases are made at version 3, and existing connections are kept at version 3 until the user renegotiates them.
 
 ## Design
 
@@ -77,11 +88,11 @@ e2eChosenVersion = version
 The suite labels are raw bytes without a length prefix. Each party encodes the offer from its own data: the offering party from the offer as it created it and kept it with its keys, the replying party from the offer as it parsed it. In this encoding:
 
 - a server is entered by its key hash, without its hosts and port;
-- a version range is entered by its maximum;
+- a version range is entered by its maximum: minimum versions are raised in parsing, while a maximum is changed only when it is below the minimum supported version;
 - the link scheme and the agent version range are left out;
 - every other value is entered as it is in the connection request.
 
-On path 3, the client data is that of the address's connection request in its fixed link data; the profile and the other user data are outside the transcript.
+On path 3, the client data is that of the address's connection request in its fixed link data; the profile and the other user data are outside the transcript. The reply's queues are sent in `agentConnInfoReply`, under the new keys.
 
 The transcript of a renegotiation (path 4), with the offering party's key message first:
 
@@ -124,9 +135,9 @@ version 4: stepContext = pub(dhSnd) || pub(dhRcv) [|| pub(kemKey) || kemCipherte
 ```
 
 - `dh` is the DH output of the step.
-- `dhSnd` is the DH ratchet key of the party that sends with the derived chain, `dhRcv` that of the other party.
+- `dhSnd` is the DH ratchet key of the party that sends with the derived chain, `dhRcv` that of the other party. The sending party computes `DH(dhRcv, dhSnd private)` with its new key; the receiving party computes `DH(dhSnd, dhRcv private)` with the key from the header.
 - `kemKey` is the encapsulation key to which `kemCiphertext` was encapsulated, and `ss` its shared secret; a key proposed in an earlier step and kept until it is answered is included in the same way.
-- `KDF_CK`, the header, the AES-256-GCM encryption and the associated data are unchanged.
+- `RK'`, `CK` and `NHK` are used as in version 3; `KDF_CK`, the header, the AES-256-GCM encryption and the associated data are unchanged.
 
 ### Security codes
 
@@ -201,8 +212,8 @@ Version 3, today:
 | Party | Can | Cannot |
 |---|---|---|
 | Link channel: an attacker on the channel where a link is shared, or that reads its link data | Substitute the whole link. Remove the KEM key of an invitation: the messages that the joining party sends before it receives one from the other party have no post-quantum secret, and the codes still match (TOB-SMPLXCHAT-1, 2) | Change the X448 keys of a link and keep the setup working with equal codes |
-| Queue keys: an attacker with the queue keys of a connection | Read and modify the messages of those queues at the queue layer | Decrypt messages under the double ratchet |
-| Other party: the other party of the connection | Send any keys, including keys that give an all-zero DH output (TOB-SMPLXCHAT-69) | Affect connections other than its own |
+| Queue keys: an attacker with the queue keys of a connection | Read and modify the messages of those queues at the queue layer | Decrypt the messages of a connection whose current security codes the users compared |
+| Other party: the other party of the connection | Send any keys, including keys with an all-zero DH output (TOB-SMPLXCHAT-69) | Affect connections other than its own |
 | Recorder: an adversary that records traffic, with a future quantum computer | Decrypt recorded messages whose keys have no KEM secret: setups made without one, and the messages sent before a KEM secret is agreed | Decrypt messages whose keys depend on a KEM secret, without breaking sntrup761 |
 | Routers | Drop, delay or reorder messages; store and serve link data | Read setups and messages, which are encrypted end to end |
 
@@ -210,11 +221,11 @@ Version 4: the same parties, with the properties that hold. Each property is sta
 
 | ID | Party | Property | Verified by |
 |---|---|---|---|
-| S1 | Link channel | When the offer or the reply of a version-4 setup is changed in transit, the two parties derive different keys, and the offering party does not complete the setup | ProVerif: pending |
+| S1 | Link channel | When the offer of a version-4 setup is changed in transit, the two parties derive different keys, and the offering party does not complete the setup | ProVerif: pending |
 | S2 | Link channel | Equal transcript codes imply equal transcripts: the same offer, as created, and the same reply | ProVerif: pending |
 | S3 | Link channel, routers | When both parties offer and choose with maximum 4, a setup is completed only at version 4 | ProVerif: pending |
 | S4 | Recorder | The keys of a version-4 setup with a KEM secret, and of each step with a KEM secret, are secret without breaking sntrup761, and they differ for another KEM key or ciphertext with the same secret | ProVerif: pending |
-| S5 | Queue keys | With codes compared, a version-4 renegotiation is verified as a whole: both key messages with their maxima. A renegotiation agreed below the lower of the two maxima is not used to send or decrypt | ProVerif: pending |
+| S5 | Queue keys | With codes compared, a version-4 renegotiation is verified as a whole: both key messages with their maxima, so a lower agreed version is detected | ProVerif: pending |
 | S6 | Other party | An all-zero DH output is refused in setups and steps, versions 3 and 4 | Tests: DoubleRatchetTests; ProVerif: pending |
 | S7 | Routers | A request through an earlier key set of an address is refused when the version agreed through it is lower than the highest version common to the newest key set recorded as published and the requester, or when that key set has a KEM key and the request's key set has none while the requester proposes one | ProVerif: pending |
 
@@ -225,18 +236,18 @@ Version 4: the same parties, with the properties that hold. Each property is sta
 
 ## Implementation notes
 
-The first release supports version 4 and uses version 3, with the version check and the check of DH results; testers turn version 4 on with an option in Developer tools. A later release turns version 4 on, and a release after it turns on the refusal of version 3 for new connections. A user can go back one release and keep every connection, as version-4 ratchets are understood by the release before the one that turns version 4 on. The plan, with rules R1-R17 and the open questions, is in [plans/2026-12-03-e2e-v4-bound-handshake](../plans/2026-12-03-e2e-v4-bound-handshake/1-people.md).
+In the first release, version 4 is supported and version 3 is used, with the version check and the check of DH results; testers turn version 4 on with an option in Developer tools. Version 4 is turned on in a later release, and the refusal of version 3 for new connections in a release after it. A user can go back one release and keep every connection, as version-4 ratchets are understood by the release before the one in which version 4 is turned on. The plan, with rules R1-R17 and the open questions, is in [plans/2026-12-03-e2e-v4-bound-handshake](../plans/2026-12-03-e2e-v4-bound-handshake/1-people.md).
 
 ## Relation to the security review
 
 | Finding | What version 4 changes |
 |---|---|
 | TOB-SMPLXCHAT-1 | The KEM key and ciphertext of the setup and of each ratchet step are inputs of the key derivation |
-| TOB-SMPLXCHAT-2 | The transcript code covers the whole setup: versions, keys, KEM parameters, queues and role labels |
-| TOB-SMPLXCHAT-4 | Both ratchet key messages, with their maxima, are in the renegotiation's transcript and code; a renegotiation below the lower maximum is not used |
+| TOB-SMPLXCHAT-2 | The whole setup is in the transcript code: versions, keys, KEM parameters, queues and role labels |
+| TOB-SMPLXCHAT-4 | Both ratchet key messages, with their maxima, are in the renegotiation's transcript and code |
 | TOB-SMPLXCHAT-6 | The SMP client version and the queue mode of each queue of the offer are in the transcript |
-| TOB-SMPLXCHAT-9 | The suite label and the step labels distinguish derivations with and without a KEM secret |
-| TOB-SMPLXCHAT-11 | The transcript code covers the whole setup, so comparing it authenticates the setup |
+| TOB-SMPLXCHAT-9 | Derivations with and without a KEM secret are separated by the suite label and the step labels |
+| TOB-SMPLXCHAT-11 | The whole setup is in the transcript code, so users who compare it authenticate the setup |
 | TOB-SMPLXCHAT-69 | All-zero X448 outputs are refused in setups and steps of versions 3 and 4 |
 
 Formal proofs are separate work: a ProVerif model of versions 3 and 4 is under way.
