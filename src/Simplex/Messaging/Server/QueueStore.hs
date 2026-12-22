@@ -245,10 +245,11 @@ subtractReport r rq@ReportedQueue {reportCount, newReportCount} = rq {reportCoun
 addStoredReport :: (QueueReportId, QueueReport) -> [(QueueReportId, QueueReport)] -> [(QueueReportId, QueueReport)]
 addStoredReport r@(_, QueueReport {reportedAt = RoundedSystemTime t}) rs
   | length rs < maxQueueReports = r : rs
-  | otherwise = r : filter ((/= dropped) . Just . fst) rs
+  | otherwise = case find (isOld . snd) oldestFirst <|> listToMaybe oldestFirst of
+      Just (dropped, _) -> r : filter ((/= dropped) . fst) rs
+      Nothing -> r : rs
   where
     oldestFirst = reverse rs
-    dropped = fst <$> (find (isOld . snd) oldestFirst <|> listToMaybe oldestFirst)
     isOld QueueReport {comment, reportedAt} = T.null comment && reportedAt < RoundedSystemTime (t - oldReportAge)
 
 shortLinkId :: ConnShortLink 'CMContact -> LinkId
