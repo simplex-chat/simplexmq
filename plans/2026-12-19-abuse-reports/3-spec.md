@@ -250,6 +250,7 @@ sequenceDiagram
 - `RRBusy` is returned only when the store fails.
 - A link added by the operator has 0 reports.
 - A report about a blocked or deleted queue is not stored.
+- In PostgreSQL, a report and an added link lock the queue row `FOR NO KEY UPDATE`, so the reported queue of a queue is created once.
 - The day of the count of blocks is kept with the count, also in the saved statistics (`qBlockedDay`). On a later day, in UTC, the count is set to 0 by the first block, before the quota is checked, or by the daily statistics log.
 - Block and unblock through the control port set the same statuses.
 - Block and unblock of a queue without a record change only the queue.

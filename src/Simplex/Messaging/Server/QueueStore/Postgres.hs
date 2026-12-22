@@ -579,12 +579,11 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
 
 insertReportedQueue :: DB.Connection -> RecipientId -> QueueRec -> ContactLink -> ReportStatus -> SystemSeconds -> IO (Either ReportedQueueId ReportedQueue)
 insertReportedQueue db rId qr link status ts =
-  DB.query db (insertReportedQueueQuery <> " ON CONFLICT (recipient_id) DO NOTHING RETURNING reported_queue_id") (reportedQueueToRow rq) >>= \case
-    Only rqId : _ -> pure $ Right rq {reportedQueueId = rqId}
-    [] ->
-      DB.query db "SELECT reported_queue_id FROM reported_queues WHERE recipient_id = ? FOR UPDATE" (Only rId) >>= \case
-        Only rqId : _ -> pure $ Left rqId
-        [] -> insertReportedQueue db rId qr link status ts
+  DB.query db "SELECT reported_queue_id FROM reported_queues WHERE recipient_id = ? FOR UPDATE" (Only rId) >>= \case
+    Only rqId : _ -> pure $ Left rqId
+    [] -> do
+      [Only rqId] <- DB.query db (insertReportedQueueQuery <> " RETURNING reported_queue_id") (reportedQueueToRow rq)
+      pure $ Right rq {reportedQueueId = rqId}
   where
     rq = newReportedQueue 0 rId qr link status ts
 
@@ -859,7 +858,7 @@ withNotBlockedQueueDB :: StoreQueueClass q => Text -> PostgresQueueStore q -> q 
 withNotBlockedQueueDB op st sq action = withDB op st $ \db -> lockQueue db $>> (Right <$> action db)
   where
     lockQueue :: DB.Connection -> IO (Either ErrorType ())
-    lockQueue db = firstRow' (checkNotBlocked . fromOnly) AUTH $ DB.query db "SELECT status FROM msg_queues WHERE recipient_id = ? AND deleted_at IS NULL FOR SHARE" (Only $ recipientId sq)
+    lockQueue db = firstRow' (checkNotBlocked . fromOnly) AUTH $ DB.query db "SELECT status FROM msg_queues WHERE recipient_id = ? AND deleted_at IS NULL FOR NO KEY UPDATE" (Only $ recipientId sq)
 
 withDB' :: Text -> PostgresQueueStore q -> (DB.Connection -> IO a) -> ExceptT ErrorType IO a
 withDB' op st action = withDB op st $ fmap Right . action
