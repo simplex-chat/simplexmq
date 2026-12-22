@@ -51,7 +51,10 @@ module Simplex.Messaging.Crypto.Ratchet
     VersionRangeE2E,
     data VersionE2E,
     RatchetVersions (..),
+    TranscriptHash (..),
+    RatchetDerivation (..),
     currentE2EEncryptVersion,
+    transcriptE2EEncryptVersion,
     supportedE2EEncryptVRange,
     generateRcvE2EParams,
     generateSndE2EParams,
@@ -83,14 +86,18 @@ module Simplex.Messaging.Crypto.Ratchet
     RcvRatchet (..),
     RatchetKEM (..),
     RatchetKEMAccepted (..),
+    RatchetKEMStep (..),
     RatchetKey (..),
+    RootStep (..),
+    rootKdf,
+    paddedHeaderLen,
     fullHeaderLen,
     applySMDiff,
   )
 where
 
 import Control.Applicative ((<|>))
-import Control.Monad (unless)
+import Control.Monad (unless, when)
 import Control.Monad.Except
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except
@@ -147,6 +154,9 @@ _pqRatchetE2EEncryptVersion = VersionE2E 3
 
 minSupportedE2EEncryptVersion :: VersionE2E
 minSupportedE2EEncryptVersion = _pqRatchetE2EEncryptVersion
+
+transcriptE2EEncryptVersion :: VersionE2E
+transcriptE2EEncryptVersion = VersionE2E 4
 
 currentE2EEncryptVersion :: VersionE2E
 currentE2EEncryptVersion = VersionE2E 3
@@ -455,9 +465,14 @@ generateSndE2EParams g v = \case
     ((pk1, pk2, pKem), e2eParams) <- generateE2EParams g v (Just useKEM)
     pure ((pk1, pk2, APRKP s <$> pKem), AE2ERatchetParams s e2eParams)
 
+newtype TranscriptHash = TranscriptHash ByteString
+
+data RatchetDerivation = RDerivationV3 | RDerivationV4 TranscriptHash
+
 data RatchetInitParams = RatchetInitParams
   { assocData :: Str,
     rcVerifyCodePQ :: Str,
+    rcVerifyCodeTranscript :: Maybe Str,
     ratchetKey :: RatchetKey,
     sndHK :: HeaderKey,
     rcvNextHK :: HeaderKey,
@@ -466,11 +481,11 @@ data RatchetInitParams = RatchetInitParams
   deriving (Show)
 
 -- this is used by the peer joining the connection
-pqX3dhSnd :: DhAlgorithm a => AE2EPrivRatchetParams a -> E2ERatchetParams 'RKSProposed a -> Either CryptoError (RatchetInitParams, Maybe KEMKeyPair)
+pqX3dhSnd :: DhAlgorithm a => RatchetDerivation -> AE2EPrivRatchetParams a -> E2ERatchetParams 'RKSProposed a -> Either CryptoError (RatchetInitParams, Maybe KEMKeyPair)
 --        3. replied       2. received
-pqX3dhSnd (spk1, spk2, spKem_) (E2ERatchetParams _ rk1 rk2 rKem_) = do
+pqX3dhSnd derivation (spk1, spk2, spKem_) (E2ERatchetParams _ rk1 rk2 rKem_) = do
   (ks_, kem_) <- sndPq
-  let initParams = pqX3dh (publicKey spk1, rk1) (dh' rk1 spk2) (dh' rk2 spk1) (dh' rk2 spk2) kem_
+  initParams <- pqX3dh derivation (publicKey spk1, rk1) (dh' rk1 spk2) (dh' rk2 spk1) (dh' rk2 spk2) kem_
   pure (initParams, ks_)
   where
     sndPq :: Either CryptoError (Maybe KEMKeyPair, Maybe RatchetKEMAccepted)
@@ -482,11 +497,11 @@ pqX3dhSnd (spk1, spk2, spKem_) (E2ERatchetParams _ rk1 rk2 rKem_) = do
       Nothing -> Right (Nothing, Nothing)
 
 -- this is used by the peer that created new connection, after receiving the reply
-pqX3dhRcv :: forall s a. (RatchetKEMStateI s, DhAlgorithm a) => RcvE2EPrivRatchetParams a -> E2ERatchetParams s a -> ExceptT CryptoError IO (RatchetInitParams, Maybe KEMKeyPair)
+pqX3dhRcv :: forall s a. (RatchetKEMStateI s, DhAlgorithm a) => RatchetDerivation -> RcvE2EPrivRatchetParams a -> E2ERatchetParams s a -> ExceptT CryptoError IO (RatchetInitParams, Maybe KEMKeyPair)
 --        1. sent          4. received in reply
-pqX3dhRcv (rpk1, rpk2, rpKem_) (E2ERatchetParams _ sk1 sk2 sKem_) = do
+pqX3dhRcv derivation (rpk1, rpk2, rpKem_) (E2ERatchetParams _ sk1 sk2 sKem_) = do
   kem_ <- rcvPq
-  let initParams = pqX3dh (sk1, publicKey rpk1) (dh' sk2 rpk1) (dh' sk1 rpk2) (dh' sk2 rpk2) (snd <$> kem_)
+  initParams <- liftEither $ pqX3dh derivation (sk1, publicKey rpk1) (dh' sk2 rpk1) (dh' sk1 rpk2) (dh' sk2 rpk2) (snd <$> kem_)
   pure (initParams, fst <$> kem_)
   where
     rcvPq :: ExceptT CryptoError IO (Maybe (KEMKeyPair, RatchetKEMAccepted))
@@ -498,26 +513,33 @@ pqX3dhRcv (rpk1, rpk2, rpKem_) (E2ERatchetParams _ sk1 sk2 sKem_) = do
         Nothing -> throwE CERatchetKEMState
       _ -> pure Nothing -- both parties can send "proposal" in case of ratchet renegotiation
 
-pqX3dh :: DhAlgorithm a => (PublicKey a, PublicKey a) -> DhSecret a -> DhSecret a -> DhSecret a -> Maybe RatchetKEMAccepted -> RatchetInitParams
-pqX3dh (sk1, rk1) dh1 dh2 dh3 kemAccepted =
-  RatchetInitParams {assocData, rcVerifyCodePQ = Str vcPQ, ratchetKey = RatchetKey sk, sndHK = Key hk, rcvNextHK = Key nhk, kemAccepted}
+pqX3dh :: DhAlgorithm a => RatchetDerivation -> (PublicKey a, PublicKey a) -> DhSecret a -> DhSecret a -> DhSecret a -> Maybe RatchetKEMAccepted -> Either CryptoError RatchetInitParams
+pqX3dh derivation (sk1, rk1) dh1 dh2 dh3 kemAccepted =
+  mapM_ checkDhSecret [dh1, dh2, dh3]
+    $> RatchetInitParams {assocData, rcVerifyCodePQ = Str vcPQ, rcVerifyCodeTranscript, ratchetKey = RatchetKey sk, sndHK = Key hk, rcvNextHK = Key nhk, kemAccepted}
   where
     assocData = Str $ pubKeyBytes sk1 <> pubKeyBytes rk1
     dhs = dhBytes' dh1 <> dhBytes' dh2 <> dhBytes' dh3 <> pq
     pq = maybe "" (\RatchetKEMAccepted {rcPQRss = KEMSharedKey ss} -> BA.convert ss) kemAccepted
     salt = B.replicate 64 '\0'
-    (hk, nhk, sk) = hkdf3 salt dhs "SimpleXX3DH"
+    (hk, nhk, sk) = hkdf3 salt dhs x3dhInfo
     vcPQ = hkdf salt dhs "SimpleXVerifyCode" 32
+    (x3dhInfo, rcVerifyCodeTranscript) = case derivation of
+      RDerivationV3 -> ("SimpleXX3DH", Nothing)
+      RDerivationV4 (TranscriptHash th) -> ("SimpleXX3DHv4" <> th, Just $ Str $ sha3_256 $ "SimpleXTranscriptCode" <> th)
 
 type RatchetX448 = Ratchet 'X448
 
 data Ratchet a = Ratchet
   { -- ratchet version range sent in messages (current .. max supported ratchet version)
     rcVersion :: RatchetVersions,
+    rcCreatedVersion :: Maybe VersionE2E,
+    rcPeerMaxVersion :: Maybe VersionE2E,
     -- associated data - must be the same in both parties ratchets
     rcAD :: Str,
     -- verification code covering all handshake keys, absent in the ratchets created before it was added
     rcVCPQ :: Maybe Str,
+    rcTranscriptCode :: Maybe Str,
     rcDHRs :: PrivateKey a,
     rcKEM :: Maybe RatchetKEM,
     rcSupportKEM :: PQSupport, -- defines header size, can only be enabled once
@@ -645,30 +667,37 @@ instance FromField MessageKey where fromField = blobFieldDecoder smpDecode
 -- // above added for KEM
 -- @
 initSndRatchet ::
-  forall a. (AlgorithmI a, DhAlgorithm a) => RatchetVersions -> PublicKey a -> PrivateKey a -> (RatchetInitParams, Maybe KEMKeyPair) -> Ratchet a
-initSndRatchet rcVersion rcDHRr rcDHRs (RatchetInitParams {assocData, rcVerifyCodePQ, ratchetKey, sndHK, rcvNextHK, kemAccepted}, rcPQRs_) = do
+  forall a. (AlgorithmI a, DhAlgorithm a) => RatchetVersions -> PublicKey a -> PrivateKey a -> (RatchetInitParams, Maybe KEMKeyPair) -> Either CryptoError (Ratchet a)
+initSndRatchet rcVersion rcDHRr rcDHRs (RatchetInitParams {assocData, rcVerifyCodePQ, rcVerifyCodeTranscript, ratchetKey, sndHK, rcvNextHK, kemAccepted}, rcPQRs_) = do
+  let rcCreatedVersion = transcriptE2EEncryptVersion <$ rcVerifyCodeTranscript
   -- state.RK, state.CKs, state.NHKs = KDF_RK_HE(SK, DH(state.DHRs, state.DHRr) || state.PQRss)
-  let (rcRK, rcCKs, rcNHKs) = rootKdf ratchetKey rcDHRr rcDHRs (rcPQRss <$> kemAccepted)
-      pqOn = isJust rcPQRs_
-   in Ratchet
-        { rcVersion,
-          rcAD = assocData,
-          rcVCPQ = Just rcVerifyCodePQ,
-          rcDHRs,
-          rcKEM = (`RatchetKEM` kemAccepted) <$> rcPQRs_,
-          rcSupportKEM = PQSupport pqOn,
-          rcEnableKEM = PQEncryption pqOn,
-          rcSndKEM = PQEncryption $ isJust kemAccepted,
-          rcRcvKEM = PQEncOff,
-          rcRK,
-          rcSnd = Just SndRatchet {rcDHRr, rcCKs, rcHKs = sndHK},
-          rcRcv = Nothing,
-          rcPN = 0,
-          rcNs = 0,
-          rcNr = 0,
-          rcNHKs,
-          rcNHKr = rcvNextHK
-        }
+  (rcRK, rcCKs, rcNHKs) <- rootKdf rcCreatedVersion SendingChain ratchetKey rcDHRr rcDHRs (kemStep <$> kemAccepted)
+  let pqOn = isJust rcPQRs_
+  pure
+    Ratchet
+      { rcVersion,
+        rcCreatedVersion,
+        rcPeerMaxVersion = Nothing,
+        rcAD = assocData,
+        rcVCPQ = Just rcVerifyCodePQ,
+        rcTranscriptCode = rcVerifyCodeTranscript,
+        rcDHRs,
+        rcKEM = (`RatchetKEM` kemAccepted) <$> rcPQRs_,
+        rcSupportKEM = PQSupport pqOn,
+        rcEnableKEM = PQEncryption pqOn,
+        rcSndKEM = PQEncryption $ isJust kemAccepted,
+        rcRcvKEM = PQEncOff,
+        rcRK,
+        rcSnd = Just SndRatchet {rcDHRr, rcCKs, rcHKs = sndHK},
+        rcRcv = Nothing,
+        rcPN = 0,
+        rcNs = 0,
+        rcNr = 0,
+        rcNHKs,
+        rcNHKr = rcvNextHK
+      }
+  where
+    kemStep RatchetKEMAccepted {rcPQRr, rcPQRss, rcPQRct} = RatchetKEMStep {stepKemKey = rcPQRr, stepKemCt = rcPQRct, stepKemSS = rcPQRss}
 
 -- | Receiving ratchet initialization, equivalent to RatchetInitBobPQ2HE in double ratchet spec
 --
@@ -678,11 +707,14 @@ initSndRatchet rcVersion rcDHRr rcDHRs (RatchetInitParams {assocData, rcVerifyCo
 -- as part of the connection request and random salt was received from the sender.
 initRcvRatchet ::
   forall a. (AlgorithmI a, DhAlgorithm a) => RatchetVersions -> PrivateKey a -> (RatchetInitParams, Maybe KEMKeyPair) -> PQSupport -> Ratchet a
-initRcvRatchet rcVersion rcDHRs (RatchetInitParams {assocData, rcVerifyCodePQ, ratchetKey, sndHK, rcvNextHK, kemAccepted}, rcPQRs_) pqSupport =
+initRcvRatchet rcVersion rcDHRs (RatchetInitParams {assocData, rcVerifyCodePQ, rcVerifyCodeTranscript, ratchetKey, sndHK, rcvNextHK, kemAccepted}, rcPQRs_) pqSupport =
   Ratchet
     { rcVersion,
+      rcCreatedVersion = transcriptE2EEncryptVersion <$ rcVerifyCodeTranscript,
+      rcPeerMaxVersion = Nothing,
       rcAD = assocData,
       rcVCPQ = Just rcVerifyCodePQ,
+      rcTranscriptCode = rcVerifyCodeTranscript,
       rcDHRs,
       -- rcKEM:
       -- state.PQRs = bob_pq_kem_key_pair
@@ -1026,24 +1058,22 @@ rcDecrypt g rc@Ratchet {rcRcv, rcAD = Str rcAD, rcVersion} rcMKSkipped msg' = do
           pure (Left CERatchetState, rc'', smkDiff $ smks1 <> smks2)
       where
         upgradedRatchet :: Ratchet a
-        upgradedRatchet
-          | msgMaxVersion > current = rc {rcVersion = rcVersion {current = max current $ min msgMaxVersion maxSupported}}
-          | otherwise = rc
+        upgradedRatchet = rc {rcVersion = rcVersion {current = max current $ min msgMaxVersion maxSupported}, rcPeerMaxVersion = Just msgMaxVersion}
           where
             RatchetVersions {current, maxSupported} = rcVersion
         smkDiff :: SkippedMsgKeys -> SkippedMsgDiff
         smkDiff smks = if M.null smks then SMDNoChange else SMDAdd smks
         ratchetStep :: Ratchet a -> MsgHeader a -> ExceptT CryptoError IO (Ratchet a)
-        ratchetStep rc'@Ratchet {rcDHRs, rcRK, rcNHKs, rcNHKr, rcSupportKEM} MsgHeader {msgDHRs, msgKEM} = do
-          (kemSS, kemSS', rcKEM') <- pqRatchetStep rc' msgKEM
+        ratchetStep rc'@Ratchet {rcCreatedVersion, rcDHRs, rcRK, rcNHKs, rcNHKr, rcSupportKEM} MsgHeader {msgDHRs, msgKEM} = do
+          (rcvKEMStep, sndKEMStep, rcKEM') <- pqRatchetStep rc' msgKEM
           -- state.DHRs = GENERATE_DH()
           (_, rcDHRs') <- atomically $ generateKeyPair @a g
           -- state.RK, state.CKr, state.NHKr = KDF_RK_HE(state.RK, DH(state.DHRs, state.DHRr) || ss)
-          let (rcRK', rcCKr', rcNHKr') = rootKdf rcRK msgDHRs rcDHRs kemSS
-              -- state.RK, state.CKs, state.NHKs = KDF_RK_HE(state.RK, DH(state.DHRs, state.DHRr) || state.PQRss)
-              (rcRK'', rcCKs', rcNHKs') = rootKdf rcRK' msgDHRs rcDHRs' kemSS'
-              sndKEM = isJust kemSS'
-              rcvKEM = isJust kemSS
+          (rcRK', rcCKr', rcNHKr') <- liftEither $ rootKdf rcCreatedVersion ReceivingChain rcRK msgDHRs rcDHRs rcvKEMStep
+          -- state.RK, state.CKs, state.NHKs = KDF_RK_HE(state.RK, DH(state.DHRs, state.DHRr) || state.PQRss)
+          (rcRK'', rcCKs', rcNHKs') <- liftEither $ rootKdf rcCreatedVersion SendingChain rcRK' msgDHRs rcDHRs' sndKEMStep
+          let sndKEM = isJust sndKEMStep
+              rcvKEM = isJust rcvKEMStep
               rcEnableKEM' = PQEncryption $ sndKEM || rcvKEM || isJust rcKEM'
           pure
             rc'
@@ -1062,7 +1092,7 @@ rcDecrypt g rc@Ratchet {rcRcv, rcAD = Str rcAD, rcVersion} rcMKSkipped msg' = do
                 rcNHKs = rcNHKs',
                 rcNHKr = rcNHKr'
               }
-        pqRatchetStep :: Ratchet a -> Maybe ARKEMParams -> ExceptT CryptoError IO (Maybe KEMSharedKey, Maybe KEMSharedKey, Maybe RatchetKEM)
+        pqRatchetStep :: Ratchet a -> Maybe ARKEMParams -> ExceptT CryptoError IO (Maybe RatchetKEMStep, Maybe RatchetKEMStep, Maybe RatchetKEM)
         pqRatchetStep Ratchet {rcKEM, rcEnableKEM = PQEncryption pqEnc} = \case
           -- received message does not have KEM in header,
           -- but the user enabled KEM when sending previous message
@@ -1075,26 +1105,26 @@ rcDecrypt g rc@Ratchet {rcRcv, rcAD = Str rcAD, rcVersion} rcMKSkipped msg' = do
           Just (ARKP _ ps)
             | pqEnc -> do
                 -- state.PQRr = header.kem
-                (ss, rcPQRr) <- sharedSecret
+                (rcvKEMStep, rcPQRr) <- sharedSecret
                 -- state.PQRct = PQKEM-ENC(state.PQRr, state.PQRss) // encapsulated additional shared secret KEM #1
                 (rcPQRct, rcPQRss) <- liftIO $ sntrup761Enc g rcPQRr
                 -- state.PQRs = GENERATE_PQKEM()
                 rcPQRs <- liftIO $ sntrup761Keypair g
                 let kem' = RatchetKEM {rcPQRs, rcKEMs = Just RatchetKEMAccepted {rcPQRr, rcPQRss, rcPQRct}}
-                pure (ss, Just rcPQRss, Just kem')
+                pure (rcvKEMStep, Just RatchetKEMStep {stepKemKey = rcPQRr, stepKemCt = rcPQRct, stepKemSS = rcPQRss}, Just kem')
             | otherwise -> do
                 -- state.PQRr = header.kem
-                (ss, _) <- sharedSecret
-                pure (ss, Nothing, Nothing)
+                (rcvKEMStep, _) <- sharedSecret
+                pure (rcvKEMStep, Nothing, Nothing)
             where
               sharedSecret = case ps of
                 RKParamsProposed k -> pure (Nothing, k)
                 RKParamsAccepted ct k -> case rcKEM of
                   Nothing -> throwE CERatchetKEMState
                   -- ss = PQKEM-DEC(state.PQRs.private, header.ct)
-                  Just RatchetKEM {rcPQRs} -> do
-                    ss <- liftIO $ sntrup761Dec ct (snd rcPQRs)
-                    pure (Just ss, k)
+                  Just RatchetKEM {rcPQRs = (kemKey, pk)} -> do
+                    ss <- liftIO $ sntrup761Dec ct pk
+                    pure (Just RatchetKEMStep {stepKemKey = kemKey, stepKemCt = ct, stepKemSS = ss}, k)
     skipMessageKeys :: Word32 -> Ratchet a -> Either CryptoError (Ratchet a, SkippedMsgKeys)
     skipMessageKeys _ r@Ratchet {rcRcv = Nothing} = Right (r, M.empty)
     skipMessageKeys untilN r@Ratchet {rcRcv = Just rr@RcvRatchet {rcCKr, rcHKr}, rcNr}
@@ -1149,14 +1179,37 @@ rcDecrypt g rc@Ratchet {rcRcv, rcAD = Str rcAD, rcVersion} rcMKSkipped msg' = do
       -- DECRYPT(mk, cipher-text, CONCAT(AD, enc_header))
       tryE $ decryptAEAD mk iv (rcAD <> emHeader) emBody emAuthTag
 
-rootKdf :: (AlgorithmI a, DhAlgorithm a) => RatchetKey -> PublicKey a -> PrivateKey a -> Maybe KEMSharedKey -> (RatchetKey, RatchetKey, Key)
-rootKdf (RatchetKey rk) k pk kemSecret_ =
-  let dhOut = dhBytes' (dh' k pk)
-      ss = case kemSecret_ of
-        Just (KEMSharedKey s) -> dhOut <> BA.convert s
+data RatchetKEMStep = RatchetKEMStep
+  { stepKemKey :: KEMPublicKey,
+    stepKemCt :: KEMCiphertext,
+    stepKemSS :: KEMSharedKey
+  }
+
+data RootStep = SendingChain | ReceivingChain
+
+rootKdf :: (AlgorithmI a, DhAlgorithm a) => Maybe VersionE2E -> RootStep -> RatchetKey -> PublicKey a -> PrivateKey a -> Maybe RatchetKEMStep -> Either CryptoError (RatchetKey, RatchetKey, Key)
+rootKdf createdVersion step (RatchetKey rk) k pk kemStep_ =
+  let dhSecret = dh' k pk
+      dhOut = dhBytes' dhSecret
+      ss = case kemStep_ of
+        Just RatchetKEMStep {stepKemSS = KEMSharedKey s} -> dhOut <> BA.convert s
         Nothing -> dhOut
-      (rk', ck, nhk) = hkdf3 rk ss "SimpleXRootRatchet"
-   in (RatchetKey rk', RatchetKey ck, Key nhk)
+      (rk', ck, nhk) = hkdf3 rk ss info
+   in checkDhSecret dhSecret $> (RatchetKey rk', RatchetKey ck, Key nhk)
+  where
+    info
+      | createdVersion >= Just transcriptE2EEncryptVersion = maybe "SimpleXRootRatchetv4" (const "SimpleXRootRatchetKEMv4") kemStep_ <> sha3_256 stepContext
+      | otherwise = "SimpleXRootRatchet"
+    stepContext = pubKeyBytes dhSnd <> pubKeyBytes dhRcv <> maybe "" kemContext kemStep_
+    (dhSnd, dhRcv) = case step of
+      SendingChain -> (publicKey pk, k)
+      ReceivingChain -> (k, publicKey pk)
+    kemContext RatchetKEMStep {stepKemKey = KEMPublicKey kemKey, stepKemCt = KEMCiphertext ct} = kemKey <> ct
+
+checkDhSecret :: DhSecret a -> Either CryptoError ()
+checkDhSecret s = when (BA.constEq dhOut $ B.replicate (B.length dhOut) '\0') $ Left CERatchetHeader
+  where
+    dhOut = dhBytes' s
 
 chainKdf :: RatchetKey -> (RatchetKey, Key, IV, IV)
 chainKdf (RatchetKey ck) =

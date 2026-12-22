@@ -104,7 +104,7 @@ A key set of an address is kept with its offer in `address_ratchet_keys` (sectio
 ```haskell
 data RatchetInitParams = RatchetInitParams
   { ..., -- as today
-    rcTranscriptCode :: Maybe Str -- new: SHA3-256("SimpleXTranscriptCode" || th), version 4 only
+    rcVerifyCodeTranscript :: Maybe Str -- new: SHA3-256("SimpleXTranscriptCode" || th), version 4 only; named apart from the Ratchet field, as rcVerifyCodePQ and rcVCPQ are
   }
 
 data Ratchet a = Ratchet
@@ -264,10 +264,14 @@ Down: the columns dropped in reverse order. Absent values are read as R17 states
 - `pqX3dhSnd`, `pqX3dhRcv`: an argument `RatchetDerivation`; results in `Either CryptoError` / `ExceptT`; `pqX3dh` checks `dh1`, `dh2`, `dh3` for all-zero output (R7, the check of simplexmq#1921), and with `RDerivationV4 th` derives with info `"SimpleXX3DHv4" <> th` and sets `rcTranscriptCode`.
 - `rootKdf :: (AlgorithmI a, DhAlgorithm a) => Maybe VersionE2E -> RootStep -> RatchetKey -> PublicKey a -> PrivateKey a -> Maybe RatchetKEMStep -> Either CryptoError (RatchetKey, RatchetKey, Key)`, its first argument the ratchet's `rcCreatedVersion`: all-zero check; version 3 as today; version 4 with the label and `SHA3-256(stepContext)` of the RFC, `dhSnd`/`dhRcv` ordered by `RootStep`. Its three call sites: `initSndRatchet` (sending), `ratchetStep` receiving and sending.
 - `pqRatchetStep` returns `RatchetKEMStep` values: receiving: own `rcPQRs` public key, the header's ciphertext, the decapsulated secret; sending: `rcPQRr`, `rcPQRct`, `rcPQRss`.
-- `initSndRatchet`, `initRcvRatchet`: return `Either CryptoError`; set `rcCreatedVersion`, `rcTranscriptCode`.
+- `initSndRatchet` returns `Either CryptoError`, as its root derivation refuses an all-zero output; `initRcvRatchet` makes no derivation and stays total. Both set `rcTranscriptCode` from `rcVerifyCodeTranscript`, and `rcCreatedVersion` to 4 when it is present.
 - `rcEncryptHeader`: the third argument is the header maximum, computed by the agent (section "Agent.hs"); `maxSupported` is set to it.
 - `rcDecrypt`: sets `rcPeerMaxVersion = Just msgMaxVersion` when a header is decrypted with the current or the next header key; skipped-key messages leave it unchanged.
 - An all-zero output is reported as `CERatchetHeader`, which the agent reports as `A_CRYPTO RATCHET_HEADER` (RFC Errors).
+
+### Crypto/SNTRUP761/Bindings.hs
+
+- `KEMCiphertext` is read through a pattern, as `KEMPublicKey` is, for the step context; its constructor stays private, so that a ciphertext is made only by parsing with its size check or by encapsulation.
 
 ### Agent/Protocol.hs
 
