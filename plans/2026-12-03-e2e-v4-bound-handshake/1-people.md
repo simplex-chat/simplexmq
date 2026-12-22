@@ -48,7 +48,7 @@ People compare security codes to check that both apps set up the same encryption
 | U2 | Until the refusal is turned on, a user and a contact whose app has version 4 off or is of an earlier release, when they connect or renegotiate | They connect as today, at version 3 |
 | U3 | A user whose app had version 4 on and then has it off: the option turned off, or a return from the release in which version 4 is turned on to the first release | The user keeps every connection, those made with version 4 on included |
 | U4 | A user with connections made at version 3 | The user keeps these connections at version 3, and verified contacts stay verified (D5) |
-| U5 | A user who renegotiates encryption with a contact or member, both apps with version 4 on: with "Fix connection" after decryption errors, or in Chat console (apps plan Q1) | The new encryption is version 4 |
+| U5 | A user who renegotiates encryption with a contact or member, both apps with version 4 on: with "Upgrade security code" on the security code screen (apps plan Q1, recommended b), with "Fix connection" after decryption errors, or in Chat console | The new encryption is version 4 |
 | U6 | A user who compares security codes | The code of a version-4 connection is computed from its whole setup |
 | U7 | A user whose app has the refusal on (Q2), when connecting by a link or an address that the user offered with the refusal on, or that the other app offered | Every new connection is version 4 |
 | U8 | A user who updates to the first release or later, and then returns to an earlier release | The user keeps every connection whose encryption was created at version 3 |
@@ -63,7 +63,7 @@ The screens are kept as they are, with one new option in Developer tools. The re
 |---|---|
 | Developer tools, in the first release | Version 4 is turned on with an option, for testing (U10). Its text and place are asked in the apps plan (Q5) |
 | Connecting by a one-time link, an address or a group link | For an offer made with version 4 on, between apps with version 4 on, the connection is set up at version 4 (U1) |
-| "Fix connection" in contact and member info and on decryption-error items, shown while renegotiation is allowed after decryption errors; `/sync` in Chat console of Developer tools | Between apps with version 4 on, the new encryption is version 4 (U5). A control for working connections is asked in the apps plan (Q1) |
+| "Fix connection" in contact and member info and on decryption-error items, shown while renegotiation is allowed after decryption errors; `/sync` in Chat console of Developer tools | Between apps with version 4 on, the new encryption is version 4 (U5). Working version-3 connections are also moved to version 4 with "Upgrade security code" on the security code screen, shown when both apps have version 4 on (apps plan Q1, recommended b) |
 | A setup or a renegotiation that the agent refuses; a message whose ratchet step the agent refuses | Shown as decided in Q4; recommended: as today for refused connections and for messages that cannot be decrypted |
 | Security code | As today; the code of a version-4 connection is shown as stated in the apps plan (U6) |
 | Turning version 4 off: the option turned off, or a return from the release in which it is turned on to the first release | The user keeps every connection (U3) |
