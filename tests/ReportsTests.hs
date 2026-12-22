@@ -26,7 +26,7 @@ import CoreTests.MsgStoreTests (testNewQueueRecData, testSMTStoreConfig, withMsg
 import Crypto.Random (ChaChaDRG)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as J
-import Data.Bifunctor (first, second)
+import Data.Bifunctor (first)
 import qualified Data.ByteString.Base64 as B64
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
@@ -218,9 +218,9 @@ reportLists :: forall s. MsgStoreClass s => s -> IO [(ReportList, [ReportedQueue
 reportLists st = do
   lists <- forM [minBound .. maxBound] $ \l -> (l,) . map (\ReportedQueue {reportedQueueId} -> reportedQueueId) <$> storeResult (getReportedQueues @(StoreQueue s) (queueStore st) l 100)
   counts <- storeResult $ getReportCounts @(StoreQueue s) (queueStore st)
-  let lists' = filter (not . null . snd) lists
-  foldl' addReportCount noReportCounts (map (second length) lists') `shouldBe` counts
-  pure lists'
+  let listLength l = maybe 0 length $ lookup l lists
+  counts `shouldBe` ReportCounts {countNew = listLength RLNew, countReview = listLength RLReview, countReported = listLength RLReported, countBlocked = listLength RLBlocked, countProcessed = listLength RLProcessed}
+  pure $ filter (not . null . snd) lists
 
 setStatus :: forall s. MsgStoreClass s => s -> ReportedQueueId -> ReportStatus -> Int64 -> IO ()
 setStatus st rqId status t = storeResult $ setReportStatus @(StoreQueue s) (queueStore st) rqId status (seconds t)

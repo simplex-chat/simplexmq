@@ -27,12 +27,10 @@ module Simplex.Messaging.Server.QueueStore
     ReportList (..),
     ReportCounts (..),
     noReportCounts,
-    addReportCount,
     isSecuredMsgQueue,
     checkNotBlocked,
     newReportedQueue,
     reportList,
-    statusReportList,
     isBlockedQueue,
     subtractReport,
     addStoredReport,
@@ -213,19 +211,8 @@ data ReportCounts = ReportCounts
 noReportCounts :: ReportCounts
 noReportCounts = ReportCounts 0 0 0 0 0
 
-addReportCount :: ReportCounts -> (ReportList, Int) -> ReportCounts
-addReportCount c (l, n) = case l of
-  RLNew -> c {countNew = countNew c + n}
-  RLReview -> c {countReview = countReview c + n}
-  RLReported -> c {countReported = countReported c + n}
-  RLBlocked -> c {countBlocked = countBlocked c + n}
-  RLProcessed -> c {countProcessed = countProcessed c + n}
-
 reportList :: ReportedQueue -> ReportList
-reportList ReportedQueue {reportStatus, newReportCount} = statusReportList reportStatus newReportCount
-
-statusReportList :: ReportStatus -> Int -> ReportList
-statusReportList status newReportCount = case status of
+reportList ReportedQueue {reportStatus, newReportCount} = case reportStatus of
   RSNew -> RLNew
   RSReview -> RLReview
   RSBlocked _ -> RLBlocked

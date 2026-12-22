@@ -538,9 +538,21 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
 
   getReportCounts :: PostgresQueueStore q -> IO (Either ErrorType ReportCounts)
   getReportCounts st =
-    E.uninterruptibleMask_ $ runExceptT $ withDB' "getReportCounts" st $ \db ->
-      foldl' addReportCount noReportCounts . map (\(status, newReports, n) -> (statusReportList status newReports, n))
-        <$> DB.query_ db "SELECT report_status, LEAST(new_report_count, 1)::INT, COUNT(1)::INT FROM reported_queues GROUP BY 1, 2"
+    E.uninterruptibleMask_ $ runExceptT $ withDB' "getReportCounts" st $ \db -> do
+      [(countNew, countReview, countReported, countBlocked, countProcessed)] <-
+        DB.query
+          db
+          [sql|
+            SELECT
+              COUNT(1) FILTER (WHERE report_status = ?),
+              COUNT(1) FILTER (WHERE report_status = ?),
+              COUNT(1) FILTER (WHERE report_status IN (?, ?) AND new_report_count > 0),
+              COUNT(1) FILTER (WHERE report_status IN (?, ?)),
+              COUNT(1) FILTER (WHERE report_status IN (?, ?) AND new_report_count = 0)
+            FROM reported_queues
+          |]
+          (RSNew, RSReview, RSDismissed, RSUnblocked, RSBlocked BRSpam, RSBlocked BRContent, RSDismissed, RSUnblocked)
+      pure ReportCounts {countNew, countReview, countReported, countBlocked, countProcessed}
 
   deleteQueueReport :: PostgresQueueStore q -> ReportedQueueId -> QueueReportId -> IO (Either ErrorType ())
   deleteQueueReport st rqId rId =
