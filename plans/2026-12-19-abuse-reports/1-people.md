@@ -131,6 +131,7 @@ Lists:
 | Blocked | Blocked | any |
 | Processed | Dismissed, Unblocked | none |
 
+- A list shows the 100 links with the latest changes. A longer list says how many links are shown, and "Show more" shows up to 100 more.
 - A report about a blocked link is not stored; the reporter sees the blocked message.
 - Reports are kept after the queue is deleted.
 

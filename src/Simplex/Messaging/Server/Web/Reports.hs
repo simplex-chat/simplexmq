@@ -125,7 +125,7 @@ data AdminCommand
   deriving (Eq, Show)
 
 data SessionCommand
-  = ACGetList ReportList
+  = ACGetList ReportList Int
   | ACGetReports ReportedQueueId
   | ACGetLinks [ContactLink]
   | ACAddLink ContactLink
@@ -206,9 +206,6 @@ newReportsWeb serverStarted pageHtml contacts adminPassword adminPageToken = do
 
 sessionTTL :: Int64
 sessionTTL = 43200
-
-maxShownQueues :: Int
-maxShownQueues = 100
 
 maxReportLinks :: Int
 maxReportLinks = 10
@@ -339,8 +336,8 @@ processAdminCommand w env addr token_ = \case
       pure token
     sessionCommand :: SessionCommand -> ExceptT AdminError IO AdminResponse
     sessionCommand = \case
-      ACGetList list -> do
-        rqs <- storeResult $ getReportedQueues @(StoreQueue s) qs list maxShownQueues
+      ACGetList list n -> do
+        rqs <- storeResult $ getReportedQueues @(StoreQueue s) qs list (max 0 n)
         linksResponse =<< mapM (storeResult . reportedLink st) rqs
       ACGetReports rqId -> do
         rq <- reportedQueue rqId

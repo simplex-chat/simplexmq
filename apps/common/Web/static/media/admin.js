@@ -14,6 +14,7 @@
   const SESSION_KEY = "smp_admin_session"
   const DOUBLE_CLICK_MS = 500
   const MAX_SHOWN_TEXT = 1000
+  const LIST_PAGE = 100
   const MISSING_LINK = "This link does not exist on this server."
   const IMAGE_NOT_SHOWN = "The profile picture is not shown: it is too large, or its format is not supported."
   const CONTACT_LINKS_ONLY = "Only links of SimpleX addresses, groups and channels are accepted"
@@ -28,6 +29,7 @@
   let commandError = null
   let addedLinks = []
   let typedLinks = ""
+  let listSize = LIST_PAGE
 
   class AdminError extends Error {
     constructor(error) {
@@ -171,7 +173,7 @@
     if (await show()) focusView(entryIndex)
   }
 
-  const run = async (command) => {
+  const run = async (command, focusIndex = null) => {
     const hash = shownHash
     const entryIndex = shownEntries().findLastIndex((e) => e.contains(document.activeElement))
     const startedAt = performance.now()
@@ -184,7 +186,7 @@
     await show()
     await new Promise((resolve) => setTimeout(resolve, startedAt + DOUBLE_CLICK_MS - performance.now()))
     admin.inert = false
-    focusView(location.hash === hash ? entryIndex : -1)
+    focusView(location.hash !== hash ? -1 : focusIndex ?? entryIndex)
   }
 
   const runForLinks = (links, command) =>
@@ -310,8 +312,14 @@
   }
 
   const listView = async (list) => {
-    const [counts, links] = await send("getList", list)
-    return [adminBar(counts, list), ...(links.length === 0 ? [par("No links in this list.")] : links.map((l) => entryView(l)))]
+    const [counts, links] = await send("getList", [list, listSize])
+    const total = counts[list] || 0
+    const more = links.length >= listSize && total > links.length
+      ? h("div", {class: "reports-actions"}, h("span", {class: "reports-label"}, `${links.length} of ${total} links are shown`), action(`Show ${Math.min(LIST_PAGE, total - links.length)} more`, () => run(async () => {
+          listSize += LIST_PAGE
+        }, links.length)))
+      : null
+    return [adminBar(counts, list), ...(links.length === 0 ? [par("No links in this list.")] : links.map((l) => entryView(l))), more].filter(Boolean)
   }
 
   const reportsView = async (id) => {
@@ -390,6 +398,7 @@
         sessionStorage.removeItem(SESSION_KEY)
         addedLinks = []
         typedLinks = ""
+        listSize = LIST_PAGE
       }
     })
 
@@ -432,6 +441,7 @@
   window.addEventListener("hashchange", () => {
     const dialog = document.querySelector("dialog[open]")
     if (dialog) dialog.close()
+    listSize = LIST_PAGE
     showAndFocus()
   })
   show()

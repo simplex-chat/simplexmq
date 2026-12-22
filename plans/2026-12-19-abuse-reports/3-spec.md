@@ -113,7 +113,7 @@ data AdminCommand
   | ACSession SessionCommand
 
 data SessionCommand
-  = ACGetList ReportList
+  = ACGetList ReportList Int
   | ACGetReports ReportedQueueId
   | ACGetLinks [ContactLink]
   | ACAddLink ContactLink
@@ -158,6 +158,7 @@ data LinkImage = LIPicture Text | LINotShown
 data AdminError = AELogin | AELoginLimit | AESession | AENotFound | AEList ReportList | AEQuota Int | AEStore ErrorType
 ```
 
+- `ACGetList` returns at most the given number of links, with the latest status first; the page asks for 100, and "Show 100 more" asks for 100 more while the count of the list is higher.
 - `ACGetList` and `ACGetLinks` both return `ARLinks`; a deleted link has only `reported`, found by its link ID or sender ID; a link that does not exist has neither.
 - "Review all" and "Block all" are sent as one command per link; the errors are shown with their links after the last command.
 - `BlockingInfo` has the reason and an optional `ClientNotice` with its duration in seconds. It is stored with the queue status and sent to the owner's app in the `BLOCKED` error.
@@ -329,7 +330,7 @@ RDELETE <reported queue ID>
 | links in Add links, checked by `limitLinks` of `report.js` | 10 |
 | link in a report or in a command, as sent and as encoded by the server | 4096 characters |
 | request body | 65536 bytes |
-| queues shown in a list | 100 |
+| queues shown in a list, at first and added by "Show more" | 100 |
 | profile image | 2048 pixels a side |
 | additional owners of a link with shown content | 10 |
 
