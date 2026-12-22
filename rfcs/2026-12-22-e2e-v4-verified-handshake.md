@@ -21,12 +21,12 @@ The Trail of Bits review reported these issues (TOB-SMPLXCHAT-1, 2, 9 and 69).
 
 In version 4, the key derivations and the security code of a connection depend on its whole setup:
 
-- The initial keys are derived with the hash of a setup transcript as context: the offer as created, with its queues, versions, X448 keys and KEM key, and the reply, with the chosen version, X448 keys and KEM parameters. When either is changed in transit, the two parties derive different keys, so the setup fails instead of losing its post-quantum secret.
+- The initial keys are derived with the hash of a setup transcript as context: the offer as created, with its queues, versions, X448 keys and KEM key, and the reply, with the chosen version, X448 keys and KEM parameters. When the offer is changed in transit, the two parties derive different keys, so the setup fails instead of losing its post-quantum secret.
 - A second security code is computed from the same hash, so users who compare equal codes confirm the whole setup, post-quantum keys included.
 - Each derivation of the root key also depends on the DH public keys of its step and, with a KEM secret, on the KEM key and ciphertext, so the keys differ for another KEM key or ciphertext, whatever the binding properties of the KEM.
 - The first field of the transcript is a label of the cipher suite, and the label of each step differs with and without a KEM secret, so the two kinds of derivation are separated by their labels.
 - An all-zero X448 output is refused, in versions 3 and 4, so each accepted DH output is a secret input of the keys.
-- The offering party refuses a setup agreed below the lower of the two parties' maximum versions, so a setup between parties that both have version 4 on is not made at version 3.
+- The offering party refuses a setup agreed below the lower of the two parties' maximum versions, so a version lowered in transit by the link channel or a router is refused, also when codes are not compared (S3).
 
 The messages, the ratchet algorithm, the header and body encryption, X448 and sntrup761 are unchanged. Version 4 is negotiated as other versions are; setups with earlier releases are made at version 3, and existing connections are kept at version 3 until the user renegotiates them.
 
