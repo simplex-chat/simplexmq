@@ -309,7 +309,7 @@ These points of the implementation are open, each with the recommended option.
 3. **The switch of version 4 in a running agent.** a) A setting of the running agent with a setter. b) A new agent configuration at a restart. Recommended: a, so that a change of the option is applied at once.
 4. **The client data of an invitation.** It is not stored by the agent today, while it is in the transcript. Recommended: the offer as created, its client data included, is kept with its keys (R5).
 5. **The queue versions in the transcript.** Only the maximum of its range is kept with the receiving queue, and it is overwritten after the confirmation. Recommended: the transcript is computed from the offer kept with the keys, before that write.
-6. **Key sets of a retried queue creation.** When the creation of an address queue is retried, a key set is created in each attempt. Recommended: the key set of the first attempt is kept with the command and used by its retries.
+6. **Key sets of a retried queue creation.** When the creation of an address queue is retried, a key set is created in each attempt. Recommended: the retries reuse the key set of the first attempt: a retry keeps its connection, whose newest key set has the offered range, and the stored command is unchanged.
 
 Questions for the project lead that bear on the protocol are in the plan's [questions.md](../plans/2026-12-03-e2e-v4-bound-handshake/questions.md): what users see on a refusal (Q4), and through which full links with a key set requests are answered (Q7).
 

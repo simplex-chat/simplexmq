@@ -158,13 +158,13 @@ data RatchetInfo = RatchetInfo
 
 Other transitions are unchanged (`cryptoErrToSyncState`, `resetRatchetSync`). The "first message under the new ratchet" is the first message decrypted with a ratchet whose `rcPeerMaxVersion` is `Nothing` and whose `rcRcv` was `Nothing` before decryption.
 
-`agentRatchetDecrypt'` (A:4283-4289) is a store function: it refuses a ratchet with `rc_refused` set, and returns with the message a `FirstMessage {agreed, ownMax, headerMax}` when the message is the first under its ratchet. Its caller (A:3589-3607, before `resetRatchetSync`, A:3531-3540) makes the check while the state is Agreed:
+`agentRatchetDecrypt'` (A:4283-4289) is a store function: it refuses a ratchet with `rc_refused` set, and returns with the message a `FirstMessage {agreed, ownMax, headerMax}` when the message is the first under its ratchet. Its caller, `agentClientMsg` (A:3589-3607, before `resetRatchetSync`, A:3531-3540), makes the check while the state is Agreed, in its transaction (`withStore`, AC:2477-2478). Its `Left` result reaches `notifySync` (A:3566-3580), which sends `RSYNC RSRequired (Just RATCHET_SYNC)` once, and the message is acknowledged as today:
 
 ```
 onDecrypted(conn, firstMessage_) = case firstMessage_ of
   Just FirstMessage {agreed, ownMax, headerMax}
     | syncState conn == Agreed && agreed < min ownMax headerMax ->
-        setRatchetRefused; setConnRatchetSync Required; notify RSYNC; throw (A_CRYPTO RATCHET_SYNC)
+        setRatchetRefused; setConnRatchetSync Required; return Left (AGENT (A_CRYPTO RATCHET_SYNC)) -- RSYNC sent by notifySync
   _ -> process the message as today
 ```
 
@@ -305,11 +305,11 @@ headerMaxVersion sw supported rc
 Renegotiation (R14, R16):
 - `synchronizeRatchet'`, `sendReplyKey`: keys at version 3; `ratchetInfo` with own maximum; own key message stored as `KOKeyMessage`.
 - `newRatchetKey`: the other maximum from `infoMaxVersion` (3 when absent); version = `min ownMax peerMax`; with version 4, `th` of `RenegotiationTranscript` ordered by key hash; `RDerivationV4 th`.
-- `agentRatchetDecrypt'`: with `rc_refused` set, a message is not decrypted (`A_CRYPTO RATCHET_SYNC`); otherwise it returns `FirstMessage` with the message, as section 2 states. The check, the refusal mark, the state Required and `RSYNC` are in its caller (A:3589-3607).
+- `agentRatchetDecrypt'`: with `rc_refused` set, a message is not decrypted (`A_CRYPTO RATCHET_SYNC`); otherwise it returns `FirstMessage` with the message, as section 2 states. The check, the refusal mark and the state Required are in its caller (A:3589-3607), and `RSYNC` is sent by `notifySync`.
 
-Codes (R12): `createSndRatchet` and `createRatchet` (AS:1474-1532) write `rc_verify_code_transcript` and `rc_peer_max_version` in their `INSERT` and `ON CONFLICT` updates; `ratchetVerifyCodes` and `verifyCodesRow` include the transcript code; `getRatchetVerifyCodes` (AS:1534-1567) reads both columns with the cached codes. The agent (A:2902-2907) sets `upgradeVersion4 = isNothing codeTranscript && peerMax >= 4 && maxVersion (offeredE2EVRange supported switches) >= 4`, as the refusal alone also offers version 4.
+Codes (R12): `createSndRatchet` and `createRatchet` (AS:1474-1532) write `rc_verify_code_transcript` and `rc_peer_max_version` in their `INSERT` and `ON CONFLICT` updates; `ratchetVerifyCodes` and `verifyCodesRow` include the transcript code; `getRatchetVerifyCodes :: DB.Connection -> CR.VersionE2E -> [ConnId] -> IO (Map ConnId ConnVerifyCodes)` (AS:1534-1567) reads both columns with the cached codes and takes the offered maximum, passed by the agent (A:2902-2907) as `maxVersion (offeredE2EVRange supported switches)`; it sets `upgradeVersion4 = isNothing codeTranscript && peerMax >= 4 && offeredMax >= 4`, as the refusal alone also offers version 4.
 
-Key sets (R15): `generateAddressRatchetKeys` takes the offered range and the KEM rule; `setConnShortLink'`, `createConnectionForLink'`, `newRcvConnSrv`, NEW and LSET follow the pseudocode of section 2; `published_at` is set after the router accepts the link data (`addQueueLink`, `createRcvQueue` with link data, LSET); `deleteOldAddressRatchetKeys` removes key sets with three newer published ones; a retried NEW reuses the key set stored with the command (RFC open point 6); a request with a removed key set is refused as today.
+Key sets (R15): `generateAddressRatchetKeys` takes the offered range and the KEM rule; `setConnShortLink'`, `createConnectionForLink'`, `newRcvConnSrv`, NEW and LSET follow the pseudocode of section 2; `published_at` is set after the router accepts the link data (`addQueueLink`, `createRcvQueue` with link data, LSET); `deleteOldAddressRatchetKeys` removes key sets with three newer published ones; a retried NEW keeps its connection ID, so the newest key set, whose range is the offered range, is reused, and the stored command is unchanged (RFC open point 6); a request with a removed key set is refused as today.
 
 Short links (R1): `getConnShortLink'` adds `keyHash srv == keyHash srv'` to its check.
 
@@ -352,9 +352,9 @@ The agents of earlier releases are tested with `appVersionsCfg` and an e2e range
 The commits of simplexmq#2169, each built and tested in the fork's reduced build:
 
 1. Ratchet: derivations of version 4, the all-zero check in both versions, `rcPeerMaxVersion`, tests R3, R7, R8 (crypto only, with version-4 derivations passed in the tests); `currentE2EEncryptVersion` stays 3, so agents offer and choose 3..3 as today.
-2. Storage: the migration, store functions, schema dumps, R17 tests.
-3. Agent setups: `currentE2EEncryptVersion` raised to 4 together with the switches and `offeredE2EVRange`, kept offers, transcripts, the version check, the header maximum, codes; tests R1, R2, R4-R6, R9-R12.
-4. Renegotiation: `ratchetInfo` maximum, transcript, refusal; tests R14, R16.
-5. Key sets and links: ranges, publication, the API for the start step, the short link key hash, the KEM key in full links; tests R1, R15.
+2. Storage: the migration, `KeptOffer` with its `Encoding`, store functions, schema dumps, R17 tests.
+3. Paths 1 and 2: `currentE2EEncryptVersion` raised to 4 together with the switches and `offeredE2EVRange`; kept offers, transcripts, the version check, the header maximum and codes on these paths; tests R1, R2, R4, R5, R11, R12, and the parts of R6, R9 and R10 for paths 1 and 2. The sites of paths 3 and 4 (A:1065-1069, A:1089-1090, A:1515-1538 for key sets; A:2724-2726, A:4053-4055 for renegotiation) keep the range 3..3 until their commits, so that key sets and key messages are unchanged.
+4. Path 4, renegotiation: `ratchetInfo` maximum, transcript, refusal; tests R14, R16, and the parts of R6, R9 and R10 for path 4.
+5. Path 3, key sets and links: key-set ranges, publication, `TOAddress`, the path-3 version check and KEM rule, the API for the start step, the short link key hash, the KEM key in full links; tests R15, and the parts of R1, R4, R6, R9 and R10 for path 3.
 6. The refusal of version 3 (switch off by default); tests R13.
 7. Protocol documents and the registry.
