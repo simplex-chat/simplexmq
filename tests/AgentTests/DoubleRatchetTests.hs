@@ -57,7 +57,7 @@ doubleRatchetTests = do
     it "should keep the maximum version of the last header decrypted with ratchet keys" $ withRatchets_ @X448 initRatchetsRaisedToV4 testPeerMaxVersion
     it "should encode/decode ratchet as JSON" $ do
       testAlgs testKeyJSON
-      testAlgs testRatchetJSON
+      testAlgs $ testRatchetJSON RDerivationV3
       testVersionJSON
     it "should decode v2 Ratchet with default field values" $ testDecodeV2RatchetJSON
     it "should agree the same ratchet parameters" $ testAlgs testX3dh
@@ -84,6 +84,8 @@ doubleRatchetTests = do
       it "should enable KEM when it was not enabled in handshake" $ withRatchets_ @X25519 (initRatchets RDerivationV3) testEnableKEM
       it "should enable KEM when it was not enabled in handshake (always set PQEncryption)" $ withRatchets_ @X25519 (initRatchets RDerivationV3) testEnableKEMStrict
   describe "derivations of version 4" $ do
+    it "should create ratchets with the creation version and the transcript code" testRatchetsV4
+    it "should encode/decode ratchet as JSON" $ testAlgs $ testRatchetJSON derivationV4
     it "should derive initial keys and codes as stated in the RFC" testX3dhVectors
     it "should derive root keys as stated in the RFC" testRootKdfVectors
     it "should derive other root keys when DH key order, KEM key or ciphertext differ" testRootKdfBinding
@@ -390,11 +392,18 @@ testKeyJSON _ = do
   testEncodeDecode k
   testEncodeDecode pk
 
-testRatchetJSON :: forall a. (AlgorithmI a, DhAlgorithm a) => C.SAlgorithm a -> IO ()
-testRatchetJSON _ = do
-  (alice, bob, _, _, _) <- initRatchets @a RDerivationV3
+testRatchetJSON :: forall a. (AlgorithmI a, DhAlgorithm a) => RatchetDerivation -> C.SAlgorithm a -> IO ()
+testRatchetJSON d _ = do
+  (alice, bob, _, _, _) <- initRatchets @a d
   testEncodeDecode alice
   testEncodeDecode bob
+
+testRatchetsV4 :: IO ()
+testRatchetsV4 = do
+  (alice, bob, _, _, _) <- initRatchets @X448 derivationV4
+  forM_ [alice, bob] $ \Ratchet {rcCreatedVersion, rcTranscriptCode} -> do
+    rcCreatedVersion `shouldBe` Just (VersionE2E 4)
+    rcTranscriptCode `shouldBe` Just (Str $ unhex transcriptCodeV4)
 
 testVersionJSON :: IO ()
 testVersionJSON = do
@@ -499,7 +508,7 @@ testX3dhVectors = do
       x3dhKeys RatchetInitParams {sndHK = C.Key hk, rcvNextHK = C.Key nhk, ratchetKey = RatchetKey rk} = hk <> nhk <> rk
       vectors =
         [ (RDerivationV3, "dcee83d9817192f959603a332dee7f04f22c4b73c53a04a32d88574ab18019b688d2e60da888f80c56834852298ff83c82354ae8be6461210a1e1b2c85cd7ed2128f397328c8b4c59d2f6f348934fec6a71ffab634faef526b6b19ca3c790600", Nothing),
-          (derivationV4, "676093c07874f0ad0ae1fd1dfba663ab8aa7b126ec9badc9b0256f1d28def27af9455606479f2435564eef14ccc8d68f879571c31a22bda11cf5c8e132cd9d71c2cbdec4f0432c750535fad7921460a20ddcff28b746c755dc111f6798976085", Just "d6bde08d8d07c3df0902147d73a31a486567e3a5d597c644bcdb1d8e2a5142fe")
+          (derivationV4, "676093c07874f0ad0ae1fd1dfba663ab8aa7b126ec9badc9b0256f1d28def27af9455606479f2435564eef14ccc8d68f879571c31a22bda11cf5c8e132cd9d71c2cbdec4f0432c750535fad7921460a20ddcff28b746c755dc111f6798976085", Just transcriptCodeV4)
         ]
   forM_ vectors $ \(d, keys, transcriptCode) -> do
     Right (paramsReply, Nothing) <- pure $ pqX3dhSnd d (replyK1, replyK2, Nothing) (params offerK1 offerK2)
@@ -767,6 +776,9 @@ initRatchetsRaisedToV4 = do
 
 derivationV4 :: RatchetDerivation
 derivationV4 = RDerivationV4 $ TranscriptHash $ C.sha3_256 "transcript"
+
+transcriptCodeV4 :: ByteString
+transcriptCodeV4 = "d6bde08d8d07c3df0902147d73a31a486567e3a5d597c644bcdb1d8e2a5142fe"
 
 testRatchetVersions :: RatchetVersions
 testRatchetVersions =

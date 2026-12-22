@@ -1191,20 +1191,19 @@ rootKdf :: (AlgorithmI a, DhAlgorithm a) => Maybe VersionE2E -> RootStep -> Ratc
 rootKdf createdVersion step (RatchetKey rk) k pk kemStep_ =
   let dhSecret = dh' k pk
       dhOut = dhBytes' dhSecret
-      ss = case kemStep_ of
-        Just RatchetKEMStep {stepKemSS = KEMSharedKey s} -> dhOut <> BA.convert s
-        Nothing -> dhOut
+      (ss, labelV4, kemContext) = case kemStep_ of
+        Just RatchetKEMStep {stepKemKey = KEMPublicKey kemKey, stepKemCt = KEMCiphertext ct, stepKemSS = KEMSharedKey s} ->
+          (dhOut <> BA.convert s, "SimpleXRootRatchetKEMv4", kemKey <> ct)
+        Nothing -> (dhOut, "SimpleXRootRatchetv4", "")
+      info
+        | createdVersion >= Just transcriptE2EEncryptVersion = labelV4 <> sha3_256 (pubKeyBytes dhSnd <> pubKeyBytes dhRcv <> kemContext)
+        | otherwise = "SimpleXRootRatchet"
       (rk', ck, nhk) = hkdf3 rk ss info
    in checkDhSecret dhSecret $> (RatchetKey rk', RatchetKey ck, Key nhk)
   where
-    info
-      | createdVersion >= Just transcriptE2EEncryptVersion = maybe "SimpleXRootRatchetv4" (const "SimpleXRootRatchetKEMv4") kemStep_ <> sha3_256 stepContext
-      | otherwise = "SimpleXRootRatchet"
-    stepContext = pubKeyBytes dhSnd <> pubKeyBytes dhRcv <> maybe "" kemContext kemStep_
     (dhSnd, dhRcv) = case step of
       SendingChain -> (publicKey pk, k)
       ReceivingChain -> (k, publicKey pk)
-    kemContext RatchetKEMStep {stepKemKey = KEMPublicKey kemKey, stepKemCt = KEMCiphertext ct} = kemKey <> ct
 
 checkDhSecret :: DhSecret a -> Either CryptoError ()
 checkDhSecret s = when (BA.constEq dhOut $ B.replicate (B.length dhOut) '\0') $ Left CERatchetHeader
