@@ -18,6 +18,7 @@
     const action = path[len - (path[len - 1] == "" ? 2 : 1)]
     parsedURI.protocol = "https"
     parsedURI.pathname = "/" + action
+    parsedURI.search = ""
     connURI = parsedURI.toString()
     console.log("connection URI: ", connURI)
     const hash = parsedURI.hash
@@ -33,6 +34,7 @@
     mobileConnURIanchor.href = appURI
     console.log("app URI: ", appURI)
     connURIel.innerText = "/c " + connURI
+    if (["contact", "a", "c", "g", "r"].includes(action)) showReportLinks("/report?link=" + encodeURIComponent(connURI))
     for (const connQRCode of connQRCodes) {
       try {
         await QRCode.toCanvas(connQRCode, connURI, {
@@ -43,6 +45,21 @@
         connQRCode.style.height = "320px";
       } catch (err) {
         console.error(err);
+      }
+    }
+
+    function showReportLinks(reportURI) {
+      const warning = document.getElementById("report_warning")
+      warning.addEventListener("close", () => {
+        if (warning.returnValue === "continue") document.location.href = reportURI
+      })
+      for (const reportLink of document.querySelectorAll(".report_link")) {
+        reportLink.hidden = false
+        reportLink.addEventListener("click", (e) => {
+          e.preventDefault()
+          warning.returnValue = ""
+          warning.showModal()
+        })
       }
     }
 

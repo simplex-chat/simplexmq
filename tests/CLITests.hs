@@ -36,7 +36,7 @@ import qualified Simplex.Messaging.Transport.HTTP2.Client as HC
 import Simplex.Messaging.Transport.Server (CredentialError (..), ServerCredentials (..), loadFileFingerprint, loadServerCredential)
 import Simplex.Messaging.Util (catchAll_)
 import qualified SMPWeb
-import Simplex.Messaging.Server.Web (WebHttpsParams (..), serveStaticFiles, attachStaticFiles, runHTTPSServer)
+import Simplex.Messaging.Server.Web (EmbeddedContent (..), WebHttpsParams (..), serveStaticFiles, attachStaticFiles, runHTTPSServer)
 import System.Directory (doesFileExist)
 import System.Environment (withArgs)
 import System.Exit (ExitCode (..))
@@ -50,6 +50,7 @@ import UnliftIO.Async (async, cancel, race_)
 import UnliftIO.Concurrent (threadDelay)
 import UnliftIO.Exception (bracket)
 import Util
+import Web.Embedded (embeddedContent)
 
 #if defined(dbServerPostgres)
 import qualified Database.PostgreSQL.Simple as PSQL
@@ -107,6 +108,7 @@ cliTests = do
   describe "Server start" $ do
     it "should exit with the reason of a rejected web certificate" testStartRejectedWebCertificate
     it "should exit with the reason of an invalid credential" testStartInvalidCredential
+    it "should exit with the reason of invalid settings of the admin page" testStartInvalidAdminSettings
 
 smpServerTest :: HasTestEnv => Bool -> Bool -> IO ()
 smpServerTest storeLog basicAuth = do
@@ -158,14 +160,15 @@ smpServerTestStatic = do
   Right ini <- readIniFile iniFile
   lookupValue "WEB" "static_path" ini `shouldBe` Right (T.pack webPath)
   let transport = [("host", "localhost"), ("port", "5223"), ("log_tls_errors", "off"), ("websockets", "off")]
-      web = [("http", "8000"), ("https", "5223"), ("cert", "tests/fixtures/web.crt"), ("key", "tests/fixtures/web.key"), ("static_path", T.pack webPath)]
-      ini' = ini {iniSections = HM.insert "TRANSPORT" transport $ HM.insert "WEB" web (iniSections ini)}
+      web = [("http", "8000"), ("https", "5223"), ("cert", "tests/fixtures/web.crt"), ("key", "tests/fixtures/web.key"), ("static_path", T.pack webPath), ("admin_password", "test admin password"), ("admin_page_token", "test-page_token-1")]
+      information = [("source_code", "https://github.com/simplex-chat/simplexmq"), ("admin_email", "admin@example.org"), ("complaints_email", "abuse@example.org")]
+      ini' = ini {iniSections = HM.insert "TRANSPORT" transport $ HM.insert "WEB" web $ HM.insert "INFORMATION" information (iniSections ini)}
   writeIniFile iniFile ini'
 
   Right ini_ <- readIniFile iniFile
   lookupValue "WEB" "https" ini_ `shouldBe` Right "5223"
 
-  let smpServerCLI' = smpServerCLI_ SMPWeb.smpGenerateSite serveStaticFiles attachStaticFiles
+  let smpServerCLI' = smpServerCLI_ SMPWeb.smpGenerateSite serveStaticFiles attachStaticFiles (Just $ reportsHtml embeddedContent)
   let server = capture_ (withArgs ["start"] $ smpServerCLI' cfgPath logPath `catchAny` print)
   bracket (async server) cancel $ \_t -> do
     threadDelay 1000000
@@ -179,6 +182,22 @@ smpServerTestStatic = do
 
     threadDelay 2000000
 
+    reportPage <- H1.httpLbs "http://127.0.0.1:8000/report" manager
+    H1.responseStatus reportPage `shouldBe` N.ok200
+    BL.toStrict (H1.responseBody reportPage) `shouldSatisfy` (">Report a link</h1>" `B.isInfixOf`)
+    BL.toStrict (H1.responseBody reportPage) `shouldSatisfy` ("mailto:abuse@example.org" `B.isInfixOf`)
+    adminPage <- H1.httpLbs "http://127.0.0.1:8000/admin?token=test-page_token-1" manager
+    H1.responseStatus adminPage `shouldBe` N.ok200
+    BL.toStrict (H1.responseBody adminPage) `shouldSatisfy` ("/media/admin.js" `B.isInfixOf`)
+    forM_ ["/media/admin.js", "/media/report.js", "/media/theme.js", "/media/reports.css"] $ \path ->
+      H1.parseRequest ("http://127.0.0.1:8000" <> path) >>= (`H1.httpLbs` manager) >>= (`shouldBe` N.ok200) . H1.responseStatus
+    noToken <- H1.httpLbs "http://127.0.0.1:8000/admin" manager
+    unknownPage <- H1.httpLbs "http://127.0.0.1:8000/unknown" manager
+    H1.responseStatus noToken `shouldBe` N.notFound404
+    H1.responseStatus unknownPage `shouldBe` N.notFound404
+    H1.responseBody noToken `shouldBe` H1.responseBody unknownPage
+    logDebug "Report pages work"
+
     let cfgHttp = defaultTransportClientConfig {clientALPN = Just ["h2", "http/1.1"], useSNI = True}
     runTLSTransportClient defaultSupportedParamsHTTPS Nothing cfgHttp Nothing "localhost" "5223" (Just caHTTP) $ \tls -> do
       tlsALPN tls `shouldBe` Just "http/1.1"
@@ -188,6 +207,7 @@ smpServerTestStatic = do
         [] -> error "Empty chain"
 
       getIndexHTTP11 tls `shouldReturn` html
+      getHTTP11 tls "/report"
     runTLSTransportClient defaultSupportedParamsHTTPS Nothing cfgHttp Nothing "localhost" "5223" (Just caHTTP) $ \tls -> do
       tlsALPN tls `shouldBe` Just "http/1.1"
       let h2cfg = HC.defaultHTTP2ClientConfig {HC.connTimeout = 1000000}
@@ -216,8 +236,7 @@ smpServerTestStatic = do
        in map (X.signedObject . X.getSigned) cc
     getIndexHTTP11 :: TLS 'TClient -> IO BL.ByteString
     getIndexHTTP11 tls = do
-      cPut tls "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
-      getLn tls `shouldReturn` "HTTP/1.1 200 OK"
+      getHTTP11 tls "/"
       [len] <- mapMaybe (B.stripPrefix "Content-Length: ") <$> getHeaders
       BL.fromStrict <$> cGet tls (read $ B.unpack len)
       where
@@ -225,6 +244,10 @@ smpServerTestStatic = do
           getLn tls >>= \case
             "" -> pure []
             h -> (h :) <$> getHeaders
+    getHTTP11 :: TLS 'TClient -> B.ByteString -> IO ()
+    getHTTP11 tls path = do
+      cPut tls $ "GET " <> path <> " HTTP/1.1\r\nHost: localhost\r\n\r\n"
+      getLn tls `shouldReturn` "HTTP/1.1 200 OK"
 
 testStaticSiteCertReload :: (HasCallStack, HasTestEnv) => IO ()
 testStaticSiteCertReload = do
@@ -291,6 +314,26 @@ testStartInvalidCredential = do
       ServerCredentials {caCertificateFile = Nothing, certificateFile = fixtureFile "web" ".crt", privateKeyFile = testPath "empty.key"}
   (prExitCode, show <$> prException) `shouldBe` (ExitFailure 1, Nothing)
   prStdout `shouldBe` "invalid credential: no private key\n"
+
+testStartInvalidAdminSettings :: (HasCallStack, HasTestEnv) => IO ()
+testStartInvalidAdminSettings = do
+  let iniFile = cfgPath <> "/smp-server.ini"
+      tokenError = "Error: [WEB] admin_page_token must have 16 characters or more, only letters, digits, - and _\n"
+  void $ capture_ $ withArgs ["init", "-y", "--no-password", "--disable-store-log", "--web-path", webPath] $ smpServerCLI cfgPath logPath
+  Right ini <- readIniFile iniFile
+  forM_
+    [ ("admin_password", "15 characters..", "Error: [WEB] admin_password must have 16 characters or more\n"),
+      ("admin_page_token", "15-characters--", tokenError),
+      ("admin_page_token", "prohibited/character", tokenError)
+    ]
+    $ \(setting, value, message) -> do
+      let web = [("http", "8000"), ("static_path", T.pack webPath), (setting, value)]
+      writeIniFile iniFile ini {iniSections = HM.insert "WEB" web $ iniSections ini}
+      ProcessResult {prStdout, prExitCode, prException} <-
+        captureProcessResult . withArgs ["start"] $
+          smpServerCLI_ SMPWeb.smpGenerateSite serveStaticFiles attachStaticFiles (Just $ reportsHtml embeddedContent) cfgPath logPath
+      (prExitCode, show <$> prException) `shouldBe` (ExitFailure 1, Nothing)
+      prStdout `shouldSatisfy` B.isInfixOf message
 
 smpCloudScriptsDisableWeb :: HasCallStack => IO ()
 smpCloudScriptsDisableWeb = do
