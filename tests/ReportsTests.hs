@@ -219,7 +219,7 @@ reportLists st = do
   lists <- forM [minBound .. maxBound] $ \l -> (l,) . map (\ReportedQueue {reportedQueueId} -> reportedQueueId) <$> storeResult (getReportedQueues @(StoreQueue s) (queueStore st) l 100)
   counts <- storeResult $ getReportCounts @(StoreQueue s) (queueStore st)
   let lists' = filter (not . null . snd) lists
-  map (second length) lists' `shouldBe` M.toList counts
+  foldl' addReportCount noReportCounts (map (second length) lists') `shouldBe` counts
   pure lists'
 
 setStatus :: forall s. MsgStoreClass s => s -> ReportedQueueId -> ReportStatus -> Int64 -> IO ()
@@ -320,10 +320,10 @@ testAdminJSON = do
               "newReportCount" .= (1 :: Int)
             ]
       ]
-  J.toJSON (ARLinks (M.fromList [(RLNew, 1), (RLReview, 2)]) []) `shouldBe` command "links" (J.toJSON [J.object ["new" .= (1 :: Int), "review" .= (2 :: Int)], J.toJSON ([] :: [Int])])
+  J.toJSON (ARLinks noReportCounts {countNew = 1, countReview = 2} []) `shouldBe` command "links" (J.toJSON [J.object ["new" .= (1 :: Int), "review" .= (2 :: Int), "reported" .= (0 :: Int), "blocked" .= (0 :: Int), "processed" .= (0 :: Int)], J.toJSON ([] :: [Int])])
   forM_
     [ ARLoggedIn $ SessionToken "token",
-      ARLinks (M.fromList [(RLNew, 1), (RLProcessed, 2)]) [adminLink, AdminLink {link = l', linkState = Just state {queueMode = Nothing, queueStatus = EntityActive, content = Nothing}, reported = Nothing}, AdminLink {link = l', linkState = Nothing, reported = Nothing}],
+      ARLinks noReportCounts {countNew = 1, countProcessed = 2} [adminLink, AdminLink {link = l', linkState = Just state {queueMode = Nothing, queueStatus = EntityActive, content = Nothing}, reported = Nothing}, AdminLink {link = l', linkState = Nothing, reported = Nothing}],
       ARReports adminLink [(7, queueReport (Just BRSpam) "comment" 1000), (6, queueReport Nothing "" 999)],
       AROk,
       ARError AELogin,
@@ -864,7 +864,7 @@ testAdminCommands msType = withReportsServer msType $ \env w -> withLinkAgent $ 
   ARLoggedIn token <- admin Nothing (ACLogin testAdminPassword)
   let cmd = admin (Just token) . ACSession
   ARLinks counts [contactLink] <- cmd (ACGetList RLNew)
-  counts `shouldBe` M.fromList [(RLNew, 1)]
+  counts `shouldBe` noReportCounts {countNew = 1}
   Just contactRec <- reportedQueue st contactRq
   contactLink `shouldBe` AdminLink {link = CLShort contact, linkState = Just LinkState {queueId = contactId, queueMode = Just QMContact, queueStatus = EntityActive, content = Just $ Right contactContent}, reported = Just contactRec}
   cmd (ACGetList RLReview) `shouldReturn` ARLinks counts []
@@ -1059,7 +1059,7 @@ testLoginLimit msType = withReportsServer msType $ \env w -> do
   atomically $ modifyTVar' (failedLogins w) $ first $ secondsAgo 3600
   allowed $ ipv4 (10, 0, 0, 1)
   cmd <- adminLogin w env
-  cmd (ACGetList RLNew) `shouldReturn` ARLinks M.empty []
+  cmd (ACGetList RLNew) `shouldReturn` ARLinks noReportCounts []
   atomically $ modifyTVar' (sessions w) $ M.map $ secondsAgo 43200
   cmd (ACGetList RLNew) `shouldReturn` ARError AESession
 
@@ -1365,7 +1365,7 @@ testAdminPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -
     let authorization = [("Authorization", "Bearer " <> strEncode token)]
         cmd = post authorization . ACSession
     ARLinks counts [AdminLink {link}] <- cmd $ ACGetList RLNew
-    (counts, link) `shouldBe` (M.fromList [(RLNew, 1)], CLShort contact)
+    (counts, link) `shouldBe` (noReportCounts {countNew = 1}, CLShort contact)
     post [] (ACSession $ ACBlock contactId $ withWeekNotice BRSpam) `shouldReturn` ARError AESession
     queueStatusOf st contact `shouldReturn` EntityActive
     cmd (ACBlock contactId $ withWeekNotice BRSpam) `shouldReturn` AROk

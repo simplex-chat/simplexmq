@@ -541,10 +541,10 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
       map (\(Only rId :. r) -> (rId, r))
         <$> DB.query db "SELECT queue_report_id, reason, comment, reported_at FROM queue_reports WHERE reported_queue_id = ? ORDER BY queue_report_id DESC" (Only rqId)
 
-  getReportCounts :: PostgresQueueStore q -> IO (Either ErrorType (M.Map ReportList Int))
+  getReportCounts :: PostgresQueueStore q -> IO (Either ErrorType ReportCounts)
   getReportCounts st =
     E.uninterruptibleMask_ $ runExceptT $ withDB' "getReportCounts" st $ \db ->
-      M.fromListWith (+) . map (\(status, newReports, n) -> (statusReportList status newReports, n))
+      foldl' addReportCount noReportCounts . map (\(status, newReports, n) -> (statusReportList status newReports, n))
         <$> DB.query_ db "SELECT report_status, LEAST(new_report_count, 1)::INT, COUNT(1)::INT FROM reported_queues GROUP BY 1, 2"
 
   deleteQueueReport :: PostgresQueueStore q -> ReportedQueueId -> QueueReportId -> IO (Either ErrorType ())

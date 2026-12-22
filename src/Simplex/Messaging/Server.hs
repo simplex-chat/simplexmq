@@ -681,8 +681,8 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
       let ps = periodStatDataCounts $ _activeQueues d
           psNtf = periodStatDataCounts $ _activeQueuesNtf d
       entityCounts <- getEntityCounts @(StoreQueue s) $ queueStore st
-      reportListCounts <- eitherToMaybe <$> getReportCounts @(StoreQueue s) (queueStore st)
-      pure ServerMetrics {statsData = d, activeQueueCounts = ps, activeNtfCounts = psNtf, entityCounts, reportListCounts, rtsOptions}
+      reportCounts <- either (throwIO . userError . ("getReportCounts: " <>) . show) pure =<< getReportCounts @(StoreQueue s) (queueStore st)
+      pure ServerMetrics {statsData = d, activeQueueCounts = ps, activeNtfCounts = psNtf, entityCounts, reportCounts, rtsOptions}
 
     getRealTimeMetrics :: Env s -> IO RealTimeMetrics
     getRealTimeMetrics Env {sockets, msgStore_ = ms, server = srv@Server {subscribers, ntfSubscribers}} = do

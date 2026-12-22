@@ -139,7 +139,7 @@ data SessionCommand
 
 data AdminResponse
   = ARLoggedIn SessionToken
-  | ARLinks (M.Map ReportList Int) [AdminLink]
+  | ARLinks ReportCounts [AdminLink]
   | ARReports AdminLink [(QueueReportId, QueueReport)]
   | AROk
   | ARError AdminError

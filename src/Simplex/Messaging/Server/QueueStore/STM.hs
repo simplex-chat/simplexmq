@@ -462,8 +462,8 @@ instance StoreQueueClass q => QueueStoreClass q (STMQueueStore q) where
   getQueueReports :: STMQueueStore q -> ReportedQueueId -> IO (Either ErrorType [(QueueReportId, QueueReport)])
   getQueueReports st rqId = Right . maybe [] snd <$> TM.lookupIO rqId (reports st)
 
-  getReportCounts :: STMQueueStore q -> IO (Either ErrorType (M.Map ReportList Int))
-  getReportCounts st = Right . M.fromListWith (+) . map ((,1) . reportList . fst) . M.elems <$> readTVarIO (reports st)
+  getReportCounts :: STMQueueStore q -> IO (Either ErrorType ReportCounts)
+  getReportCounts st = Right . foldl' addReportCount noReportCounts . map ((,1) . reportList . fst) . M.elems <$> readTVarIO (reports st)
 
   deleteQueueReport :: STMQueueStore q -> ReportedQueueId -> QueueReportId -> IO (Either ErrorType ())
   deleteQueueReport st rqId rId =

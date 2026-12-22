@@ -75,6 +75,14 @@ data ReportedQueue = ReportedQueue
 
 data ReportList = RLNew | RLReview | RLReported | RLBlocked | RLProcessed
 
+data ReportCounts = ReportCounts
+  { countNew :: Int,
+    countReview :: Int,
+    countReported :: Int,
+    countBlocked :: Int,
+    countProcessed :: Int
+  }
+
 class QueueStoreClass q s where
   addQueueReport :: s -> q -> ContactLink -> QueueReport -> IO (Either ErrorType ())
   addReviewedQueue :: s -> q -> ContactLink -> SystemSeconds -> IO (Either ErrorType ())
@@ -85,7 +93,7 @@ class QueueStoreClass q s where
   getRecipientReportedQueue :: s -> RecipientId -> IO (Either ErrorType (Maybe ReportedQueue))
   getLinkReportedQueue :: s -> ContactLink -> IO (Either ErrorType (Maybe ReportedQueue))
   getQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType [(QueueReportId, QueueReport)])
-  getReportCounts :: s -> IO (Either ErrorType (Map ReportList Int))
+  getReportCounts :: s -> IO (Either ErrorType ReportCounts)
   deleteQueueReport :: s -> ReportedQueueId -> QueueReportId -> IO (Either ErrorType ())
   deleteQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType ())
 ```
@@ -126,7 +134,7 @@ data SessionCommand
 
 data AdminResponse
   = ARLoggedIn SessionToken
-  | ARLinks (Map ReportList Int) [AdminLink]
+  | ARLinks ReportCounts [AdminLink]
   | ARReports AdminLink [(QueueReportId, QueueReport)]
   | AROk
   | ARError AdminError
@@ -398,7 +406,7 @@ flowchart LR
 - Gauge `simplex_smp_reported_queues` in `smp-server-metrics.txt`: the number of reported queues in each list, from `getReportCounts`.
 - Label `list`: `new`, `review`, `reported`, `blocked` or `processed`. All five are written, with 0 for an empty list.
 - It is written every `prometheus_interval`; without this setting, metrics are not saved.
-- When the store fails, the metric is left out until the next successful update.
+- When the store fails, the metrics file is not written, as for the other counts read from the store; the previous file is kept.
 
 Alert rule, in the operator's Prometheus:
 

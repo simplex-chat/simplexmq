@@ -305,7 +305,7 @@
         if (location.hash === "#" + id) run(async () => {})
       }}, text)
     return h("div", {class: "reports-admin-bar"},
-      h("nav", {class: "reports-tabs"}, LISTS.map((l) => tab(l, `${LIST_TITLES[l]} (${counts[l] || 0})`)), tab("add", "Add links")),
+      h("nav", {class: "reports-tabs"}, LISTS.map((l) => tab(l, `${LIST_TITLES[l]} (${counts[l]})`)), tab("add", "Add links")),
       action("Log out", logout))
   }
 

@@ -1,6 +1,5 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE DataKinds #-}
-{-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE DuplicateRecordFields #-}
 {-# LANGUAGE GADTs #-}
@@ -26,6 +25,9 @@ module Simplex.Messaging.Server.QueueStore
     ContactLink,
     ReportedQueue (..),
     ReportList (..),
+    ReportCounts (..),
+    noReportCounts,
+    addReportCount,
     isSecuredMsgQueue,
     checkNotBlocked,
     newReportedQueue,
@@ -59,7 +61,6 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.X509 as X
 import qualified Data.X509.Validation as XV
-import GHC.Generics (Generic)
 import Simplex.Messaging.Agent.Protocol (ConnReqUriData (..), ConnShortLink (..), ConnectionLink (..), ConnectionMode (..), ConnectionRequestUri (..), SMPQueue (..))
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.ShortLink (contactShortLinkKdf)
@@ -198,7 +199,27 @@ data ReportedQueue = ReportedQueue
   deriving (Eq, Show)
 
 data ReportList = RLNew | RLReview | RLReported | RLBlocked | RLProcessed
-  deriving (Eq, Ord, Show, Enum, Bounded, Generic)
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+data ReportCounts = ReportCounts
+  { countNew :: Int,
+    countReview :: Int,
+    countReported :: Int,
+    countBlocked :: Int,
+    countProcessed :: Int
+  }
+  deriving (Eq, Show)
+
+noReportCounts :: ReportCounts
+noReportCounts = ReportCounts 0 0 0 0 0
+
+addReportCount :: ReportCounts -> (ReportList, Int) -> ReportCounts
+addReportCount c (l, n) = case l of
+  RLNew -> c {countNew = countNew c + n}
+  RLReview -> c {countReview = countReview c + n}
+  RLReported -> c {countReported = countReported c + n}
+  RLBlocked -> c {countBlocked = countBlocked c + n}
+  RLProcessed -> c {countProcessed = countProcessed c + n}
 
 reportList :: ReportedQueue -> ReportList
 reportList ReportedQueue {reportStatus, newReportCount} = statusReportList reportStatus newReportCount
@@ -328,12 +349,7 @@ $(JQ.deriveJSON defaultJSON ''ReportedQueue)
 
 $(JQ.deriveJSON (enumJSON $ dropPrefix "RL") ''ReportList)
 
-instance J.ToJSONKey ReportList where toJSONKey = J.genericToJSONKey reportListKeyOptions
-
-instance J.FromJSONKey ReportList where fromJSONKey = J.genericFromJSONKey reportListKeyOptions
-
-reportListKeyOptions :: J.JSONKeyOptions
-reportListKeyOptions = J.defaultJSONKeyOptions {J.keyModifier = dropPrefix "RL"}
+$(JQ.deriveJSON defaultJSON {J.fieldLabelModifier = dropPrefix "count"} ''ReportCounts)
 
 #if defined(dbServerPostgres)
 deriving newtype instance FromField ReportedQueueId
