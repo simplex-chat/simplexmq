@@ -1243,7 +1243,7 @@ m20261220_queue_reports =
   [r|
 CREATE TABLE reported_queues(
   reported_queue_id BIGINT NOT NULL PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
-  recipient_id BYTEA UNIQUE,
+  recipient_id BYTEA UNIQUE REFERENCES msg_queues ON DELETE SET NULL ON UPDATE RESTRICT,
   sender_id BYTEA NOT NULL,
   link_id BYTEA,
   link BYTEA NOT NULL,

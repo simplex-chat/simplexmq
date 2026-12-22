@@ -351,10 +351,8 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
   deleteStoreQueue st sq = E.uninterruptibleMask_ $ runExceptT $ do
     q <- ExceptT $ readQueueRecIO qr
     RoundedSystemTime ts <- liftIO getSystemDate
-    assertUpdated $ withDB' "deleteStoreQueue" st $ \db -> do
-      n <- DB.execute db "UPDATE msg_queues SET deleted_at = ? WHERE recipient_id = ? AND deleted_at IS NULL" (ts, rId)
-      void $ DB.execute db "UPDATE reported_queues SET recipient_id = NULL WHERE recipient_id = ?" (Only rId)
-      pure n
+    assertUpdated $ withDB' "deleteStoreQueue" st $ \db ->
+      DB.execute db "UPDATE msg_queues SET deleted_at = ? WHERE recipient_id = ? AND deleted_at IS NULL" (ts, rId)
     atomically $ writeTVar qr Nothing
     withLog "deleteStoreQueue" st (`logDeleteQueue` rId)
     pure q
@@ -569,9 +567,10 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
   deleteQueueReports st rqId =
     E.uninterruptibleMask_ $ runExceptT $ do
       withDB "deleteQueueReports" st $ \db -> runExceptT $ do
-        rq <- ExceptT $ lockReportedQueue db rqId
+        rq@ReportedQueue {queueRecipientId} <- ExceptT $ lockReportedQueue db rqId
+        [Only queueExists] <- liftIO $ DB.query db "SELECT EXISTS (SELECT 1 FROM msg_queues WHERE recipient_id = ? AND deleted_at IS NULL)" (Only queueRecipientId)
         liftIO $
-          if isBlockedQueue rq
+          if isBlockedQueue queueExists rq
             then do
               void $ DB.execute db "DELETE FROM queue_reports WHERE reported_queue_id = ?" (Only rqId)
               setReportCounts db rq {reportCount = 0, newReportCount = 0}
@@ -646,7 +645,15 @@ batchInsertReports reports toStore = do
 getAllQueueReports :: PostgresQueueStore q -> IO [(ReportedQueue, [(QueueReportId, QueueReport)])]
 getAllQueueReports st =
   withTransaction (dbStore st) $ \db -> do
-    rqs <- DB.query_ db (reportedQueueQuery <> " ORDER BY reported_queue_id")
+    rqs <-
+      DB.query_
+        db
+        [sql|
+          SELECT r.reported_queue_id, q.recipient_id, r.sender_id, r.link_id, r.link, r.report_status, r.status_at, r.report_count, r.new_report_count
+          FROM reported_queues r
+          LEFT JOIN msg_queues q ON q.recipient_id = r.recipient_id AND q.deleted_at IS NULL
+          ORDER BY r.reported_queue_id
+        |]
     rs <- DB.query_ db "SELECT reported_queue_id, queue_report_id, reason, comment, reported_at FROM queue_reports ORDER BY queue_report_id DESC"
     let reports = M.fromListWith (flip (<>)) $ map (\((rqId, rId) :. r) -> (rqId, [(rId, r)])) rs
     pure $ map (\rq@ReportedQueue {reportedQueueId} -> (rq, M.findWithDefault [] reportedQueueId reports)) rqs

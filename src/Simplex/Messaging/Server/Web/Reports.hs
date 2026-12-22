@@ -60,7 +60,7 @@ import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
 import qualified Data.Map.Strict as M
-import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
+import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeUtf8', encodeUtf8)
@@ -358,18 +358,18 @@ processAdminCommand w env addr token_ = \case
             pure AROk
           Left AUTH ->
             linkReportedQueue link >>= \case
-              Just rq | isJust (queueRecipientId rq) -> transition rq [RLNew, RLReported, RLProcessed] RSReview
-              _ -> throwE AENotFound
+              Just rq -> checkQueueExists rq >> transition rq [RLNew, RLReported, RLProcessed] RSReview
+              Nothing -> throwE AENotFound
           Left e -> throwE $ AEStore e
       ACReview rqId -> do
         rq <- reportedQueue rqId
-        when (isNothing $ queueRecipientId rq) $ throwE AENotFound
+        checkQueueExists rq
         transition rq [RLNew] RSReview
       ACDismiss rqId -> reportedQueue rqId >>= \rq -> transition rq [RLNew, RLReview, RLReported] RSDismissed
       ACBlock rId info -> do
+        qr <- storeResult $ getQueueRec st SRecipient rId
         rq_ <- recipientReportedQueue rId
         when ((reportList <$> rq_) == Just RLBlocked) $ throwE $ AEList RLBlocked
-        qr <- storeResult $ getQueueRec st SRecipient rId
         liftIO (runReaderT (blockStoreQueue info qr) env) >>= \case
           Left (BQEQuota n) -> throwE $ AEQuota n
           Left (BQEStore e) -> throwE $ storeError e
@@ -401,6 +401,7 @@ processAdminCommand w env addr token_ = \case
       EntityBlocked _ -> True
       _ -> False
     reportedQueue rqId = storeResult (getReportedQueue @(StoreQueue s) qs rqId) >>= maybe (throwE AENotFound) pure
+    checkQueueExists ReportedQueue {queueRecipientId} = maybe (throwE AENotFound) (void . storeResult . getQueueRec st SRecipient) queueRecipientId
     recipientReportedQueue = storeResult . getRecipientReportedQueue @(StoreQueue s) qs
     linkReportedQueue link
       | isServerLink srvIdentity link = storeResult $ getLinkReportedQueue @(StoreQueue s) qs link

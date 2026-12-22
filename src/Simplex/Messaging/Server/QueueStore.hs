@@ -225,8 +225,8 @@ newReportedQueue reportedQueueId rId QueueRec {senderId, queueData} link reportS
 isNewReport :: ReportedQueue -> QueueReport -> Bool
 isNewReport ReportedQueue {reportStatus, statusAt} QueueReport {reportedAt} = reportStatus == RSNew || reportedAt > statusAt
 
-isBlockedQueue :: ReportedQueue -> Bool
-isBlockedQueue rq@ReportedQueue {queueRecipientId} = reportList rq == RLBlocked && isJust queueRecipientId
+isBlockedQueue :: Bool -> ReportedQueue -> Bool
+isBlockedQueue queueExists rq = queueExists && reportList rq == RLBlocked
 
 subtractReport :: QueueReport -> ReportedQueue -> ReportedQueue
 subtractReport r rq@ReportedQueue {reportCount, newReportCount} = rq {reportCount = n, newReportCount = min n n'}

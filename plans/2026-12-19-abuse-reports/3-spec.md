@@ -253,7 +253,9 @@ sequenceDiagram
 - The day of the count of blocks is kept with the count, also in the saved statistics (`qBlockedDay`). On a later day, in UTC, the count is set to 0 by the first block, before the quota is checked, or by the daily statistics log.
 - Block and unblock through the control port set the same statuses.
 - Block and unblock of a queue without a record change only the queue.
-- Reports are kept after the queue is deleted; the recipient ID of the reported queue is set to NULL.
+- Reports are kept after the queue is deleted.
+- The queue of a reported queue is read by its recipient ID; a deleted queue is not found.
+- The recipient ID is set to NULL when the queue record is removed: in PostgreSQL by the foreign key, `db_deleted_ttl` after deletion; in the memory store at deletion.
 - A new report to the same queue after its record is deleted creates a reported queue with a new ID.
 
 ## 6. Store
@@ -263,7 +265,7 @@ erDiagram
   reported_queues ||--o{ queue_reports : reported_queue_id
   reported_queues {
     BIGINT reported_queue_id PK
-    BYTEA recipient_id "UNIQUE, NULL after the queue is deleted"
+    BYTEA recipient_id "UNIQUE, FK msg_queues ON DELETE SET NULL"
     BYTEA sender_id
     BYTEA link_id
     BYTEA link
@@ -284,7 +286,7 @@ erDiagram
 Table `reported_queues`:
 
 - `reported_queue_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`
-- `recipient_id BYTEA UNIQUE`, NULL after the queue is deleted
+- `recipient_id BYTEA UNIQUE REFERENCES msg_queues ON DELETE SET NULL ON UPDATE RESTRICT`
 - `sender_id BYTEA NOT NULL`
 - `link_id BYTEA`, NULL for a queue without a short link
 - `link BYTEA NOT NULL`, as reported

@@ -631,3 +631,8 @@ ALTER TABLE ONLY smp_server.msg_queues
 
 ALTER TABLE ONLY smp_server.queue_reports
     ADD CONSTRAINT queue_reports_reported_queue_id_fkey FOREIGN KEY (reported_queue_id) REFERENCES smp_server.reported_queues(reported_queue_id) ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY smp_server.reported_queues
+    ADD CONSTRAINT reported_queues_recipient_id_fkey FOREIGN KEY (recipient_id) REFERENCES smp_server.msg_queues(recipient_id) ON UPDATE RESTRICT ON DELETE SET NULL;

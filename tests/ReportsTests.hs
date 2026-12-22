@@ -86,8 +86,11 @@ import UnliftIO.Exception (bracket)
 import Util
 import Web.Embedded (embeddedContent)
 #if defined(dbServerPostgres)
-import CoreTests.MsgStoreTests (testPostgresStoreConfig)
+import CoreTests.MsgStoreTests (testPostgresStoreCfg, testPostgresStoreConfig)
 import SMPClient (postgresStoreType)
+import Simplex.Messaging.Server.MsgStore.Postgres (PostgresMsgStoreCfg (..))
+import Simplex.Messaging.Server.QueueStore.Postgres (getAllQueueReports)
+import Simplex.Messaging.Server.QueueStore.Postgres.Config (PostgresStoreCfg (..))
 #endif
 
 reportsTests :: Spec
@@ -106,6 +109,7 @@ reportsTests = do
 #if defined(dbServerPostgres)
   describe "postgres store" $ do
     storeTests testPostgresStoreConfig
+    it "should export reports of deleted queues and keep them when queues are removed" testRemovedQueueReports
     serverTests postgresStoreType
 #endif
   where
@@ -380,8 +384,8 @@ testReportLists st = do
   reportedQueue st rq1 `shouldReturn` Just reported1 {reportStatus = RSDismissed, statusAt = seconds 1040, reportCount = 3, newReportCount = 0}
   reportLists st `shouldReturn` [(RLProcessed, [rq1, rq2])]
   void $ storeResult $ deleteQueue st q2
-  reportedQueue st rq2 `shouldReturn` Just (newReportedQueue rq2 rId2 qr2 l2 RSUnblocked $ seconds 1021) {queueRecipientId = Nothing, reportCount = 1}
-  recipientReportedQueue st rId2 `shouldReturn` Nothing
+  let reported2 = (newReportedQueue rq2 rId2 qr2 l2 RSUnblocked $ seconds 1021) {queueRecipientId = Nothing, reportCount = 1}
+  fmap (\rq -> rq {queueRecipientId = Nothing}) <$> reportedQueue st rq2 `shouldReturn` Just reported2
   reportComments <$> queueReports st rq2 `shouldReturn` [""]
   storeResult $ deleteQueueReports @(StoreQueue s) qs rq1
   reportedQueue st rq1 `shouldReturn` Nothing
@@ -587,6 +591,21 @@ testStoreLogRestart = do
     let restored = [reportId | (_, _, rs) <- expected, (reportId, _) <- rs]
     rqId `shouldSatisfy` (> maximum [rqId' | (rqId', _, _) <- expected])
     map fst <$> queueReports st rqId >>= (`shouldSatisfy` all (> maximum restored))
+
+#if defined(dbServerPostgres)
+testRemovedQueueReports :: HasTestEnv => IO ()
+testRemovedQueueReports = withMsgStore testPostgresStoreConfig {queueStoreCfg = testPostgresStoreCfg {deletedTTL = 0}} $ \st -> do
+  g <- C.newRandom
+  (q, qr) <- newQueue st g 1
+  storeResult $ addQueueReport (queueStore st) q (testLink 1) $ queueReport Nothing "removed queue" 1000
+  rqId <- reportedQueueIdOf st $ recipientId q
+  void $ storeResult $ deleteQueue st q
+  map (\(ReportedQueue {queueRecipientId}, _) -> queueRecipientId) <$> getAllQueueReports (queueStore st) `shouldReturn` [Nothing]
+  compactQueues (queueStore st) `shouldReturn` 1
+  let removedQueue = (newReportedQueue rqId (recipientId q) qr (testLink 1) RSNew $ seconds 1000) {queueRecipientId = Nothing, reportCount = 1, newReportCount = 1}
+  reportedQueue st rqId `shouldReturn` Just removedQueue
+  reportComments <$> queueReports st rqId `shouldReturn` ["removed queue"]
+#endif
 
 withStoreLog :: HasTestEnv => (STMMsgStore -> IO a) -> IO a
 withStoreLog action = bracket (newMsgStore testSMTStoreConfig) closeMsgStore $ \st -> do
@@ -892,7 +911,7 @@ testAdminCommands msType = withReportsServer msType $ \env w -> withLinkAgent $ 
   sendReport group (Just BRSpam) `shouldReturn` [RRAccepted]
   groupRq <- reportedQueueIdOf st groupId
   void $ storeResult . deleteQueue st . fst =<< linkQueue st group
-  reportedQueue st groupRq >>= (`shouldSatisfy` \case Just ReportedQueue {queueRecipientId = Nothing, reportStatus = RSNew, reportCount = 1} -> True; _ -> False)
+  reportedQueue st groupRq >>= (`shouldSatisfy` \case Just ReportedQueue {reportStatus = RSNew, reportCount = 1} -> True; _ -> False)
   cmd (ACReview groupRq) `shouldReturn` ARError AENotFound
   cmd (ACBlock groupId $ withoutNotice BRSpam) `shouldReturn` ARError AENotFound
   cmd (ACUnblock groupId) `shouldReturn` ARError AENotFound
@@ -1091,7 +1110,8 @@ testControlPort msType = withReportsServer msType $ \env w -> withLinkAgent $ \a
       info = withoutNotice BRSpam
       block l = blockResult <$> runReaderT (blockSenderQueue (shortLinkId l) info) env
       unblock l = runReaderT (unblockSenderQueue $ shortLinkId l) env
-      statusOf rqId = fmap (\rq@ReportedQueue {queueRecipientId, reportStatus} -> (isJust queueRecipientId, reportStatus, reportList rq)) <$> reportedQueue st rqId
+      statusOf rqId = reportedQueue st rqId >>= mapM (\rq@ReportedQueue {queueRecipientId, reportStatus} -> (,reportStatus,reportList rq) <$> queueExists queueRecipientId)
+      queueExists = maybe (pure False) (fmap isRight . getQueueRec st SRecipient)
       deleteQueueOf rId = storeResult (getQueueRec st SRecipient rId) >>= void . storeResult . deleteQueue st . fst
   contact <- createContactLink a contactData
   group <- createContactLink a groupData

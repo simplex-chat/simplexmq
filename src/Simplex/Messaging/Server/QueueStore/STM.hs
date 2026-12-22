@@ -514,9 +514,12 @@ removeReport st rqId rId =
 removeReports :: STMQueueStore q -> ReportedQueueId -> STM (Either ErrorType ())
 removeReports st rqId =
   TM.lookup rqId (reports st) >>= \case
-    Just (rq, _)
-      | isBlockedQueue rq -> Right <$> TM.insert rqId (rq {reportCount = 0, newReportCount = 0}, []) (reports st)
-      | otherwise -> Right <$> removeReportedQueue st rq
+    Just (rq@ReportedQueue {queueRecipientId}, _) -> do
+      queueExists <- maybe (pure False) (`TM.member` queues st) queueRecipientId
+      Right
+        <$> if isBlockedQueue queueExists rq
+          then TM.insert rqId (rq {reportCount = 0, newReportCount = 0}, []) (reports st)
+          else removeReportedQueue st rq
     Nothing -> pure $ Left AUTH
 
 removeReportedQueue :: STMQueueStore q -> ReportedQueue -> STM ()
