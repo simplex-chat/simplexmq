@@ -505,15 +505,14 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
 
   getReportedQueues :: PostgresQueueStore q -> ReportList -> Int -> IO (Either ErrorType [ReportedQueue])
   getReportedQueues st list n =
-    E.uninterruptibleMask_ $ runExceptT $ withDB' "getReportedQueues" st $ \db ->
-      DB.query db (reportedQueueQuery <> " WHERE " <> listCondition <> " ORDER BY status_at DESC LIMIT ?") (Only n)
+    E.uninterruptibleMask_ $ runExceptT $ withDB' "getReportedQueues" st $ \db -> case list of
+      RLNew -> DB.query db (listQuery "report_status = ?") (RSNew, n)
+      RLReview -> DB.query db (listQuery "report_status = ?") (RSReview, n)
+      RLReported -> DB.query db (listQuery "report_status IN (?, ?) AND new_report_count > 0") (RSDismissed, RSUnblocked, n)
+      RLBlocked -> DB.query db (listQuery "report_status IN (?, ?)") (RSBlocked BRSpam, RSBlocked BRContent, n)
+      RLProcessed -> DB.query db (listQuery "report_status IN (?, ?) AND new_report_count = 0") (RSDismissed, RSUnblocked, n)
     where
-      listCondition = case list of
-        RLNew -> "report_status = 'new'"
-        RLReview -> "report_status = 'review'"
-        RLReported -> "report_status IN ('dismissed', 'unblocked') AND new_report_count > 0"
-        RLBlocked -> "report_status IN ('blocked=spam', 'blocked=content')"
-        RLProcessed -> "report_status IN ('dismissed', 'unblocked') AND new_report_count = 0"
+      listQuery cond = reportedQueueQuery <> " WHERE " <> cond <> " ORDER BY status_at DESC LIMIT ?"
 
   getReportedQueue :: PostgresQueueStore q -> ReportedQueueId -> IO (Either ErrorType (Maybe ReportedQueue))
   getReportedQueue st rqId =
