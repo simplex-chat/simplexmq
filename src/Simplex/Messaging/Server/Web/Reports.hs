@@ -74,7 +74,7 @@ import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (defaultJSON, dropPrefix, taggedObjectJSON)
 import Simplex.Messaging.Protocol (BlockingInfo (..), BlockingReason (..), ErrorType (..), RecipientId, SParty (..))
-import Simplex.Messaging.Server (BlockQueueError (..), blockStoreQueue, isContactQueue, unblockStoreQueue)
+import Simplex.Messaging.Server (BlockQueueError (..), blockStoreQueue, blocksLeftToday, isContactQueue, unblockStoreQueue)
 import Simplex.Messaging.Server.Env.STM (Env (..), msgStore)
 import Simplex.Messaging.Server.Information (PGPKey (..), ServerContactAddress (..))
 import Simplex.Messaging.Server.MsgStore.Types (MsgStoreClass (..), getQueueRec)
@@ -139,8 +139,8 @@ data SessionCommand
 
 data AdminResponse
   = ARLoggedIn SessionToken
-  | ARLinks (M.Map ReportList Int) [AdminLink]
-  | ARReports AdminLink [(QueueReportId, QueueReport)]
+  | ARLinks (M.Map ReportList Int) [AdminLink] (Maybe Int)
+  | ARReports AdminLink [(QueueReportId, QueueReport)] (Maybe Int)
   | AROk
   | ARError AdminError
   deriving (Eq, Show)
@@ -343,7 +343,7 @@ processAdminCommand w env addr token_ = \case
       ACGetReports rqId -> do
         rq <- reportedQueue rqId
         l <- storeResult $ reportedLink st rq
-        ARReports l <$> storeResult (getQueueReports @(StoreQueue s) qs rqId)
+        ARReports l <$> storeResult (getQueueReports @(StoreQueue s) qs rqId) <*> blocksLeft
       ACGetLinks ls -> linksResponse =<< mapM adminLink ls
       ACAddLink link ->
         liftIO (getContactQueue srvIdentity st link) >>= \case
@@ -382,7 +382,8 @@ processAdminCommand w env addr token_ = \case
           _ -> pure AROk
       ACDeleteReport rqId rId -> storeResult (deleteQueueReport @(StoreQueue s) qs rqId rId) $> AROk
       ACDeleteReports rqId -> storeResult (deleteQueueReports @(StoreQueue s) qs rqId) $> AROk
-    linksResponse ls = (`ARLinks` ls) <$> storeResult (getReportCounts @(StoreQueue s) qs)
+    linksResponse ls = ARLinks <$> storeResult (getReportCounts @(StoreQueue s) qs) <*> pure ls <*> blocksLeft
+    blocksLeft = liftIO $ runReaderT blocksLeftToday env
     adminLink link =
       liftIO (getContactQueue srvIdentity st link) >>= \case
         Right (q, qr) -> do

@@ -124,6 +124,7 @@ reportsTests = do
       it "should unblock switched off queues and blocked queues with new reports" $ testUnblock msType
       it "should start a new block quota on the next day and keep it after a restart" $ testBlockQuota msType
       it "should keep the block quota of the day when statistics are logged" $ testBlockQuotaLogStats msType
+      it "should return the blocks left today without a limit and when blocking is prohibited" $ testBlockQuotaSettings msType
       it "should block a queue when the sending queue of its subscriber is full" $ testBlockFullSendingQueue msType
       it "should add links to review" $ testAddLinks msType
       it "should limit wrong passwords per network" $ testLoginLimit msType
@@ -316,11 +317,14 @@ testAdminJSON = do
               "newReportCount" .= (1 :: Int)
             ]
       ]
-  J.toJSON (ARLinks (M.fromList [(RLNew, 1), (RLReview, 2)]) []) `shouldBe` command "links" (J.toJSON [J.object ["new" .= (1 :: Int), "review" .= (2 :: Int)], J.toJSON ([] :: [Int])])
+  J.toJSON (ARLinks (M.fromList [(RLNew, 1), (RLReview, 2)]) [] (Just 3)) `shouldBe` command "links" (J.toJSON [J.object ["new" .= (1 :: Int), "review" .= (2 :: Int)], J.toJSON ([] :: [Int]), J.toJSON (3 :: Int)])
+  J.toJSON (ARLinks M.empty [] Nothing) `shouldBe` command "links" (J.toJSON [J.object [], J.toJSON ([] :: [Int]), J.Null])
   forM_
     [ ARLoggedIn $ SessionToken "token",
-      ARLinks (M.fromList [(RLNew, 1), (RLProcessed, 2)]) [adminLink, AdminLink {link = l', linkState = Just state {queueMode = Nothing, queueStatus = EntityActive, content = Nothing}, reported = Nothing}, AdminLink {link = l', linkState = Nothing, reported = Nothing}],
-      ARReports adminLink [(7, queueReport (Just BRSpam) "comment" 1000), (6, queueReport Nothing "" 999)],
+      ARLinks (M.fromList [(RLNew, 1), (RLProcessed, 2)]) [adminLink, AdminLink {link = l', linkState = Just state {queueMode = Nothing, queueStatus = EntityActive, content = Nothing}, reported = Nothing}, AdminLink {link = l', linkState = Nothing, reported = Nothing}] (Just 0),
+      ARLinks M.empty [] Nothing,
+      ARReports adminLink [(7, queueReport (Just BRSpam) "comment" 1000), (6, queueReport Nothing "" 999)] (Just 20),
+      ARReports adminLink [] Nothing,
       AROk,
       ARError AELogin,
       ARError AELoginLimit,
@@ -702,7 +706,7 @@ adminLogin w env =
 adminLinks :: (SessionCommand -> IO AdminResponse) -> [ContactLink] -> IO [AdminLink]
 adminLinks cmd ls =
   cmd (ACGetLinks ls) >>= \case
-    ARLinks _ links' -> pure links'
+    ARLinks _ links' _ -> pure links'
     r -> error $ "unexpected response: " <> show r
 
 testLinkContent :: HasTestEnv => AStoreType -> IO ()
@@ -843,14 +847,14 @@ testAdminCommands msType = withReportsServer msType $ \env w -> withLinkAgent $ 
   admin Nothing (ACLogin "wrong password") `shouldReturn` ARError AELogin
   ARLoggedIn token <- admin Nothing (ACLogin testAdminPassword)
   let cmd = admin (Just token) . ACSession
-  ARLinks counts [contactLink] <- cmd (ACGetList RLNew 100)
+  ARLinks counts [contactLink] (Just 3) <- cmd (ACGetList RLNew 100)
   counts `shouldBe` M.fromList [(RLNew, 1)]
-  forM_ [0, -1] $ \n -> cmd (ACGetList RLNew n) `shouldReturn` ARLinks counts []
+  forM_ [0, -1] $ \n -> cmd (ACGetList RLNew n) `shouldReturn` ARLinks counts [] (Just 3)
   Just contactRec <- reportedQueue st contactRq
   contactLink `shouldBe` AdminLink {link = CLShort contact, linkState = Just LinkState {queueId = contactId, queueMode = Just QMContact, queueStatus = EntityActive, content = Just $ Right contactContent}, reported = Just contactRec}
-  cmd (ACGetList RLReview 100) `shouldReturn` ARLinks counts []
-  cmd (ACGetLinks []) `shouldReturn` ARLinks counts []
-  ARReports contactLink' reports@((reportId, _) : _) <- cmd (ACGetReports contactRq)
+  cmd (ACGetList RLReview 100) `shouldReturn` ARLinks counts [] (Just 3)
+  cmd (ACGetLinks []) `shouldReturn` ARLinks counts [] (Just 3)
+  ARReports contactLink' reports@((reportId, _) : _) (Just 3) <- cmd (ACGetReports contactRq)
   contactLink' `shouldBe` contactLink
   map (\(_, QueueReport {reason}) -> reason) reports `shouldBe` [Nothing, Just BRSpam]
   cmd (ACUnblock contactId) `shouldReturn` ARError (AEList RLNew)
@@ -940,9 +944,11 @@ testBlockQuota msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
       restart changeStats = getServerStatsData stats >>= either error (setServerStats stats) . strDecode . strEncode . changeStats
       block = cmd $ ACBlock contactId $ withoutNotice BRSpam
       useQuota = do
-        replicateM_ 3 $ do
+        forM_ [3, 2, 1] $ \n -> do
+          blocksLeft cmd `shouldReturn` Just n
           block `shouldReturn` AROk
           cmd (ACUnblock contactId) `shouldReturn` AROk
+        blocksLeft cmd `shouldReturn` Just 0
         block `shouldReturn` ARError (AEQuota 3)
   useQuota
   writeIORef (qBlockedDay stats) yesterday
@@ -951,6 +957,22 @@ testBlockQuota msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
   block `shouldReturn` ARError (AEQuota 3)
   restart $ \d -> d {_qBlockedDay = yesterday}
   useQuota
+
+testBlockQuotaSettings :: HasTestEnv => AStoreType -> IO ()
+testBlockQuotaSettings msType =
+  forM_ [(0, Nothing, AROk), (-1, Just 0, ARError $ AEQuota (-1))] $ \(quota, left, blocked) ->
+    withReportsServerCfg msType (\cfg' -> cfg' {dailyBlockQueueQuota = quota}) $ \env w -> withLinkAgent $ \a -> do
+      cmd <- adminLogin w env
+      contactId <- queueIdOf (msgStore env) =<< createContactLink a contactData
+      blocksLeft cmd `shouldReturn` left
+      cmd (ACBlock contactId $ withoutNotice BRSpam) `shouldReturn` blocked
+      blocksLeft cmd `shouldReturn` left
+
+blocksLeft :: (SessionCommand -> IO AdminResponse) -> IO (Maybe Int)
+blocksLeft cmd =
+  cmd (ACGetList RLNew 0) >>= \case
+    ARLinks _ _ left -> pure left
+    r -> error $ "unexpected response: " <> show r
 
 testBlockQuotaLogStats :: HasTestEnv => AStoreType -> IO ()
 testBlockQuotaLogStats msType = do
@@ -1040,7 +1062,7 @@ testLoginLimit msType = withReportsServer msType $ \env w -> do
   atomically $ modifyTVar' (failedLogins w) $ first $ secondsAgo 3600
   allowed $ ipv4 (10, 0, 0, 1)
   cmd <- adminLogin w env
-  cmd (ACGetList RLNew 100) `shouldReturn` ARLinks M.empty []
+  cmd (ACGetList RLNew 100) `shouldReturn` ARLinks M.empty [] (Just 3)
   atomically $ modifyTVar' (sessions w) $ M.map $ secondsAgo 43200
   cmd (ACGetList RLNew 100) `shouldReturn` ARError AESession
 
@@ -1347,7 +1369,7 @@ testAdminPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -
     ARLoggedIn token <- post [] $ ACLogin testAdminPassword
     let authorization = [("Authorization", "Bearer " <> strEncode token)]
         cmd = post authorization . ACSession
-    ARLinks counts [AdminLink {link}] <- cmd $ ACGetList RLNew 100
+    ARLinks counts [AdminLink {link}] (Just 3) <- cmd $ ACGetList RLNew 100
     (counts, link) `shouldBe` (M.fromList [(RLNew, 1)], CLShort contact)
     post [] (ACSession $ ACBlock contactId $ withWeekNotice BRSpam) `shouldReturn` ARError AESession
     queueStatusOf st contact `shouldReturn` EntityActive

@@ -126,8 +126,8 @@ data SessionCommand
 
 data AdminResponse
   = ARLoggedIn SessionToken
-  | ARLinks (Map ReportList Int) [AdminLink]
-  | ARReports AdminLink [(QueueReportId, QueueReport)]
+  | ARLinks (Map ReportList Int) [AdminLink] (Maybe Int)
+  | ARReports AdminLink [(QueueReportId, QueueReport)] (Maybe Int)
   | AROk
   | ARError AdminError
 
@@ -160,7 +160,8 @@ data AdminError = AELogin | AELoginLimit | AESession | AENotFound | AEList Repor
 
 - `ACGetList` returns at most the given number of links, with the latest status first; the page asks for 100, and "Show 100 more" asks for 100 more while the count of the list is higher.
 - `ACGetList` and `ACGetLinks` both return `ARLinks`; a deleted link has only `reported`, found by its link ID or sender ID; a link that does not exist has neither.
-- "Review all" and "Block all" are sent as one command per link; the errors are shown with their links after the last command.
+- "Review all", "Block all" and "Block selected" are sent as one command per link; the errors are shown with their links after the last command. Blocking stops at the first `AEQuota`.
+- The last field of `ARLinks` and `ARReports` is the number of blocks left today, from `blocksLeftToday`: `Nothing` when `daily_block_queue_quota` is 0, 0 when blocking is prohibited or the quota of the day is used.
 - `BlockingInfo` has the reason and an optional `ClientNotice` with its duration in seconds. It is stored with the queue status and sent to the owner's app in the `BLOCKED` error.
 - Until the notice expires, the owner's app refuses to create contact links on the server or, for a preset server, on all preset servers. The app adds up the durations of the notices.
 - `ContactLink` is a short or a full link; its parser accepts any domain and `simplex:`, and refuses invitation links.

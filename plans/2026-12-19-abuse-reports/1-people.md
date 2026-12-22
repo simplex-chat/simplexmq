@@ -8,6 +8,7 @@
 - U4. An operator sees the profile of a reported link: name, full name, short description, description, picture and welcome message; those that are not set are left out.
 - U5. An operator opens all stored reports of a link: reason, comment and time. New reports are marked.
 - U6. An operator blocks a link, puts it in review, dismisses it, unblocks it, or deletes its reports, one or all.
+- U12. An operator selects links in a list and blocks them in one step, and sees how many blocks are left today.
 - U7. An operator adds links received through another channel, sees what they are, and reviews or blocks them.
 - U8. A link that was dismissed or unblocked keeps that decision when it is reported again; it is shown in Reported again with the count of new reports.
 - U9. A person reports up to 10 links at once.
@@ -48,6 +49,8 @@ Rules:
 - R12 (U1, U9). A deleted link and a link that never existed are answered in the same way, and the answer to a report is the same with and without earlier reports.
 - R13 (U7). In Add links, a deleted link with reports is shown as Deleted, with its reports; without reports, it is shown as a link that does not exist.
 - R14 (U7). Review all moves the active links to In review, except those already there; Block all blocks the active links. Blocked, deleted and missing links are skipped.
+- R22 (U12). In a list, each link that can be blocked has "Select". Above the list: "N of M selected", "Select all" or "Clear selection", and "Block selected". The selection is kept while the links stay in the list.
+- R23 (U12). With a daily limit of blocks, the bar and the Block confirmation show "N blocks left today". When more links are selected than blocks are left, the confirmation states that only the first N links will be blocked. Blocking of several links stops when the limit is reached.
 - R20 (U1, U9). After 5 reports in a minute from one address, or 30 from one network, the form is shown again with its text and "Too many reports were sent from your network, please try again in a minute."
 - R15 (U1, U5). Within the limits of R20, a report about an active link is always accepted. Above 200 stored reports of a link, old ones are dropped, those without a comment first; the counts of reports are not reduced.
 - R16 (U1, U7, U9). Short and full links of addresses, groups, channels and relays are accepted, with any domain and with `simplex:`. One-time invitation links are not accepted, and their link pages have no report link. Links of the same queue have one entry in the lists.
