@@ -333,7 +333,6 @@ RDELETE <reported queue ID>
 | request body | 65536 bytes |
 | queues shown in a list, at first and added by "Show more" | 100 |
 | profile image | 2048 pixels a side |
-| additional owners of a link with shown content | 10 |
 
 ## 7. Admin access
 
@@ -350,7 +349,7 @@ RDELETE <reported queue ID>
 
 ## 8. Link content
 
-The server decrypts the link data with the key in the short link for the admin page and reads, from the JSON of the app:
+The server decrypts the user data of the link with the key in the short link for the admin page, with `decryptUnverifiedUserData`. The link data hash and the signatures of the root key and the owners are not checked. The server reads, from the JSON of the app:
 
 - exactly one of `profile`, `groupProfile` and `relayProfile`: `displayName`, `fullName`, `shortDescr`, `description`, `image`;
 - `message.text`.

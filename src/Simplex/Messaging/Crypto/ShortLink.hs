@@ -20,7 +20,7 @@ module Simplex.Messaging.Crypto.ShortLink
     encryptFixedData,
     encryptUserData,
     decryptLinkData,
-    unverifiedOwnersCount,
+    decryptUnverifiedUserData,
   )
 where
 
@@ -121,13 +121,8 @@ decryptLinkData linkKey k (encFD, encMD) = do
     linkErr :: String -> Either AgentErrorType ()
     linkErr = Left . AGENT . A_LINK
 
-unverifiedOwnersCount :: C.SbKey -> QueueLinkData -> Either AgentErrorType Int
-unverifiedOwnersCount k (_, encMD) = do
-  (_, md) <- decryptSigned k encMD
-  ownersCount <$> decodeLinkData md
-  where
-    ownersCount :: ConnLinkData 'CMContact -> Int
-    ownersCount (ContactLinkData _ UserContactData {owners}) = length owners
+decryptUnverifiedUserData :: ConnectionModeI c => C.SbKey -> QueueLinkData -> Either AgentErrorType (ConnLinkData c)
+decryptUnverifiedUserData k (_, encMD) = decodeLinkData . snd =<< decryptSigned k encMD
 
 decryptSigned :: C.SbKey -> EncDataBytes -> Either AgentErrorType (C.Signature 'C.Ed25519, ByteString)
 decryptSigned k (EncDataBytes d) = do
