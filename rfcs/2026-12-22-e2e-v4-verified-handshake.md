@@ -204,6 +204,8 @@ The offering party refuses a setup (R4, R5):
 
 The check is made by agents of every release that supports version 4, on setups agreed at versions 3 and 4. On path 4 both parties make it, as both send an offer. The header of a party's first message in a setup has the maximum fixed with its keys (R5).
 
+The ratchet decryption returns the `maxVersion` of each decrypted header with the message. It is `headerMax` of the check on the first message under new keys, and it is kept per ratchet as the other party's last maximum, from which the upgrade of a version-3 connection is offered (see Security codes). A maximum inferred from the raise of the ratchet's current version would not give it: the current version is raised only up to the agent's own maximum, and it is never lowered.
+
 ### Check of DH results
 
 An all-zero X448 output is refused (R7): each of `dh1`, `dh2`, `dh3`, and `dh` of each ratchet step, in versions 3 and 4, as in [simplexmq#1921](https://github.com/simplex-chat/simplexmq/pull/1921). A refused setup is not completed; a message whose ratchet step is refused is not delivered, and it is reported as a message that cannot be decrypted.
@@ -302,12 +304,11 @@ An unverified connection is trusted on first use: the comparison of security cod
 These points of the implementation are open, each with the recommended option.
 
 1. **The offer on path 3.** a) The connection request of the fixed link data with the key set of the request and its key ID. b) The request of the full link. Recommended: a, as both forms then give one offer (R5).
-2. **The header maximum for the version check.** a) The ratchet decryption returns the maximum of the decrypted header. b) It is inferred from the raise of the current version. Recommended: a.
-3. **Service requests on path 3.** a) Made at version 4 as other requests on path 3. b) Kept at version 3. Recommended: a, as they use the same keys and setup.
-4. **The switch of version 4 in a running agent.** a) A setting of the running agent with a setter. b) A new agent configuration at a restart. Recommended: a, so that a change of the option is applied at once.
-5. **The client data of an invitation.** It is not stored by the agent today, while it is in the transcript. Recommended: the offer as created, its client data included, is kept with its keys (R5).
-6. **The queue versions in the transcript.** Only the maximum of its range is kept with the receiving queue, and it is overwritten after the confirmation. Recommended: the transcript is computed from the offer kept with the keys, before that write.
-7. **Key sets of a retried queue creation.** When the creation of an address queue is retried, a key set is created in each attempt. Recommended: the key set of the first attempt is kept with the command and used by its retries.
+2. **Service requests on path 3.** a) Made at version 4 as other requests on path 3. b) Kept at version 3. Recommended: a, as they use the same keys and setup.
+3. **The switch of version 4 in a running agent.** a) A setting of the running agent with a setter. b) A new agent configuration at a restart. Recommended: a, so that a change of the option is applied at once.
+4. **The client data of an invitation.** It is not stored by the agent today, while it is in the transcript. Recommended: the offer as created, its client data included, is kept with its keys (R5).
+5. **The queue versions in the transcript.** Only the maximum of its range is kept with the receiving queue, and it is overwritten after the confirmation. Recommended: the transcript is computed from the offer kept with the keys, before that write.
+6. **Key sets of a retried queue creation.** When the creation of an address queue is retried, a key set is created in each attempt. Recommended: the key set of the first attempt is kept with the command and used by its retries.
 
 Questions for the project lead that bear on the protocol are in the plan's [questions.md](../plans/2026-12-03-e2e-v4-bound-handshake/questions.md): what users see on a refusal (Q4), and through which full links with a key set requests are answered (Q7).
 
