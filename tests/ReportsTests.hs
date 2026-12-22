@@ -1205,9 +1205,12 @@ testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
     form `bodyContains` "One link per line"
     form `bodyContains` "data-max-links=\"10\""
     form `bodyContains` "<h2 class=\"reports-heading\">Contact the operator</h2>"
-    form `bodyContains` "SimpleX: <a href=\"https://simplex.chat/contact#/?v=1&amp;smp=address\">open address</a>"
+    form `bodyContains` "SimpleX: <a href=\"https://simplex.chat/contact#/?v=1&amp;smp=address\" target=\"_blank\">open address</a>"
     form `bodyContains` "Email: <a href=\"mailto:abuse@example.org\">abuse@example.org</a>"
-    form `bodyContains` "GPG key: <a href=\"https://example.org/key.asc\">0000 1111</a>"
+    form `bodyContains` "GPG key: <a href=\"https://example.org/key.asc\" target=\"_blank\">0000 1111</a>"
+    sameHostForm <- request "/report" [("Host", "Example.org")] id
+    sameHostForm `bodyContains` "SimpleX: <a href=\"https://simplex.chat/contact#/?v=1&amp;smp=address\" target=\"_blank\">open address</a>"
+    sameHostForm `bodyContains` "GPG key: <a href=\"https://example.org/key.asc\">0000 1111</a>"
     lookup "Content-Security-Policy" (H1.responseHeaders form) `shouldSatisfy` isJust
     lookup "Referrer-Policy" (H1.responseHeaders form) `shouldBe` Just "same-origin"
 
@@ -1284,7 +1287,7 @@ testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
     H1.responseStatus blocked `shouldBe` N.ok200
     blocked `bodyContains` ">Connection blocked</h1>"
     blocked `bodyContains` "Connection is already blocked by server operator: Content violates conditions of use."
-    blocked `bodyContains` "#preventing-server-abuse-without-compromising-e2e-encryption\">How it works</a>"
+    blocked `bodyContains` "#preventing-server-abuse-without-compromising-e2e-encryption\" target=\"_blank\">How it works</a>"
     blocked `bodyLacks` "value=\"spam\""
 
     results <- post $ reportParams $ [linkStr, fullStr, groupStr, missingStr] <> map (strEncode . testLink) [2 .. 7]

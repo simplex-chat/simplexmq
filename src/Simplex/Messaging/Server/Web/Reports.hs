@@ -264,10 +264,11 @@ reportRoute w env req = case routeMethod req of
   _ -> pure methodNotAllowed
   where
     st = msgStore env
-    formPage status err_ form = page w status "Report a link" $ maybe "" errorText err_ <> reportForm form <> contactsView (contacts w)
+    pageHost = T.toLower . safeDecodeUtf8 <$> requestHeaderHost req
+    formPage status err_ form = page w status "Report a link" $ maybe "" errorText err_ <> reportForm form <> contactsView pageHost (contacts w)
     responsePage form = \case
       RRAccepted -> page w N.ok200 reportSent $ par thanksText
-      RRBlocked reason -> page w N.ok200 "Connection blocked" $ par (blockedText reason) <> el "p" "reports-text" (anchor blockedPostLink "How it works")
+      RRBlocked reason -> page w N.ok200 "Connection blocked" $ par (blockedText reason) <> el "p" "reports-text" (anchor pageHost blockedPostLink "How it works")
       RRNotHosted -> page w N.notFound404 "Report a link" $ par notHostedText
       RRBusy -> formPage N.serviceUnavailable503 (Just busyText) form
     responsesPage responses
@@ -628,8 +629,11 @@ el tag cls inner = "<" <> tag <> (if T.null cls then "" else " class=\"" <> cls 
 par :: Text -> Text
 par = el "p" "reports-text" . escapeHtml
 
-anchor :: Text -> Text -> Text
-anchor href text = "<a href=\"" <> escapeHtml href <> "\">" <> escapeHtml text <> "</a>"
+anchor :: Maybe Text -> Text -> Text -> Text
+anchor pageHost href text = "<a href=\"" <> escapeHtml href <> "\"" <> target <> ">" <> escapeHtml text <> "</a>"
+  where
+    target = if isJust linkHost && linkHost /= pageHost then " target=\"_blank\"" else ""
+    linkHost = T.toLower . T.takeWhile (`notElem` ['/', '?', '#']) <$> (T.stripPrefix "https://" href <|> T.stripPrefix "http://" href)
 
 errorText :: Text -> Text
 errorText = el "p" "reports-error" . escapeHtml
@@ -655,14 +659,14 @@ reportForm form =
       ("<label class=\"reports-label\" for=\"comment\">Comment</label><textarea class=\"reports-input\" id=\"comment\" name=\"comment\" rows=\"4\" maxlength=\"" <> tshow maxCommentLength <> "\">\n")
         <> (escapeHtml (formField "comment" form) <> "</textarea>")
 
-contactsView :: Maybe ServerContactAddress -> Text
-contactsView contacts_ = case maybe [] contactItems contacts_ of
+contactsView :: Maybe Text -> Maybe ServerContactAddress -> Text
+contactsView pageHost contacts_ = case maybe [] contactItems contacts_ of
   [] -> ""
   items -> el "section" "reports-operator" $ el "h2" "reports-heading" "Contact the operator" <> el "ul" "reports-list" (T.concat $ map (el "li" "" . el "span" "") items)
   where
     contactItems ServerContactAddress {simplex, email, pgp} =
       catMaybes
-        [ (\l -> "SimpleX: " <> anchor l "open address") <$> simplex,
-          (\e -> "Email: " <> anchor ("mailto:" <> e) e) <$> email,
-          (\PGPKey {pkURI, pkFingerprint} -> "GPG key: " <> anchor pkURI pkFingerprint) <$> pgp
+        [ (\l -> "SimpleX: " <> anchor pageHost l "open address") <$> simplex,
+          (\e -> "Email: " <> anchor pageHost ("mailto:" <> e) e) <$> email,
+          (\PGPKey {pkURI, pkFingerprint} -> "GPG key: " <> anchor pageHost pkURI pkFingerprint) <$> pgp
         ]
