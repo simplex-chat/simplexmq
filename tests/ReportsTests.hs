@@ -88,7 +88,7 @@ import Web.Embedded (embeddedContent)
 #if defined(dbServerPostgres)
 import CoreTests.MsgStoreTests (testPostgresStoreCfg, testPostgresStoreConfig)
 import SMPClient (postgresStoreType)
-import Simplex.Messaging.Server.MsgStore.Postgres (PostgresMsgStoreCfg (..))
+import Simplex.Messaging.Server.MsgStore.Postgres (PostgresMsgStoreCfg (..), PostgresQueue)
 import Simplex.Messaging.Server.QueueStore.Postgres (getAllQueueReports)
 import Simplex.Messaging.Server.QueueStore.Postgres.Config (PostgresStoreCfg (..))
 #endif
@@ -601,7 +601,7 @@ testRemovedQueueReports = withMsgStore testPostgresStoreConfig {queueStoreCfg = 
   rqId <- reportedQueueIdOf st $ recipientId q
   void $ storeResult $ deleteQueue st q
   map (\(ReportedQueue {queueRecipientId}, _) -> queueRecipientId) <$> getAllQueueReports (queueStore st) `shouldReturn` [Nothing]
-  compactQueues (queueStore st) `shouldReturn` 1
+  compactQueues @PostgresQueue (queueStore st) `shouldReturn` 1
   let removedQueue = (newReportedQueue rqId (recipientId q) qr (testLink 1) RSNew $ seconds 1000) {queueRecipientId = Nothing, reportCount = 1, newReportCount = 1}
   reportedQueue st rqId `shouldReturn` Just removedQueue
   reportComments <$> queueReports st rqId `shouldReturn` ["removed queue"]
