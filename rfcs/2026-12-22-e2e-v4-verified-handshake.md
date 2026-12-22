@@ -55,7 +55,7 @@ Informational. Fix review: unresolved; [simplexmq#1921](https://github.com/simpl
 | TOB-SMPLXCHAT-66. Large cryptographic primitive surface increases attack surface and maintenance burden | Informational | Partially resolved in [simplexmq#1913](https://github.com/simplex-chat/simplexmq/pull/1913) | "Create a crypto primitive registry that defines, for each primitive:" the approved purpose and protocol version, the implementation source and ownership, the key, nonce, IV, tag and output lengths, the domain-separation strings and KDF inputs, whether the primitive is approved for new code or legacy-only, and the required test vectors and interoperability tests. "Prefer one default primitive per purpose for new code, and require explicit review justification for exceptions." |
 | TOB-SMPLXCHAT-67. Double-ratchet AEAD uses non-standard 16-byte GCM IV | Informational | Unresolved after [simplexmq#1914](https://github.com/simplex-chat/simplexmq/pull/1914), accepted | Short term: "add an inline comment to encryptAEAD, decryptAEAD, and initAEAD explicitly stating that the 16-byte IV is intentional, non-standard, and not compatible with NIST SP 800-38D or WebCrypto ..." Long term: "ensure any non-standard use of cryptographic primitives is justified by a rigorous analysis." |
 
-Findings in the same area outside this change: TOB-SMPLXCHAT-3, 5, 7, 13, 14, 16, 17, 18, 60 and 68. They are listed with the reason in [the mapping](#mapping-to-the-reports-recommendations).
+Findings in the same area outside this change: TOB-SMPLXCHAT-3, 5, 7, 13, 14, 16, 17, 18 and 68, and TOB-SMPLXCHAT-60 in the ratchet of remote access. They are listed with the reason in [the mapping](#mapping-to-the-reports-recommendations).
 
 ## Solution
 
@@ -189,7 +189,7 @@ version 4: stepContext = pub(dhSnd) || pub(dhRcv) [|| pub(kemKey) || kemCipherte
 | Post-quantum code | `rcVCPQ` | ratchets that have it, as today |
 | Transcript code | `SHA3-256("SimpleXTranscriptCode" \|\| th)`, 32 bytes | version-4 connections |
 
-Both parties of one setup compute one transcript code. The apps show the transcript code of a version-4 connection and the current code of other connections; badges and link signatures stay bound to the current code (the apps' plan, simplex-chat#8648). With the codes, the agent returns to the app whether a version-3 connection can be upgraded to version 4: the agent has version 4 on, and the maximum in the header of the other party's last message is 4 or higher. The app then offers to renegotiate the connection.
+Both parties of one setup compute one transcript code. The apps show the transcript code of a version-4 connection and the current code of other connections; badges and link signatures stay bound to the current code (the apps' plan, simplex-chat#8648). With the codes, the agent returns to the app whether a version-3 connection can be upgraded to version 4: the agent's own maximum is 4, and the maximum in the header of the other party's last message is 4 or higher. The app then offers to renegotiate the connection.
 
 ### Version check
 
@@ -324,6 +324,7 @@ Rollout:
 Storage, added in the first release so that it is kept when version 4 is turned off:
 
 - the creation version of version-4 ratchets, in a field that earlier releases skip; a ratchet without it was created at version 3;
+- the maximum in the header of the other party's last message, per ratchet, in such a field; read as 3 when absent;
 - the offer as created, with its range, and the versions of a prepared reply, kept with their keys;
 - the version range and the record of publication of each address key set;
 - the transcript code of version-4 connections, beside the codes of today.
