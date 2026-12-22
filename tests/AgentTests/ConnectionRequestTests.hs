@@ -377,6 +377,10 @@ connectionRequestTests =
       smpDecode "R" `shouldBe` Right (AgentRatchetInfo RatchetInfo {answeredKeyHash = Nothing})
       smpDecode "R1\3abcdef" `shouldBe` Right (AgentRatchetInfo RatchetInfo {answeredKeyHash = Just "abc"})
       smpEncodingTest $ AgentRatchetInfo RatchetInfo {answeredKeyHash = Just "0123456789abcdef0123456789abcdef"}
+    it "should serialize and parse kept offers" $ do
+      smpEncodingTest $ KORange $ mkVersionRange (VersionE2E 3) (VersionE2E 4)
+      smpEncodingTest $ KOInvitation invConnRequest
+      smpEncodingTest $ KOKeyMessage $ RatchetKeyMessage (E2ERatchetParams (VersionE2E 3) testDhPubKey testDhPubKey Nothing) (VersionE2E 4)
   where
     smpEncodingTest :: (Encoding a, Eq a, Show a, HasCallStack) => a -> Expectation
     smpEncodingTest a = smpDecode (smpEncode a) `shouldBe` Right a

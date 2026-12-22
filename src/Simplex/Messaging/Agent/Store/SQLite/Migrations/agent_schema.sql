@@ -184,7 +184,11 @@ CREATE TABLE ratchets(
   pq_priv_kem BLOB,
   pq_pub_kem BLOB,
   rc_verify_code_ad BLOB,
-  rc_verify_code_pq BLOB
+  rc_verify_code_pq BLOB,
+  e2e_offer BLOB,
+  rc_verify_code_transcript BLOB,
+  rc_peer_max_version INTEGER,
+  rc_refused INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID, STRICT;
 CREATE TABLE skipped_messages(
   skipped_message_id INTEGER PRIMARY KEY,
@@ -481,7 +485,11 @@ CREATE TABLE address_ratchet_keys(
   x3dh_priv_key_1 BLOB NOT NULL,
   x3dh_priv_key_2 BLOB NOT NULL,
   pq_priv_kem BLOB,
-  created_at TEXT NOT NULL DEFAULT(datetime('now'))
+  created_at TEXT NOT NULL DEFAULT(datetime('now')),
+  conn_req BLOB,
+  e2e_min_version INTEGER,
+  e2e_max_version INTEGER,
+  published_at TEXT
 ) STRICT;
 CREATE UNIQUE INDEX idx_rcv_queues_ntf ON rcv_queues(host, port, ntf_id);
 CREATE UNIQUE INDEX idx_rcv_queue_id ON rcv_queues(conn_id, rcv_queue_id);

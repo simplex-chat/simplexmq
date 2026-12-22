@@ -2904,7 +2904,9 @@ getConnectionVerifyCodes' c connId =
   getConnectionsVerifyCodes' c [connId] >>= maybe (throwE $ CONN NOT_FOUND "") pure . M.lookup connId
 
 getConnectionsVerifyCodes' :: AgentClient -> [ConnId] -> AM (Map ConnId ConnVerifyCodes)
-getConnectionsVerifyCodes' c connIds = withStore' c (`getRatchetVerifyCodes` connIds)
+getConnectionsVerifyCodes' c connIds = do
+  offeredMax <- asks $ maxVersion . e2eEncryptVRange . config
+  withStore' c $ \db -> getRatchetVerifyCodes db offeredMax connIds
 
 connectionStats :: AgentClient -> Connection c -> AM ConnectionStats
 connectionStats c = \case

@@ -1477,11 +1477,15 @@ createSndRatchet db connId ratchetState (CR.AE2ERatchetParams s (CR.E2ERatchetPa
     db
     [sql|
       INSERT INTO ratchets
-        (conn_id, ratchet_state, rc_verify_code_ad, rc_verify_code_pq, x3dh_pub_key_1, x3dh_pub_key_2, pq_pub_kem) VALUES (?, ?, ?, ?, ?, ?, ?)
+        (conn_id, ratchet_state, rc_peer_max_version, rc_verify_code_ad, rc_verify_code_pq, rc_verify_code_transcript, x3dh_pub_key_1, x3dh_pub_key_2, pq_pub_kem) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (conn_id) DO UPDATE SET
         ratchet_state = EXCLUDED.ratchet_state,
+        rc_peer_max_version = EXCLUDED.rc_peer_max_version,
         rc_verify_code_ad = EXCLUDED.rc_verify_code_ad,
         rc_verify_code_pq = EXCLUDED.rc_verify_code_pq,
+        rc_verify_code_transcript = EXCLUDED.rc_verify_code_transcript,
+        rc_refused = 0,
+        e2e_offer = NULL,
         x3dh_priv_key_1 = NULL,
         x3dh_priv_key_2 = NULL,
         x3dh_pub_key_1 = EXCLUDED.x3dh_pub_key_1,
@@ -1489,13 +1493,14 @@ createSndRatchet db connId ratchetState (CR.AE2ERatchetParams s (CR.E2ERatchetPa
         pq_priv_kem = NULL,
         pq_pub_kem = EXCLUDED.pq_pub_kem
     |]
-    ((connId, ratchetState) :. verifyCodesRow (ratchetVerifyCodes ratchetState) :. (x3dhPubKey1, x3dhPubKey2, CR.ARKP s <$> pqPubKem))
+    ((connId, ratchetState, CR.rcPeerMaxVersion ratchetState) :. verifyCodesRow (ratchetVerifyCodes ratchetState) :. (x3dhPubKey1, x3dhPubKey2, CR.ARKP s <$> pqPubKem))
 
 ratchetVerifyCodes :: RatchetX448 -> ConnVerifyCodes
-ratchetVerifyCodes CR.Ratchet {rcAD, rcVCPQ} = ConnVerifyCodes {codeAD = C.sha256Hash $ unStr rcAD, codePQ = unStr <$> rcVCPQ}
+ratchetVerifyCodes CR.Ratchet {rcAD, rcVCPQ, rcTranscriptCode} =
+  ConnVerifyCodes {codeAD = C.sha256Hash $ unStr rcAD, codePQ = unStr <$> rcVCPQ, codeTranscript = unStr <$> rcTranscriptCode, upgradeVersion4 = False}
 
-verifyCodesRow :: ConnVerifyCodes -> (Binary ByteString, Maybe (Binary ByteString))
-verifyCodesRow ConnVerifyCodes {codeAD, codePQ} = (Binary codeAD, Binary <$> codePQ)
+verifyCodesRow :: ConnVerifyCodes -> (Binary ByteString, Maybe (Binary ByteString), Maybe (Binary ByteString))
+verifyCodesRow ConnVerifyCodes {codeAD, codePQ, codeTranscript} = (Binary codeAD, Binary <$> codePQ, Binary <$> codeTranscript)
 
 getSndRatchet :: DB.Connection -> ConnId -> CR.VersionE2E -> IO (Either StoreError (RatchetX448, CR.AE2ERatchetParams 'C.X448))
 getSndRatchet db connId v =
@@ -1516,12 +1521,16 @@ createRatchet db connId rc =
   DB.execute
     db
     [sql|
-      INSERT INTO ratchets (conn_id, ratchet_state, rc_verify_code_ad, rc_verify_code_pq)
-      VALUES (?, ?, ?, ?)
+      INSERT INTO ratchets (conn_id, ratchet_state, rc_peer_max_version, rc_verify_code_ad, rc_verify_code_pq, rc_verify_code_transcript)
+      VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT (conn_id) DO UPDATE SET
         ratchet_state = EXCLUDED.ratchet_state,
+        rc_peer_max_version = EXCLUDED.rc_peer_max_version,
         rc_verify_code_ad = EXCLUDED.rc_verify_code_ad,
         rc_verify_code_pq = EXCLUDED.rc_verify_code_pq,
+        rc_verify_code_transcript = EXCLUDED.rc_verify_code_transcript,
+        rc_refused = 0,
+        e2e_offer = NULL,
         x3dh_priv_key_1 = NULL,
         x3dh_priv_key_2 = NULL,
         x3dh_pub_key_1 = NULL,
@@ -1529,41 +1538,44 @@ createRatchet db connId rc =
         pq_priv_kem = NULL,
         pq_pub_kem = NULL
     |]
-    ((connId, rc) :. verifyCodesRow (ratchetVerifyCodes rc))
+    ((connId, rc, CR.rcPeerMaxVersion rc) :. verifyCodesRow (ratchetVerifyCodes rc))
 
-getRatchetVerifyCodes :: DB.Connection -> [ConnId] -> IO (Map ConnId ConnVerifyCodes)
-getRatchetVerifyCodes db connIds = do
+getRatchetVerifyCodes :: DB.Connection -> CR.VersionE2E -> [ConnId] -> IO (Map ConnId ConnVerifyCodes)
+getRatchetVerifyCodes db offeredMax connIds = do
   (saved, computed) <- partitionEithers . mapMaybe rowCodes <$> selectCodes
   stored <- saveCodes computed
-  pure $ M.fromList $ saved <> stored
+  pure $ M.fromList $ map toCodes $ saved <> stored
   where
-    rowCodes (connId, codeAD_, codePQ_, rc_) = case codeAD_ of
-      Just codeAD -> Just $ Left $ toCodes (connId, codeAD, codePQ_)
-      Nothing -> Right . (connId,) . ratchetVerifyCodes <$> rc_
-    toCodes (connId, Binary codeAD, codePQ_) = (connId, ConnVerifyCodes {codeAD, codePQ = fromBinary <$> codePQ_})
-    codesRow (connId, cs) = verifyCodesRow cs :. Only connId
+    rowCodes (connId, codeAD_, codePQ_, codeTranscript_, peerMax_, rc_) = case codeAD_ of
+      Just codeAD -> Just $ Left (connId, codeAD, codePQ_, codeTranscript_, peerMax_)
+      Nothing -> (\(codeAD, codePQ, codeTranscript) -> Right (connId, codeAD, codePQ, codeTranscript, peerMax_)) . verifyCodesRow . ratchetVerifyCodes <$> rc_
+    toCodes (connId, Binary codeAD, codePQ_, codeTranscript_, peerMax_) =
+      let codeTranscript = fromBinary <$> codeTranscript_
+          upgradeVersion4 = isNothing codeTranscript && offeredMax >= CR.transcriptE2EEncryptVersion && maybe False (>= CR.transcriptE2EEncryptVersion) peerMax_
+       in (connId, ConnVerifyCodes {codeAD, codePQ = fromBinary <$> codePQ_, codeTranscript, upgradeVersion4})
+    codesRow (connId, codeAD, codePQ_, codeTranscript_, _) = (codeAD, codePQ_, codeTranscript_, connId)
     codesQuery :: Query
-    codesQuery = "SELECT conn_id, rc_verify_code_ad, rc_verify_code_pq, CASE WHEN rc_verify_code_ad IS NULL THEN ratchet_state END FROM ratchets"
-    selectCodes :: IO [(ConnId, Maybe (Binary ByteString), Maybe (Binary ByteString), Maybe RatchetX448)]
-    saveCodes :: [(ConnId, ConnVerifyCodes)] -> IO [(ConnId, ConnVerifyCodes)]
+    codesQuery = "SELECT conn_id, rc_verify_code_ad, rc_verify_code_pq, rc_verify_code_transcript, rc_peer_max_version, CASE WHEN rc_verify_code_ad IS NULL THEN ratchet_state END FROM ratchets"
+    selectCodes :: IO [(ConnId, Maybe (Binary ByteString), Maybe (Binary ByteString), Maybe (Binary ByteString), Maybe CR.VersionE2E, Maybe RatchetX448)]
+    saveCodes :: [(ConnId, Binary ByteString, Maybe (Binary ByteString), Maybe (Binary ByteString), Maybe CR.VersionE2E)] -> IO [(ConnId, Binary ByteString, Maybe (Binary ByteString), Maybe (Binary ByteString), Maybe CR.VersionE2E)]
 #if defined(dbPostgres)
     selectCodes = DB.query db (codesQuery <> " WHERE conn_id IN ?") (Only (In connIds))
     saveCodes cs =
-      map toCodes
-        <$> DB.returning
-          db
-          [sql|
-            UPDATE ratchets r
-            SET rc_verify_code_ad = COALESCE(r.rc_verify_code_ad, (upd.rc_verify_code_ad :: BYTEA)),
-              rc_verify_code_pq = CASE WHEN r.rc_verify_code_ad IS NULL THEN (upd.rc_verify_code_pq :: BYTEA) ELSE r.rc_verify_code_pq END
-            FROM (VALUES(?, ?, ?)) AS upd(rc_verify_code_ad, rc_verify_code_pq, conn_id)
-            WHERE r.conn_id = (upd.conn_id :: BYTEA)
-            RETURNING r.conn_id, r.rc_verify_code_ad, r.rc_verify_code_pq
-          |]
-          (map codesRow cs)
+      DB.returning
+        db
+        [sql|
+          UPDATE ratchets r
+          SET rc_verify_code_ad = COALESCE(r.rc_verify_code_ad, (upd.rc_verify_code_ad :: BYTEA)),
+            rc_verify_code_pq = CASE WHEN r.rc_verify_code_ad IS NULL THEN (upd.rc_verify_code_pq :: BYTEA) ELSE r.rc_verify_code_pq END,
+            rc_verify_code_transcript = CASE WHEN r.rc_verify_code_ad IS NULL THEN (upd.rc_verify_code_transcript :: BYTEA) ELSE r.rc_verify_code_transcript END
+          FROM (VALUES(?, ?, ?, ?)) AS upd(rc_verify_code_ad, rc_verify_code_pq, rc_verify_code_transcript, conn_id)
+          WHERE r.conn_id = (upd.conn_id :: BYTEA)
+          RETURNING r.conn_id, r.rc_verify_code_ad, r.rc_verify_code_pq, r.rc_verify_code_transcript, r.rc_peer_max_version
+        |]
+        (map codesRow cs)
 #else
     selectCodes = concat <$> mapM (DB.query db (codesQuery <> " WHERE conn_id = ?") . Only) connIds
-    saveCodes cs = cs <$ unless (null cs) (DB.executeMany db "UPDATE ratchets SET rc_verify_code_ad = ?, rc_verify_code_pq = ? WHERE conn_id = ?" $ map codesRow cs)
+    saveCodes cs = cs <$ unless (null cs) (DB.executeMany db "UPDATE ratchets SET rc_verify_code_ad = ?, rc_verify_code_pq = ?, rc_verify_code_transcript = ? WHERE conn_id = ?" $ map codesRow cs)
 #endif
 
 deleteRatchet :: DB.Connection -> ConnId -> IO ()
@@ -1607,7 +1619,7 @@ getSkippedMsgKeys db connId maxKeys = do
 
 updateRatchet :: DB.Connection -> ConnId -> RatchetX448 -> SkippedMsgDiff -> IO ()
 updateRatchet db connId rc skipped = do
-  DB.execute db "UPDATE ratchets SET ratchet_state = ? WHERE conn_id = ?" (rc, connId)
+  DB.execute db "UPDATE ratchets SET ratchet_state = ?, rc_peer_max_version = ? WHERE conn_id = ?" (rc, CR.rcPeerMaxVersion rc, connId)
   case skipped of
     SMDNoChange -> pure ()
     SMDRemove hk msgN ->

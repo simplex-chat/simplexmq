@@ -170,6 +170,8 @@ module Simplex.Messaging.Agent.Protocol
     InvitationId,
     ConnVerifyCodes (..),
     ContactRequestBinding (..),
+    KeptOffer (..),
+    RatchetKeyMessage (..),
     MsgIntegrity (..),
     MsgErrorType (..),
     QueueStatus (..),
@@ -1402,12 +1404,46 @@ type InvitationId = ShortByteString
 
 data ConnVerifyCodes = ConnVerifyCodes
   { codeAD :: ByteString,
-    codePQ :: Maybe ByteString
+    codePQ :: Maybe ByteString,
+    codeTranscript :: Maybe ByteString,
+    upgradeVersion4 :: Bool
   }
   deriving (Eq, Show)
 
 data ContactRequestBinding = CRBRatchet ConnVerifyCodes | CRBRequest ByteString
   deriving (Eq, Show)
+
+data KeptOffer
+  = KORange VersionRangeE2E
+  | KOInvitation (ConnectionRequestUri 'CMInvitation)
+  | KOKeyMessage RatchetKeyMessage
+  deriving (Show)
+
+instance Encoding KeptOffer where
+  smpEncode = \case
+    KORange vr -> smpEncode ('V', vr)
+    KOInvitation cReq -> smpEncode ('I', binaryConnReq cReq)
+    KOKeyMessage keyMsg -> smpEncode ('R', keyMsg)
+  smpP =
+    smpP >>= \case
+      'V' -> KORange <$> smpP
+      'I' -> KOInvitation . invitation <$> smpP
+      'R' -> KOKeyMessage <$> smpP
+      _ -> fail "bad KeptOffer"
+    where
+      invitation :: BinaryConnectionRequestUri 'CMInvitation -> ConnectionRequestUri 'CMInvitation
+      invitation (BCRInvitationUri crData e2eParams) = CRInvitationUri crData e2eParams
+
+instance ToField KeptOffer where toField = toField . Binary . smpEncode
+
+instance FromField KeptOffer where fromField = blobFieldDecoder smpDecode
+
+data RatchetKeyMessage = RatchetKeyMessage (RcvE2ERatchetParams 'C.X448) VersionE2E
+  deriving (Show)
+
+instance Encoding RatchetKeyMessage where
+  smpEncode (RatchetKeyMessage e2eParams maxVersion) = smpEncode (e2eParams, maxVersion)
+  smpP = RatchetKeyMessage <$> smpP <*> smpP
 
 extraSMPServerHosts :: Map TransportHost TransportHost
 extraSMPServerHosts =

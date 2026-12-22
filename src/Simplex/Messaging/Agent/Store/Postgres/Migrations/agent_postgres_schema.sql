@@ -109,7 +109,11 @@ CREATE TABLE smp_agent_test_protocol_schema.address_ratchet_keys (
     x3dh_priv_key_1 bytea NOT NULL,
     x3dh_priv_key_2 bytea NOT NULL,
     pq_priv_kem bytea,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    conn_req bytea,
+    e2e_min_version integer,
+    e2e_max_version integer,
+    published_at timestamp with time zone
 );
 
 
@@ -448,7 +452,11 @@ CREATE TABLE smp_agent_test_protocol_schema.ratchets (
     pq_priv_kem bytea,
     pq_pub_kem bytea,
     rc_verify_code_ad bytea,
-    rc_verify_code_pq bytea
+    rc_verify_code_pq bytea,
+    e2e_offer bytea,
+    rc_verify_code_transcript bytea,
+    rc_peer_max_version integer,
+    rc_refused smallint DEFAULT 0 NOT NULL
 );
 
 
