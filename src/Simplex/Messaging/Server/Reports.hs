@@ -9,7 +9,6 @@ module Simplex.Messaging.Server.Reports
   ( LinkContent (..),
     LinkImage (..),
     linkContent,
-    maxLinkOwners,
     maxImageSide,
   ) where
 
@@ -31,7 +30,7 @@ import Data.Text.Encoding (encodeUtf8)
 import Data.Word (Word16, Word32)
 import Simplex.Messaging.Agent.Protocol (ConnShortLink (..), ConnectionMode (..), linkUserData')
 import Simplex.Messaging.Compression (limitDecompress')
-import Simplex.Messaging.Crypto.ShortLink (contactShortLinkKdf, decryptLinkData, unverifiedOwnersCount)
+import Simplex.Messaging.Crypto.ShortLink (contactShortLinkKdf, decryptUnverifiedUserData)
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Parsers (defaultJSON, dropPrefix, taggedObjectJSON)
 import Simplex.Messaging.Protocol (QueueLinkData)
@@ -52,18 +51,12 @@ data LinkImage = LIPicture Text | LINotShown
 maxLinkDataLength :: Int
 maxLinkDataLength = 65536
 
-maxLinkOwners :: Int
-maxLinkOwners = 10
-
 maxImageSide :: Int
 maxImageSide = 2048
 
 linkContent :: ConnShortLink 'CMContact -> QueueLinkData -> Either String LinkContent
 linkContent (CSLContact _ _ _ k) d = do
-  let sbKey = snd $ contactShortLinkKdf k
-  ownersCount <- first show $ unverifiedOwnersCount sbKey d
-  when (ownersCount > maxLinkOwners) $ Left $ "the link has more than " <> show maxLinkOwners <> " owners"
-  (_, linkData) <- first show $ decryptLinkData @'CMContact k sbKey d
+  linkData <- first show $ decryptUnverifiedUserData @'CMContact (snd $ contactShortLinkKdf k) d
   let s = linkUserData' linkData
   s' <- case B.uncons s of
     Just ('X', compressed) -> limitDecompress' maxLinkDataLength compressed

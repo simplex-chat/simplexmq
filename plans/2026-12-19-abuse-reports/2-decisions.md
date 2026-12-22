@@ -4,6 +4,7 @@ Reports:
 
 - D1. A report goes only to the server that hosts the link. 2026-12-19.
 - D4. The reporter sees only the link; the operator also sees the link content. 2026-12-20.
+- D44. The link content shown to the operator is read without checking the signatures of the link data. 2026-12-22.
 - D5. The reason is a `BlockingReason` or "Other". 2026-12-20. `BRContent` is shown as "Content" in the reasons and in `/admin`, and in full in the blocked message. 2026-12-21.
 - D7. Protocol and apps are unchanged. 2026-12-20.
 - D9. Operators are alerted about new reports by their monitoring, from a Prometheus metric with the number of reported links in each list. 2026-12-21.
