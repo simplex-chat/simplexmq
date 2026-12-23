@@ -495,10 +495,19 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
   setReportStatus :: PostgresQueueStore q -> ReportedQueueId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType ())
   setReportStatus st rqId status ts =
     E.uninterruptibleMask_ $ runExceptT $ do
-      n <- withDB "setReportStatus" st $ \db ->
-        firstRow fromOnly AUTH $
-          DB.query db "UPDATE reported_queues SET report_status = ?, status_at = ?, new_report_count = 0 WHERE reported_queue_id = ? RETURNING report_count" (status, ts, rqId)
-      withLog "setReportStatus" st $ \s -> logReportStatus s rqId status ts n 0
+      (rId, n) <- withDB "setReportStatus" st $ \db ->
+        lockReportedQueue db rqId
+          $>> firstRow id AUTH (DB.query db setStatusQuery (status, ts, rqId, rqId))
+      withLog "setReportStatus" st $ \s -> logReportStatus s rqId status ts rId n 0
+    where
+      setStatusQuery =
+        [sql|
+          UPDATE reported_queues
+          SET report_status = ?, status_at = ?, new_report_count = 0,
+            status_report_id = (SELECT COALESCE(MAX(queue_report_id), 0) FROM queue_reports WHERE reported_queue_id = ?)
+          WHERE reported_queue_id = ?
+          RETURNING status_report_id, report_count
+        |]
 
   getReportedQueues :: PostgresQueueStore q -> ReportList -> Int -> IO (Either ErrorType [ReportedQueue])
   getReportedQueues st list n =
@@ -559,15 +568,13 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
     E.uninterruptibleMask_ $ runExceptT $ do
       withDB "deleteQueueReport" st $ \db -> runExceptT $ do
         rq <- ExceptT $ lockReportedQueue db rqId
-        r <-
-          ExceptT
-            $ firstRow id AUTH
-            $ DB.query db "DELETE FROM queue_reports WHERE reported_queue_id = ? AND queue_report_id = ? RETURNING reason, comment, reported_at" (rqId, rId)
+        deleted <- liftIO $ DB.execute db "DELETE FROM queue_reports WHERE reported_queue_id = ? AND queue_report_id = ?" (rqId, rId)
+        when (deleted == 0) $ throwE AUTH
         [Only hasReports] <- liftIO $ DB.query db "SELECT EXISTS (SELECT 1 FROM queue_reports WHERE reported_queue_id = ?)" (Only rqId)
         liftIO $
           if reportList rq == RLNew && not hasReports
             then deleteReportedQueue db rqId
-            else setReportCounts db $ subtractReport r rq
+            else setReportCounts db $ subtractReport rId rq
       withLog "deleteQueueReport" st $ \s -> logDeleteReport s rqId rId
 
   deleteQueueReports :: PostgresQueueStore q -> ReportedQueueId -> IO (Either ErrorType ())
@@ -605,7 +612,7 @@ setReportCounts db ReportedQueue {reportedQueueId, reportCount, newReportCount} 
   void $ DB.execute db "UPDATE reported_queues SET report_count = ?, new_report_count = ? WHERE reported_queue_id = ?" (reportCount, newReportCount, reportedQueueId)
 
 reportedQueueColumns :: Query
-reportedQueueColumns = "reported_queue_id, recipient_id, sender_id, link_id, link, report_status, status_at, report_count, new_report_count"
+reportedQueueColumns = "reported_queue_id, recipient_id, sender_id, link_id, link, report_status, status_at, status_report_id, report_count, new_report_count"
 
 reportedQueueQuery :: Query
 reportedQueueQuery = "SELECT " <> reportedQueueColumns <> " FROM reported_queues"
@@ -614,18 +621,18 @@ insertReportedQueueQuery :: Query
 insertReportedQueueQuery =
   [sql|
     INSERT INTO reported_queues
-      (recipient_id, sender_id, link_id, link, report_status, status_at, report_count, new_report_count)
-    VALUES (?,?,?,?,?,?,?,?)
+      (recipient_id, sender_id, link_id, link, report_status, status_at, status_report_id, report_count, new_report_count)
+    VALUES (?,?,?,?,?,?,?,?,?)
   |]
 
-reportedQueueToRow :: ReportedQueue -> (Maybe RecipientId, SenderId, Maybe LinkId, ContactLink, ReportStatus, SystemSeconds, Int, Int)
-reportedQueueToRow ReportedQueue {queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, reportCount, newReportCount} =
-  (queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, reportCount, newReportCount)
+reportedQueueToRow :: ReportedQueue -> (Maybe RecipientId, SenderId, Maybe LinkId, ContactLink, ReportStatus, SystemSeconds, QueueReportId, Int, Int)
+reportedQueueToRow ReportedQueue {queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, statusReportId, reportCount, newReportCount} =
+  (queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, statusReportId, reportCount, newReportCount)
 
 instance FromRow ReportedQueue where
   fromRow = do
-    (reportedQueueId, queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, reportCount, newReportCount) <- fromRow
-    pure ReportedQueue {reportedQueueId, queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, reportCount, newReportCount}
+    (reportedQueueId, queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, statusReportId, reportCount, newReportCount) <- fromRow
+    pure ReportedQueue {reportedQueueId, queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, statusReportId, reportCount, newReportCount}
 
 instance FromRow QueueReport where
   fromRow = do
@@ -640,13 +647,14 @@ batchInsertServices services' toStore =
 batchInsertReports :: M.Map ReportedQueueId (ReportedQueue, [(QueueReportId, QueueReport)]) -> PostgresQueueStore q -> IO ()
 batchInsertReports reports toStore = do
   putStrLn $ "Importing " <> show (M.size reports) <> " reported queues..."
-  withTransaction (dbStore toStore) $ \db ->
+  withTransaction (dbStore toStore) $ \db -> do
     forM_ reports $ \(rq, rs) -> do
       [Only rqId] <- DB.query db (insertReportedQueueQuery <> " RETURNING reported_queue_id") $ reportedQueueToRow rq
-      DB.executeMany db "INSERT INTO queue_reports (reported_queue_id, reason, comment, reported_at) VALUES (?, ?, ?, ?)" $ map (reportToRow rqId . snd) $ reverse rs
+      DB.executeMany db "INSERT INTO queue_reports (queue_report_id, reported_queue_id, reason, comment, reported_at) OVERRIDING SYSTEM VALUE VALUES (?, ?, ?, ?, ?)" $ map (reportToRow rqId) $ reverse rs
+    void (DB.query_ db "SELECT setval(pg_get_serial_sequence('queue_reports', 'queue_report_id'), (SELECT COALESCE(MAX(queue_report_id), 0) + 1 FROM queue_reports), false)" :: IO [Only Int64])
   where
-    reportToRow :: ReportedQueueId -> QueueReport -> (ReportedQueueId, Maybe BlockingReason, Text, SystemSeconds)
-    reportToRow rqId QueueReport {reason, comment, reportedAt} = (rqId, reason, comment, reportedAt)
+    reportToRow :: ReportedQueueId -> (QueueReportId, QueueReport) -> (QueueReportId, ReportedQueueId, Maybe BlockingReason, Text, SystemSeconds)
+    reportToRow rqId (rId, QueueReport {reason, comment, reportedAt}) = (rId, rqId, reason, comment, reportedAt)
 
 getAllQueueReports :: PostgresQueueStore q -> IO [(ReportedQueue, [(QueueReportId, QueueReport)])]
 getAllQueueReports st =
@@ -655,7 +663,7 @@ getAllQueueReports st =
       DB.query_
         db
         [sql|
-          SELECT r.reported_queue_id, q.recipient_id, r.sender_id, r.link_id, r.link, r.report_status, r.status_at, r.report_count, r.new_report_count
+          SELECT r.reported_queue_id, q.recipient_id, r.sender_id, r.link_id, r.link, r.report_status, r.status_at, r.status_report_id, r.report_count, r.new_report_count
           FROM reported_queues r
           LEFT JOIN msg_queues q ON q.recipient_id = r.recipient_id AND q.deleted_at IS NULL
           ORDER BY r.reported_queue_id

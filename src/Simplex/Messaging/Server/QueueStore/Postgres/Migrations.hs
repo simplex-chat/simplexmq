@@ -1249,6 +1249,7 @@ CREATE TABLE reported_queues(
   link BYTEA NOT NULL,
   report_status TEXT NOT NULL,
   status_at BIGINT NOT NULL,
+  status_report_id BIGINT NOT NULL,
   report_count BIGINT NOT NULL,
   new_report_count BIGINT NOT NULL
 );

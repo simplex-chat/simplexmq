@@ -85,7 +85,7 @@ data StoreLogRecord
   | QueueService RecipientId ASubscriberParty (Maybe ServiceId)
   | SetReportedQueue ReportedQueue
   | AddReport ReportedQueueId QueueReportId QueueReport
-  | SetReportStatus ReportedQueueId ReportStatus SystemSeconds Int Int
+  | SetReportStatus ReportedQueueId ReportStatus SystemSeconds QueueReportId Int Int
   | DeleteReport ReportedQueueId QueueReportId
   | DeleteReports ReportedQueueId
   deriving (Show)
@@ -228,7 +228,7 @@ instance StrEncoding StoreLogRecord where
     QueueService rId party serviceId -> strEncode (QueueService_, rId, party, serviceId)
     SetReportedQueue rq -> strEncode (SetReportedQueue_, rq)
     AddReport rqId rId r -> strEncode (AddReport_, rqId, rId, r)
-    SetReportStatus rqId status ts n n' -> strEncode (SetReportStatus_, rqId, status, ts, n, n')
+    SetReportStatus rqId status ts rId n n' -> strEncode (SetReportStatus_, rqId, status, ts, rId, n, n')
     DeleteReport rqId rId -> strEncode (DeleteReport_, rqId, rId)
     DeleteReports rqId -> strEncode (DeleteReports_, rqId)
 
@@ -250,7 +250,7 @@ instance StrEncoding StoreLogRecord where
       QueueService_ -> QueueService <$> strP_ <*> strP_ <*> strP
       SetReportedQueue_ -> SetReportedQueue <$> strP
       AddReport_ -> AddReport <$> strP_ <*> strP_ <*> strP
-      SetReportStatus_ -> SetReportStatus <$> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP
+      SetReportStatus_ -> SetReportStatus <$> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP
       DeleteReport_ -> DeleteReport <$> strP_ <*> strP
       DeleteReports_ -> DeleteReports <$> strP
 
@@ -330,8 +330,8 @@ logReportedQueue s = writeStoreLogRecord s . SetReportedQueue
 logAddReport :: StoreLog 'WriteMode -> ReportedQueueId -> QueueReportId -> QueueReport -> IO ()
 logAddReport s rqId rId r = writeStoreLogRecord s $ AddReport rqId rId r
 
-logReportStatus :: StoreLog 'WriteMode -> ReportedQueueId -> ReportStatus -> SystemSeconds -> Int -> Int -> IO ()
-logReportStatus s rqId status ts n n' = writeStoreLogRecord s $ SetReportStatus rqId status ts n n'
+logReportStatus :: StoreLog 'WriteMode -> ReportedQueueId -> ReportStatus -> SystemSeconds -> QueueReportId -> Int -> Int -> IO ()
+logReportStatus s rqId status ts rId n n' = writeStoreLogRecord s $ SetReportStatus rqId status ts rId n n'
 
 logDeleteReport :: StoreLog 'WriteMode -> ReportedQueueId -> QueueReportId -> IO ()
 logDeleteReport s rqId rId = writeStoreLogRecord s $ DeleteReport rqId rId

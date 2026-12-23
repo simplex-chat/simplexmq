@@ -244,12 +244,12 @@ testRecordEncoding = do
           AddReport 5 1 $ queueReport (Just BRSpam) "spam" 1000,
           AddReport 5 2 $ queueReport (Just BRContent) "" 1001,
           AddReport 5 3 $ queueReport Nothing "quote \" newline \n unicode \1076 spaces  " 1002,
-          SetReportStatus 5 RSNew (seconds 1003) 1 1,
-          SetReportStatus 5 RSReview (seconds 1004) 2 0,
-          SetReportStatus 5 (RSBlocked BRSpam) (seconds 1005) 3 0,
-          SetReportStatus 5 (RSBlocked BRContent) (seconds 1006) 4 0,
-          SetReportStatus 5 RSDismissed (seconds 1007) 250 0,
-          SetReportStatus 5 RSUnblocked (seconds 1008) 250 7,
+          SetReportStatus 5 RSNew (seconds 1003) 0 1 1,
+          SetReportStatus 5 RSReview (seconds 1004) 1 2 0,
+          SetReportStatus 5 (RSBlocked BRSpam) (seconds 1005) 2 3 0,
+          SetReportStatus 5 (RSBlocked BRContent) (seconds 1006) 3 4 0,
+          SetReportStatus 5 RSDismissed (seconds 1007) 300 250 0,
+          SetReportStatus 5 RSUnblocked (seconds 1008) 300 250 7,
           DeleteReport 5 3,
           DeleteReports 5
         ]
@@ -257,8 +257,8 @@ testRecordEncoding = do
     let s = strEncode r
     strEncode <$> (strDecode s :: Either String StoreLogRecord) `shouldBe` Right s
     s `shouldSatisfy` B.notElem '\n'
-  strEncode (SetReportedQueue rq) `shouldBe` B.unwords ["RQUEUE 5", strEncode rId, strEncode senderId, "", strEncode l, "new 1000 0 0"]
-  strEncode (SetReportStatus 5 (RSBlocked BRContent) (seconds 1006) 4 2) `shouldBe` "RSTATUS 5 blocked=content 1006 4 2"
+  strEncode (SetReportedQueue rq) `shouldBe` B.unwords ["RQUEUE 5", strEncode rId, strEncode senderId, "", strEncode l, "new 1000 0 0 0"]
+  strEncode (SetReportStatus 5 (RSBlocked BRContent) (seconds 1006) 3 4 2) `shouldBe` "RSTATUS 5 blocked=content 1006 3 4 2"
   strEncode (AddReport 5 7 $ queueReport Nothing "a \"b\"" 1002) `shouldBe` "REPORT 5 7 other 1002 \"a \\\"b\\\"\""
   strEncode (DeleteReport 5 7) `shouldBe` "RREMOVE 5 7"
   strEncode (DeleteReports 5) `shouldBe` "RDELETE 5"
@@ -317,6 +317,7 @@ testAdminJSON = do
               "link" .= linkStr,
               "reportStatus" .= command "blocked" ("spam" :: Text),
               "statusAt" .= (1000 :: Int),
+              "statusReportId" .= (0 :: Int),
               "reportCount" .= (2 :: Int),
               "newReportCount" .= (1 :: Int)
             ]
@@ -375,6 +376,8 @@ testReportLists st = do
   reportedQueue st rq1 `shouldReturn` Just reported1
   recipientReportedQueue st rId1 `shouldReturn` Just reported1
   reportComments <$> queueReports st rq1 `shouldReturn` ["second", "first"]
+  [(secondId, _), _] <- queueReports st rq1
+  [(q2ReportId, _)] <- queueReports st rq2
   setStatus st rq1 RSReview 1010
   setStatus st rq2 (RSBlocked BRContent) 1011
   reportLists st `shouldReturn` [(RLReview, [rq1]), (RLBlocked, [rq2])]
@@ -382,13 +385,14 @@ testReportLists st = do
   setStatus st rq2 RSUnblocked 1021
   reportLists st `shouldReturn` [(RLProcessed, [rq2, rq1])]
   storeResult $ addQueueReport qs q1 l1 $ queueReport (Just BRSpam) "again" 1030
-  reportedQueue st rq1 `shouldReturn` Just reported1 {reportStatus = RSDismissed, statusAt = seconds 1020, reportCount = 3, newReportCount = 1}
+  reportedQueue st rq1 `shouldReturn` Just reported1 {reportStatus = RSDismissed, statusAt = seconds 1020, statusReportId = secondId, reportCount = 3, newReportCount = 1}
   reportLists st `shouldReturn` [(RLReported, [rq1]), (RLProcessed, [rq2])]
   setStatus st rq1 RSDismissed 1040
-  reportedQueue st rq1 `shouldReturn` Just reported1 {reportStatus = RSDismissed, statusAt = seconds 1040, reportCount = 3, newReportCount = 0}
+  (againId, _) : _ <- queueReports st rq1
+  reportedQueue st rq1 `shouldReturn` Just reported1 {reportStatus = RSDismissed, statusAt = seconds 1040, statusReportId = againId, reportCount = 3, newReportCount = 0}
   reportLists st `shouldReturn` [(RLProcessed, [rq1, rq2])]
   void $ storeResult $ deleteQueue st q2
-  let reported2 = (newReportedQueue rq2 rId2 qr2 l2 RSUnblocked $ seconds 1021) {queueRecipientId = Nothing, reportCount = 1}
+  let reported2 = (newReportedQueue rq2 rId2 qr2 l2 RSUnblocked $ seconds 1021) {queueRecipientId = Nothing, statusReportId = q2ReportId, reportCount = 1}
   fmap (\rq -> rq {queueRecipientId = Nothing}) <$> reportedQueue st rq2 `shouldReturn` Just reported2
   reportComments <$> queueReports st rq2 `shouldReturn` [""]
   storeResult $ deleteQueueReports @(StoreQueue s) qs rq1
@@ -465,6 +469,16 @@ testDeleteReports st = do
   reportIdOf rq' "after review" >>= deleteReport rq' >>= (`shouldBe` Right ())
   reportCounts st rq' `shouldReturn` Just (RLProcessed, 0, 0)
 
+  report "before status in the same second" 1035
+  setStatus st rq' RSDismissed 1035
+  report "after status in the same second" 1035
+  reportCounts st rq' `shouldReturn` Just (RLReported, 2, 1)
+  reportIdOf rq' "after status in the same second" >>= deleteReport rq' >>= (`shouldBe` Right ())
+  reportCounts st rq' `shouldReturn` Just (RLProcessed, 1, 0)
+  report "new in the same second" 1035
+  reportIdOf rq' "before status in the same second" >>= deleteReport rq' >>= (`shouldBe` Right ())
+  reportCounts st rq' `shouldReturn` Just (RLReported, 1, 1)
+
   report "before block" 1040
   setStatus st rq' (RSBlocked BRSpam) 1050
   deleteReports rq' `shouldReturn` Right ()
@@ -529,7 +543,8 @@ testAddedLinks st = do
   rq2 <- reportedQueueIdOf st rId2
   setStatus st rq2 RSDismissed 1002
   storeResult $ addReviewedQueue qs q2 (testLink 2) $ seconds 1003
-  let reported2 = (newReportedQueue rq2 rId2 qr2 (fullLink [sId2]) RSReview $ seconds 1003) {reportCount = 1}
+  [(reportId, _)] <- queueReports st rq2
+  let reported2 = (newReportedQueue rq2 rId2 qr2 (fullLink [sId2]) RSReview $ seconds 1003) {statusReportId = reportId, reportCount = 1}
   reportedQueue st rq2 `shouldReturn` Just reported2
   storeResult $ setReportedLink @(StoreQueue s) qs rq2 $ shortLink 2
   reportedQueue st rq2 `shouldReturn` Just (reported2 {link = testLink 2} :: ReportedQueue)

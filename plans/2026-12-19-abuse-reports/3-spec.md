@@ -69,6 +69,7 @@ data ReportedQueue = ReportedQueue
     link :: ContactLink,
     reportStatus :: ReportStatus,
     statusAt :: SystemSeconds,
+    statusReportId :: QueueReportId,
     reportCount :: Int,
     newReportCount :: Int
   }
@@ -253,7 +254,8 @@ sequenceDiagram
 | delete report | New, the last report | any | no record |
 | delete report | any other | any | the same status, 1 report less |
 
-- A stored report is new when the status is New, or when `reportedAt` is later than `statusAt`.
+- A status change sets `statusReportId` to the highest ID of the stored reports of the queue, or 0 without reports; a new reported queue has 0.
+- A stored report is new when its ID is higher than `statusReportId`.
 - When the operator deletes a report, `reportCount` is reduced by 1, and `newReportCount` too when the report is new.
 - When a report is added to a queue with 200 stored reports, one is dropped: the oldest without a comment among those received more than 72 hours before the added one, else the oldest. `reportCount` and `newReportCount` are not reduced.
 - The store log has no record of a dropped report: on replay, the same reports are dropped, as the rule depends only on the times of reports.
@@ -282,6 +284,7 @@ erDiagram
     BYTEA link
     TEXT report_status
     BIGINT status_at
+    BIGINT status_report_id
     BIGINT report_count
     BIGINT new_report_count
   }
@@ -303,6 +306,7 @@ Table `reported_queues`:
 - `link BYTEA NOT NULL`, as reported
 - `report_status TEXT NOT NULL`
 - `status_at BIGINT NOT NULL`
+- `status_report_id BIGINT NOT NULL`
 - `report_count BIGINT NOT NULL`
 - `new_report_count BIGINT NOT NULL`
 - index `(report_status, status_at)`
@@ -321,9 +325,9 @@ Table `queue_reports`:
 Records of `smp-server-store.log`:
 
 ```
-RQUEUE <reported queue ID> <recipient ID, empty after deletion> <sender ID> <link ID, may be empty> <link> <status> <seconds> <reports> <new reports>
+RQUEUE <reported queue ID> <recipient ID, empty after deletion> <sender ID> <link ID, may be empty> <link> <status> <seconds> <status report ID> <reports> <new reports>
 REPORT <reported queue ID> <report ID> <spam|content|other> <seconds> <JSON comment>
-RSTATUS <reported queue ID> <new|review|blocked=spam|blocked=content|dismissed|unblocked> <seconds> <reports> <new reports>
+RSTATUS <reported queue ID> <new|review|blocked=spam|blocked=content|dismissed|unblocked> <seconds> <status report ID> <reports> <new reports>
 RREMOVE <reported queue ID> <report ID>
 RDELETE <reported queue ID>
 ```
@@ -331,7 +335,8 @@ RDELETE <reported queue ID>
 - `RQUEUE` creates the reported queue, or replaces all its fields and keeps its reports; the first report writes `RQUEUE` and `REPORT`, and `setReportedLink` writes `RQUEUE`.
 - Compaction writes, per reported queue, `RQUEUE` with counts 0, its stored reports oldest first, then `RSTATUS` with the counts.
 - Replay of the `DELETE` record of a queue removes the recipient ID from its reported queue.
-- The memory store numbers reported queues and reports from the highest restored IDs; `database import` numbers them anew.
+- The memory store numbers reported queues and reports from the highest restored IDs; `database import` numbers reported queues anew and keeps the IDs of reports.
+- In PostgreSQL, a status change locks the row of the reported queue before it reads the highest report ID.
 
 | Limit | Value |
 |---|---|

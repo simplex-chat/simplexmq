@@ -476,6 +476,7 @@ CREATE TABLE smp_server.reported_queues (
     link bytea NOT NULL,
     report_status text NOT NULL,
     status_at bigint NOT NULL,
+    status_report_id bigint NOT NULL,
     report_count bigint NOT NULL,
     new_report_count bigint NOT NULL
 );

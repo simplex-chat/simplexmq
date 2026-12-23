@@ -293,7 +293,7 @@
   }
 
   const reportView = (reported, [reportId, {reason, comment, reportedAt}], isLast) => {
-    const isNew = reported.reportStatus.type === "new" || reportedAt > reported.statusAt
+    const isNew = reportId > reported.statusReportId
     return h("li", {tabindex: "-1"},
       h("div", {class: "reports-item"},
         h("span", {class: "reports-meta"}, isNew ? h("strong", {class: "reports-new"}, "New") : null, `${isNew ? " · " : ""}${reasonText(reason)} · ${timeText(reportedAt)}`),

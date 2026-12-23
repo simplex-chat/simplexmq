@@ -191,6 +191,7 @@ data ReportedQueue = ReportedQueue
     link :: ContactLink,
     reportStatus :: ReportStatus,
     statusAt :: SystemSeconds,
+    statusReportId :: QueueReportId,
     reportCount :: Int,
     newReportCount :: Int
   }
@@ -228,19 +229,19 @@ checkNotBlocked = \case
 
 newReportedQueue :: ReportedQueueId -> RecipientId -> QueueRec -> ContactLink -> ReportStatus -> SystemSeconds -> ReportedQueue
 newReportedQueue reportedQueueId rId QueueRec {senderId, queueData} link reportStatus statusAt =
-  ReportedQueue {reportedQueueId, queueRecipientId = Just rId, queueSenderId = senderId, queueLinkId = fst <$> queueData, link, reportStatus, statusAt, reportCount = 0, newReportCount = 0}
+  ReportedQueue {reportedQueueId, queueRecipientId = Just rId, queueSenderId = senderId, queueLinkId = fst <$> queueData, link, reportStatus, statusAt, statusReportId = 0, reportCount = 0, newReportCount = 0}
 
-isNewReport :: ReportedQueue -> QueueReport -> Bool
-isNewReport ReportedQueue {reportStatus, statusAt} QueueReport {reportedAt} = reportStatus == RSNew || reportedAt > statusAt
+isNewReport :: ReportedQueue -> QueueReportId -> Bool
+isNewReport ReportedQueue {statusReportId} rId = rId > statusReportId
 
 isBlockedQueue :: Bool -> ReportedQueue -> Bool
 isBlockedQueue queueExists rq = queueExists && reportList rq == RLBlocked
 
-subtractReport :: QueueReport -> ReportedQueue -> ReportedQueue
-subtractReport r rq@ReportedQueue {reportCount, newReportCount} = rq {reportCount = n, newReportCount = min n n'}
+subtractReport :: QueueReportId -> ReportedQueue -> ReportedQueue
+subtractReport rId rq@ReportedQueue {reportCount, newReportCount} = rq {reportCount = n, newReportCount = min n n'}
   where
     n = max 0 $ reportCount - 1
-    n' = if isNewReport rq r then max 0 $ newReportCount - 1 else newReportCount
+    n' = if isNewReport rq rId then max 0 $ newReportCount - 1 else newReportCount
 
 addStoredReport :: (QueueReportId, QueueReport) -> [(QueueReportId, QueueReport)] -> [(QueueReportId, QueueReport)]
 addStoredReport r@(_, QueueReport {reportedAt = RoundedSystemTime t}) rs
@@ -278,7 +279,7 @@ oldReportAge :: Int64
 oldReportAge = 72 * 3600
 
 instance StrEncoding ReportedQueue where
-  strEncode ReportedQueue {reportedQueueId, queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, reportCount, newReportCount} =
+  strEncode ReportedQueue {reportedQueueId, queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, statusReportId, reportCount, newReportCount} =
     B.unwords
       [ strEncode reportedQueueId,
         strEncode queueRecipientId,
@@ -287,6 +288,7 @@ instance StrEncoding ReportedQueue where
         strEncode link,
         strEncode reportStatus,
         strEncode statusAt,
+        strEncode statusReportId,
         strEncode reportCount,
         strEncode newReportCount
       ]
@@ -298,9 +300,10 @@ instance StrEncoding ReportedQueue where
     link <- strDecode <$?> A.takeTill (== ' ') <* A.space
     reportStatus <- strP_
     statusAt <- strP_
+    statusReportId <- strP_
     reportCount <- strP_
     newReportCount <- strP
-    pure ReportedQueue {reportedQueueId, queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, reportCount, newReportCount}
+    pure ReportedQueue {reportedQueueId, queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, statusReportId, reportCount, newReportCount}
 
 instance StrEncoding QueueReport where
   strEncode QueueReport {reason, comment, reportedAt} =
