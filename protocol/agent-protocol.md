@@ -22,6 +22,7 @@ Version 8, 2026-08-01
     - [A_QCONT message](#a_qcont-message)
     - [Rotating messaging queue](#rotating-messaging-queue)
 - [End-to-end encryption](#end-to-end-encryption)
+  - [E2E encryption versions](#e2e-encryption-versions)
 - [Connection link: 1-time invitation and contact address](#connection-link-1-time-invitation-and-contact-address)
   - [Full connection link syntax](#full-connection-link-syntax)
   - [Short connection link syntax](#short-connection-link-syntax)
@@ -170,7 +171,13 @@ From v8, a contact address can publish double ratchet keys: two X448 keys, an op
 and the e2e version range, identified by a random 16-byte key ID.
 These keys are published in the `e2e` and `rk` parameters of the full link and in the short link data
 (see [Connection link](#connection-link-1-time-invitation-and-contact-address)).
-The owner can replace them; the owner's agent keeps the private keys of a few recent generations.
+The owner can replace them.
+Each key set is published with the e2e version range of its creation.
+Key sets are ordered by creation, and a key set is recorded as published when the router accepts the link data with it;
+a key set in a full link created without link data is recorded as published with its queue.
+When the link data is published again, the newest key set is used when its range is the range that the agent offers,
+and otherwise a new key set; a new key set has a KEM key when the newest key set before it has one.
+The owner's agent keeps each key set sent for publication until three newer key sets are recorded as published.
 A request to an address that publishes ratchet keys is sent in `agentContactRequest` envelope,
 and a request to other addresses in `agentInvitation` envelope.
 
@@ -328,8 +335,9 @@ connInfo = *OCTET
 agentConnInfoReply = %s"D" smpQueues connInfo
 smpQueues = length 1*newQueueInfo ; NonEmpty list of reply queues
 agentRatchetInfo = %s"R" ratchetInfo
-ratchetInfo = [answeredKeyHash *OCTET] ; bytes after answeredKeyHash are ignored
+ratchetInfo = [answeredKeyHash [maxVersion]] *OCTET ; the bytes after them are ignored
 answeredKeyHash = %s"0" / (%s"1" shortString) ; "0" in a key that starts renegotiation, otherwise SHA-256 of the two raw public keys of the answered key
+maxVersion = version ; the sender's maximum e2e encryption version, read as 3 when absent or below 3
 
 agentMessage = %s"M" agentMsgHeader aMessage
 agentMsgHeader = agentMsgId prevMsgHash
@@ -513,6 +521,72 @@ The rules for calculating the shared secret for received/sent messages are (assu
 
 To summarize, the upgrade to DH+KEM secret happens in a sent message that has PQ key with ciphertext sent in reply to message with PQ key only (without ciphertext), and the downgrade to DH secret happens in the message that has no PQ key.
 
+### E2E encryption versions
+
+E2E encryption versions 3 and 4 are supported. In version 4, the keys of a setup are derived from its transcript,
+as defined in [PQDR](./pqdr.md#versions-and-key-derivations).
+
+In a setup, the offering party sends its keys first, and the replying party creates its keys from them:
+
+| Setup | Offering party | Offer | Replying party | Reply |
+|---|---|---|---|---|
+| 1-time invitation | creator of the invitation | `invitationConnReq`, in the link or in its short link data | joining party | `sndE2EEncryptionParams` of `agentConfirmation` |
+| Contact address without ratchet keys | requester | the requester's `connReq` in `agentInvitation` | address owner, when the request is accepted | `sndE2EEncryptionParams` of `agentConfirmation` |
+| Contact address with ratchet keys | address owner | `contactConnReq` of the fixed link data, with the key set of the request from `addressRatchetKeys` (or from `e2e` and `rk` of the full link) | requester | `sndE2EEncryptionParams` of `agentContactRequest` |
+| Renegotiation | the party whose key hash is not greater | its `agentRatchetKey` | the other party | its `agentRatchetKey` |
+
+The key hash of a ratchet key is `SHA-256(pub(k1) || pub(k2))` of its two raw X448 public keys.
+In the first three kinds of setup, the first message under the new keys is the encrypted `agentConnInfoReply`
+or `agentServiceRequest` of the replying party,
+and the setup is completed with `agentConfirmation` of the offering party.
+In a renegotiation, it is `EREADY`, sent first by the replying party.
+
+Versions:
+
+- An offer has a version range; for a contact address with ratchet keys, the range of the key set.
+- The range of new offers is set by the client of the agent: 3-3, 3-4,
+  or 4-4 to refuse version 3 for new connections.
+  The versions of offers made and of replies prepared before a change of the range are kept.
+- The chosen version is the lower of the maximum of the offer and the maximum of the replying party,
+  when it is within the range of the offer.
+- In a renegotiation, the keys in `rcvE2EEncryptionParams` of `agentRatchetKey` have version 3,
+  and the maximum of the sender is in `maxVersion` of `ratchetInfo`.
+  Each party creates the new ratchet at the lower of its own maximum and the maximum of the other party.
+- The header of the first message of a party under the new keys has the maximum fixed with its keys.
+
+The offering party refuses a setup:
+
+- when the chosen version is outside the range of its kept offer or, for a contact address,
+  of the key set of the request;
+- when `agreed < min(offerMax, headerMax)`, where `agreed` is the chosen version,
+  `headerMax` is `maxVersion` in the header of the first message of the other party under the new keys,
+  and `offerMax` is:
+  - for a 1-time invitation or a contact address without ratchet keys, the maximum of the offer kept with its keys;
+  - for a contact address with ratchet keys, the maximum of the newest key set recorded as published,
+    or 3 when none is recorded;
+  - in a renegotiation, its own maximum, sent in its `ratchetInfo`;
+- for a contact address with ratchet keys, when the newest key set recorded as published has a KEM key,
+  the request is made with an earlier key set without one, and a KEM key is proposed in the reply.
+
+The check is made on setups agreed at versions 3 and 4; in a renegotiation, it is made by both parties.
+
+| Case | Error | Synchronization state |
+|---|---|---|
+| A setup refused by the version check | `A_VERSION` | unchanged |
+| A renegotiation refused by the version check | `A_CRYPTO RATCHET_SYNC` | Required |
+| Different transcripts of the two parties | `A_CRYPTO RATCHET_HEADER`: the header of the first message under the new keys is not decrypted | unchanged, the setup is not completed |
+| An all-zero DH output in a setup | `A_CRYPTO RATCHET_HEADER` | unchanged, the setup is not completed |
+| An all-zero DH output in a ratchet step | `A_CRYPTO RATCHET_HEADER`, as for a message that is not decrypted | Required |
+
+When the first message of the other party under the new ratchet of a renegotiation is refused by the version check,
+the party uses that ratchet neither to decrypt nor to send, and its synchronization state becomes Required;
+the other party stays in the state Agreed until it receives a new `agentRatchetKey`.
+
+An agent of an earlier release offers and accepts version 3 only: it parses ranges up to 4, chooses version 3,
+and skips `maxVersion` in `ratchetInfo`. Setups with such agents are made at version 3,
+and an offer of version 4 only is refused by them with `A_VERSION`.
+Existing connections are kept at version 3 until they are renegotiated.
+
 ## Connection link: 1-time invitation and contact address
 
 Connection links are generated by SMP agent in response to `createConnection` api call, used by another party user with `joinConnection` api, and then another connection link is sent by the agent in `agentConnInfoReply` and used by the first party agent to connect to the reply queue (the second part of the process is invisible to the users).
@@ -692,8 +766,12 @@ When a user receives a short link, the agent resolves it as follows:
 2. Send `LGET` command to the SMP router with the link ID
 3. Receive encrypted link data from the router
 4. Decrypt the link data using the link key
-5. Extract the full connection information (SMP queue URI, encryption keys, profile)
-6. Proceed with the standard connection procedure using `joinConnection`
+5. Check the router of the link against the router of the first queue in the link data:
+   the first host of the link is one of its hosts, the key hashes are equal,
+   and the sender ID returned by the router with the link data is the sender ID of that queue;
+   otherwise the link is refused with `A_LINK` error
+6. Extract the full connection information (SMP queue URI, encryption keys, profile)
+7. Proceed with the standard connection procedure using `joinConnection`
 
 For invitation links, the `LKEY` command is used to set the sender key when getting link data. Repeated `LKEY` would require using the same key.
 

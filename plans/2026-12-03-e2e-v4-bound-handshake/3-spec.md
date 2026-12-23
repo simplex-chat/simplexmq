@@ -343,7 +343,7 @@ Functions for the new columns: `createRatchetX3dhKeys` stores the kept offer wit
 
 - protocol/pqdr.md: version 4: the transcript, the X3DH and root step derivations of both versions, the labels.
 - protocol/agent-protocol.md: `ratchetInfo` with `maxVersion`; the version check; key sets with ranges and publication; the short link key hash.
-- protocol/crypto-registry.md: the six strings; X448 and AES-256-GCM listed for version 4 with the justification and review of D7.
+- protocol/crypto-registry.md: the six strings; X448 and AES-256-GCM listed for version 4 with the justification and review of D7; AES-256-GCM with 16-byte IVs is Restricted to the double ratchet, as version 4 is a new protocol version, and Legacy-only allows existing wire formats only.
 
 ## 7. Tests
 
