@@ -5174,7 +5174,7 @@ testLoweredContactInvitationRange =
 testRetriedContactJoinVersion :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
 testRetriedContactJoinVersion ps = do
   a <- getAgentA
-  b <- getAgentB
+  b <- getSMPAgentClient' 2 agentCfg {persistErrorInterval = 0} (initAgentServers {smp = userServers [testSMPServer2]}) testDB2
   mapM_ @[] (`setE2EVersionSwitches` version4 True) [a, b]
   withServer2 ps $ do
     (qInfo, aliceId) <- withServer1 ps $ runRight $ do
