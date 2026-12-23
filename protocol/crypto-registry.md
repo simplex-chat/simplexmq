@@ -83,6 +83,13 @@ Status values used below:
 | X.509 | Restricted | Certificate chains, fingerprints, signed session keys (`C.signX509`, `C.verifyX509`) | `crypton-x509`, `crypton-x509-store`, `crypton-x509-validation` | n/a |
 | SQLCipher | Restricted | Agent SQLite database at rest (`PRAGMA key`); cipher parameters are SQLCipher defaults, not set in this repository | `direct-sqlcipher` (git dependency, [cabal.project](../cabal.project)) | n/a |
 
+X448 and AES-256-GCM with 16-byte IVs are kept in E2E v4, in which only key derivations are changed:
+the header, its padding and the message format are unchanged,
+and messages of both versions are encrypted by the same code.
+Each message is encrypted with its own message key, and each header with the header key of its sending chain
+and its own IV from the chain KDF (`CR.chainKdf`: message IV and header IV per message).
+With XSalsa20-Poly1305, the default, the message format and the padded header sizes would be changed.
+
 ## SimpleX box constructions
 
 `C.cryptoBox` and `LC.sbInit_` compute, for a 32-byte key `k` and 24-byte nonce `n`:

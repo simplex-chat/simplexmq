@@ -351,7 +351,7 @@ The transcript of a renegotiation, with the ratchet key message of the offering 
 ```abnf
 renegotiationTranscript = suiteX448 %s"O" keyMessage %s"R" keyMessage
 keyMessage = e2eVersion e2eDhKey e2eDhKey kemParams maxVersion
-  ; rcvE2EEncryptionParams of agentRatchetKey, and maxVersion of its ratchetInfo (3 when absent)
+  ; rcvE2EEncryptionParams of agentRatchetKey, and maxVersion of its ratchetInfo (3 when absent or below 3)
 e2eVersion = version
 maxVersion = version
 ```
