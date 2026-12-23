@@ -1117,6 +1117,7 @@ testLoginLimit msType = withReportsServer msType $ \env w -> do
   wrongPasswords $ ipv6 (0x2001, 0xdb8, 1, 1, 0, 0, 0, 1)
   limited $ ipv6 (0x2001, 0xdb8, 1, 2, 0, 0, 0, 1)
   allowed $ ipv6 (0x2001, 0xdb8, 2, 1, 0, 0, 0, 1)
+  M.keys . snd <$> readTVarIO (failedLogins w) >>= (`shouldSatisfy` all ((== 32) . B.length))
   atomically $ modifyTVar' (failedLogins w) $ first $ secondsAgo 3600
   allowed $ ipv4 (10, 0, 0, 1)
   cmd <- adminLogin w env
@@ -1129,8 +1130,8 @@ secondsAgo n (RoundedSystemTime t) = RoundedSystemTime $ t - n
 
 testReportsPerMinute :: HasTestEnv => AStoreType -> IO ()
 testReportsPerMinute msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do
-  let sends n addr = replicateM_ n $ allowReport w addr `shouldReturn` True
-      limited addr = allowReport w addr `shouldReturn` False
+  let sends n addr = replicateM_ n $ allowRequest w (recentReports w) addr `shouldReturn` True
+      limited addr = allowRequest w (recentReports w) addr `shouldReturn` False
       fullAddresses = maxNetworkReports `div` maxAddressReports
   sends maxAddressReports $ ipv4 (10, 0, 0, 1)
   limited $ ipv4 (10, 0, 0, 1)
@@ -1156,6 +1157,13 @@ testReportsPerMinute msType = withReportsServer msType $ \env w -> withLinkAgent
     recipientReportedQueue (msgStore env) contactId `shouldReturn` Nothing
     post "" >>= (`shouldBe` N.badRequest400) . H1.responseStatus
     request "/report" [] id >>= (`shouldBe` N.ok200) . H1.responseStatus
+    let checkMissing = request ("/report?link=" <> N.urlEncode True (strEncode $ testLink 1)) [] id
+    checkMissing >>= (`shouldBe` N.notFound404) . H1.responseStatus
+    replicateM_ (maxAddressReports - 1) $ allowRequest w (recentLinkChecks w) testAddr `shouldReturn` True
+    unchecked <- checkMissing
+    H1.responseStatus unchecked `shouldBe` N.ok200
+    unchecked `bodyLacks` "This link does not exist on this server."
+    unchecked `bodyContains` (encodeUtf8 (escapeHtml $ safeDecodeUtf8 $ strEncode $ testLink 1) <> "</textarea>")
   limited testAddr
   atomically $ modifyTVar' (recentReports w) $ first $ secondsAgo 60
   sends 1 testAddr

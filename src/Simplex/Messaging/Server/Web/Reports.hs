@@ -26,7 +26,7 @@ module Simplex.Messaging.Server.Web.Reports
     reportsMiddleware,
     processAdminCommand,
     processReport,
-    allowReport,
+    allowRequest,
     maxShownQueues,
     maxReportLinks,
     maxCommentLength,
@@ -96,8 +96,9 @@ data ReportsWeb = ReportsWeb
     adminPassword :: Maybe ByteString,
     adminPageToken :: Maybe ByteString,
     sessions :: TMap SessionToken SystemSeconds,
-    failedLogins :: RequestCounts 3600 ClientNetwork,
+    failedLogins :: RequestCounts 3600 ByteString,
     recentReports :: RequestCounts 60 ByteString,
+    recentLinkChecks :: RequestCounts 60 ByteString,
     reportsSalt :: ByteString
   }
 
@@ -202,8 +203,9 @@ newReportsWeb serverStarted pageHtml contacts adminPassword adminPageToken = do
   sessions <- TM.emptyIO
   failedLogins <- newTVarIO (RoundedSystemTime 0, M.empty)
   recentReports <- newTVarIO (RoundedSystemTime 0, M.empty)
+  recentLinkChecks <- newTVarIO (RoundedSystemTime 0, M.empty)
   reportsSalt <- atomically . C.randomBytes 32 =<< C.newRandom
-  pure ReportsWeb {serverStarted, pageHtml, contacts, adminPassword, adminPageToken, sessions, failedLogins, recentReports, reportsSalt}
+  pure ReportsWeb {serverStarted, pageHtml, contacts, adminPassword, adminPageToken, sessions, failedLogins, recentReports, recentLinkChecks, reportsSalt}
 
 sessionTTL :: Int64
 sessionTTL = 43200
@@ -253,13 +255,16 @@ reportRoute w env req = case routeMethod req of
       let form = [("links", s)]
        in case decodeContactLink s of
             Left _ -> pure $ formPage N.badRequest400 (Just $ contactLinksOnlyText <> ".") form
-            Right l -> either (responsePage form) (const $ formPage N.ok200 Nothing form) . activeQueue <$> getContactQueue (serverIdentity env) st l
+            Right l ->
+              allowRequest w (recentLinkChecks w) (remoteHost req) >>= \case
+                False -> pure $ formPage N.ok200 Nothing form
+                True -> either (responsePage form) (const $ formPage N.ok200 Nothing form) . activeQueue <$> getContactQueue (serverIdentity env) st l
   "POST" -> withBody formContentType req $ \body -> do
     let form = N.parseSimpleQuery body
     case reportRequest form of
       Left err -> pure $ formPage N.badRequest400 (Just err) form
       Right r ->
-        allowReport w (remoteHost req) >>= \case
+        allowRequest w (recentReports w) (remoteHost req) >>= \case
           False -> pure $ mapResponseHeaders (("Retry-After", "60") :) $ formPage N.tooManyRequests429 (Just tooManyReportsText) form
           True ->
             processReport (serverIdentity env) st r >>= \case
@@ -333,7 +338,7 @@ processAdminCommand w env addr token_ = \case
     st = msgStore env
     qs = queueStore st
     srvIdentity = serverIdentity env
-    network = fst $ clientAddress addr
+    network = snd $ clientKeys w addr
     newSession = do
       token <- SessionToken <$> atomically (C.randomBytes 32 $ random env)
       now@(RoundedSystemTime t) <- getSystemSeconds
@@ -434,15 +439,20 @@ clientAddress = \case
   where
     highByte w = fromIntegral $ w `div` 256
 
-startLogin :: ReportsWeb -> ClientNetwork -> IO Bool
-startLogin w network = countRequest (failedLogins w) [(network, maxFailedLogins)]
-
-allowReport :: ReportsWeb -> SockAddr -> IO Bool
-allowReport ReportsWeb {recentReports, reportsSalt} addr =
-  countRequest recentReports [(key $ bshow address, maxAddressReports), (key $ bshow network, maxNetworkReports)]
+clientKeys :: ReportsWeb -> SockAddr -> (ByteString, ByteString)
+clientKeys ReportsWeb {reportsSalt} addr = (key address, key network)
   where
     address@(network, _) = clientAddress addr
-    key s = C.sha3_256 $ reportsSalt <> s
+    key :: Show a => a -> ByteString
+    key = C.sha3_256 . (reportsSalt <>) . bshow
+
+startLogin :: ReportsWeb -> ByteString -> IO Bool
+startLogin w network = countRequest (failedLogins w) [(network, maxFailedLogins)]
+
+allowRequest :: ReportsWeb -> RequestCounts 60 ByteString -> SockAddr -> IO Bool
+allowRequest w counts addr = countRequest counts [(address, maxAddressReports), (network, maxNetworkReports)]
+  where
+    (address, network) = clientKeys w addr
 
 countRequest :: (KnownNat seconds, Ord k) => RequestCounts seconds k -> [(k, Int)] -> IO Bool
 countRequest counts limits = do
