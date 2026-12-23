@@ -159,6 +159,8 @@ module Simplex.Messaging.Agent.Store.AgentStore
     createAddressRatchetKeys,
     getCurrentAddressRatchetKeys,
     getAddressRatchetKeys,
+    getNewestPublishedAddressKeys,
+    markAddressKeysPublished,
     deleteOldAddressRatchetKeys,
     createSndRatchet,
     getSndRatchet,
@@ -343,6 +345,7 @@ import Simplex.Messaging.Protocol.Types
 import Simplex.Messaging.SystemTime
 import Simplex.Messaging.Transport.Client (TransportHost)
 import Simplex.Messaging.Util
+import Simplex.Messaging.Version (VersionRange (..), safeVersionRange, versionToRange)
 import Simplex.Messaging.Version.Internal
 import qualified UnliftIO.Exception as E
 import UnliftIO.STM
@@ -1423,42 +1426,49 @@ setRatchetX3dhKeys db connId (x3dhPrivKey1, x3dhPrivKey2, pqPrivKem) keptOffer =
     |]
     (x3dhPrivKey1, x3dhPrivKey2, pqPrivKem, keptOffer, connId)
 
-createAddressRatchetKeys :: DB.Connection -> ConnId -> (RatchetKeyId, CR.RcvE2EPrivRatchetParams 'C.X448) -> IO ()
-createAddressRatchetKeys db connId (ratchetKeyId, (x3dhPrivKey1, x3dhPrivKey2, pqPrivKem)) =
+createAddressRatchetKeys :: DB.Connection -> ConnId -> (RatchetKeyId, CR.RcvE2EPrivRatchetParams 'C.X448) -> CR.VersionRangeE2E -> ConnReqUriData -> IO ()
+createAddressRatchetKeys db connId (ratchetKeyId, (x3dhPrivKey1, x3dhPrivKey2, pqPrivKem)) e2eVR crData =
   DB.execute
     db
     [sql|
       INSERT INTO address_ratchet_keys
-        (conn_id, ratchet_key_id, x3dh_priv_key_1, x3dh_priv_key_2, pq_priv_kem)
-      VALUES (?, ?, ?, ?, ?)
+        (conn_id, ratchet_key_id, x3dh_priv_key_1, x3dh_priv_key_2, pq_priv_kem, conn_req, e2e_min_version, e2e_max_version)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     |]
-    (connId, ratchetKeyId, x3dhPrivKey1, x3dhPrivKey2, pqPrivKem)
+    ((connId, ratchetKeyId, x3dhPrivKey1, x3dhPrivKey2, pqPrivKem) :. (Binary $ smpEncode crData, minVersion e2eVR, maxVersion e2eVR))
 
-getCurrentAddressRatchetKeys :: DB.Connection -> ConnId -> IO (Either StoreError (RatchetKeyId, CR.RcvE2EPrivRatchetParams 'C.X448))
+getCurrentAddressRatchetKeys :: DB.Connection -> ConnId -> IO (Either StoreError AddressKeySet)
 getCurrentAddressRatchetKeys db connId =
-  firstRow (\(Only rkId :. pks) -> (rkId, pks)) SEX3dhKeysNotFound $
-    DB.query
-      db
-      [sql|
-        SELECT ratchet_key_id, x3dh_priv_key_1, x3dh_priv_key_2, pq_priv_kem
-        FROM address_ratchet_keys
-        WHERE conn_id = ?
-        ORDER BY address_ratchet_key_id DESC
-        LIMIT 1
-      |]
-      (Only connId)
+  firstRow toAddressKeySet SEX3dhKeysNotFound $
+    DB.query db (addressKeySetQuery <> " WHERE conn_id = ? ORDER BY address_ratchet_key_id DESC LIMIT 1") (Only connId)
 
-getAddressRatchetKeys :: DB.Connection -> ConnId -> RatchetKeyId -> IO (Either StoreError (CR.RcvE2EPrivRatchetParams 'C.X448))
+getAddressRatchetKeys :: DB.Connection -> ConnId -> RatchetKeyId -> IO (Either StoreError AddressKeySet)
 getAddressRatchetKeys db connId ratchetKeyId =
-  firstRow id SEX3dhKeysNotFound $
-    DB.query
-      db
-      [sql|
-        SELECT x3dh_priv_key_1, x3dh_priv_key_2, pq_priv_kem
-        FROM address_ratchet_keys
-        WHERE conn_id = ? AND ratchet_key_id = ?
-      |]
-      (connId, ratchetKeyId)
+  firstRow toAddressKeySet SEX3dhKeysNotFound $
+    DB.query db (addressKeySetQuery <> " WHERE conn_id = ? AND ratchet_key_id = ?") (connId, ratchetKeyId)
+
+getNewestPublishedAddressKeys :: DB.Connection -> ConnId -> IO (Maybe AddressKeySet)
+getNewestPublishedAddressKeys db connId =
+  maybeFirstRow toAddressKeySet $
+    DB.query db (addressKeySetQuery <> " WHERE conn_id = ? AND published_at IS NOT NULL ORDER BY address_ratchet_key_id DESC LIMIT 1") (Only connId)
+
+addressKeySetQuery :: Query
+addressKeySetQuery = "SELECT ratchet_key_id, x3dh_priv_key_1, x3dh_priv_key_2, pq_priv_kem, conn_req, e2e_min_version, e2e_max_version, published_at FROM address_ratchet_keys"
+
+toAddressKeySet :: (Only RatchetKeyId :. CR.RcvE2EPrivRatchetParams 'C.X448) :. (Maybe (Binary ByteString), Maybe CR.VersionE2E, Maybe CR.VersionE2E, Maybe UTCTime) -> AddressKeySet
+toAddressKeySet ((Only keySetId :. keySetKeys) :. (connReq_, minV_, maxV_, publishedAt_)) =
+  AddressKeySet
+    { keySetId,
+      keySetKeys,
+      keySetVRange = fromMaybe (versionToRange CR.pqRatchetE2EEncryptVersion) $ (\minV maxV -> fromMaybe (versionToRange minV) $ safeVersionRange minV maxV) <$> minV_ <*> maxV_,
+      keySetConnReq = eitherToMaybe . smpDecode . fromBinary =<< connReq_,
+      keySetPublished = isJust publishedAt_
+    }
+
+markAddressKeysPublished :: DB.Connection -> ConnId -> RatchetKeyId -> IO ()
+markAddressKeysPublished db connId ratchetKeyId = do
+  ts <- getCurrentTime
+  DB.execute db "UPDATE address_ratchet_keys SET published_at = ? WHERE conn_id = ? AND ratchet_key_id = ? AND published_at IS NULL" (ts, connId, ratchetKeyId)
 
 deleteOldAddressRatchetKeys :: DB.Connection -> ConnId -> Int -> IO ()
 deleteOldAddressRatchetKeys db connId keep =
@@ -1467,15 +1477,15 @@ deleteOldAddressRatchetKeys db connId keep =
     [sql|
       DELETE FROM address_ratchet_keys
       WHERE conn_id = ?
-        AND address_ratchet_key_id NOT IN (
+        AND address_ratchet_key_id < (
           SELECT address_ratchet_key_id
           FROM address_ratchet_keys
-          WHERE conn_id = ?
+          WHERE conn_id = ? AND published_at IS NOT NULL
           ORDER BY address_ratchet_key_id DESC
-          LIMIT ?
+          LIMIT 1 OFFSET ?
         )
     |]
-    (connId, connId, keep)
+    (connId, connId, keep - 1)
 
 createSndRatchet :: DB.Connection -> ConnId -> RatchetX448 -> CR.AE2ERatchetParams 'C.X448 -> IO ()
 createSndRatchet db connId ratchetState (CR.AE2ERatchetParams s (CR.E2ERatchetParams _ x3dhPubKey1 x3dhPubKey2 pqPubKem)) =

@@ -714,6 +714,14 @@ functionalAPITests ps = do
   describe "E2E encryption version 4" $ do
     describe "via invitation" $ testE2EVersionMatrix ps makeConnection
     describe "via contact address" $ testE2EVersionMatrix ps makeContactConnection
+    describe "via short link of address with key set" $ testE2EVersionMatrix ps $ makeKeySetConnection True
+    describe "via full link of address with key set" $ testE2EVersionMatrix ps $ makeKeySetConnection False
+    describe "address key sets" $ do
+      it "should publish a new key set when the offered range changes" $ withSmpServer ps testKeySetRange
+      it "should publish the newest key set without a record of publication" $ withSmpServer ps testKeySetPublication
+      it "should keep an address without key sets without them" $ withSmpServer ps testNoKeySets
+      it "should refuse a request through an earlier key set with a lower version" $ withSmpServer ps testEarlierKeySetVersion
+      it "should refuse a request through an earlier key set without a KEM key" $ withSmpServer ps testEarlierKeySetKEM
     it "should agree version 3 with an agent of an earlier release" $
       withSmpServer ps $ testE2EVersion agentCfg agentCfgRatchetVPrev makeConnection True True False
     it "should keep version 3 of existing connections and offer their upgrade" $
@@ -4897,6 +4905,92 @@ makeContactConnection_ afterPrepare alice bob = do
   get alice ##> ("", bobId, A.CON PQEncOn)
   get bob ##> ("", aliceId, A.CON PQEncOn)
   pure (aliceId, bobId)
+
+keySetLinkData :: UserConnLinkData 'CMContact
+keySetLinkData = UserContactLinkData UserContactData {direct = True, owners = [], relays = [], userData = UserLinkData "test user data", ratchetKeys = Nothing}
+
+createKeySetAddress :: AgentClient -> ExceptT AgentErrorType IO (ConnId, ConnShortLink 'CMContact, ConnectionRequestUri 'CMContact)
+createKeySetAddress a = do
+  g <- liftIO C.newRandom
+  rootKey <- atomically $ C.generateKeyPair g
+  linkEntId <- atomically $ C.randomBytes 32 g
+  (ccLink@(CCLink connReq (Just shortLink)), preparedParams) <- A.prepareConnectionLink a 1 rootKey linkEntId True Nothing IKPQOn True Nothing
+  addrConnId <- A.createConnectionForLink a NRMInteractive 1 True ccLink preparedParams keySetLinkData SMSubscribe
+  pure (addrConnId, shortLink, connReq)
+
+makeKeySetConnection :: HasCallStack => Bool -> AgentClient -> AgentClient -> ExceptT AgentErrorType IO (ConnId, ConnId)
+makeKeySetConnection viaShortLink alice bob = do
+  (_, shortLink, fullLink) <- createKeySetAddress alice
+  connReq <- if viaShortLink then (\(_, _, cReq) -> cReq) <$> getConnShortLink bob 1 shortLink else pure fullLink
+  (aliceId, _) <- A.prepareConnectionToJoin bob 1 True connReq PQSupportOn
+  void $ A.joinConnection bob NRMInteractive 1 aliceId True connReq "bob's connInfo" PQSupportOn SMSubscribe
+  ("", _, A.REQ invId _ _ "bob's connInfo" _ _) <- get alice
+  (bobId, _) <- A.prepareConnectionToAccept alice 1 True invId PQSupportOn
+  void $ acceptContact alice 1 bobId True invId "alice's connInfo" PQSupportOn SMSubscribe
+  ("", _, A.CONF confId _ _ "alice's connInfo") <- get bob
+  allowConnection bob aliceId confId "bob's connInfo"
+  get alice ##> ("", bobId, A.INFO PQSupportOn "bob's connInfo")
+  get alice ##> ("", bobId, A.CON PQEncOn)
+  get bob ##> ("", aliceId, A.CON PQEncOn)
+  pure (aliceId, bobId)
+
+keySetInLink :: AgentClient -> ConnShortLink 'CMContact -> ExceptT AgentErrorType IO (Maybe AddressRatchetKeys)
+keySetInLink c shortLink = (\(_, ContactLinkData _ UserContactData {ratchetKeys}, _) -> ratchetKeys) <$> getConnShortLink c 1 shortLink
+
+testKeySetRange :: (HasCallStack, HasTestEnv) => IO ()
+testKeySetRange =
+  withAgentClients2 $ \a b -> runRight_ $ do
+    liftIO $ setE2EVersionSwitches a $ E2EVersionSwitches True
+    (addrConnId, shortLink, _) <- createKeySetAddress a
+    keySetRange b shortLink >>= liftIO . (`shouldBe` Just (mkVersionRange 3 4))
+    addressKeySetOutdated a addrConnId >>= liftIO . (`shouldBe` False)
+    liftIO $ setE2EVersionSwitches a $ E2EVersionSwitches False
+    addressKeySetOutdated a addrConnId >>= liftIO . (`shouldBe` True)
+    void $ A.setConnShortLink a NRMInteractive addrConnId SCMContact keySetLinkData Nothing False Nothing
+    keySetRange b shortLink >>= liftIO . (`shouldBe` Just (mkVersionRange 3 3))
+    addressKeySetOutdated a addrConnId >>= liftIO . (`shouldBe` False)
+  where
+    keySetRange c shortLink = fmap (V.versionRange . snd) <$> keySetInLink c shortLink
+
+testKeySetPublication :: (HasCallStack, HasTestEnv) => IO ()
+testKeySetPublication =
+  withAgentClients2 $ \a b -> runRight_ $ do
+    (addrConnId, shortLink, _) <- createKeySetAddress a
+    keyId <- fmap fst <$> keySetInLink b shortLink
+    liftIO $ withTransaction (store $ agentEnv a) (`DB.execute_` "UPDATE address_ratchet_keys SET published_at = NULL")
+    addressKeySetOutdated a addrConnId >>= liftIO . (`shouldBe` True)
+    void $ A.setConnShortLink a NRMInteractive addrConnId SCMContact keySetLinkData Nothing False Nothing
+    addressKeySetOutdated a addrConnId >>= liftIO . (`shouldBe` False)
+    keyId' <- fmap fst <$> keySetInLink b shortLink
+    liftIO $ keyId' `shouldBe` keyId
+
+testNoKeySets :: (HasCallStack, HasTestEnv) => IO ()
+testNoKeySets =
+  withAgentClients2 $ \a b -> runRight_ $ do
+    liftIO $ setE2EVersionSwitches a $ E2EVersionSwitches True
+    (addrConnId, CCLink _ (Just shortLink)) <- A.createConnection a NRMInteractive 1 True True SCMContact (Just keySetLinkData) Nothing IKPQOn False SMSubscribe
+    addressKeySetOutdated a addrConnId >>= liftIO . (`shouldBe` False)
+    void $ A.setConnShortLink a NRMInteractive addrConnId SCMContact keySetLinkData Nothing False Nothing
+    keySetInLink b shortLink >>= liftIO . (`shouldBe` Nothing)
+
+testEarlierKeySetVersion :: (HasCallStack, HasTestEnv) => IO ()
+testEarlierKeySetVersion =
+  withAgentClients2 $ \a b -> runRight_ $ do
+    (addrConnId, _, connReq1) <- createKeySetAddress a
+    liftIO $ mapM_ @[] (`setE2EVersionSwitches` E2EVersionSwitches True) [a, b]
+    void $ A.setConnShortLink a NRMInteractive addrConnId SCMContact keySetLinkData Nothing False Nothing
+    (aliceId, _) <- A.prepareConnectionToJoin b 1 True connReq1 PQSupportOn
+    void $ A.joinConnection b NRMInteractive 1 aliceId True connReq1 "bob's connInfo" PQSupportOn SMSubscribe
+    get a =##> \case ("", c, ERR (AGENT A_VERSION)) -> c == addrConnId; _ -> False
+
+testEarlierKeySetKEM :: (HasCallStack, HasTestEnv) => IO ()
+testEarlierKeySetKEM =
+  withAgentClients2 $ \a b -> runRight_ $ do
+    (addrConnId, _, connReq1) <- createKeySetAddress a
+    void $ A.setConnShortLink a NRMInteractive addrConnId SCMContact keySetLinkData Nothing True (Just CR.IKUsePQ)
+    (aliceId, _) <- A.prepareConnectionToJoin b 1 True connReq1 PQSupportOn
+    void $ A.joinConnection b NRMInteractive 1 aliceId True connReq1 "bob's connInfo" PQSupportOn SMSubscribe
+    get a =##> \case ("", c, ERR (AGENT A_VERSION)) -> c == addrConnId; _ -> False
 
 testUpgradeVersion4 :: (HasCallStack, HasTestEnv) => IO ()
 testUpgradeVersion4 =

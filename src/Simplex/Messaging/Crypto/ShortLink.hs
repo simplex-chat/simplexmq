@@ -20,6 +20,7 @@ module Simplex.Messaging.Crypto.ShortLink
     encryptFixedData,
     encryptUserData,
     decryptLinkData,
+    decryptFixedData,
   )
 where
 
@@ -102,27 +103,34 @@ encryptData g k len s = do
 
 decryptLinkData :: forall c. ConnectionModeI c => LinkKey -> C.SbKey -> QueueLinkData -> Either AgentErrorType (FixedLinkData c, ConnLinkData c)
 decryptLinkData linkKey k (encFD, encMD) = do
-  (sig1, fd) <- decrypt encFD
-  (sig2, md) <- decrypt encMD
-  fd'@FixedLinkData {rootKey} <- decode fd
-  md' <- decode @(ConnLinkData c) md
+  fd'@FixedLinkData {rootKey} <- decryptFixedData linkKey k encFD
+  (sig2, md) <- decryptSigned k encMD
+  md' <- decodeLinkData @(ConnLinkData c) md
   let signedBy k' = C.verify' k' sig2 md
+  case md' of
+    InvitationLinkData {} -> unless (signedBy rootKey) $ linkErr "user data signature"
+    ContactLinkData _ UserContactData {owners} -> do
+      first (AGENT . A_LINK) $ validateLinkOwners rootKey owners
+      unless (signedBy rootKey || any (signedBy . ownerKey) owners) $ linkErr "user data signature"
+  Right (fd', md')
+
+decryptFixedData :: ConnectionModeI c => LinkKey -> C.SbKey -> EncDataBytes -> Either AgentErrorType (FixedLinkData c)
+decryptFixedData linkKey k encFD = do
+  (sig, fd) <- decryptSigned k encFD
+  fd'@FixedLinkData {rootKey} <- decodeLinkData fd
   if
     | LinkKey (C.sha3_256 fd) /= linkKey -> linkErr "link data hash"
-    | not (C.verify' rootKey sig1 fd) -> linkErr "link data signature"
-    | otherwise -> case md' of
-        InvitationLinkData {} -> unless (signedBy rootKey) $ linkErr "user data signature"
-        ContactLinkData _ UserContactData {owners} -> do
-          first (AGENT . A_LINK) $ validateLinkOwners rootKey owners
-          unless (signedBy rootKey || any (signedBy . ownerKey) owners) $ linkErr "user data signature"
-  Right (fd', md')
-  where
-    decrypt (EncDataBytes d) = do
-      (nonce, Tail ct) <- decode d
-      (sig, Tail s) <- decode =<< first cryptoError (C.sbDecrypt k nonce ct)
-      pure (sig, s)
-    decode :: Encoding a => ByteString -> Either AgentErrorType a
-    decode = msgErr . smpDecode
-    msgErr = first (const $ AGENT $ A_MESSAGE "parse link data")
-    linkErr :: String -> Either AgentErrorType ()
-    linkErr = Left . AGENT . A_LINK
+    | not (C.verify' rootKey sig fd) -> linkErr "link data signature"
+    | otherwise -> Right fd'
+
+decryptSigned :: C.SbKey -> EncDataBytes -> Either AgentErrorType (C.Signature 'C.Ed25519, ByteString)
+decryptSigned k (EncDataBytes d) = do
+  (nonce, Tail ct) <- decodeLinkData d
+  (sig, Tail s) <- decodeLinkData =<< first cryptoError (C.sbDecrypt k nonce ct)
+  pure (sig, s)
+
+decodeLinkData :: Encoding a => ByteString -> Either AgentErrorType a
+decodeLinkData = first (const $ AGENT $ A_MESSAGE "parse link data") . smpDecode
+
+linkErr :: String -> Either AgentErrorType a
+linkErr = Left . AGENT . A_LINK
