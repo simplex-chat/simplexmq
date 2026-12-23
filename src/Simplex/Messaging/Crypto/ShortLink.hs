@@ -108,10 +108,10 @@ decryptLinkData linkKey k (encFD, encMD) = do
   md' <- decodeLinkData @(ConnLinkData c) md
   let signedBy k' = C.verify' k' sig2 md
   case md' of
-    InvitationLinkData {} -> unless (signedBy rootKey) $ linkErr "user data signature"
+    InvitationLinkData {} -> unless (signedBy rootKey) $ linkDataErr "user data signature"
     ContactLinkData _ UserContactData {owners} -> do
       first (AGENT . A_LINK) $ validateLinkOwners rootKey owners
-      unless (signedBy rootKey || any (signedBy . ownerKey) owners) $ linkErr "user data signature"
+      unless (signedBy rootKey || any (signedBy . ownerKey) owners) $ linkDataErr "user data signature"
   Right (fd', md')
 
 decryptFixedData :: ConnectionModeI c => LinkKey -> C.SbKey -> EncDataBytes -> Either AgentErrorType (FixedLinkData c)
@@ -119,8 +119,8 @@ decryptFixedData linkKey k encFD = do
   (sig, fd) <- decryptSigned k encFD
   fd'@FixedLinkData {rootKey} <- decodeLinkData fd
   if
-    | LinkKey (C.sha3_256 fd) /= linkKey -> linkErr "link data hash"
-    | not (C.verify' rootKey sig fd) -> linkErr "link data signature"
+    | LinkKey (C.sha3_256 fd) /= linkKey -> linkDataErr "link data hash"
+    | not (C.verify' rootKey sig fd) -> linkDataErr "link data signature"
     | otherwise -> Right fd'
 
 decryptSigned :: C.SbKey -> EncDataBytes -> Either AgentErrorType (C.Signature 'C.Ed25519, ByteString)
@@ -132,5 +132,5 @@ decryptSigned k (EncDataBytes d) = do
 decodeLinkData :: Encoding a => ByteString -> Either AgentErrorType a
 decodeLinkData = first (const $ AGENT $ A_MESSAGE "parse link data") . smpDecode
 
-linkErr :: String -> Either AgentErrorType a
-linkErr = Left . AGENT . A_LINK
+linkDataErr :: String -> Either AgentErrorType a
+linkDataErr = Left . AGENT . A_LINK
