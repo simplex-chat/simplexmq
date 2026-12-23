@@ -1249,11 +1249,12 @@ CREATE TABLE reported_queues(
   link BYTEA NOT NULL,
   report_status TEXT NOT NULL,
   status_at BIGINT NOT NULL,
+  status_report_id BIGINT NOT NULL,
   report_count BIGINT NOT NULL,
   new_report_count BIGINT NOT NULL
 );
 
-CREATE INDEX idx_reported_queues_report_status ON reported_queues(report_status, status_at);
+CREATE INDEX idx_reported_queues_report_status ON reported_queues(report_status, status_at, reported_queue_id);
 CREATE INDEX idx_reported_queues_sender_id ON reported_queues(sender_id);
 CREATE INDEX idx_reported_queues_link_id ON reported_queues(link_id);
 

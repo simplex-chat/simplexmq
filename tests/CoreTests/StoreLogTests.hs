@@ -80,7 +80,7 @@ storeLogTests =
         r2 = report Nothing "" 1001
         r3 = report (Just BRContent) "after review" 1003
         rq = newReportedQueue 1 rId qr testContactLink RSNew $ RoundedSystemTime 1000
-        rqBlocked = rq {reportStatus = RSBlocked BRSpam, statusAt = RoundedSystemTime 1002}
+        rqBlocked = rq {reportStatus = RSBlocked BRSpam, statusAt = RoundedSystemTime 1002, statusReportId = 1}
     newKeys <- runIO $ L.fromList <$> sequence [pubKey, pubKey]
     testSMPStoreLog
       ("SMP server store log, queueMode = " <> show qm)
@@ -140,20 +140,20 @@ storeLogTests =
           },
         SLTC
           { name = "add reports, dismiss and report again",
-            saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, AddReport 1 2 r2, SetReportStatus 1 RSDismissed (RoundedSystemTime 1002) 2 0, AddReport 1 3 r3],
-            compacted = [CreateQueue rId qr, SetReportedQueue rq {reportStatus = RSDismissed, statusAt = RoundedSystemTime 1002}, AddReport 1 1 r1, AddReport 1 2 r2, AddReport 1 3 r3, SetReportStatus 1 RSDismissed (RoundedSystemTime 1002) 3 1],
+            saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, AddReport 1 2 r2, SetReportStatus 1 RSDismissed (RoundedSystemTime 1002) 2 2 0, AddReport 1 3 r3],
+            compacted = [CreateQueue rId qr, SetReportedQueue rq {reportStatus = RSDismissed, statusAt = RoundedSystemTime 1002, statusReportId = 2}, AddReport 1 1 r1, AddReport 1 2 r2, AddReport 1 3 r3, SetReportStatus 1 RSDismissed (RoundedSystemTime 1002) 2 3 1],
             state = M.fromList [(rId, qr)]
           },
         SLTC
           { name = "keep reports of deleted queue without its ID",
             saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, DeleteQueue rId],
-            compacted = [SetReportedQueue rq {queueRecipientId = Nothing}, AddReport 1 1 r1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 1 1],
+            compacted = [SetReportedQueue rq {queueRecipientId = Nothing}, AddReport 1 1 r1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
             state = M.fromList []
           },
         SLTC
           { name = "delete one report",
             saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, AddReport 1 2 r2, DeleteReport 1 2],
-            compacted = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 1 1],
+            compacted = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
             state = M.fromList [(rId, qr)]
           },
         SLTC
@@ -164,8 +164,8 @@ storeLogTests =
           },
         SLTC
           { name = "delete reports of blocked queue",
-            saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, SetReportStatus 1 (RSBlocked BRSpam) (RoundedSystemTime 1002) 1 0, DeleteReports 1],
-            compacted = [CreateQueue rId qr, SetReportedQueue rqBlocked, SetReportStatus 1 (RSBlocked BRSpam) (RoundedSystemTime 1002) 0 0],
+            saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, SetReportStatus 1 (RSBlocked BRSpam) (RoundedSystemTime 1002) 1 1 0, DeleteReports 1],
+            compacted = [CreateQueue rId qr, SetReportedQueue rqBlocked, SetReportStatus 1 (RSBlocked BRSpam) (RoundedSystemTime 1002) 1 0 0],
             state = M.fromList [(rId, qr)]
           },
         SLTC

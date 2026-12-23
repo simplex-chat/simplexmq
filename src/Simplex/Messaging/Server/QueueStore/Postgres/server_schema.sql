@@ -476,6 +476,7 @@ CREATE TABLE smp_server.reported_queues (
     link bytea NOT NULL,
     report_status text NOT NULL,
     status_at bigint NOT NULL,
+    status_report_id bigint NOT NULL,
     report_count bigint NOT NULL,
     new_report_count bigint NOT NULL
 );
@@ -590,7 +591,7 @@ CREATE INDEX idx_reported_queues_link_id ON smp_server.reported_queues USING btr
 
 
 
-CREATE INDEX idx_reported_queues_report_status ON smp_server.reported_queues USING btree (report_status, status_at);
+CREATE INDEX idx_reported_queues_report_status ON smp_server.reported_queues USING btree (report_status, status_at, reported_queue_id);
 
 
 

@@ -69,6 +69,7 @@ data ReportedQueue = ReportedQueue
     link :: ContactLink,
     reportStatus :: ReportStatus,
     statusAt :: SystemSeconds,
+    statusReportId :: QueueReportId,
     reportCount :: Int,
     newReportCount :: Int
   }
@@ -88,7 +89,7 @@ class QueueStoreClass q s where
   addReviewedQueue :: s -> q -> ContactLink -> SystemSeconds -> IO (Either ErrorType ())
   setReportedLink :: s -> ReportedQueueId -> ConnShortLink 'CMContact -> IO (Either ErrorType ())
   setReportStatus :: s -> ReportedQueueId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType ())
-  getReportedQueues :: s -> ReportList -> Int -> IO (Either ErrorType [ReportedQueue])
+  getReportedQueues :: s -> ReportList -> Maybe (SystemSeconds, ReportedQueueId) -> Int -> IO (Either ErrorType [ReportedQueue])
   getReportedQueue :: s -> ReportedQueueId -> IO (Either ErrorType (Maybe ReportedQueue))
   getRecipientReportedQueue :: s -> RecipientId -> IO (Either ErrorType (Maybe ReportedQueue))
   getLinkReportedQueue :: s -> ContactLink -> IO (Either ErrorType (Maybe ReportedQueue))
@@ -121,7 +122,7 @@ data AdminCommand
   | ACSession SessionCommand
 
 data SessionCommand
-  = ACGetList ReportList
+  = ACGetList ReportList (Maybe (SystemSeconds, ReportedQueueId))
   | ACGetReports ReportedQueueId
   | ACGetLinks [ContactLink]
   | ACAddLink ContactLink
@@ -134,8 +135,8 @@ data SessionCommand
 
 data AdminResponse
   = ARLoggedIn SessionToken
-  | ARLinks ReportCounts [AdminLink]
-  | ARReports AdminLink [(QueueReportId, QueueReport)]
+  | ARLinks ReportCounts [AdminLink] (Maybe Int)
+  | ARReports AdminLink [(QueueReportId, QueueReport)] (Maybe Int)
   | AROk
   | ARError AdminError
 
@@ -166,8 +167,10 @@ data LinkImage = LIPicture Text | LINotShown
 data AdminError = AELogin | AELoginLimit | AESession | AENotFound | AEList ReportList | AEQuota Int | AEStore ErrorType
 ```
 
+- `ACGetList` returns at most 100 links, ordered by `statusAt` and `reportedQueueId`, the latest first, after the given position of the last shown link. "Show 100 more" asks for the next 100 while the count of the list is higher; after a command, the page asks again for as many links as it showed.
 - `ACGetList` and `ACGetLinks` both return `ARLinks`; a deleted link has only `reported`, found by its link ID or sender ID; a link that does not exist has neither.
-- "Review all" and "Block all" are sent as one command per link; the errors are shown with their links after the last command.
+- "Review all", "Block all" and "Block selected" are sent as one command per link; the errors are shown with their links after the last command. Blocking stops at the first `AEQuota`.
+- The last field of `ARLinks` and `ARReports` is the number of blocks left today, from `blocksLeftToday`: `Nothing` when `daily_block_queue_quota` is 0, 0 when blocking is prohibited or the quota of the day is used.
 - `BlockingInfo` has the reason and an optional `ClientNotice` with its duration in seconds. It is stored with the queue status and sent to the owner's app in the `BLOCKED` error.
 - Until the notice expires, the owner's app refuses to create contact links on the server or, for a preset server, on all preset servers. The app adds up the durations of the notices.
 - `ContactLink` is a short or a full link; its parser accepts any domain and `simplex:`, and refuses invitation links.
@@ -251,7 +254,8 @@ sequenceDiagram
 | delete report | New, the last report | any | no record |
 | delete report | any other | any | the same status, 1 report less |
 
-- A stored report is new when the status is New, or when `reportedAt` is later than `statusAt`.
+- A status change sets `statusReportId` to the highest ID of the stored reports of the queue, or 0 without reports; a new reported queue has 0.
+- A stored report is new when its ID is higher than `statusReportId`.
 - When the operator deletes a report, `reportCount` is reduced by 1, and `newReportCount` too when the report is new.
 - When a report is added to a queue with 200 stored reports, one is dropped: the oldest without a comment among those received more than 72 hours before the added one, else the oldest. `reportCount` and `newReportCount` are not reduced.
 - The store log has no record of a dropped report: on replay, the same reports are dropped, as the rule depends only on the times of reports.
@@ -280,6 +284,7 @@ erDiagram
     BYTEA link
     TEXT report_status
     BIGINT status_at
+    BIGINT status_report_id
     BIGINT report_count
     BIGINT new_report_count
   }
@@ -301,9 +306,10 @@ Table `reported_queues`:
 - `link BYTEA NOT NULL`, as reported
 - `report_status TEXT NOT NULL`
 - `status_at BIGINT NOT NULL`
+- `status_report_id BIGINT NOT NULL`
 - `report_count BIGINT NOT NULL`
 - `new_report_count BIGINT NOT NULL`
-- index `(report_status, status_at)`
+- index `(report_status, status_at, reported_queue_id)`
 - index `sender_id`
 - index `link_id`
 
@@ -319,9 +325,9 @@ Table `queue_reports`:
 Records of `smp-server-store.log`:
 
 ```
-RQUEUE <reported queue ID> <recipient ID, empty after deletion> <sender ID> <link ID, may be empty> <link> <status> <seconds> <reports> <new reports>
+RQUEUE <reported queue ID> <recipient ID, empty after deletion> <sender ID> <link ID, may be empty> <link> <status> <seconds> <status report ID> <reports> <new reports>
 REPORT <reported queue ID> <report ID> <spam|content|other> <seconds> <JSON comment>
-RSTATUS <reported queue ID> <new|review|blocked=spam|blocked=content|dismissed|unblocked> <seconds> <reports> <new reports>
+RSTATUS <reported queue ID> <new|review|blocked=spam|blocked=content|dismissed|unblocked> <seconds> <status report ID> <reports> <new reports>
 RREMOVE <reported queue ID> <report ID>
 RDELETE <reported queue ID>
 ```
@@ -329,7 +335,8 @@ RDELETE <reported queue ID>
 - `RQUEUE` creates the reported queue, or replaces all its fields and keeps its reports; the first report writes `RQUEUE` and `REPORT`, and `setReportedLink` writes `RQUEUE`.
 - Compaction writes, per reported queue, `RQUEUE` with counts 0, its stored reports oldest first, then `RSTATUS` with the counts.
 - Replay of the `DELETE` record of a queue removes the recipient ID from its reported queue.
-- The memory store numbers reported queues and reports from the highest restored IDs; `database import` numbers them anew.
+- The memory store numbers reported queues and reports from the highest restored IDs; `database import` numbers reported queues anew and keeps the IDs of reports.
+- In PostgreSQL, a status change locks the row of the reported queue before it reads the highest report ID.
 
 | Limit | Value |
 |---|---|
@@ -340,7 +347,7 @@ RDELETE <reported queue ID>
 | links in Add links, checked by `limitLinks` of `report.js` | 10 |
 | link in a report or in a command, as sent and as encoded by the server | 4096 characters |
 | request body | 65536 bytes |
-| queues shown in a list | 100 |
+| queues returned by `ACGetList`, shown at first and added by "Show more" | 100 |
 | profile image | 2048 pixels a side |
 
 ## 7. Admin access
@@ -349,7 +356,7 @@ RDELETE <reported queue ID>
 - `[WEB] admin_page_token`, optional: 16 characters or more, letters, digits, `-` and `_`; another value stops the server at start. Without it, `/admin` is opened without a token.
 - The page token and the password are compared as SHA3-256 hashes in constant time.
 - Login limit: 3 wrong passwords an hour per network, IPv4 /24 or IPv6 /48 of the peer address of the connection; the limit of a network includes each of its addresses. Over it, every login is answered with `AELoginLimit`.
-- An attempt is counted before the password is compared, and a right password is not counted. The counts are kept in memory, for at most 32768 networks, in windows of one hour.
+- An attempt is counted before the password is compared, and a right password is not counted. The counts are kept in memory, for at most 32768 networks, in windows of one hour, by the key of section 10.
 - Session token: 32 random bytes, kept in server memory for 12 hours; the admin page keeps it in `sessionStorage`. The page token stays in the address, and commands are sent to the same address. Log out and a restart of the server end the session.
 - `POST /report` and `POST /admin`: the Origin header, when sent, must match the Host header.
 - The body of `POST /report` must be a URL-encoded form, and the body of `POST /admin` must be JSON.
@@ -391,6 +398,7 @@ The scripts of the pages are checked in a browser before each review.
 - Key: SHA3-256 of a random salt, made at each start, and the address or network.
 - Counts: fixed one-minute windows in memory, at most 32768 keys.
 - Over the limit: `429` with `Retry-After: 60` and the filled form; the report is neither stored nor counted.
+- `GET /report?link=` with a valid link has its own counts with the same limits. Over them, the form with the link is shown without reading the link from the store.
 
 ```mermaid
 flowchart LR

@@ -18,6 +18,7 @@ Public pages:
 - D24. Public pages have no admin scripts and are the same for the operator. 2026-12-21.
 - D25. A report has up to 10 links, one per line; with more, a warning is shown and "Send report" is disabled. 2026-12-21.
 - D26. The report page shows the operator's SimpleX address, email and GPG key: the complaints contacts, else the administrative contacts, else no section. 2026-12-21.
+- D42. Links of the public pages to another host open in a new tab; links to the server's own site, `mailto:` and `simplex:` links open in the same tab. 2026-12-22.
 
 Admin page:
 
@@ -35,6 +36,7 @@ Admin page:
 - D31. Block is confirmed once, Delete twice. 2026-12-21.
 - D40. A link is blocked with a notice of 1 day, 1 week, 1 month or 1 year, or without a notice; 1 week is the default. 2026-12-21.
 - D41. The daily block quota is reset at 0:00 UTC, with and without the statistics log. 2026-12-21.
+- D43. Links of a list are selected and blocked in one step; the blocks left today are shown in the bar and in the Block confirmation. The quota is unchanged. 2026-12-22.
 - D32. Each report can be deleted, and new reports are marked. 2026-12-21.
 - D33. Reports of blocked links can be deleted. 2026-12-21.
 

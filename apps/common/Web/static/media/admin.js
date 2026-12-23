@@ -14,6 +14,7 @@
   const SESSION_KEY = "smp_admin_session"
   const DOUBLE_CLICK_MS = 500
   const MAX_SHOWN_TEXT = 1000
+  const LIST_PAGE = 100
   const MISSING_LINK = "This link does not exist on this server."
   const IMAGE_NOT_SHOWN = "The profile picture is not shown: it is too large, or its format is not supported."
   const CONTACT_LINKS_ONLY = "Only links of SimpleX addresses, groups and channels are accepted"
@@ -28,6 +29,9 @@
   let commandError = null
   let addedLinks = []
   let typedLinks = ""
+  let listSize = LIST_PAGE
+  let blocksLeft = null
+  let selected = new Set()
 
   class AdminError extends Error {
     constructor(error) {
@@ -111,7 +115,18 @@
   }
 
   const isBlocked = ({linkState, reported}) => linkState.queueStatus.type === "blocked" || Boolean(reported && listOf(reported) === "blocked")
-  const isActive = (l) => Boolean(l.linkState) && l.linkState.queueStatus.type === "active" && !isBlocked(l)
+  const canBlock = (l) => Boolean(l.linkState) && !isBlocked(l)
+  const isActive = (l) => canBlock(l) && l.linkState.queueStatus.type === "active"
+
+  const blocksLeftText = () => (blocksLeft === 0 ? "No blocks left today" : blocksLeft === 1 ? "1 block left today" : `${blocksLeft} blocks left today`)
+
+  const blocksLeftNote = (count) => {
+    if (blocksLeft === null) return null
+    if (blocksLeft === 0) return h("p", {class: "reports-error"}, blocksLeftText() + ".")
+    if (count > blocksLeft) return h("p", {class: "reports-error"}, `${blocksLeftText()}: only the first ${blocksLeft} of ${count} links will be blocked.`)
+    return meta(blocksLeftText() + ".")
+  }
+
   const isUnverified = (state) => !state.queueMode && !state.content
 
   const selectInput = (id, options, selected) =>
@@ -149,7 +164,7 @@
       warning: unverified ? (one ? VERIFY_LINK : VERIFY_LINKS) : "",
       label: "Block",
       danger: true,
-      fields: [dialogField("Reason", reason), dialogField("Notice", notice), meta(one ? NOTICE_HINT : `${NOTICE_HINT} ${NOTICES_ADD_UP}`)]
+      fields: [dialogField("Reason", reason), dialogField("Notice", notice), meta(one ? NOTICE_HINT : `${NOTICE_HINT} ${NOTICES_ADD_UP}`), blocksLeftNote(links.length)]
     })
     if (!confirmed) return null
     return {reason: reason.value, ...(notice.value === NO_NOTICE ? {} : {notice: {ttl: Number(notice.value) * DAY_SECONDS}})}
@@ -171,7 +186,7 @@
     if (await show()) focusView(entryIndex)
   }
 
-  const run = async (command) => {
+  const run = async (command, focusIndex = null) => {
     const hash = shownHash
     const entryIndex = shownEntries().findLastIndex((e) => e.contains(document.activeElement))
     const startedAt = performance.now()
@@ -184,7 +199,7 @@
     await show()
     await new Promise((resolve) => setTimeout(resolve, startedAt + DOUBLE_CLICK_MS - performance.now()))
     admin.inert = false
-    focusView(location.hash === hash ? entryIndex : -1)
+    focusView(location.hash !== hash ? -1 : focusIndex ?? entryIndex)
   }
 
   const runForLinks = (links, command) =>
@@ -196,7 +211,7 @@
         } catch (e) {
           if (e.type === "session") throw e
           errors.push(`${l.link}: ${e.message}`)
-          if (!(e instanceof AdminError)) break
+          if (!(e instanceof AdminError) || e.type === "quota") break
         }
       }
       if (errors.length > 0) throw new Error(errors.join("\n"))
@@ -260,16 +275,17 @@
     ]
   }
 
-  const entryActions = (l, addView) => {
+  const entryActions = (l, addView, selection) => {
     const {link, linkState, reported} = l
     const list = reported ? listOf(reported) : null
     const id = reported && reported.reportedQueueId
     const review = action("Review", () => run(() => (addView ? send("addLink", link) : send("review", id))))
-    const canReview = linkState && !isBlocked(l) && (list === "new" || (addView && list !== "review"))
+    const canReview = canBlock(l) && (list === "new" || (addView && list !== "review"))
     const queueAction = !linkState ? null : isBlocked(l) ? action("Unblock", () => run(() => send("unblock", linkState.queueId))) : action("Block", () => blockLink(l), true)
     const canDismiss = list === "new" || list === "review" || list === "reported"
     const canDelete = reported && (list !== "blocked" || !linkState || reported.reportCount > 0)
     return h("div", {class: "reports-actions"},
+      selection && canBlock(l) ? selection.checkbox(l) : null,
       canReview ? review : null,
       queueAction,
       canDismiss ? action("Dismiss", () => run(() => send("dismiss", id))) : null,
@@ -277,7 +293,7 @@
   }
 
   const reportView = (reported, [reportId, {reason, comment, reportedAt}], isLast) => {
-    const isNew = reported.reportStatus.type === "new" || reportedAt > reported.statusAt
+    const isNew = reportId > reported.statusReportId
     return h("li", {tabindex: "-1"},
       h("div", {class: "reports-item"},
         h("span", {class: "reports-meta"}, isNew ? h("strong", {class: "reports-new"}, "New") : null, `${isNew ? " · " : ""}${reasonText(reason)} · ${timeText(reportedAt)}`),
@@ -285,7 +301,7 @@
       comment ? h("span", {class: "reports-comment"}, comment) : null)
   }
 
-  const entryView = (l, {addView = false, reports = null} = {}) => {
+  const entryView = (l, {addView = false, reports = null, selection = null} = {}) => {
     const {link, linkState, reported} = l
     const linkText = h("p", {class: "reports-link"}, link)
     if (!linkState && !reported) return h("article", {class: "reports-entry", tabindex: "-1"}, linkText, meta(MISSING_LINK))
@@ -296,7 +312,37 @@
       meta(queueText(linkState) + (reported ? ` · ${statusText(reported.reportStatus)} ${timeText(reported.statusAt)}` : "")),
       reported ? meta(counts, reports ? "" : " · ", reports ? "" : h("a", {href: "#reports=" + reported.reportedQueueId}, "Open reports")) : null,
       reports ? h("ul", {class: "reports-list"}, reports.map((r) => reportView(reported, r, reports.length === 1))) : null,
-      entryActions(l, addView))
+      entryActions(l, addView, selection))
+  }
+
+  const selectionView = (blockable) => {
+    const shown = new Set(blockable.map(({linkState}) => linkState.queueId))
+    selected = new Set([...selected].filter((id) => shown.has(id)))
+    const boxes = new Map()
+    const count = h("span", {class: "reports-label"})
+    const toggleAll = action("", () => {
+      selected = selected.size === shown.size ? new Set() : new Set(shown)
+      for (const [id, box] of boxes) box.checked = selected.has(id)
+      update()
+    })
+    const blockSelected = action("Block selected", () => blockAll(blockable.filter(({linkState}) => selected.has(linkState.queueId))), true)
+    const update = () => {
+      count.textContent = `${selected.size} of ${shown.size} selected`
+      toggleAll.textContent = selected.size === shown.size ? "Clear selection" : "Select all"
+      blockSelected.disabled = selected.size === 0
+    }
+    const checkbox = ({linkState: {queueId}}) => {
+      const box = h("input", {type: "checkbox", class: "reports-check-box", change: () => {
+        if (box.checked) selected.add(queueId)
+        else selected.delete(queueId)
+        update()
+      }})
+      box.checked = selected.has(queueId)
+      boxes.set(queueId, box)
+      return h("label", {class: "reports-check"}, box, "Select")
+    }
+    update()
+    return {row: h("div", {class: "reports-actions"}, count, toggleAll, blockSelected), checkbox}
   }
 
   const adminBar = (counts, current) => {
@@ -306,16 +352,38 @@
       }}, text)
     return h("div", {class: "reports-admin-bar"},
       h("nav", {class: "reports-tabs"}, LISTS.map((l) => tab(l, `${LIST_TITLES[l]} (${counts[l]})`)), tab("add", "Add links")),
-      action("Log out", logout))
+      h("div", {class: "reports-actions"}, blocksLeft === null ? null : h("span", {class: "reports-meta"}, blocksLeftText()), action("Log out", logout)))
+  }
+
+  const getList = async (list) => {
+    let response = await send("getList", [list, null])
+    const links = response[1]
+    while (links.length < listSize && response[1].length === LIST_PAGE) {
+      const {statusAt, reportedQueueId} = links[links.length - 1].reported
+      response = await send("getList", [list, [statusAt, reportedQueueId]])
+      links.push(...response[1])
+    }
+    const [counts, , left] = response
+    return [counts, links, left]
   }
 
   const listView = async (list) => {
-    const [counts, links] = await send("getList", list)
-    return [adminBar(counts, list), ...(links.length === 0 ? [par("No links in this list.")] : links.map((l) => entryView(l)))]
+    const [counts, links, left] = await getList(list)
+    blocksLeft = left
+    const blockable = links.filter(canBlock)
+    const selection = blockable.length > 0 ? selectionView(blockable) : null
+    const total = counts[list]
+    const more = links.length >= listSize && total > links.length
+      ? h("div", {class: "reports-actions"}, h("span", {class: "reports-label"}, `${links.length} of ${total} links are shown`), action(`Show ${Math.min(LIST_PAGE, total - links.length)} more`, () => run(async () => {
+          listSize += LIST_PAGE
+        }, links.length)))
+      : null
+    return [adminBar(counts, list), selection && selection.row, ...(links.length === 0 ? [par("No links in this list.")] : links.map((l) => entryView(l, {selection}))), more].filter(Boolean)
   }
 
   const reportsView = async (id) => {
-    const [l, reports] = await send("getReports", id)
+    const [l, reports, left] = await send("getReports", id)
+    blocksLeft = left
     const list = listOf(l.reported)
     return [h("p", {class: "reports-text"}, h("a", {href: "#" + list}, "Back to the list")), entryView(l, {reports})]
   }
@@ -335,7 +403,8 @@
 
   const getAddedLinks = async () => {
     try {
-      const [counts, links] = await send("getLinks", addedLinks)
+      const [counts, links, left] = await send("getLinks", addedLinks)
+      blocksLeft = left
       return {counts, links, error: null}
     } catch (e) {
       if (!(e instanceof BadCommand)) {
@@ -343,7 +412,8 @@
         throw e
       }
       const invalid = await invalidLinks(addedLinks)
-      const [counts] = await send("getLinks", [])
+      const [counts, , left] = await send("getLinks", [])
+      blocksLeft = left
       return {counts, links: [], error: `${CONTACT_LINKS_ONLY}: ${invalid.join(", ")}`}
     }
   }
@@ -390,6 +460,7 @@
         sessionStorage.removeItem(SESSION_KEY)
         addedLinks = []
         typedLinks = ""
+        listSize = LIST_PAGE
       }
     })
 
@@ -432,6 +503,7 @@
   window.addEventListener("hashchange", () => {
     const dialog = document.querySelector("dialog[open]")
     if (dialog) dialog.close()
+    listSize = LIST_PAGE
     showAndFocus()
   })
   show()

@@ -39,10 +39,10 @@ writeQueueStore s st = do
     writeQueue q = readTVarIO (queueRec q) >>= mapM_ (logCreateQueue s $ recipientId q)
 
 writeQueueReports :: StoreLog 'WriteMode -> (ReportedQueue, [(QueueReportId, QueueReport)]) -> IO ()
-writeQueueReports s (rq@ReportedQueue {reportedQueueId = rqId, reportStatus, statusAt, reportCount, newReportCount}, rs) = do
+writeQueueReports s (rq@ReportedQueue {reportedQueueId = rqId, reportStatus, statusAt, statusReportId, reportCount, newReportCount}, rs) = do
   logReportedQueue s rq {reportCount = 0, newReportCount = 0}
   mapM_ (uncurry $ logAddReport s rqId) $ reverse rs
-  logReportStatus s rqId reportStatus statusAt reportCount newReportCount
+  logReportStatus s rqId reportStatus statusAt statusReportId reportCount newReportCount
 
 readQueueStore :: forall q. StoreQueueClass q => Bool -> (RecipientId -> QueueRec -> IO q) -> FilePath -> STMQueueStore q -> IO ()
 readQueueStore tty mkQ f st = readLogLines tty f $ \_ -> processLine
@@ -74,7 +74,7 @@ readQueueStore tty mkQ f st = readLogLines tty f $ \_ -> processLine
           QueueService qId (ASP party) serviceId -> withQueue qId "QueueService" $ \q -> setQueueService st q party serviceId
           SetReportedQueue rq -> atomically $ restoreReportedQueue st rq
           AddReport rqId rId r -> atomically $ restoreReport st rqId rId r
-          SetReportStatus rqId status ts n n' -> atomically $ restoreReportStatus st rqId status ts n n'
+          SetReportStatus rqId status ts rId n n' -> atomically $ restoreReportStatus st rqId status ts rId n n'
           DeleteReport rqId rId -> void $ atomically $ removeReport st rqId rId
           DeleteReports rqId -> void $ atomically $ removeReports st rqId
         printError :: String -> IO ()

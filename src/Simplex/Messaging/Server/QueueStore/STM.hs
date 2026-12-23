@@ -432,16 +432,19 @@ instance StoreQueueClass q => QueueStoreClass q (STMQueueStore q) where
     withLock' (reportsLock st) "setReportStatus" $
       atomically (TM.lookup rqId (reports st) >>= mapM update) >>= \case
         Nothing -> pure $ Left AUTH
-        Just n -> withLog "setReportStatus" st $ \s -> logReportStatus s rqId status ts n 0
+        Just (rId, n) -> withLog "setReportStatus" st $ \s -> logReportStatus s rqId status ts rId n 0
     where
       update (rq@ReportedQueue {reportCount}, rs) = do
-        TM.insert rqId (rq {reportStatus = status, statusAt = ts, newReportCount = 0}, rs) $ reports st
-        pure reportCount
+        let rId = maximum $ 0 : map fst rs
+        TM.insert rqId (rq {reportStatus = status, statusAt = ts, statusReportId = rId, newReportCount = 0}, rs) $ reports st
+        pure (rId, reportCount)
 
-  getReportedQueues :: STMQueueStore q -> ReportList -> Int -> IO (Either ErrorType [ReportedQueue])
-  getReportedQueues st list n = Right . select <$> readTVarIO (reports st)
+  getReportedQueues :: STMQueueStore q -> ReportList -> Maybe (SystemSeconds, ReportedQueueId) -> Int -> IO (Either ErrorType [ReportedQueue])
+  getReportedQueues st list after_ n = Right . select <$> readTVarIO (reports st)
     where
-      select = take n . sortOn (Down . statusAt) . filter ((list ==) . reportList) . map fst . M.elems
+      select = take n . sortOn (Down . position) . filter shown . map fst . M.elems
+      shown rq = reportList rq == list && maybe True (position rq <) after_
+      position ReportedQueue {statusAt, reportedQueueId} = (statusAt, reportedQueueId)
 
   getReportedQueue :: STMQueueStore q -> ReportedQueueId -> IO (Either ErrorType (Maybe ReportedQueue))
   getReportedQueue st rqId = Right . fmap fst <$> TM.lookupIO rqId (reports st)
@@ -505,17 +508,17 @@ restoreReport st rqId rId r = do
       let !rs' = addStoredReport (rId, r) rs
        in (rq {reportCount = reportCount + 1, newReportCount = newReportCount + 1}, rs')
 
-restoreReportStatus :: STMQueueStore q -> ReportedQueueId -> ReportStatus -> SystemSeconds -> Int -> Int -> STM ()
-restoreReportStatus st rqId status ts n n' = TM.adjust (first $ \rq -> rq {reportStatus = status, statusAt = ts, reportCount = n, newReportCount = n'}) rqId $ reports st
+restoreReportStatus :: STMQueueStore q -> ReportedQueueId -> ReportStatus -> SystemSeconds -> QueueReportId -> Int -> Int -> STM ()
+restoreReportStatus st rqId status ts rId n n' = TM.adjust (first $ \rq -> rq {reportStatus = status, statusAt = ts, statusReportId = rId, reportCount = n, newReportCount = n'}) rqId $ reports st
 
 removeReport :: STMQueueStore q -> ReportedQueueId -> QueueReportId -> STM (Either ErrorType ())
 removeReport st rqId rId =
   TM.lookup rqId (reports st) >>= \case
     Just (rq, rs)
-      | Just r <- lookup rId rs ->
+      | any ((rId ==) . fst) rs ->
           Right <$> case filter ((/= rId) . fst) rs of
             [] | reportList rq == RLNew -> removeReportedQueue st rq
-            rs' -> TM.insert rqId (subtractReport r rq, rs') $ reports st
+            rs' -> TM.insert rqId (subtractReport rId rq, rs') $ reports st
     _ -> pure $ Left AUTH
 
 removeReports :: STMQueueStore q -> ReportedQueueId -> STM (Either ErrorType ())

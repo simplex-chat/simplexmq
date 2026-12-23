@@ -26,7 +26,8 @@ module Simplex.Messaging.Server.Web.Reports
     reportsMiddleware,
     processAdminCommand,
     processReport,
-    allowReport,
+    allowRequest,
+    maxShownQueues,
     maxReportLinks,
     maxCommentLength,
     maxFailedLogins,
@@ -74,7 +75,7 @@ import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (defaultJSON, dropPrefix, taggedObjectJSON)
 import Simplex.Messaging.Protocol (BlockingInfo (..), BlockingReason (..), ErrorType (..), RecipientId, SParty (..))
-import Simplex.Messaging.Server (BlockQueueError (..), blockStoreQueue, isContactQueue, unblockStoreQueue)
+import Simplex.Messaging.Server (BlockQueueError (..), blockStoreQueue, blocksLeftToday, isContactQueue, unblockStoreQueue)
 import Simplex.Messaging.Server.Env.STM (Env (..), msgStore)
 import Simplex.Messaging.Server.Information (PGPKey (..), ServerContactAddress (..))
 import Simplex.Messaging.Server.MsgStore.Types (MsgStoreClass (..), getQueueRec)
@@ -95,8 +96,9 @@ data ReportsWeb = ReportsWeb
     adminPassword :: Maybe ByteString,
     adminPageToken :: Maybe ByteString,
     sessions :: TMap SessionToken SystemSeconds,
-    failedLogins :: RequestCounts 3600 ClientNetwork,
+    failedLogins :: RequestCounts 3600 ByteString,
     recentReports :: RequestCounts 60 ByteString,
+    recentLinkChecks :: RequestCounts 60 ByteString,
     reportsSalt :: ByteString
   }
 
@@ -125,7 +127,7 @@ data AdminCommand
   deriving (Eq, Show)
 
 data SessionCommand
-  = ACGetList ReportList
+  = ACGetList ReportList (Maybe (SystemSeconds, ReportedQueueId))
   | ACGetReports ReportedQueueId
   | ACGetLinks [ContactLink]
   | ACAddLink ContactLink
@@ -139,8 +141,8 @@ data SessionCommand
 
 data AdminResponse
   = ARLoggedIn SessionToken
-  | ARLinks ReportCounts [AdminLink]
-  | ARReports AdminLink [(QueueReportId, QueueReport)]
+  | ARLinks ReportCounts [AdminLink] (Maybe Int)
+  | ARReports AdminLink [(QueueReportId, QueueReport)] (Maybe Int)
   | AROk
   | ARError AdminError
   deriving (Eq, Show)
@@ -201,8 +203,9 @@ newReportsWeb serverStarted pageHtml contacts adminPassword adminPageToken = do
   sessions <- TM.emptyIO
   failedLogins <- newTVarIO (RoundedSystemTime 0, M.empty)
   recentReports <- newTVarIO (RoundedSystemTime 0, M.empty)
+  recentLinkChecks <- newTVarIO (RoundedSystemTime 0, M.empty)
   reportsSalt <- atomically . C.randomBytes 32 =<< C.newRandom
-  pure ReportsWeb {serverStarted, pageHtml, contacts, adminPassword, adminPageToken, sessions, failedLogins, recentReports, reportsSalt}
+  pure ReportsWeb {serverStarted, pageHtml, contacts, adminPassword, adminPageToken, sessions, failedLogins, recentReports, recentLinkChecks, reportsSalt}
 
 sessionTTL :: Int64
 sessionTTL = 43200
@@ -252,13 +255,16 @@ reportRoute w env req = case routeMethod req of
       let form = [("links", s)]
        in case decodeContactLink s of
             Left _ -> pure $ formPage N.badRequest400 (Just $ contactLinksOnlyText <> ".") form
-            Right l -> either (responsePage form) (const $ formPage N.ok200 Nothing form) . activeQueue <$> getContactQueue (serverIdentity env) st l
+            Right l ->
+              allowRequest w (recentLinkChecks w) (remoteHost req) >>= \case
+                False -> pure $ formPage N.ok200 Nothing form
+                True -> either (responsePage form) (const $ formPage N.ok200 Nothing form) . activeQueue <$> getContactQueue (serverIdentity env) st l
   "POST" -> withBody formContentType req $ \body -> do
     let form = N.parseSimpleQuery body
     case reportRequest form of
       Left err -> pure $ formPage N.badRequest400 (Just err) form
       Right r ->
-        allowReport w (remoteHost req) >>= \case
+        allowRequest w (recentReports w) (remoteHost req) >>= \case
           False -> pure $ mapResponseHeaders (("Retry-After", "60") :) $ formPage N.tooManyRequests429 (Just tooManyReportsText) form
           True ->
             processReport (serverIdentity env) st r >>= \case
@@ -267,10 +273,11 @@ reportRoute w env req = case routeMethod req of
   _ -> pure methodNotAllowed
   where
     st = msgStore env
-    formPage status err_ form = page w status "Report a link" $ maybe "" errorText err_ <> reportForm form <> contactsView (contacts w)
+    pageHost = T.toLower . safeDecodeUtf8 <$> requestHeaderHost req
+    formPage status err_ form = page w status "Report a link" $ maybe "" errorText err_ <> reportForm form <> contactsView pageHost (contacts w)
     responsePage form = \case
       RRAccepted -> page w N.ok200 reportSent $ par thanksText
-      RRBlocked reason -> page w N.ok200 "Connection blocked" $ par (blockedText reason) <> el "p" "reports-text" (anchor blockedPostLink "How it works")
+      RRBlocked reason -> page w N.ok200 "Connection blocked" $ par (blockedText reason) <> el "p" "reports-text" (anchor pageHost blockedPostLink "How it works")
       RRNotHosted -> page w N.notFound404 "Report a link" $ par notHostedText
       RRBusy -> formPage N.serviceUnavailable503 (Just busyText) form
     responsesPage responses
@@ -331,7 +338,7 @@ processAdminCommand w env addr token_ = \case
     st = msgStore env
     qs = queueStore st
     srvIdentity = serverIdentity env
-    network = fst $ clientAddress addr
+    network = snd $ clientKeys w addr
     newSession = do
       token <- SessionToken <$> atomically (C.randomBytes 32 $ random env)
       now@(RoundedSystemTime t) <- getSystemSeconds
@@ -339,13 +346,13 @@ processAdminCommand w env addr token_ = \case
       pure token
     sessionCommand :: SessionCommand -> ExceptT AdminError IO AdminResponse
     sessionCommand = \case
-      ACGetList list -> do
-        rqs <- storeResult $ getReportedQueues @(StoreQueue s) qs list maxShownQueues
+      ACGetList list after_ -> do
+        rqs <- storeResult $ getReportedQueues @(StoreQueue s) qs list after_ maxShownQueues
         linksResponse =<< mapM (storeResult . reportedLink st) rqs
       ACGetReports rqId -> do
         rq <- reportedQueue rqId
         l <- storeResult $ reportedLink st rq
-        ARReports l <$> storeResult (getQueueReports @(StoreQueue s) qs rqId)
+        ARReports l <$> storeResult (getQueueReports @(StoreQueue s) qs rqId) <*> blocksLeft
       ACGetLinks ls -> linksResponse =<< mapM adminLink ls
       ACAddLink link ->
         liftIO (getContactQueue srvIdentity st link) >>= \case
@@ -384,7 +391,8 @@ processAdminCommand w env addr token_ = \case
           (_, Nothing) -> pure AROk
       ACDeleteReport rqId rId -> storeResult (deleteQueueReport @(StoreQueue s) qs rqId rId) $> AROk
       ACDeleteReports rqId -> storeResult (deleteQueueReports @(StoreQueue s) qs rqId) $> AROk
-    linksResponse ls = (`ARLinks` ls) <$> storeResult (getReportCounts @(StoreQueue s) qs)
+    linksResponse ls = ARLinks <$> storeResult (getReportCounts @(StoreQueue s) qs) <*> pure ls <*> blocksLeft
+    blocksLeft = liftIO $ runReaderT blocksLeftToday env
     adminLink link =
       liftIO (getContactQueue srvIdentity st link) >>= \case
         Right (q, qr) -> do
@@ -431,15 +439,20 @@ clientAddress = \case
   where
     highByte w = fromIntegral $ w `div` 256
 
-startLogin :: ReportsWeb -> ClientNetwork -> IO Bool
-startLogin w network = countRequest (failedLogins w) [(network, maxFailedLogins)]
-
-allowReport :: ReportsWeb -> SockAddr -> IO Bool
-allowReport ReportsWeb {recentReports, reportsSalt} addr =
-  countRequest recentReports [(key $ bshow address, maxAddressReports), (key $ bshow network, maxNetworkReports)]
+clientKeys :: ReportsWeb -> SockAddr -> (ByteString, ByteString)
+clientKeys ReportsWeb {reportsSalt} addr = (key address, key network)
   where
     address@(network, _) = clientAddress addr
-    key s = C.sha3_256 $ reportsSalt <> s
+    key :: Show a => a -> ByteString
+    key = C.sha3_256 . (reportsSalt <>) . bshow
+
+startLogin :: ReportsWeb -> ByteString -> IO Bool
+startLogin w network = countRequest (failedLogins w) [(network, maxFailedLogins)]
+
+allowRequest :: ReportsWeb -> RequestCounts 60 ByteString -> SockAddr -> IO Bool
+allowRequest w counts addr = countRequest counts [(address, maxAddressReports), (network, maxNetworkReports)]
+  where
+    (address, network) = clientKeys w addr
 
 countRequest :: (KnownNat seconds, Ord k) => RequestCounts seconds k -> [(k, Int)] -> IO Bool
 countRequest counts limits = do
@@ -636,8 +649,11 @@ el tag cls inner = "<" <> tag <> (if T.null cls then "" else " class=\"" <> cls 
 par :: Text -> Text
 par = el "p" "reports-text" . escapeHtml
 
-anchor :: Text -> Text -> Text
-anchor href text = "<a href=\"" <> escapeHtml href <> "\">" <> escapeHtml text <> "</a>"
+anchor :: Maybe Text -> Text -> Text -> Text
+anchor pageHost href text = "<a href=\"" <> escapeHtml href <> "\"" <> target <> ">" <> escapeHtml text <> "</a>"
+  where
+    target = if isJust linkHost && linkHost /= pageHost then " target=\"_blank\"" else ""
+    linkHost = T.toLower . T.takeWhile (`notElem` ['/', '?', '#']) <$> (T.stripPrefix "https://" href <|> T.stripPrefix "http://" href)
 
 errorText :: Text -> Text
 errorText = el "p" "reports-error" . escapeHtml
@@ -663,14 +679,14 @@ reportForm form =
       ("<label class=\"reports-label\" for=\"comment\">Comment</label><textarea class=\"reports-input\" id=\"comment\" name=\"comment\" rows=\"4\" maxlength=\"" <> tshow maxCommentLength <> "\">\n")
         <> (escapeHtml (formField "comment" form) <> "</textarea>")
 
-contactsView :: Maybe ServerContactAddress -> Text
-contactsView contacts_ = case maybe [] contactItems contacts_ of
+contactsView :: Maybe Text -> Maybe ServerContactAddress -> Text
+contactsView pageHost contacts_ = case maybe [] contactItems contacts_ of
   [] -> ""
   items -> el "section" "reports-operator" $ el "h2" "reports-heading" "Contact the operator" <> el "ul" "reports-list" (T.concat $ map (el "li" "" . el "span" "") items)
   where
     contactItems ServerContactAddress {simplex, email, pgp} =
       catMaybes
-        [ (\l -> "SimpleX: " <> anchor l "open address") <$> simplex,
-          (\e -> "Email: " <> anchor ("mailto:" <> e) e) <$> email,
-          (\PGPKey {pkURI, pkFingerprint} -> "GPG key: " <> anchor pkURI pkFingerprint) <$> pgp
+        [ (\l -> "SimpleX: " <> anchor pageHost l "open address") <$> simplex,
+          (\e -> "Email: " <> anchor pageHost ("mailto:" <> e) e) <$> email,
+          (\PGPKey {pkURI, pkFingerprint} -> "GPG key: " <> anchor pageHost pkURI pkFingerprint) <$> pgp
         ]

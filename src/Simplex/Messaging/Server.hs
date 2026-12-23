@@ -36,6 +36,7 @@ module Simplex.Messaging.Server
     BlockQueueError (..),
     blockSenderQueue,
     blockStoreQueue,
+    blocksLeftToday,
     unblockSenderQueue,
     unblockStoreQueue,
     isContactQueue,
@@ -1066,11 +1067,11 @@ blockSenderQueue qId info = do
 blockStoreQueue :: MsgStoreClass s => BlockingInfo -> (StoreQueue s, QueueRec) -> M s (Either BlockQueueError ServerEntityStatus)
 blockStoreQueue info@BlockingInfo {reason} (q, QueueRec {status}) = do
   quota <- asks $ dailyBlockQueueQuota . config
-  stats <- asks serverStats
-  blocked <- liftIO $ resetBlockedOnNewDay stats >> readIORef (qBlocked stats)
-  if blocked >= quota && quota /= 0
+  left <- blocksLeftToday
+  if left == Just 0
     then pure $ Left $ BQEQuota quota
     else do
+      stats <- asks serverStats
       st <- asks msgStore
       Server {subscribers} <- asks server
       fmap (first BQEStore) $ liftIO $ runExceptT $ do
@@ -1090,6 +1091,13 @@ blockStoreQueue info@BlockingInfo {reason} (q, QueueRec {status}) = do
       unless sent $ forkClient c "blockStoreQueue.sendBlocked" $ atomically $ writeTBQueue sndQ t
       where
         t = ([(NoCorrId, rId, ERR $ BLOCKED info)], [])
+
+blocksLeftToday :: M s (Maybe Int)
+blocksLeftToday = do
+  quota <- asks $ dailyBlockQueueQuota . config
+  stats <- asks serverStats
+  blocked <- liftIO $ resetBlockedOnNewDay stats >> readIORef (qBlocked stats)
+  pure $ if quota == 0 then Nothing else Just $ max 0 $ quota - blocked
 
 resetBlockedOnNewDay :: ServerStats -> IO ()
 resetBlockedOnNewDay stats = do
