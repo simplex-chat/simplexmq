@@ -168,6 +168,7 @@ module Simplex.Messaging.Agent.Store.AgentStore
     getRatchetVerifyCodes,
     ratchetVerifyCodes,
     getRatchetForUpdate,
+    setRatchetRefused,
     getSkippedMsgKeys,
     updateRatchet,
     -- Async commands
@@ -1411,16 +1412,16 @@ setKeptOffer db connId keptOffer =
   DB.execute db "UPDATE ratchets SET e2e_offer = ? WHERE conn_id = ?" (keptOffer, connId)
 
 -- used to remember new keys when starting ratchet re-synchronization
-setRatchetX3dhKeys :: DB.Connection -> ConnId -> CR.RcvE2EPrivRatchetParams 'C.X448 -> IO ()
-setRatchetX3dhKeys db connId (x3dhPrivKey1, x3dhPrivKey2, pqPrivKem) =
+setRatchetX3dhKeys :: DB.Connection -> ConnId -> CR.RcvE2EPrivRatchetParams 'C.X448 -> KeptOffer -> IO ()
+setRatchetX3dhKeys db connId (x3dhPrivKey1, x3dhPrivKey2, pqPrivKem) keptOffer =
   DB.execute
     db
     [sql|
       UPDATE ratchets
-      SET x3dh_priv_key_1 = ?, x3dh_priv_key_2 = ?, pq_priv_kem = ?
+      SET x3dh_priv_key_1 = ?, x3dh_priv_key_2 = ?, pq_priv_kem = ?, e2e_offer = ?
       WHERE conn_id = ?
     |]
-    (x3dhPrivKey1, x3dhPrivKey2, pqPrivKem, connId)
+    (x3dhPrivKey1, x3dhPrivKey2, pqPrivKem, keptOffer, connId)
 
 createAddressRatchetKeys :: DB.Connection -> ConnId -> (RatchetKeyId, CR.RcvE2EPrivRatchetParams 'C.X448) -> IO ()
 createAddressRatchetKeys db connId (ratchetKeyId, (x3dhPrivKey1, x3dhPrivKey2, pqPrivKem)) =
@@ -1588,13 +1589,21 @@ deleteRatchet db connId =
   DB.execute db "DELETE FROM ratchets WHERE conn_id = ?" (Only connId)
 
 getRatchetForUpdate :: DB.Connection -> ConnId -> IO (Either StoreError RatchetX448)
-getRatchetForUpdate =
+getRatchetForUpdate db connId =
+  firstRow' ratchet SERatchetNotFound $ DB.query db q (Only connId)
+  where
 #if defined(dbPostgres)
-  getRatchet_ (ratchetQuery <> " FOR UPDATE")
+    q = "SELECT ratchet_state, rc_refused FROM ratchets WHERE conn_id = ? FOR UPDATE"
 #else
-  getRatchet_ ratchetQuery
+    q = "SELECT ratchet_state, rc_refused FROM ratchets WHERE conn_id = ?"
 #endif
-{-# INLINE getRatchetForUpdate #-}
+    ratchet = \case
+      (_, BI True) -> Left $ SEAgentError $ AGENT $ A_CRYPTO RATCHET_SYNC
+      (rc_, _) -> maybe (Left SERatchetNotFound) Right rc_
+
+setRatchetRefused :: DB.Connection -> ConnId -> IO ()
+setRatchetRefused db connId =
+  DB.execute db "UPDATE ratchets SET rc_refused = ? WHERE conn_id = ?" (BI True, connId)
 
 getRatchet :: DB.Connection -> ConnId -> IO (Either StoreError RatchetX448)
 getRatchet = getRatchet_ ratchetQuery

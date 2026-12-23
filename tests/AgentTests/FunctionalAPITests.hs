@@ -109,7 +109,7 @@ import Simplex.Messaging.Agent.Env.SQLite (AgentConfig (..), Env (..), InitialAg
 import Simplex.Messaging.Agent.Protocol hiding (CON, CONF, INFO, REQ, SENT)
 import qualified Simplex.Messaging.Agent.Protocol as A
 import Simplex.Messaging.Agent.Store (AgentCommand (AInternalCommand), Connection' (..), InternalCommand (ICAllowSecure, ICDuplexSecure), SomeConn' (..), StoredRcvQueue (..), StoredSndQueue (..))
-import Simplex.Messaging.Agent.Store.AgentStore (createCommand, deleteRatchetKeyHashesExpired, deleteSndMsgsExpired, getConn, getConnIds, getRatchetX3dhKeys)
+import Simplex.Messaging.Agent.Store.AgentStore (createCommand, deleteRatchetKeyHashesExpired, deleteSndMsgsExpired, getConn, getConnIds, getRatchetX3dhKeys, setKeptOffer)
 import Simplex.Messaging.Agent.Store.Common (DBStore (..), withTransaction)
 import Simplex.Messaging.Agent.Store.Interface
 import qualified Simplex.Messaging.Agent.Store.DB as DB
@@ -733,6 +733,15 @@ functionalAPITests ps = do
     it "should keep the KEM key in the full link of a version 4 invitation" $ do
       withSmpServer ps $ testFullLinkKemKey True True
       withSmpServer ps $ testFullLinkKemKey False False
+    describe "renegotiation" $ do
+      it "both off: version 3" $ withSmpServer ps $ testRenegotiationVersion False False False
+      it "first on, second off: version 3" $ withSmpServer ps $ testRenegotiationVersion True False False
+      it "first off, second on: version 3" $ withSmpServer ps $ testRenegotiationVersion False True False
+      it "both on: version 4" $ withSmpServer ps $ testRenegotiationVersion True True True
+      it "should keep a renegotiated version 4 connection working when version 4 is turned off" $
+        withSmpServer ps testRenegotiatedVersion4TurnedOff
+      it "should keep the maximum sent in the ratchet key message" $ testRenegotiationKeptMax ps
+      it "should refuse a renegotiation whose maximum versions were lowered" $ testRenegotiationLoweredVersions ps
   describe "Delivery receipts" $ do
     it "should send and receive delivery receipt" $ withSmpServer ps testDeliveryReceipts
     it "should deliver receipt again after client restart without acknowledgement" $ testDuplicateReceipt ps False False
@@ -4968,6 +4977,99 @@ testFullLinkKemKey v4On hasKem =
     (_, CCLink (CRInvitationUri _ (CR.E2ERatchetParamsUri _ _ _ kem_)) (Just _)) <-
       A.createConnection a NRMInteractive 1 True True SCMInvitation (Just $ UserInvLinkData $ UserLinkData "link data") Nothing CR.IKPQOn False SMSubscribe
     liftIO $ isJust kem_ `shouldBe` hasKem
+
+testRenegotiationVersion :: (HasCallStack, HasTestEnv) => Bool -> Bool -> Bool -> IO ()
+testRenegotiationVersion aOn bOn v4 =
+  withAgentClients2 $ \a b -> runRight_ $ do
+    (aId, bId) <- makeConnection a b
+    liftIO $ setE2EVersionSwitches a $ E2EVersionSwitches aOn
+    liftIO $ setE2EVersionSwitches b $ E2EVersionSwitches bOn
+    renegotiate a bId b aId
+    exchangeMessages a bId b aId
+    codesA <- getConnectionVerifyCodes a bId
+    codesB <- getConnectionVerifyCodes b aId
+    liftIO $ do
+      codesA `shouldBe` codesB
+      isJust (codeTranscript codesA) `shouldBe` v4
+
+testRenegotiatedVersion4TurnedOff :: (HasCallStack, HasTestEnv) => IO ()
+testRenegotiatedVersion4TurnedOff =
+  withAgentClients2 $ \a b -> runRight_ $ do
+    (aId, bId) <- makeConnection a b
+    liftIO $ mapM_ @[] (`setE2EVersionSwitches` E2EVersionSwitches True) [a, b]
+    renegotiate a bId b aId
+    liftIO $ mapM_ @[] (`setE2EVersionSwitches` E2EVersionSwitches False) [a, b]
+    exchangeMessages a bId b aId
+    codes <- getConnectionVerifyCodes a bId
+    liftIO $ isJust (codeTranscript codes) `shouldBe` True
+
+renegotiate :: HasCallStack => AgentClient -> ConnId -> AgentClient -> ConnId -> ExceptT AgentErrorType IO ()
+renegotiate a bId b aId = do
+  ConnectionStats {ratchetSyncState} <- synchronizeRatchet a bId PQSupportOn True
+  liftIO $ ratchetSyncState `shouldBe` RSStarted
+  get a =##> ratchetSyncP bId RSAgreed
+  get b =##> ratchetSyncP aId RSAgreed
+  get a =##> ratchetSyncP bId RSOk
+  get b =##> ratchetSyncP aId RSOk
+
+testRenegotiationKeptMax :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testRenegotiationKeptMax ps = withAgentClients2 $ \a b -> do
+  (aId, bId) <- withSmpServerStoreMsgLogOn ps testPort $ \_ -> runRight $ makeConnection a b
+  ("", "", DOWN _ _) <- nGet a
+  ("", "", DOWN _ _) <- nGet b
+  _ <- runRight $ synchronizeRatchet a bId PQSupportOn True
+  mapM_ @[] (`setE2EVersionSwitches` E2EVersionSwitches True) [a, b]
+  withSmpServerStoreMsgLogOn ps testPort $ \_ -> do
+    concurrently_
+      (getInAnyOrder a [ratchetSyncP' bId RSAgreed, serverUpP])
+      (getInAnyOrder b [ratchetSyncP' aId RSAgreed, serverUpP])
+    runRight_ $ do
+      get a =##> ratchetSyncP bId RSOk
+      get b =##> ratchetSyncP aId RSOk
+      exchangeMessages a bId b aId
+      codes <- getConnectionVerifyCodes a bId
+      liftIO $ codeTranscript codes `shouldBe` Nothing
+
+testRenegotiationLoweredVersions :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testRenegotiationLoweredVersions ps = withAgentClients2 $ \a b -> do
+  (aId, bId) <- withSmpServerStoreMsgLogOn ps testPort $ \_ -> runRight $ makeConnection a b
+  ("", "", DOWN _ _) <- nGet a
+  ("", "", DOWN _ _) <- nGet b
+  _ <- runRight $ synchronizeRatchet a bId PQSupportOn True
+  _ <- runRight $ synchronizeRatchet b aId PQSupportOn True
+  raiseKeptMax a bId
+  raiseKeptMax b aId
+  mapM_ @[] (`setE2EVersionSwitches` E2EVersionSwitches True) [a, b]
+  withSmpServerStoreMsgLogOn ps testPort $ \_ -> do
+    concurrently_
+      (getInAnyOrder a [ratchetSyncP' bId RSAgreed, serverUpP])
+      (getInAnyOrder b [ratchetSyncP' aId RSAgreed, serverUpP])
+    (x, yId, y, xId) <-
+      race (get a) (get b) >>= \case
+        Left r -> (a, bId, b, aId) <$ (r `shouldSatisfy` refusedP bId)
+        Right r -> (b, aId, a, bId) <$ (r `shouldSatisfy` refusedP aId)
+    runRight_ $ do
+      ConnectionStats {ratchetSyncState = rssX} <- getConnectionServers x yId
+      ConnectionStats {ratchetSyncState = rssY} <- getConnectionServers y xId
+      liftIO $ (rssX, rssY) `shouldBe` (RSRequired, RSAgreed)
+      Left A.CMD {cmdErr = PROHIBITED} <- liftIO . runExceptT $ sendMessage x yId SMP.noMsgFlags "hello"
+      _ <- synchronizeRatchet x yId PQSupportOn False
+      get x =##> ratchetSyncP yId RSAgreed
+      get y =##> ratchetSyncP xId RSAgreed
+      get x =##> ratchetSyncP yId RSOk
+      get y =##> ratchetSyncP xId RSOk
+      exchangeMessages x yId y xId
+      codes <- getConnectionVerifyCodes x yId
+      liftIO $ isJust (codeTranscript codes) `shouldBe` True
+  where
+    raiseKeptMax :: AgentClient -> ConnId -> IO ()
+    raiseKeptMax c connId = withTransaction (store $ agentEnv c) $ \db -> do
+      Right (_, Just (KOKeyMessage (RatchetKeyMessage e2eParams _))) <- getRatchetX3dhKeys db connId
+      setKeptOffer db connId $ KOKeyMessage $ RatchetKeyMessage e2eParams $ CR.VersionE2E 4
+    refusedP :: ConnId -> AEntityTransmission 'AEConn -> Bool
+    refusedP cId = \case
+      (_, cId', RSYNC RSRequired (Just RATCHET_SYNC) _) -> cId' == cId
+      _ -> False
 
 testConnectionVerifyCodes :: (HasCallStack, HasTestEnv) => IO ()
 testConnectionVerifyCodes =

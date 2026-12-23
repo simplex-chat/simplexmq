@@ -377,9 +377,14 @@ connectionRequestTests =
       smpEncodingTest $ AgentServiceResponse "service response payload"
       smpEncodingTest $ AgentRejection "rejected: not allowed"
     it "should serialize and parse ratchet key info" $ do
-      smpDecode "R" `shouldBe` Right (AgentRatchetInfo RatchetInfo {answeredKeyHash = Nothing})
-      smpDecode "R1\3abcdef" `shouldBe` Right (AgentRatchetInfo RatchetInfo {answeredKeyHash = Just "abc"})
-      smpEncodingTest $ AgentRatchetInfo RatchetInfo {answeredKeyHash = Just "0123456789abcdef0123456789abcdef"}
+      smpDecode "R" `shouldBe` Right (AgentRatchetInfo RatchetInfo {answeredKeyHash = Nothing, infoMaxVersion = Nothing})
+      smpDecode "R1\3abcd" `shouldBe` Right (AgentRatchetInfo RatchetInfo {answeredKeyHash = Just "abc", infoMaxVersion = Nothing})
+      smpDecode "R1\3abc\0\4def" `shouldBe` Right (AgentRatchetInfo RatchetInfo {answeredKeyHash = Just "abc", infoMaxVersion = Just (VersionE2E 4)})
+      smpDecode "R0\0\4" `shouldBe` Right (AgentRatchetInfo RatchetInfo {answeredKeyHash = Nothing, infoMaxVersion = Just (VersionE2E 4)})
+      smpEncodingTest $ AgentRatchetInfo RatchetInfo {answeredKeyHash = Just "0123456789abcdef0123456789abcdef", infoMaxVersion = Nothing}
+      smpEncodingTest $ AgentRatchetInfo RatchetInfo {answeredKeyHash = Just "0123456789abcdef0123456789abcdef", infoMaxVersion = Just (VersionE2E 4)}
+      smpEncodingTest $ AgentRatchetInfo RatchetInfo {answeredKeyHash = Nothing, infoMaxVersion = Just (VersionE2E 3)}
+      smpEncode (AgentRatchetInfo RatchetInfo {answeredKeyHash = Just "abc", infoMaxVersion = Just (VersionE2E 4)}) `shouldBe` "R1\3abc\0\4"
     it "should serialize and parse kept offers" $ do
       smpEncodingTest $ KORange $ mkVersionRange (VersionE2E 3) (VersionE2E 4)
       smpEncodingTest $ KOInvitation invConnRequest
@@ -392,6 +397,20 @@ connectionRequestTests =
       transcriptEncodingTest $ ConnectTranscript (invitationOffer invConnRequest) testReply
       transcriptEncodingTest $ ConnectTranscript (invitationOffer invConnRequest) acceptedReply
       transcriptEncodingTest $ ConnectTranscript (addressOffer connReqData (RatchetKeyId "key", testE2ERatchetParams)) testReply
+      transcriptEncodingTest $ RenegotiationTranscript (keyMessage $ VersionE2E 4) (keyMessage $ VersionE2E 3)
+      transcriptEncodingTest $ RenegotiationTranscript (RatchetKeyMessage (E2ERatchetParams (VersionE2E 3) testDhPubKey testDhPubKey (Just $ RKParamsProposed kemKey)) (VersionE2E 4)) (keyMessage $ VersionE2E 4)
+    it "should hash renegotiations that differ in a maximum version or in the order of key messages differently" $ do
+      g <- C.newRandom
+      dhKey' <- fst <$> atomically (C.generateKeyPair g)
+      let hashOf offerMsg replyMsg = (\(TranscriptHash h) -> h) $ transcriptHash $ RenegotiationTranscript offerMsg replyMsg
+          otherMsg = RatchetKeyMessage (E2ERatchetParams (VersionE2E 3) dhKey' testDhPubKey Nothing) (VersionE2E 4)
+          base = hashOf (keyMessage $ VersionE2E 4) otherMsg
+      forM_ @[]
+        [ hashOf (keyMessage $ VersionE2E 3) otherMsg,
+          hashOf (keyMessage $ VersionE2E 4) (RatchetKeyMessage (E2ERatchetParams (VersionE2E 3) dhKey' testDhPubKey Nothing) (VersionE2E 3)),
+          hashOf otherMsg (keyMessage $ VersionE2E 4)
+        ]
+        (`shouldNotBe` base)
     it "should hash setups that differ in any field of the offer or the reply differently" $ do
       g <- C.newRandom
       dhKey' <- fst <$> atomically (C.generateKeyPair g)
@@ -428,6 +447,8 @@ connectionRequestTests =
     transcriptEncodingTest t = (smpEncode <$> smpDecode @SetupTranscript (smpEncode t)) `shouldBe` Right (smpEncode t)
     testReply :: SndE2ERatchetParams 'C.X448
     testReply = AE2ERatchetParams SRKSProposed $ E2ERatchetParams (VersionE2E 4) testDhPubKey testDhPubKey Nothing
+    keyMessage :: VersionE2E -> RatchetKeyMessage
+    keyMessage = RatchetKeyMessage (E2ERatchetParams (VersionE2E 3) testDhPubKey testDhPubKey Nothing)
     smpEncodingTest :: (Encoding a, Eq a, Show a, HasCallStack) => a -> Expectation
     smpEncodingTest a = smpDecode (smpEncode a) `shouldBe` Right a
 

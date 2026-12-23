@@ -988,15 +988,19 @@ instance Encoding AgentMessage where
       'J' -> AgentRejection . unTail <$> smpP
       _ -> fail "bad AgentMessage"
 
-data RatchetInfo = RatchetInfo {answeredKeyHash :: Maybe ByteString}
+data RatchetInfo = RatchetInfo
+  { answeredKeyHash :: Maybe ByteString,
+    infoMaxVersion :: Maybe VersionE2E
+  }
   deriving (Eq, Show)
 
 instance Encoding RatchetInfo where
-  smpEncode RatchetInfo {answeredKeyHash} = smpEncode answeredKeyHash
+  smpEncode RatchetInfo {answeredKeyHash, infoMaxVersion} = smpEncode answeredKeyHash <> maybe "" smpEncode infoMaxVersion
   smpP = do
     answeredKeyHash <- smpP <|> pure Nothing
+    infoMaxVersion <- optional smpP
     _ <- A.takeByteString
-    pure RatchetInfo {answeredKeyHash}
+    pure RatchetInfo {answeredKeyHash, infoMaxVersion}
 
 -- internal type for storing message type in the database
 data AgentMessageType
@@ -1499,16 +1503,27 @@ instance Encoding TranscriptOffer where
       'C' -> TOAddress <$> smpP <*> (unLarge <$$> smpP) <*> smpP <*> smpP
       _ -> fail "bad TranscriptOffer"
 
-data SetupTranscript = ConnectTranscript TranscriptOffer (SndE2ERatchetParams 'C.X448)
+data SetupTranscript
+  = ConnectTranscript TranscriptOffer (SndE2ERatchetParams 'C.X448)
+  | RenegotiationTranscript RatchetKeyMessage RatchetKeyMessage
   deriving (Show)
 
 instance Encoding SetupTranscript where
-  smpEncode (ConnectTranscript offer reply) = smpEncode (setupSuite reply) <> smpEncode ('O', offer, 'R', reply)
+  smpEncode = \case
+    ConnectTranscript offer reply -> smpEncode (setupSuite reply) <> smpEncode ('O', offer, 'R', reply)
+    RenegotiationTranscript offerMsg replyMsg -> smpEncode SuiteX448 <> smpEncode ('O', offerMsg, 'R', replyMsg)
   smpP = do
     suite <- smpP
-    offer <- A.char 'O' *> smpP
-    reply <- A.char 'R' *> smpP
-    if suite == setupSuite reply then pure $ ConnectTranscript offer reply else fail "bad transcript suite"
+    A.char 'O' *> (connect suite <|> renegotiation suite)
+    where
+      connect suite = do
+        offer <- smpP
+        reply <- A.char 'R' *> smpP
+        if suite == setupSuite reply then pure $ ConnectTranscript offer reply else fail "bad transcript suite"
+      renegotiation suite = do
+        offerMsg <- smpP
+        replyMsg <- A.char 'R' *> smpP
+        if suite == SuiteX448 then pure $ RenegotiationTranscript offerMsg replyMsg else fail "bad transcript suite"
 
 setupSuite :: SndE2ERatchetParams 'C.X448 -> E2ESuite
 setupSuite (AE2ERatchetParams s _) = case s of

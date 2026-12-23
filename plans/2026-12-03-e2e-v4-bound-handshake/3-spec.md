@@ -144,7 +144,7 @@ data RatchetInfo = RatchetInfo
   }
 ```
 
-`smpEncode` writes `(answeredKeyHash, maxVersion)`; `smpP` reads `answeredKeyHash <- smpP <|> pure Nothing`, then `infoMaxVersion <- optional smpP`, then `A.takeByteString`.
+`smpEncode` writes `answeredKeyHash`, then the maximum when present, without a prefix; the agent always sends it. `smpP` reads `answeredKeyHash <- smpP <|> pure Nothing`, then `infoMaxVersion <- optional smpP`, then `A.takeByteString`.
 
 ## 2. State machines
 
@@ -161,17 +161,18 @@ data RatchetInfo = RatchetInfo
 
 Other transitions are unchanged (`cryptoErrToSyncState`, `resetRatchetSync`). The "first message under the new ratchet" is the first message decrypted with a ratchet whose `rcPeerMaxVersion` is `Nothing` and whose `rcRcv` was `Nothing` before decryption.
 
-`agentRatchetDecrypt'` (A:4283-4289) is a store function: it refuses a ratchet with `rc_refused` set, and returns with the message a `FirstMessage {agreed, ownMax, headerMax}` when the message is the first under its ratchet. Its caller, `agentClientMsg` (A:3589-3607, before `resetRatchetSync`, A:3531-3540), makes the check while the state is Agreed, in its transaction (`withStore`, AC:2477-2478). Its `Left` result reaches `notifySync` (A:3566-3580), which sends `RSYNC RSRequired (Just RATCHET_SYNC)` once, and the message is acknowledged as today:
+A ratchet with `rc_refused` set is refused by `getRatchetForUpdate` (AS), for decryption and for encryption, with `A_CRYPTO RATCHET_SYNC`. `agentRatchetDecrypt'` (A) returns with the message the maximum of the decrypted header, `rcPeerMaxVersion` of the new state. Its caller, `agentClientMsg` (A, before `resetRatchetSync`), makes the check while the state is Agreed, in its transaction (`withStore`, AC:2480-2481), with the ratchet before decryption. Its `Left` result reaches `notifySync` (A), which sends `RSYNC RSRequired (Just RATCHET_SYNC)`, and the message is acknowledged as today:
 
 ```
-onDecrypted(conn, firstMessage_) = case firstMessage_ of
-  Just FirstMessage {agreed, ownMax, headerMax}
-    | syncState conn == Agreed && agreed < min ownMax headerMax ->
-        setRatchetRefused; setConnRatchetSync Required; return Left (AGENT (A_CRYPTO RATCHET_SYNC)) -- RSYNC sent by notifySync
-  _ -> process the message as today
+firstMessageRefused rc headerMax_ =                     -- rc before decryption
+  rcRcv rc == Nothing && rcPeerMaxVersion rc == Nothing && headerMax_ == Just headerMax
+    && current (rcVersion rc) < min (maxSupported (rcVersion rc)) headerMax
+
+onDecrypted = when (syncState == Agreed && firstMessageRefused rc headerMax_) $
+  setRatchetRefused; setConnRatchetSync Required; return Left (AGENT (A_CRYPTO RATCHET_SYNC)) -- RSYNC sent by notifySync
 ```
 
-`ownMax` is `maxSupported (rcVersion rc)` at the creation of the ratchet, the maximum sent in own `ratchetInfo`.
+`current` is the agreed version, and `maxSupported` the maximum sent in own `ratchetInfo`, both set at the creation of the ratchet; the header of the first message has the maximum kept at creation (`rcEncryptHeader`, `rcNs == 0 && rcPN == 0`).
 
 ### Key set of an address (R15)
 
@@ -310,9 +311,9 @@ maxSupported'
 ```
 
 Renegotiation (R14, R16):
-- `synchronizeRatchet'`, `sendReplyKey`: keys at version 3; `ratchetInfo` with own maximum; own key message stored as `KOKeyMessage`.
-- `newRatchetKey`: the other maximum from `infoMaxVersion` (3 when absent); version = `min ownMax peerMax`; with version 4, `th` of `RenegotiationTranscript` ordered by key hash; `RDerivationV4 th`.
-- `agentRatchetDecrypt'`: with `rc_refused` set, a message is not decrypted (`A_CRYPTO RATCHET_SYNC`); otherwise it returns `FirstMessage` with the message, as section 2 states. The check, the refusal mark and the state Required are in its caller (A:3589-3607), and `RSYNC` is sent by `notifySync`.
+- `synchronizeRatchet'`, `sendReplyKey`: keys at version 3; `ratchetInfo` with own maximum (`storeRatchetKey` takes it). `synchronizeRatchet'` stores its key message as `KOKeyMessage` with its keys (`setRatchetX3dhKeys` takes the kept offer); the key message of `sendReplyKey` is used at once, with the ratchet created from it.
+- `newRatchetKey`: the other maximum from `infoMaxVersion` (3 when absent, unparsed or below 3); own maximum from `KOKeyMessage` (3 without it) or, for a reply, the offered maximum; `RatchetVersions {current = min ownMax peerMax, maxSupported = ownMax}`; with version 4, `th` of `RenegotiationTranscript` ordered by key hash; `RDerivationV4 th`.
+- `getRatchetForUpdate` refuses a ratchet with `rc_refused` set (`A_CRYPTO RATCHET_SYNC`); `agentRatchetDecrypt'` returns the decrypted header's maximum with the message; the check of section 2, the refusal mark and the state Required are in its caller, `agentClientMsg`, and `RSYNC` is sent by `notifySync`.
 
 Codes (R12): `createSndRatchet` and `createRatchet` (AS:1474-1532) write `rc_verify_code_transcript` and `rc_peer_max_version` in their `INSERT` and `ON CONFLICT` updates; `ratchetVerifyCodes` and `verifyCodesRow` include the transcript code; `getRatchetVerifyCodes :: DB.Connection -> CR.VersionE2E -> [ConnId] -> IO (Map ConnId ConnVerifyCodes)` (AS:1534-1567) reads both columns with the cached codes and takes the offered maximum, passed by the agent (A:2902-2907) as `maxVersion (offeredE2EVRange supported switches)`; it sets `upgradeVersion4 = isNothing codeTranscript && peerMax >= 4 && offeredMax >= 4`, as the refusal alone also offers version 4.
 
@@ -322,7 +323,7 @@ Short links (R1): `getConnShortLink'` adds `keyHash srv == keyHash srv'` to its 
 
 ### Agent/Store/AgentStore.hs
 
-Functions for the new columns: `createRatchetX3dhKeys` stores the kept offer with the keys, `getRatchetX3dhKeys` returns it with them, `setKeptOffer`, `getNewestPublishedAddressKeys`, `getAddressKeysRow` (range, request, publication), `markAddressKeysPublished`, `setRatchetRefused`; changes of `createSndRatchet`, `createRatchet`, `updateRatchet`, `getRatchetVerifyCodes`, `deleteOldAddressRatchetKeys`, `createAddressRatchetKeys`.
+Functions for the new columns: `createRatchetX3dhKeys` stores the kept offer with the keys, `getRatchetX3dhKeys` returns it with them, `setKeptOffer`, `getNewestPublishedAddressKeys`, `getAddressKeysRow` (range, request, publication), `markAddressKeysPublished`, `setRatchetRefused`; changes of `createSndRatchet`, `createRatchet`, `updateRatchet`, `getRatchetVerifyCodes`, `deleteOldAddressRatchetKeys`, `createAddressRatchetKeys`, `setRatchetX3dhKeys` (the kept offer) and `getRatchetForUpdate` (the refusal mark).
 
 ### Protocol documents
 
