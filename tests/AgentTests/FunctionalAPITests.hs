@@ -4867,7 +4867,7 @@ testServerInformation =
       serverCountry = Nothing
     }
 
-testE2EVersionMatrix :: HasTestEnv => (ASrvTransport, AStoreType) -> (AgentClient -> AgentClient -> ExceptT AgentErrorType IO (ConnId, ConnId)) -> Spec
+testE2EVersionMatrix :: (ASrvTransport, AStoreType) -> (AgentClient -> AgentClient -> ExceptT AgentErrorType IO (ConnId, ConnId)) -> Spec
 testE2EVersionMatrix ps connect = do
   it "both off: version 3" $ withSmpServer ps $ testE2EVersion agentCfg agentCfg connect False False False
   it "first on, second off: version 3" $ withSmpServer ps $ testE2EVersion agentCfg agentCfg connect True False False
