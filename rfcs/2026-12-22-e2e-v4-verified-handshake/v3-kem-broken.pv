@@ -1,0 +1,10 @@
+(* Version 3, paths 1 and 2: sntrup761 broken, X448 holds. An active attacker on the link channel and on the
+   network, with every KEM private key.
+   Run: run.sh v3-kem-broken.pv primitives v3 *)
+
+query cd: bitstring, o1: bitstring, r1: bitstring, p1: bitstring, o2: bitstring, r2: bitstring, p2: bitstring;
+  (* B1: equal codes: the replying party's first message stays secret *)
+  event(OfferDone(cd, o1, r1, p1)) && event(ReplySent(cd, o2, r2, p2)) && attacker(p2).
+
+process
+  (!Offerer3(hidden, c, true)) | (!Replier3(hidden, c, true))

@@ -20,6 +20,7 @@ module Simplex.Messaging.Crypto.ShortLink
     encryptFixedData,
     encryptUserData,
     decryptLinkData,
+    decryptFixedData,
     decryptUnverifiedUserData,
   )
 where
@@ -103,23 +104,25 @@ encryptData g k len s = do
 
 decryptLinkData :: forall c. ConnectionModeI c => LinkKey -> C.SbKey -> QueueLinkData -> Either AgentErrorType (FixedLinkData c, ConnLinkData c)
 decryptLinkData linkKey k (encFD, encMD) = do
-  (sig1, fd) <- decryptSigned k encFD
+  fd'@FixedLinkData {rootKey} <- decryptFixedData linkKey k encFD
   (sig2, md) <- decryptSigned k encMD
-  fd'@FixedLinkData {rootKey} <- decodeLinkData fd
   md' <- decodeLinkData @(ConnLinkData c) md
   let signedBy k' = C.verify' k' sig2 md
-  if
-    | LinkKey (C.sha3_256 fd) /= linkKey -> linkErr "link data hash"
-    | not (C.verify' rootKey sig1 fd) -> linkErr "link data signature"
-    | otherwise -> case md' of
-        InvitationLinkData {} -> unless (signedBy rootKey) $ linkErr "user data signature"
-        ContactLinkData _ UserContactData {owners} -> do
-          first (AGENT . A_LINK) $ validateLinkOwners rootKey owners
-          unless (signedBy rootKey || any (signedBy . ownerKey) owners) $ linkErr "user data signature"
+  case md' of
+    InvitationLinkData {} -> unless (signedBy rootKey) $ linkDataErr "user data signature"
+    ContactLinkData _ UserContactData {owners} -> do
+      first (AGENT . A_LINK) $ validateLinkOwners rootKey owners
+      unless (signedBy rootKey || any (signedBy . ownerKey) owners) $ linkDataErr "user data signature"
   Right (fd', md')
-  where
-    linkErr :: String -> Either AgentErrorType ()
-    linkErr = Left . AGENT . A_LINK
+
+decryptFixedData :: ConnectionModeI c => LinkKey -> C.SbKey -> EncDataBytes -> Either AgentErrorType (FixedLinkData c)
+decryptFixedData linkKey k encFD = do
+  (sig, fd) <- decryptSigned k encFD
+  fd'@FixedLinkData {rootKey} <- decodeLinkData fd
+  if
+    | LinkKey (C.sha3_256 fd) /= linkKey -> linkDataErr "link data hash"
+    | not (C.verify' rootKey sig fd) -> linkDataErr "link data signature"
+    | otherwise -> Right fd'
 
 decryptUnverifiedUserData :: ConnectionModeI c => C.SbKey -> QueueLinkData -> Either AgentErrorType (ConnLinkData c)
 decryptUnverifiedUserData k (_, encMD) = decodeLinkData . snd =<< decryptSigned k encMD
@@ -132,3 +135,6 @@ decryptSigned k (EncDataBytes d) = do
 
 decodeLinkData :: Encoding a => ByteString -> Either AgentErrorType a
 decodeLinkData = first (const $ AGENT $ A_MESSAGE "parse link data") . smpDecode
+
+linkDataErr :: String -> Either AgentErrorType a
+linkDataErr = Left . AGENT . A_LINK

@@ -1,0 +1,15 @@
+(* Version 3, paths 1 and 2: what an offering party that completes a setup with a KEM secret has, without
+   codes. An active attacker on the link channel and on the network; X448 and sntrup761 hold.
+   Run: run.sh v3-honest.pv primitives v3 *)
+
+query cd1: bitstring, cd2: bitstring, p1: bitstring, p2: bitstring,
+      q1: bitstring, d1: bitstring, m1: version, a1: G, b1: G, pk1: kempk,
+      q2: bitstring, d2: bitstring, m2: version, a2: G, b2: G,
+      v1: version, x1: G, y1: G, ct1: kemct, kr1: kempk, v2: version, y2: G, kr2: kempk;
+  (* K2 (TOB-SMPLXCHAT-1): an offering party that completes a setup with a KEM secret with an honest replying
+     party has the KEM key and ciphertext that this party used *)
+  event(OfferDone(cd1, offerI(q1, d1, m1, a1, b1, kemKey(pk1)), reply(v1, x1, y1, kemAcc(ct1, kr1)), p1)) && event(HonestReply(x1))
+  ==> event(ReplySent(cd2, offerI(q2, d2, m2, a2, b2, kemKey(pk1)), reply(v2, x1, y2, kemAcc(ct1, kr2)), p2)).
+
+process
+  (!Offerer3(hidden, hidden, true)) | (!Replier3(hidden, hidden, true))

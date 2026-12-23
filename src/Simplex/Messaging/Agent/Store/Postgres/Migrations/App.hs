@@ -18,6 +18,7 @@ import Simplex.Messaging.Agent.Store.Postgres.Migrations.M20260823_snd_files_ent
 import Simplex.Messaging.Agent.Store.Postgres.Migrations.M20260919_ratchet_verify_codes
 import Simplex.Messaging.Agent.Store.Postgres.Migrations.M20260929_ratchet_indexes
 import Simplex.Messaging.Agent.Store.Postgres.Migrations.M20261008_rcv_switch_status
+import Simplex.Messaging.Agent.Store.Postgres.Migrations.M20261222_e2e_v4
 import Simplex.Messaging.Agent.Store.Shared (Migration (..))
 
 schemaMigrations :: [(String, Text, Maybe Text)]
@@ -35,7 +36,8 @@ schemaMigrations =
     ("20260823_snd_files_entitlement", m20260823_snd_files_entitlement, Just down_m20260823_snd_files_entitlement),
     ("20260919_ratchet_verify_codes", m20260919_ratchet_verify_codes, Just down_m20260919_ratchet_verify_codes),
     ("20260929_ratchet_indexes", m20260929_ratchet_indexes, Just down_m20260929_ratchet_indexes),
-    ("20261008_rcv_switch_status", m20261008_rcv_switch_status, Just down_m20261008_rcv_switch_status)
+    ("20261008_rcv_switch_status", m20261008_rcv_switch_status, Just down_m20261008_rcv_switch_status),
+    ("20261222_e2e_v4", m20261222_e2e_v4, Just down_m20261222_e2e_v4)
   ]
 
 -- | The list of migrations in ascending order by date

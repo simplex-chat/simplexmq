@@ -1,4 +1,4 @@
-Version 1, 2024-06-22
+Version 2, 2026-12-23
 
 # Post-quantum resistant augmented double ratchet algorithm (PQDR)
 
@@ -18,6 +18,12 @@ Version 1, 2024-06-22
   - [Encrypted message header](#encrypted-message-header)
   - [Plaintext message header](#plaintext-message-header)
   - [KEM state machine](#kem-state-machine)
+- [Versions and key derivations](#versions-and-key-derivations)
+  - [Setup transcript](#setup-transcript)
+  - [Initial keys](#initial-keys)
+  - [Root key derivation](#root-key-derivation)
+  - [Security codes](#security-codes)
+  - [Check of DH outputs](#check-of-dh-outputs)
 - [Implementation considerations](#implementation-considerations)
 - [Chosen KEM algorithm](#chosen-kem-algorithm)
 - [Summary](#summary)
@@ -271,6 +277,142 @@ PQ encryption can be enabled or disabled during a connection's lifetime. The KEM
 - **Accepted** (`acceptedKEM`): The party received the other's encapsulation key, performed encapsulation (KEM #1), and includes both the ciphertext and its own new encapsulation key (for KEM #2). This is the steady state for active PQ encryption.
 
 The transition from Proposed to Accepted happens when a party receives a message containing KEM parameters (either Proposed or Accepted) and responds with its own Accepted parameters. Once both parties are in Accepted state, the double PQ KEM augmentation described in the algorithm above operates in each DH ratchet step.
+
+## Versions and key derivations
+
+The e2e encryption version of a connection is agreed when the connection is set up,
+as described in [agent protocol](./agent-protocol.md#e2e-encryption-versions).
+Versions 3 and 4 are supported.
+In version 4, the algorithm, the header and the message encryption of version 3 are kept,
+and two derivations are changed:
+
+- the initial keys are derived with the hash of the setup transcript as context;
+- each derivation of the root key is also made from the DH public keys of its ratchet step and,
+  with a KEM shared secret, from the KEM key and ciphertext.
+
+The keys of a ratchet created at version 4 are derived with the version-4 derivations for the lifetime of the ratchet.
+The keys of a ratchet created at version 3 are derived with the version-3 derivations,
+also after its current version is raised by message headers.
+
+Notation: `||` is concatenation; `DH(a, b)` is the X448 output of a public and a private key (56 bytes);
+`pub(k)` is a raw public key (56 bytes for X448, 1158 for sntrup761);
+`HKDF(salt, ikm, info, n)` is HKDF-SHA512 with an output of `n` bytes, split into the results in their order.
+
+### Setup transcript
+
+In a setup, the offering party sends its keys first, in the offer, and the replying party creates its keys from them
+and sends them in the reply.
+The offer and the reply of each kind of setup are listed in
+[agent protocol](./agent-protocol.md#e2e-encryption-versions).
+The transcript of a setup:
+
+```abnf
+setupTranscript = suite %s"O" offer %s"R" reply
+
+suite = suiteX448 / suiteX448Sntrup761
+suiteX448 = %s"SimpleXE2Ev4X448" ; a setup without a KEM shared secret
+suiteX448Sntrup761 = %s"SimpleXE2Ev4X448SNTRUP761" ; a setup with a KEM shared secret
+
+offer = invitationOffer / addressOffer
+invitationOffer = %s"I" offerQueues offerClientData offerE2E ; 1-time invitation, or the invitation of a requester
+addressOffer = %s"C" offerQueues offerClientData ratchetKeyId offerE2E ; contact address with ratchet keys
+offerQueues = length 1*offerQueue
+offerQueue = smpClientMaxVersion serverKeyHash senderId smpDhPublicKey optQueueMode
+smpClientMaxVersion = version
+optQueueMode = %s"0" / (%s"1" queueMode)
+offerClientData = %s"0" / (%s"1" largeString)
+offerE2E = e2eMaxVersion e2eDhKey e2eDhKey kemParams
+e2eMaxVersion = version
+
+reply = e2eChosenVersion e2eDhKey e2eDhKey kemParams
+e2eChosenVersion = version
+```
+
+The names without a definition here are defined in the ABNF of link data in
+[agent protocol](./agent-protocol.md#link-data-encryption).
+The suite labels are raw bytes without a length prefix.
+Each party encodes the offer from its own data:
+the offering party from the offer that it created and kept with its keys,
+the replying party from the offer that it parsed.
+In this encoding:
+
+- a server is entered by its key hash, without its hosts and port;
+- a version range is entered by its maximum: minimum versions are raised in parsing,
+  and a maximum is changed only when it is below the minimum supported version;
+- the link scheme and the agent version range are left out;
+- a queue without a mode is entered with the contact mode, as link data parsing sets it;
+- every other value is entered as it is in the connection request.
+
+The offer of a contact address contains the client data of the address's connection request in its fixed link data;
+the profile and the other user data are outside the transcript.
+
+The transcript of a renegotiation, with the ratchet key message of the offering party first:
+
+```abnf
+renegotiationTranscript = suiteX448 %s"O" keyMessage %s"R" keyMessage
+keyMessage = e2eVersion e2eDhKey e2eDhKey kemParams maxVersion
+  ; rcvE2EEncryptionParams of agentRatchetKey, and maxVersion of its ratchetInfo (3 when absent or below 3)
+e2eVersion = version
+maxVersion = version
+```
+
+The keys of a renegotiation are derived without a KEM shared secret, as KEM keys are only proposed in `agentRatchetKey`;
+the proposed KEM keys are in the transcript.
+
+The transcript hash `th` is `SHA3-256(setupTranscript)` or `SHA3-256(renegotiationTranscript)`.
+
+### Initial keys
+
+The initial keys are derived from the X448 keys `offerK1`, `offerK2` of the offer and `replyK1`, `replyK2` of the reply:
+
+```
+dh1 = DH(offerK1, replyK2)
+dh2 = DH(offerK2, replyK1)
+dh3 = DH(offerK2, replyK2)
+ikm = dh1 || dh2 || dh3 [|| ss] ; ss: the KEM shared secret, when the reply has a ciphertext for the KEM key of the offer
+
+version 3: (shared_hka, shared_nhkb, SK) = HKDF(64 zero bytes, ikm, "SimpleXX3DH", 96)
+version 4: (shared_hka, shared_nhkb, SK) = HKDF(64 zero bytes, ikm, "SimpleXX3DHv4" || th, 96)
+```
+
+`SK`, `shared_hka` and `shared_nhkb` are the parameters of the [initialization](#initialization),
+with the replying party as Alice and the offering party as Bob; `bob_dh_key_pair` is the pair of `offerK2`.
+The associated data `AD` is `pub(replyK1) || pub(offerK1)` in both versions.
+
+### Root key derivation
+
+`KDF_RK_HE(RK, ikm)` is computed for each derivation of the root key, the one in `RatchetInitAlicePQ2HE` included:
+
+```
+version 3: (RK', CK, NHK) = HKDF(RK, ikm, "SimpleXRootRatchet", 96)
+
+version 4: stepContext = pub(dhSnd) || pub(dhRcv) [|| pub(kemKey) || kemCiphertext]
+           label = "SimpleXRootRatchetv4"     ; without a KEM shared secret
+                 / "SimpleXRootRatchetKEMv4"  ; with a KEM shared secret
+           (RK', CK, NHK) = HKDF(RK, ikm, label || SHA3-256(stepContext), 96)
+```
+
+- `ikm` is the DH output of the step, followed by the KEM shared secret of the step when it has one.
+- `dhSnd` is the DH ratchet key of the party that sends with the derived chain, and `dhRcv` the key of the other party.
+- `kemCiphertext` is the ciphertext of the KEM shared secret,
+  and `kemKey` the encapsulation key to which it was encapsulated.
+- `RK'`, `CK` and `NHK` are the next root key, chain key and next header key, as in version 3.
+
+### Security codes
+
+| Code | Value | Ratchets |
+|---|---|---|
+| Associated data code | `SHA-256(AD)` | every ratchet |
+| Post-quantum code | `HKDF(64 zero bytes, ikm, "SimpleXVerifyCode", 32)`, with `ikm` of the initial keys | ratchets created by agents that compute it |
+| Transcript code | `SHA3-256("SimpleXTranscriptCode" \|\| th)` | ratchets created at version 4 |
+
+The two parties of one setup compute one transcript code.
+
+### Check of DH outputs
+
+An all-zero X448 output is refused in versions 3 and 4:
+each of `dh1`, `dh2` and `dh3`, and the DH output of each ratchet step.
+A setup with such an output is not completed, and a message whose ratchet step has such an output is not decrypted.
 
 ## Implementation considerations for SimpleX Messaging Protocol
 

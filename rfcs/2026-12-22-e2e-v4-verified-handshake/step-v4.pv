@@ -1,0 +1,20 @@
+(* One generic ratchet step, version 4. The attacker chooses the state before the step, including the root
+   key, delivers every header field, and receives the X448 private keys of the step at once; sntrup761 holds.
+   Run: run.sh step-v4.pv primitives step *)
+
+query rk: bitstring, a: G, b: G, k: kempk, ct: kemct, ks: bitstring, a2: G, b2: G, k2: kempk, ct2: kemct;
+  (* S0: a sending and a receiving step derive the same keys from the same context *)
+  event(StepSnd(rk, a, b, k, ct, ks)) && event(StepRcv(rk, a, b, k, ct, ks));
+  (* R3a: equal keys of two steps with a KEM secret imply the same DH keys, KEM key and ciphertext *)
+  event(StepSnd(rk, a, b, k, ct, ks)) && event(StepRcv(rk, a2, b2, k2, ct2, ks)) ==> a = a2 && b = b2 && k = k2 && ct = ct2;
+  (* R3b: equal keys of two steps without a KEM secret imply the same DH keys *)
+  event(StepSnd0(rk, a, b, ks)) && event(StepRcv0(rk, a2, b2, ks)) ==> a = a2 && b = b2;
+  (* R3c: a step with a KEM secret and a step without one never derive equal keys *)
+  event(StepSnd(rk, a, b, k, ct, ks)) && event(StepRcv0(rk, a2, b2, ks));
+  event(StepSnd0(rk, a, b, ks)) && event(StepRcv(rk, a2, b2, k2, ct2, ks));
+  (* P: the keys of a sending step with a KEM secret for an honest KEM key stay secret, although the attacker
+     knows the root key and the X448 private keys *)
+  event(StepSnd(rk, a, b, k, ct, ks)) && event(HonestKem(k)) && attacker(ks).
+
+process
+  (!StepSender(v4, c)) | (!StepReceiver(v4, c)) | (!StepSender0(v4, c)) | (!StepReceiver0(v4, c))

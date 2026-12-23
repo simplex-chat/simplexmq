@@ -154,10 +154,13 @@ module Simplex.Messaging.Agent.Store.AgentStore
     -- Double ratchet persistence
     createRatchetX3dhKeys,
     getRatchetX3dhKeys,
+    setKeptOffer,
     setRatchetX3dhKeys,
     createAddressRatchetKeys,
     getCurrentAddressRatchetKeys,
     getAddressRatchetKeys,
+    getNewestPublishedAddressKeys,
+    markAddressKeysPublished,
     deleteOldAddressRatchetKeys,
     createSndRatchet,
     getSndRatchet,
@@ -167,6 +170,7 @@ module Simplex.Messaging.Agent.Store.AgentStore
     getRatchetVerifyCodes,
     ratchetVerifyCodes,
     getRatchetForUpdate,
+    setRatchetRefused,
     getSkippedMsgKeys,
     updateRatchet,
     -- Async commands
@@ -341,6 +345,7 @@ import Simplex.Messaging.Protocol.Types
 import Simplex.Messaging.SystemTime
 import Simplex.Messaging.Transport.Client (TransportHost)
 import Simplex.Messaging.Util
+import Simplex.Messaging.Version (VersionRange (..), safeVersionRange, versionToRange)
 import Simplex.Messaging.Version.Internal
 import qualified UnliftIO.Exception as E
 import UnliftIO.STM
@@ -1392,67 +1397,78 @@ deleteSndMsgsExpired db ttl limit = do
     |]
     (cutoffTs, limit)
 
-createRatchetX3dhKeys :: DB.Connection -> ConnId -> CR.RcvE2EPrivRatchetParams 'C.X448 -> IO ()
-createRatchetX3dhKeys db connId (x3dhPrivKey1, x3dhPrivKey2, pqPrivKem) =
-  DB.execute db "INSERT INTO ratchets (conn_id, x3dh_priv_key_1, x3dh_priv_key_2, pq_priv_kem) VALUES (?, ?, ?, ?)" (connId, x3dhPrivKey1, x3dhPrivKey2, pqPrivKem)
+createRatchetX3dhKeys :: DB.Connection -> ConnId -> CR.RcvE2EPrivRatchetParams 'C.X448 -> KeptOffer -> IO ()
+createRatchetX3dhKeys db connId (x3dhPrivKey1, x3dhPrivKey2, pqPrivKem) keptOffer =
+  DB.execute db "INSERT INTO ratchets (conn_id, x3dh_priv_key_1, x3dh_priv_key_2, pq_priv_kem, e2e_offer) VALUES (?, ?, ?, ?, ?)" (connId, x3dhPrivKey1, x3dhPrivKey2, pqPrivKem, keptOffer)
 
-getRatchetX3dhKeys :: DB.Connection -> ConnId -> IO (Either StoreError (CR.RcvE2EPrivRatchetParams 'C.X448))
+getRatchetX3dhKeys :: DB.Connection -> ConnId -> IO (Either StoreError (CR.RcvE2EPrivRatchetParams 'C.X448, Maybe KeptOffer))
 getRatchetX3dhKeys db connId =
   firstRow' keys SEX3dhKeysNotFound $
-    DB.query db "SELECT x3dh_priv_key_1, x3dh_priv_key_2, pq_priv_kem FROM ratchets WHERE conn_id = ?" (Only connId)
+    DB.query db "SELECT x3dh_priv_key_1, x3dh_priv_key_2, pq_priv_kem, e2e_offer FROM ratchets WHERE conn_id = ?" (Only connId)
   where
     keys = \case
-      (Just k1, Just k2, pKem) -> Right (k1, k2, pKem)
+      (Just k1, Just k2, pKem, keptOffer_) -> Right ((k1, k2, pKem), keptOffer_)
       _ -> Left SEX3dhKeysNotFound
 
+setKeptOffer :: DB.Connection -> ConnId -> KeptOffer -> IO ()
+setKeptOffer db connId keptOffer =
+  DB.execute db "UPDATE ratchets SET e2e_offer = ? WHERE conn_id = ?" (keptOffer, connId)
+
 -- used to remember new keys when starting ratchet re-synchronization
-setRatchetX3dhKeys :: DB.Connection -> ConnId -> CR.RcvE2EPrivRatchetParams 'C.X448 -> IO ()
-setRatchetX3dhKeys db connId (x3dhPrivKey1, x3dhPrivKey2, pqPrivKem) =
+setRatchetX3dhKeys :: DB.Connection -> ConnId -> CR.RcvE2EPrivRatchetParams 'C.X448 -> KeptOffer -> IO ()
+setRatchetX3dhKeys db connId (x3dhPrivKey1, x3dhPrivKey2, pqPrivKem) keptOffer =
   DB.execute
     db
     [sql|
       UPDATE ratchets
-      SET x3dh_priv_key_1 = ?, x3dh_priv_key_2 = ?, pq_priv_kem = ?
+      SET x3dh_priv_key_1 = ?, x3dh_priv_key_2 = ?, pq_priv_kem = ?, e2e_offer = ?
       WHERE conn_id = ?
     |]
-    (x3dhPrivKey1, x3dhPrivKey2, pqPrivKem, connId)
+    (x3dhPrivKey1, x3dhPrivKey2, pqPrivKem, keptOffer, connId)
 
-createAddressRatchetKeys :: DB.Connection -> ConnId -> (RatchetKeyId, CR.RcvE2EPrivRatchetParams 'C.X448) -> IO ()
-createAddressRatchetKeys db connId (ratchetKeyId, (x3dhPrivKey1, x3dhPrivKey2, pqPrivKem)) =
+createAddressRatchetKeys :: DB.Connection -> ConnId -> (RatchetKeyId, CR.RcvE2EPrivRatchetParams 'C.X448) -> CR.VersionRangeE2E -> ConnReqUriData -> IO ()
+createAddressRatchetKeys db connId (ratchetKeyId, (x3dhPrivKey1, x3dhPrivKey2, pqPrivKem)) e2eVR crData =
   DB.execute
     db
     [sql|
       INSERT INTO address_ratchet_keys
-        (conn_id, ratchet_key_id, x3dh_priv_key_1, x3dh_priv_key_2, pq_priv_kem)
-      VALUES (?, ?, ?, ?, ?)
+        (conn_id, ratchet_key_id, x3dh_priv_key_1, x3dh_priv_key_2, pq_priv_kem, conn_req, e2e_min_version, e2e_max_version)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     |]
-    (connId, ratchetKeyId, x3dhPrivKey1, x3dhPrivKey2, pqPrivKem)
+    ((connId, ratchetKeyId, x3dhPrivKey1, x3dhPrivKey2, pqPrivKem) :. (Binary $ smpEncode crData, minVersion e2eVR, maxVersion e2eVR))
 
-getCurrentAddressRatchetKeys :: DB.Connection -> ConnId -> IO (Either StoreError (RatchetKeyId, CR.RcvE2EPrivRatchetParams 'C.X448))
+getCurrentAddressRatchetKeys :: DB.Connection -> ConnId -> IO (Either StoreError AddressKeySet)
 getCurrentAddressRatchetKeys db connId =
-  firstRow (\(Only rkId :. pks) -> (rkId, pks)) SEX3dhKeysNotFound $
-    DB.query
-      db
-      [sql|
-        SELECT ratchet_key_id, x3dh_priv_key_1, x3dh_priv_key_2, pq_priv_kem
-        FROM address_ratchet_keys
-        WHERE conn_id = ?
-        ORDER BY address_ratchet_key_id DESC
-        LIMIT 1
-      |]
-      (Only connId)
+  firstRow toAddressKeySet SEX3dhKeysNotFound $
+    DB.query db (addressKeySetQuery <> " WHERE conn_id = ? ORDER BY address_ratchet_key_id DESC LIMIT 1") (Only connId)
 
-getAddressRatchetKeys :: DB.Connection -> ConnId -> RatchetKeyId -> IO (Either StoreError (CR.RcvE2EPrivRatchetParams 'C.X448))
+getAddressRatchetKeys :: DB.Connection -> ConnId -> RatchetKeyId -> IO (Either StoreError AddressKeySet)
 getAddressRatchetKeys db connId ratchetKeyId =
-  firstRow id SEX3dhKeysNotFound $
-    DB.query
-      db
-      [sql|
-        SELECT x3dh_priv_key_1, x3dh_priv_key_2, pq_priv_kem
-        FROM address_ratchet_keys
-        WHERE conn_id = ? AND ratchet_key_id = ?
-      |]
-      (connId, ratchetKeyId)
+  firstRow toAddressKeySet SEX3dhKeysNotFound $
+    DB.query db (addressKeySetQuery <> " WHERE conn_id = ? AND ratchet_key_id = ?") (connId, ratchetKeyId)
+
+getNewestPublishedAddressKeys :: DB.Connection -> ConnId -> IO (Maybe AddressKeySet)
+getNewestPublishedAddressKeys db connId =
+  maybeFirstRow toAddressKeySet $
+    DB.query db (addressKeySetQuery <> " WHERE conn_id = ? AND published_at IS NOT NULL ORDER BY address_ratchet_key_id DESC LIMIT 1") (Only connId)
+
+addressKeySetQuery :: Query
+addressKeySetQuery = "SELECT ratchet_key_id, x3dh_priv_key_1, x3dh_priv_key_2, pq_priv_kem, conn_req, e2e_min_version, e2e_max_version, published_at FROM address_ratchet_keys"
+
+toAddressKeySet :: (Only RatchetKeyId :. CR.RcvE2EPrivRatchetParams 'C.X448) :. (Maybe (Binary ByteString), Maybe CR.VersionE2E, Maybe CR.VersionE2E, Maybe UTCTime) -> AddressKeySet
+toAddressKeySet ((Only keySetId :. keySetKeys) :. (connReq_, minV_, maxV_, publishedAt_)) =
+  AddressKeySet
+    { keySetId,
+      keySetKeys,
+      keySetVRange = fromMaybe (versionToRange CR.pqRatchetE2EEncryptVersion) $ (\minV maxV -> fromMaybe (versionToRange minV) $ safeVersionRange minV maxV) <$> minV_ <*> maxV_,
+      keySetConnReq = eitherToMaybe . smpDecode . fromBinary =<< connReq_,
+      keySetPublished = isJust publishedAt_
+    }
+
+markAddressKeysPublished :: DB.Connection -> ConnId -> RatchetKeyId -> IO ()
+markAddressKeysPublished db connId ratchetKeyId = do
+  ts <- getCurrentTime
+  DB.execute db "UPDATE address_ratchet_keys SET published_at = ? WHERE conn_id = ? AND ratchet_key_id = ? AND published_at IS NULL" (ts, connId, ratchetKeyId)
 
 deleteOldAddressRatchetKeys :: DB.Connection -> ConnId -> Int -> IO ()
 deleteOldAddressRatchetKeys db connId keep =
@@ -1461,15 +1477,15 @@ deleteOldAddressRatchetKeys db connId keep =
     [sql|
       DELETE FROM address_ratchet_keys
       WHERE conn_id = ?
-        AND address_ratchet_key_id NOT IN (
+        AND address_ratchet_key_id < (
           SELECT address_ratchet_key_id
           FROM address_ratchet_keys
-          WHERE conn_id = ?
+          WHERE conn_id = ? AND published_at IS NOT NULL
           ORDER BY address_ratchet_key_id DESC
-          LIMIT ?
+          LIMIT 1 OFFSET ?
         )
     |]
-    (connId, connId, keep)
+    (connId, connId, keep - 1)
 
 createSndRatchet :: DB.Connection -> ConnId -> RatchetX448 -> CR.AE2ERatchetParams 'C.X448 -> IO ()
 createSndRatchet db connId ratchetState (CR.AE2ERatchetParams s (CR.E2ERatchetParams _ x3dhPubKey1 x3dhPubKey2 pqPubKem)) =
@@ -1477,11 +1493,15 @@ createSndRatchet db connId ratchetState (CR.AE2ERatchetParams s (CR.E2ERatchetPa
     db
     [sql|
       INSERT INTO ratchets
-        (conn_id, ratchet_state, rc_verify_code_ad, rc_verify_code_pq, x3dh_pub_key_1, x3dh_pub_key_2, pq_pub_kem) VALUES (?, ?, ?, ?, ?, ?, ?)
+        (conn_id, ratchet_state, rc_peer_max_version, rc_verify_code_ad, rc_verify_code_pq, rc_verify_code_transcript, x3dh_pub_key_1, x3dh_pub_key_2, pq_pub_kem) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (conn_id) DO UPDATE SET
         ratchet_state = EXCLUDED.ratchet_state,
+        rc_peer_max_version = EXCLUDED.rc_peer_max_version,
         rc_verify_code_ad = EXCLUDED.rc_verify_code_ad,
         rc_verify_code_pq = EXCLUDED.rc_verify_code_pq,
+        rc_verify_code_transcript = EXCLUDED.rc_verify_code_transcript,
+        rc_refused = 0,
+        e2e_offer = NULL,
         x3dh_priv_key_1 = NULL,
         x3dh_priv_key_2 = NULL,
         x3dh_pub_key_1 = EXCLUDED.x3dh_pub_key_1,
@@ -1489,21 +1509,22 @@ createSndRatchet db connId ratchetState (CR.AE2ERatchetParams s (CR.E2ERatchetPa
         pq_priv_kem = NULL,
         pq_pub_kem = EXCLUDED.pq_pub_kem
     |]
-    ((connId, ratchetState) :. verifyCodesRow (ratchetVerifyCodes ratchetState) :. (x3dhPubKey1, x3dhPubKey2, CR.ARKP s <$> pqPubKem))
+    ((connId, ratchetState, CR.rcPeerMaxVersion ratchetState) :. verifyCodesRow (ratchetVerifyCodes ratchetState) :. (x3dhPubKey1, x3dhPubKey2, CR.ARKP s <$> pqPubKem))
 
 ratchetVerifyCodes :: RatchetX448 -> ConnVerifyCodes
-ratchetVerifyCodes CR.Ratchet {rcAD, rcVCPQ} = ConnVerifyCodes {codeAD = C.sha256Hash $ unStr rcAD, codePQ = unStr <$> rcVCPQ}
+ratchetVerifyCodes CR.Ratchet {rcAD, rcVCPQ, rcTranscriptCode} =
+  ConnVerifyCodes {codeAD = C.sha256Hash $ unStr rcAD, codePQ = unStr <$> rcVCPQ, codeTranscript = unStr <$> rcTranscriptCode}
 
-verifyCodesRow :: ConnVerifyCodes -> (Binary ByteString, Maybe (Binary ByteString))
-verifyCodesRow ConnVerifyCodes {codeAD, codePQ} = (Binary codeAD, Binary <$> codePQ)
+verifyCodesRow :: ConnVerifyCodes -> (Binary ByteString, Maybe (Binary ByteString), Maybe (Binary ByteString))
+verifyCodesRow ConnVerifyCodes {codeAD, codePQ, codeTranscript} = (Binary codeAD, Binary <$> codePQ, Binary <$> codeTranscript)
 
-getSndRatchet :: DB.Connection -> ConnId -> CR.VersionE2E -> IO (Either StoreError (RatchetX448, CR.AE2ERatchetParams 'C.X448))
-getSndRatchet db connId v =
+getSndRatchet :: DB.Connection -> ConnId -> IO (Either StoreError (RatchetX448, CR.AE2ERatchetParams 'C.X448))
+getSndRatchet db connId =
   firstRow' result SEX3dhKeysNotFound $
     DB.query db "SELECT ratchet_state, x3dh_pub_key_1, x3dh_pub_key_2, pq_pub_kem FROM ratchets WHERE conn_id = ?" (Only connId)
   where
     result = \case
-      (Just ratchetState, Just k1, Just k2, pKem_) ->
+      (Just ratchetState@CR.Ratchet {rcVersion = CR.RatchetVersions {current = v}}, Just k1, Just k2, pKem_) ->
         let params = case pKem_ of
               Nothing -> CR.AE2ERatchetParams CR.SRKSProposed (CR.E2ERatchetParams v k1 k2 Nothing)
               Just (CR.ARKP s pKem) -> CR.AE2ERatchetParams s (CR.E2ERatchetParams v k1 k2 (Just pKem))
@@ -1516,12 +1537,16 @@ createRatchet db connId rc =
   DB.execute
     db
     [sql|
-      INSERT INTO ratchets (conn_id, ratchet_state, rc_verify_code_ad, rc_verify_code_pq)
-      VALUES (?, ?, ?, ?)
+      INSERT INTO ratchets (conn_id, ratchet_state, rc_peer_max_version, rc_verify_code_ad, rc_verify_code_pq, rc_verify_code_transcript)
+      VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT (conn_id) DO UPDATE SET
         ratchet_state = EXCLUDED.ratchet_state,
+        rc_peer_max_version = EXCLUDED.rc_peer_max_version,
         rc_verify_code_ad = EXCLUDED.rc_verify_code_ad,
         rc_verify_code_pq = EXCLUDED.rc_verify_code_pq,
+        rc_verify_code_transcript = EXCLUDED.rc_verify_code_transcript,
+        rc_refused = 0,
+        e2e_offer = NULL,
         x3dh_priv_key_1 = NULL,
         x3dh_priv_key_2 = NULL,
         x3dh_pub_key_1 = NULL,
@@ -1529,41 +1554,44 @@ createRatchet db connId rc =
         pq_priv_kem = NULL,
         pq_pub_kem = NULL
     |]
-    ((connId, rc) :. verifyCodesRow (ratchetVerifyCodes rc))
+    ((connId, rc, CR.rcPeerMaxVersion rc) :. verifyCodesRow (ratchetVerifyCodes rc))
 
-getRatchetVerifyCodes :: DB.Connection -> [ConnId] -> IO (Map ConnId ConnVerifyCodes)
-getRatchetVerifyCodes db connIds = do
+getRatchetVerifyCodes :: DB.Connection -> CR.VersionE2E -> [ConnId] -> IO (Map ConnId ConnVerifyCodesInfo)
+getRatchetVerifyCodes db offeredMax connIds = do
   (saved, computed) <- partitionEithers . mapMaybe rowCodes <$> selectCodes
   stored <- saveCodes computed
-  pure $ M.fromList $ saved <> stored
+  pure $ M.fromList $ map toCodes $ saved <> stored
   where
-    rowCodes (connId, codeAD_, codePQ_, rc_) = case codeAD_ of
-      Just codeAD -> Just $ Left $ toCodes (connId, codeAD, codePQ_)
-      Nothing -> Right . (connId,) . ratchetVerifyCodes <$> rc_
-    toCodes (connId, Binary codeAD, codePQ_) = (connId, ConnVerifyCodes {codeAD, codePQ = fromBinary <$> codePQ_})
-    codesRow (connId, cs) = verifyCodesRow cs :. Only connId
+    rowCodes (connId, codeAD_, codePQ_, codeTranscript_, peerMax_, rc_) = case codeAD_ of
+      Just codeAD -> Just $ Left (connId, codeAD, codePQ_, codeTranscript_, peerMax_)
+      Nothing -> (\(codeAD, codePQ, codeTranscript) -> Right (connId, codeAD, codePQ, codeTranscript, peerMax_)) . verifyCodesRow . ratchetVerifyCodes <$> rc_
+    toCodes (connId, Binary codeAD, codePQ_, codeTranscript_, peerMax_) =
+      let codeTranscript = fromBinary <$> codeTranscript_
+          upgradeVersion4 = isNothing codeTranscript && offeredMax >= CR.transcriptE2EEncryptVersion && maybe False (>= CR.transcriptE2EEncryptVersion) peerMax_
+       in (connId, ConnVerifyCodesInfo {verifyCodes = ConnVerifyCodes {codeAD, codePQ = fromBinary <$> codePQ_, codeTranscript}, upgradeVersion4})
+    codesRow (connId, codeAD, codePQ_, codeTranscript_, _) = (codeAD, codePQ_, codeTranscript_, connId)
     codesQuery :: Query
-    codesQuery = "SELECT conn_id, rc_verify_code_ad, rc_verify_code_pq, CASE WHEN rc_verify_code_ad IS NULL THEN ratchet_state END FROM ratchets"
-    selectCodes :: IO [(ConnId, Maybe (Binary ByteString), Maybe (Binary ByteString), Maybe RatchetX448)]
-    saveCodes :: [(ConnId, ConnVerifyCodes)] -> IO [(ConnId, ConnVerifyCodes)]
+    codesQuery = "SELECT conn_id, rc_verify_code_ad, rc_verify_code_pq, rc_verify_code_transcript, rc_peer_max_version, CASE WHEN rc_verify_code_ad IS NULL THEN ratchet_state END FROM ratchets"
+    selectCodes :: IO [(ConnId, Maybe (Binary ByteString), Maybe (Binary ByteString), Maybe (Binary ByteString), Maybe CR.VersionE2E, Maybe RatchetX448)]
+    saveCodes :: [(ConnId, Binary ByteString, Maybe (Binary ByteString), Maybe (Binary ByteString), Maybe CR.VersionE2E)] -> IO [(ConnId, Binary ByteString, Maybe (Binary ByteString), Maybe (Binary ByteString), Maybe CR.VersionE2E)]
 #if defined(dbPostgres)
     selectCodes = DB.query db (codesQuery <> " WHERE conn_id IN ?") (Only (In connIds))
     saveCodes cs =
-      map toCodes
-        <$> DB.returning
-          db
-          [sql|
-            UPDATE ratchets r
-            SET rc_verify_code_ad = COALESCE(r.rc_verify_code_ad, (upd.rc_verify_code_ad :: BYTEA)),
-              rc_verify_code_pq = CASE WHEN r.rc_verify_code_ad IS NULL THEN (upd.rc_verify_code_pq :: BYTEA) ELSE r.rc_verify_code_pq END
-            FROM (VALUES(?, ?, ?)) AS upd(rc_verify_code_ad, rc_verify_code_pq, conn_id)
-            WHERE r.conn_id = (upd.conn_id :: BYTEA)
-            RETURNING r.conn_id, r.rc_verify_code_ad, r.rc_verify_code_pq
-          |]
-          (map codesRow cs)
+      DB.returning
+        db
+        [sql|
+          UPDATE ratchets r
+          SET rc_verify_code_ad = COALESCE(r.rc_verify_code_ad, (upd.rc_verify_code_ad :: BYTEA)),
+            rc_verify_code_pq = CASE WHEN r.rc_verify_code_ad IS NULL THEN (upd.rc_verify_code_pq :: BYTEA) ELSE r.rc_verify_code_pq END,
+            rc_verify_code_transcript = CASE WHEN r.rc_verify_code_ad IS NULL THEN (upd.rc_verify_code_transcript :: BYTEA) ELSE r.rc_verify_code_transcript END
+          FROM (VALUES(?, ?, ?, ?)) AS upd(rc_verify_code_ad, rc_verify_code_pq, rc_verify_code_transcript, conn_id)
+          WHERE r.conn_id = (upd.conn_id :: BYTEA)
+          RETURNING r.conn_id, r.rc_verify_code_ad, r.rc_verify_code_pq, r.rc_verify_code_transcript, r.rc_peer_max_version
+        |]
+        (map codesRow cs)
 #else
     selectCodes = concat <$> mapM (DB.query db (codesQuery <> " WHERE conn_id = ?") . Only) connIds
-    saveCodes cs = cs <$ unless (null cs) (DB.executeMany db "UPDATE ratchets SET rc_verify_code_ad = ?, rc_verify_code_pq = ? WHERE conn_id = ?" $ map codesRow cs)
+    saveCodes cs = cs <$ unless (null cs) (DB.executeMany db "UPDATE ratchets SET rc_verify_code_ad = ?, rc_verify_code_pq = ?, rc_verify_code_transcript = ? WHERE conn_id = ?" $ map codesRow cs)
 #endif
 
 deleteRatchet :: DB.Connection -> ConnId -> IO ()
@@ -1571,13 +1599,21 @@ deleteRatchet db connId =
   DB.execute db "DELETE FROM ratchets WHERE conn_id = ?" (Only connId)
 
 getRatchetForUpdate :: DB.Connection -> ConnId -> IO (Either StoreError RatchetX448)
-getRatchetForUpdate =
+getRatchetForUpdate db connId =
+  firstRow' ratchet SERatchetNotFound $ DB.query db q (Only connId)
+  where
 #if defined(dbPostgres)
-  getRatchet_ (ratchetQuery <> " FOR UPDATE")
+    q = "SELECT ratchet_state, rc_refused FROM ratchets WHERE conn_id = ? FOR UPDATE"
 #else
-  getRatchet_ ratchetQuery
+    q = "SELECT ratchet_state, rc_refused FROM ratchets WHERE conn_id = ?"
 #endif
-{-# INLINE getRatchetForUpdate #-}
+    ratchet = \case
+      (_, BI True) -> Left $ SEAgentError $ AGENT $ A_CRYPTO RATCHET_SYNC
+      (rc_, _) -> maybe (Left SERatchetNotFound) Right rc_
+
+setRatchetRefused :: DB.Connection -> ConnId -> IO ()
+setRatchetRefused db connId =
+  DB.execute db "UPDATE ratchets SET rc_refused = ? WHERE conn_id = ?" (BI True, connId)
 
 getRatchet :: DB.Connection -> ConnId -> IO (Either StoreError RatchetX448)
 getRatchet = getRatchet_ ratchetQuery
@@ -1607,7 +1643,7 @@ getSkippedMsgKeys db connId maxKeys = do
 
 updateRatchet :: DB.Connection -> ConnId -> RatchetX448 -> SkippedMsgDiff -> IO ()
 updateRatchet db connId rc skipped = do
-  DB.execute db "UPDATE ratchets SET ratchet_state = ? WHERE conn_id = ?" (rc, connId)
+  DB.execute db "UPDATE ratchets SET ratchet_state = ?, rc_peer_max_version = ? WHERE conn_id = ?" (rc, CR.rcPeerMaxVersion rc, connId)
   case skipped of
     SMDNoChange -> pure ()
     SMDRemove hk msgN ->

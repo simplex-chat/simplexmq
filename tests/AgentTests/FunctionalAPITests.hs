@@ -99,6 +99,7 @@ import Data.Time.Clock.System (SystemTime (..), getSystemTime)
 import Data.Tuple (swap)
 import Data.Type.Equality (testEquality, (:~:) (Refl))
 import Data.Word (Word16)
+import qualified Data.X509.CertificateStore as XS
 import GHC.Stack (withFrozenCallStack)
 import SMPAgentClient
 import SMPClient
@@ -109,7 +110,7 @@ import Simplex.Messaging.Agent.Env.SQLite (AgentConfig (..), Env (..), InitialAg
 import Simplex.Messaging.Agent.Protocol hiding (CON, CONF, INFO, REQ, SENT)
 import qualified Simplex.Messaging.Agent.Protocol as A
 import Simplex.Messaging.Agent.Store (AgentCommand (AInternalCommand), Connection' (..), InternalCommand (ICAllowSecure, ICDuplexSecure), SomeConn' (..), StoredRcvQueue (..), StoredSndQueue (..))
-import Simplex.Messaging.Agent.Store.AgentStore (createCommand, deleteRatchetKeyHashesExpired, deleteSndMsgsExpired, getConn, getConnIds, getRatchetX3dhKeys)
+import Simplex.Messaging.Agent.Store.AgentStore (createCommand, deleteRatchetKeyHashesExpired, deleteSndMsgsExpired, getConn, getConnIds, getRatchetX3dhKeys, setKeptOffer)
 import Simplex.Messaging.Agent.Store.Common (DBStore (..), withTransaction)
 import Simplex.Messaging.Agent.Store.Interface
 import qualified Simplex.Messaging.Agent.Store.DB as DB
@@ -131,7 +132,7 @@ import Simplex.Messaging.Server.MsgStore.Types (SMSType (..), SQSType (..))
 import Simplex.Messaging.Server.QueueStore.QueueInfo
 import Simplex.Messaging.Server.StoreLog (StoreLogRecord (..))
 import Simplex.Messaging.Transport (ASrvTransport, SMPVersion, VersionSMP, currentServerSMPRelayVersion, minClientSMPRelayVersion, minServerSMPRelayVersion, alpnSupportedSMPHandshakes)
-import Simplex.Messaging.Transport.Server (TransportServerConfig (..))
+import Simplex.Messaging.Transport.Server (ServerCredentials (..), TransportServerConfig (..))
 import Simplex.Messaging.Util (bshow, diffToMicroseconds)
 import Simplex.Messaging.Version (VersionRange (..))
 import qualified Simplex.Messaging.Version as V
@@ -506,6 +507,7 @@ functionalAPITests ps = do
       it "should get 1-time link data after restart" $ testInvitationShortLinkRestart ps
       it "should connect via contact short link after restart" $ testContactShortLinkRestart ps
       it "should connect via added contact short link after restart" $ testAddContactShortLinkRestart ps
+      it "should refuse contact short link with another server key hash" $ testContactShortLinkKeyHash ps
     it "should create and get short links with the old contact queues" $ testOldContactQueueShortLink ps
     it "should connect via prepared connection link" $ testPrepareCreateConnectionLink ps
     it "should connect via prepared invitation link" $ testPrepareCreateInvitationLink ps
@@ -711,6 +713,59 @@ functionalAPITests ps = do
   describe "getConnectionVerifyCodes" $
     it "should return the same codes for both peers" $
       withSmpServer ps testConnectionVerifyCodes
+  describe "E2E encryption version 4" $ do
+    describe "via invitation" $ testE2EVersionMatrix ps makeConnection
+    describe "via contact address" $ testE2EVersionMatrix ps makeContactConnection
+    describe "via short link of address with key set" $ testE2EVersionMatrix ps $ makeKeySetConnection True
+    describe "via full link of address with key set" $ testE2EVersionMatrix ps $ makeKeySetConnection False
+    describe "address key sets" $ do
+      it "should publish a new key set when the offered range changes" $ withSmpServer ps testKeySetRange
+      it "should publish the newest key set without a record of publication" $ withSmpServer ps testKeySetPublication
+      it "should keep a key set until three newer key sets are published" $ testKeySetRemoval ps
+      it "should keep an address without key sets without them" $ withSmpServer ps testNoKeySets
+      it "should refuse a request through an earlier key set with a lower version" $ withSmpServer ps testEarlierKeySetVersion
+      it "should refuse a request through an earlier key set without a KEM key" $ withSmpServer ps testEarlierKeySetKEM
+    it "should agree version 3 with an agent of an earlier release" $
+      withSmpServer ps $ testE2EVersion agentCfg agentCfgRatchetVPrev makeConnection (version4 True) (version4 True) False
+    it "should keep version 3 of existing connections and offer their upgrade" $
+      withSmpServer ps testUpgradeVersion4
+    it "should keep version 4 connections working when version 4 is turned off" $
+      withSmpServer ps testVersion4AfterTurnedOff
+    it "should keep the version chosen when the connection was prepared" $ do
+      withSmpServer ps $ testPreparedJoinVersion True True
+      withSmpServer ps $ testPreparedJoinVersion False False
+    it "should keep the offer fixed when the connection to an address was prepared" $ do
+      withSmpServer ps $ testPreparedContactJoinVersion True True
+      withSmpServer ps $ testPreparedContactJoinVersion False False
+    it "should refuse a setup with a lowered version range" $
+      withSmpServer ps testLoweredVersionRange
+    it "should refuse a setup with a lowered version range in the invitation to an address" $
+      withSmpServer ps testLoweredContactInvitationRange
+    it "should keep the offer of a retried join to an address" $ testRetriedContactJoinVersion ps
+    it "should refuse a setup when the offer was changed" $
+      withSmpServer ps testChangedOffer
+    it "should keep the KEM key in the full link of a version 4 invitation" $ do
+      withSmpServer ps $ testFullLinkKemKey True True
+      withSmpServer ps $ testFullLinkKemKey False False
+    describe "refusal of version 3" $ do
+      it "should offer only version 4" $ withSmpServer ps testRefusalOffers
+      it "should refuse an offer with maximum version 3" $ withSmpServer ps testRefusedVersion3Offer
+      describe "should complete a setup prepared before the refusal was turned on" $ do
+        it "via invitation" $ withSmpServer ps $ testPreparedBeforeRefusal makeInvitationConnection_
+        it "via contact address" $ withSmpServer ps $ testPreparedBeforeRefusal makeContactConnection_
+        it "via short link of address with key set" $ withSmpServer ps $ testPreparedBeforeRefusal $ makeKeySetConnection_ True
+        it "via full link of address with key set" $ withSmpServer ps $ testPreparedBeforeRefusal $ makeKeySetConnection_ False
+    describe "renegotiation" $ do
+      it "both off: version 3" $ withSmpServer ps $ testRenegotiationVersion (version4 False) (version4 False) False
+      it "first on, second off: version 3" $ withSmpServer ps $ testRenegotiationVersion (version4 True) (version4 False) False
+      it "first off, second on: version 3" $ withSmpServer ps $ testRenegotiationVersion (version4 False) (version4 True) False
+      it "both on: version 4" $ withSmpServer ps $ testRenegotiationVersion (version4 True) (version4 True) True
+      it "first with the refusal, second off: version 3" $ withSmpServer ps $ testRenegotiationVersion refusal (version4 False) False
+      it "first off, second with the refusal: version 3" $ withSmpServer ps $ testRenegotiationVersion (version4 False) refusal False
+      it "should keep a renegotiated version 4 connection working when version 4 is turned off" $
+        withSmpServer ps testRenegotiatedVersion4TurnedOff
+      it "should keep the maximum sent in the ratchet key message" $ testRenegotiationKeptMax ps
+      it "should refuse a renegotiation whose maximum versions were lowered" $ testRenegotiationLoweredVersions ps
   describe "Delivery receipts" $ do
     it "should send and receive delivery receipt" $ withSmpServer ps testDeliveryReceipts
     it "should deliver receipt again after client restart without acknowledgement" $ testDuplicateReceipt ps False False
@@ -1586,11 +1641,11 @@ testAcceptContactDRPrepared ratchetDeleted =
         liftIO $ withTransaction (store $ agentEnv alice) (`DB.execute_` "DELETE FROM ratchets")
         Left (CONN NOT_FOUND _) <- tryError $ getConnectionVerifyCodes alice bobId
         pure ()
-      else getConnectionVerifyCodes alice bobId >>= liftIO . (`shouldBe` codes)
+      else getConnectionVerifyCodes alice bobId >>= liftIO . (`shouldBe` codes) . verifyCodes
     void $ acceptContact alice 1 bobId True invId "alice's connInfo" PQSupportOn SMSubscribe
     ("", _, A.CONF confId _ _ "alice's connInfo") <- get bob
     allowConfirmGreet alice bobId bob aliceId confId IKPQOn pqEnc
-    getConnectionVerifyCodes alice bobId >>= liftIO . (`shouldBe` codes)
+    getConnectionVerifyCodes alice bobId >>= liftIO . (`shouldBe` codes) . verifyCodes
 
 runAgentClientContactTestPQ3 :: (HasCallStack, HasTestEnv) => Bool -> (AgentClient, InitialKeys) -> (AgentClient, PQSupport) -> (AgentClient, PQSupport) -> AgentMsgId -> IO ()
 runAgentClientContactTestPQ3 viaProxy (alice, aPQ) (bob, bPQ) (tom, tPQ) baseId = runRight_ $ do
@@ -2279,6 +2334,21 @@ testContactShortLinkRestart ps = withAgentClients2 $ \a b -> do
     (fd4, ContactLinkData _ updatedCtData', _) <- runRight $ getConnShortLink b 1 shortLink
     linkConnReq fd4 `shouldBe` connReq
     updatedCtData' `shouldBe` updatedCtData
+
+testContactShortLinkKeyHash :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testContactShortLinkKeyHash ps@(t, msType) = withAgentClients2 $ \a b -> do
+  let linkData = UserContactLinkData UserContactData {direct = True, owners = [], relays = [], userData = UserLinkData "some user data", ratchetKeys = Nothing}
+  (_, CCLink _ (Just shortLink)) <- withSmpServer ps $
+    runRight $ A.createConnection a NRMInteractive 1 True True SCMContact (Just linkData) Nothing CR.IKPQOn False SMOnlyCreate
+  waitDisconnected a
+  ca2 : _ <- XS.readCertificates "tests/fixtures/ca2.crt"
+  let creds2 = ServerCredentials {caCertificateFile = Just "tests/fixtures/ca2.crt", privateKeyFile = "tests/fixtures/server2.key", certificateFile = "tests/fixtures/server2.crt"}
+      shortLink' = case shortLink of
+        CSLContact sch ct srv k -> CSLContact sch ct srv {keyHash = C.certificateFingerprint ca2} k
+  withSmpServerConfigOn t (updateCfg (cfgMS msType) $ \cfg' -> cfg' {smpCredentials = creds2}) testPort $ \_ ->
+    runExceptT (getConnShortLink b 1 shortLink') >>= \case
+      Left (AGENT (A_LINK "different address")) -> pure ()
+      r -> expectationFailure $ "unexpected result: " <> either show (const "link data") r
 
 testAddContactShortLinkRestart :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
 testAddContactShortLinkRestart ps = withAgentClients2 $ \a b -> do
@@ -3223,7 +3293,7 @@ testRatchetSyncReplayedKey ps = withAgentClients2 $ \alice bob -> do
   ("", "", DOWN _ _) <- nGet alice
   ("", "", DOWN _ _) <- nGet bob2
   _ <- runRight $ synchronizeRatchet bob2 aliceId PQSupportOn False
-  Right pks <- withTransaction (store $ agentEnv bob2) (`getRatchetX3dhKeys` aliceId)
+  Right (pks, _) <- withTransaction (store $ agentEnv bob2) (`getRatchetX3dhKeys` aliceId)
   Right (SomeConn _ (DuplexConnection _ _ (sq :| _))) <- withTransaction (store $ agentEnv bob2) (`getConn` aliceId)
   withSmpServerStoreMsgLogOn ps testPort $ \_ -> do
     concurrently_
@@ -3232,7 +3302,7 @@ testRatchetSyncReplayedKey ps = withAgentClients2 $ \alice bob -> do
     get alice =##> ratchetSyncP bobId RSOk
     get bob2 =##> ratchetSyncP aliceId RSOk
     withTransaction (store $ agentEnv alice) $ \db -> deleteRatchetKeyHashesExpired db 0 100
-    let keyMsg = AgentRatchetKey {agentVersion = currentSMPAgentVersion, e2eEncryption = CR.mkRcvE2ERatchetParams CR.currentE2EEncryptVersion pks, info = ""}
+    let keyMsg = AgentRatchetKey {agentVersion = currentSMPAgentVersion, e2eEncryption = CR.mkRcvE2ERatchetParams CR.pqRatchetE2EEncryptVersion pks, info = ""}
     Right _ <- runReaderT (runExceptT $ sendAgentMessage bob2 sq SMP.noMsgFlags $ smpEncode keyMsg) (agentEnv bob2)
     runRight_ $ exchangeGreetingsMsgIds alice bobId 10 bob2 aliceId 7
   disposeAgentClient bob2
@@ -4825,6 +4895,423 @@ testServerInformation =
       serverCountry = Nothing
     }
 
+testE2EVersionMatrix :: (ASrvTransport, AStoreType) -> (AgentClient -> AgentClient -> ExceptT AgentErrorType IO (ConnId, ConnId)) -> Spec
+testE2EVersionMatrix ps connect = do
+  it "both off: version 3" $ withSmpServer ps $ testE2EVersion agentCfg agentCfg connect (version4 False) (version4 False) False
+  it "first on, second off: version 3" $ withSmpServer ps $ testE2EVersion agentCfg agentCfg connect (version4 True) (version4 False) False
+  it "first off, second on: version 3" $ withSmpServer ps $ testE2EVersion agentCfg agentCfg connect (version4 False) (version4 True) False
+  it "both on: version 4" $ withSmpServer ps $ testE2EVersion agentCfg agentCfg connect (version4 True) (version4 True) True
+  it "first with the refusal, second on: version 4" $ withSmpServer ps $ testE2EVersion agentCfg agentCfg connect refusal (version4 True) True
+  it "first on, second with the refusal: version 4" $ withSmpServer ps $ testE2EVersion agentCfg agentCfg connect (version4 True) refusal True
+
+version4 :: Bool -> E2EVersionSwitches
+version4 v4On = E2EVersionSwitches {version4On = v4On, refuseVersion3 = False}
+
+refusal :: E2EVersionSwitches
+refusal = E2EVersionSwitches {version4On = True, refuseVersion3 = True}
+
+testE2EVersion :: (HasCallStack, HasTestEnv) => AgentConfig -> AgentConfig -> (AgentClient -> AgentClient -> ExceptT AgentErrorType IO (ConnId, ConnId)) -> E2EVersionSwitches -> E2EVersionSwitches -> Bool -> IO ()
+testE2EVersion aCfg bCfg connect aSwitches bSwitches v4 =
+  withAgentClientsCfg2 aCfg bCfg $ \a b -> runRight_ $ do
+    liftIO $ setE2EVersionSwitches a aSwitches
+    liftIO $ setE2EVersionSwitches b bSwitches
+    (aId, bId) <- connect a b
+    exchangeGreetings a bId b aId
+    codesA <- getConnectionVerifyCodes a bId
+    codesB <- getConnectionVerifyCodes b aId
+    liftIO $ do
+      codesA `shouldBe` codesB
+      isJust (codeTranscript $ verifyCodes codesA) `shouldBe` v4
+
+makeContactConnection :: HasCallStack => AgentClient -> AgentClient -> ExceptT AgentErrorType IO (ConnId, ConnId)
+makeContactConnection = makeContactConnection_ $ pure ()
+
+makeContactConnection_ :: HasCallStack => IO () -> AgentClient -> AgentClient -> ExceptT AgentErrorType IO (ConnId, ConnId)
+makeContactConnection_ afterPrepare alice bob = do
+  (_, CCLink qInfo Nothing) <- A.createConnection alice NRMInteractive 1 True True SCMContact Nothing Nothing IKPQOn False SMSubscribe
+  (aliceId, _) <- A.prepareConnectionToJoin bob 1 True qInfo PQSupportOn
+  liftIO afterPrepare
+  _ <- A.joinConnection bob NRMInteractive 1 aliceId True qInfo "bob's connInfo" PQSupportOn SMSubscribe
+  ("", _, A.REQ invId _ _ "bob's connInfo" _ _) <- get alice
+  (bobId, _) <- A.prepareConnectionToAccept alice 1 True invId PQSupportOn
+  _ <- acceptContact alice 1 bobId True invId "alice's connInfo" PQSupportOn SMSubscribe
+  ("", _, A.CONF confId _ _ "alice's connInfo") <- get bob
+  allowConnection bob aliceId confId "bob's connInfo"
+  get alice ##> ("", bobId, A.INFO PQSupportOn "bob's connInfo")
+  get alice ##> ("", bobId, A.CON PQEncOn)
+  get bob ##> ("", aliceId, A.CON PQEncOn)
+  pure (aliceId, bobId)
+
+keySetLinkData :: UserConnLinkData 'CMContact
+keySetLinkData = UserContactLinkData UserContactData {direct = True, owners = [], relays = [], userData = UserLinkData "test user data", ratchetKeys = Nothing}
+
+createKeySetAddress :: AgentClient -> ExceptT AgentErrorType IO (ConnId, ConnShortLink 'CMContact, ConnectionRequestUri 'CMContact)
+createKeySetAddress a = do
+  g <- liftIO C.newRandom
+  rootKey <- atomically $ C.generateKeyPair g
+  linkEntId <- atomically $ C.randomBytes 32 g
+  (ccLink@(CCLink connReq (Just shortLink)), preparedParams) <- A.prepareConnectionLink a 1 rootKey linkEntId True Nothing IKPQOn True Nothing
+  addrConnId <- A.createConnectionForLink a NRMInteractive 1 True ccLink preparedParams keySetLinkData SMSubscribe
+  pure (addrConnId, shortLink, connReq)
+
+makeKeySetConnection :: HasCallStack => Bool -> AgentClient -> AgentClient -> ExceptT AgentErrorType IO (ConnId, ConnId)
+makeKeySetConnection viaShortLink = makeKeySetConnection_ viaShortLink $ pure ()
+
+makeKeySetConnection_ :: HasCallStack => Bool -> IO () -> AgentClient -> AgentClient -> ExceptT AgentErrorType IO (ConnId, ConnId)
+makeKeySetConnection_ viaShortLink afterPrepare alice bob = do
+  (_, shortLink, fullLink) <- createKeySetAddress alice
+  connReq <- if viaShortLink then (\(_, _, cReq) -> cReq) <$> getConnShortLink bob 1 shortLink else pure fullLink
+  (aliceId, _) <- A.prepareConnectionToJoin bob 1 True connReq PQSupportOn
+  liftIO afterPrepare
+  void $ A.joinConnection bob NRMInteractive 1 aliceId True connReq "bob's connInfo" PQSupportOn SMSubscribe
+  ("", _, A.REQ invId _ _ "bob's connInfo" _ _) <- get alice
+  (bobId, _) <- A.prepareConnectionToAccept alice 1 True invId PQSupportOn
+  void $ acceptContact alice 1 bobId True invId "alice's connInfo" PQSupportOn SMSubscribe
+  ("", _, A.CONF confId _ _ "alice's connInfo") <- get bob
+  allowConnection bob aliceId confId "bob's connInfo"
+  get alice ##> ("", bobId, A.INFO PQSupportOn "bob's connInfo")
+  get alice ##> ("", bobId, A.CON PQEncOn)
+  get bob ##> ("", aliceId, A.CON PQEncOn)
+  pure (aliceId, bobId)
+
+keySetInLink :: AgentClient -> ConnShortLink 'CMContact -> ExceptT AgentErrorType IO (Maybe AddressRatchetKeys)
+keySetInLink c shortLink = (\(_, ContactLinkData _ UserContactData {ratchetKeys}, _) -> ratchetKeys) <$> getConnShortLink c 1 shortLink
+
+testKeySetRange :: (HasCallStack, HasTestEnv) => IO ()
+testKeySetRange =
+  withAgentClients2 $ \a b -> runRight_ $ do
+    liftIO $ setE2EVersionSwitches a $ version4 True
+    (addrConnId, shortLink, _) <- createKeySetAddress a
+    keySetRange b shortLink >>= liftIO . (`shouldBe` Just (mkVersionRange 3 4))
+    addressKeySetOutdated a addrConnId >>= liftIO . (`shouldBe` False)
+    liftIO $ setE2EVersionSwitches a $ version4 False
+    addressKeySetOutdated a addrConnId >>= liftIO . (`shouldBe` True)
+    void $ A.setConnShortLink a NRMInteractive addrConnId SCMContact keySetLinkData Nothing False Nothing
+    keySetRange b shortLink >>= liftIO . (`shouldBe` Just (mkVersionRange 3 3))
+    addressKeySetOutdated a addrConnId >>= liftIO . (`shouldBe` False)
+  where
+    keySetRange c shortLink = fmap (V.versionRange . snd) <$> keySetInLink c shortLink
+
+testKeySetPublication :: (HasCallStack, HasTestEnv) => IO ()
+testKeySetPublication =
+  withAgentClients2 $ \a b -> runRight_ $ do
+    (addrConnId, shortLink, _) <- createKeySetAddress a
+    keyId <- fmap fst <$> keySetInLink b shortLink
+    liftIO $ withTransaction (store $ agentEnv a) (`DB.execute_` "UPDATE address_ratchet_keys SET published_at = NULL")
+    addressKeySetOutdated a addrConnId >>= liftIO . (`shouldBe` True)
+    void $ A.setConnShortLink a NRMInteractive addrConnId SCMContact keySetLinkData Nothing False Nothing
+    addressKeySetOutdated a addrConnId >>= liftIO . (`shouldBe` False)
+    keyId' <- fmap fst <$> keySetInLink b shortLink
+    liftIO $ keyId' `shouldBe` keyId
+
+testKeySetRemoval :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testKeySetRemoval ps = withAgentClients2 $ \a b -> do
+  (addrConnId, connReq1) <- withSmpServer ps $ runRight $ do
+    (addrConnId, _, connReq1) <- createKeySetAddress a
+    pure (addrConnId, connReq1)
+  ("", "", DOWN _ _) <- nGet a
+  Left _ <- runExceptT $ rotateKeySet a addrConnId
+  withSmpServer ps $ runRight_ $ do
+    ("", "", UP _ _) <- nGet a
+    replicateM_ 2 $ rotateKeySet a addrConnId
+    requestVia b connReq1
+    ("", _, A.REQ {}) <- get a
+    rotateKeySet a addrConnId
+    requestVia b connReq1
+    get a =##> \case ("", c, ERR _) -> c == addrConnId; _ -> False
+  where
+    rotateKeySet c connId = void $ A.setConnShortLink c NRMInteractive connId SCMContact keySetLinkData Nothing True (Just IKPQOn)
+    requestVia c connReq = do
+      (connId, _) <- A.prepareConnectionToJoin c 1 True connReq PQSupportOn
+      void $ A.joinConnection c NRMInteractive 1 connId True connReq "bob's connInfo" PQSupportOn SMSubscribe
+
+testNoKeySets :: (HasCallStack, HasTestEnv) => IO ()
+testNoKeySets =
+  withAgentClients2 $ \a b -> runRight_ $ do
+    liftIO $ setE2EVersionSwitches a $ version4 True
+    (addrConnId, CCLink _ (Just shortLink)) <- A.createConnection a NRMInteractive 1 True True SCMContact (Just keySetLinkData) Nothing IKPQOn False SMSubscribe
+    addressKeySetOutdated a addrConnId >>= liftIO . (`shouldBe` False)
+    void $ A.setConnShortLink a NRMInteractive addrConnId SCMContact keySetLinkData Nothing False Nothing
+    keySetInLink b shortLink >>= liftIO . (`shouldBe` Nothing)
+
+testEarlierKeySetVersion :: (HasCallStack, HasTestEnv) => IO ()
+testEarlierKeySetVersion =
+  withAgentClients2 $ \a b -> runRight_ $ do
+    (addrConnId, _, connReq1) <- createKeySetAddress a
+    liftIO $ mapM_ @[] (`setE2EVersionSwitches` version4 True) [a, b]
+    void $ A.setConnShortLink a NRMInteractive addrConnId SCMContact keySetLinkData Nothing False Nothing
+    (aliceId, _) <- A.prepareConnectionToJoin b 1 True connReq1 PQSupportOn
+    void $ A.joinConnection b NRMInteractive 1 aliceId True connReq1 "bob's connInfo" PQSupportOn SMSubscribe
+    get a =##> \case ("", c, ERR (AGENT A_VERSION)) -> c == addrConnId; _ -> False
+
+testEarlierKeySetKEM :: (HasCallStack, HasTestEnv) => IO ()
+testEarlierKeySetKEM =
+  withAgentClients2 $ \a b -> runRight_ $ do
+    (addrConnId, _, connReq1) <- createKeySetAddress a
+    void $ A.setConnShortLink a NRMInteractive addrConnId SCMContact keySetLinkData Nothing True (Just CR.IKUsePQ)
+    (aliceId, _) <- A.prepareConnectionToJoin b 1 True connReq1 PQSupportOn
+    void $ A.joinConnection b NRMInteractive 1 aliceId True connReq1 "bob's connInfo" PQSupportOn SMSubscribe
+    get a =##> \case ("", c, ERR (AGENT A_VERSION)) -> c == addrConnId; _ -> False
+
+testUpgradeVersion4 :: (HasCallStack, HasTestEnv) => IO ()
+testUpgradeVersion4 =
+  withAgentClients2 $ \a b -> runRight_ $ do
+    (aId, bId) <- makeConnection a b
+    liftIO $ mapM_ @[] (`setE2EVersionSwitches` version4 True) [a, b]
+    exchangeGreetings a bId b aId
+    codesA <- getConnectionVerifyCodes a bId
+    codesB <- getConnectionVerifyCodes b aId
+    liftIO $ do
+      (codeTranscript $ verifyCodes codesA, upgradeVersion4 codesA) `shouldBe` (Nothing, True)
+      codesB `shouldBe` codesA
+
+testVersion4AfterTurnedOff :: (HasCallStack, HasTestEnv) => IO ()
+testVersion4AfterTurnedOff =
+  withAgentClients2 $ \a b -> runRight_ $ do
+    liftIO $ mapM_ @[] (`setE2EVersionSwitches` version4 True) [a, b]
+    (aId, bId) <- makeConnection a b
+    liftIO $ mapM_ @[] (`setE2EVersionSwitches` version4 False) [a, b]
+    exchangeGreetings a bId b aId
+    codesA <- getConnectionVerifyCodes a bId
+    codesB <- getConnectionVerifyCodes b aId
+    liftIO $ do
+      isJust (codeTranscript $ verifyCodes codesA) `shouldBe` True
+      codesB `shouldBe` codesA
+
+testPreparedContactJoinVersion :: (HasCallStack, HasTestEnv) => Bool -> Bool -> IO ()
+testPreparedContactJoinVersion bOnPrepared v4 =
+  withAgentClients2 $ \alice bob -> runRight_ $ do
+    liftIO $ setE2EVersionSwitches alice $ version4 True
+    liftIO $ setE2EVersionSwitches bob $ version4 bOnPrepared
+    (aliceId, bobId) <- makeContactConnection_ (setE2EVersionSwitches bob $ version4 $ not bOnPrepared) alice bob
+    exchangeGreetings alice bobId bob aliceId
+    codes <- getConnectionVerifyCodes alice bobId
+    liftIO $ isJust (codeTranscript $ verifyCodes codes) `shouldBe` v4
+
+testPreparedJoinVersion :: (HasCallStack, HasTestEnv) => Bool -> Bool -> IO ()
+testPreparedJoinVersion bOnPrepared v4 =
+  withAgentClients2 $ \alice bob -> runRight_ $ do
+    liftIO $ setE2EVersionSwitches alice $ version4 True
+    liftIO $ setE2EVersionSwitches bob $ version4 bOnPrepared
+    (aliceId, bobId) <- makeInvitationConnection_ (setE2EVersionSwitches bob $ version4 $ not bOnPrepared) alice bob
+    exchangeGreetings alice bobId bob aliceId
+    codes <- getConnectionVerifyCodes alice bobId
+    liftIO $ isJust (codeTranscript $ verifyCodes codes) `shouldBe` v4
+
+makeInvitationConnection_ :: HasCallStack => IO () -> AgentClient -> AgentClient -> ExceptT AgentErrorType IO (ConnId, ConnId)
+makeInvitationConnection_ afterPrepare alice bob = do
+  (bobId, CCLink qInfo Nothing) <- A.createConnection alice NRMInteractive 1 True True SCMInvitation Nothing Nothing (IKLinkPQ PQSupportOn) False SMSubscribe
+  (aliceId, _) <- A.prepareConnectionToJoin bob 1 True qInfo PQSupportOn
+  liftIO afterPrepare
+  _ <- A.joinConnection bob NRMInteractive 1 aliceId True qInfo "bob's connInfo" PQSupportOn SMSubscribe
+  ("", _, A.CONF confId _ _ "bob's connInfo") <- get alice
+  allowConnection alice bobId confId "alice's connInfo"
+  get alice ##> ("", bobId, A.CON PQEncOn)
+  get bob ##> ("", aliceId, A.INFO PQSupportOn "alice's connInfo")
+  get bob ##> ("", aliceId, A.CON PQEncOn)
+  pure (aliceId, bobId)
+
+testPreparedBeforeRefusal :: (HasCallStack, HasTestEnv) => (IO () -> AgentClient -> AgentClient -> ExceptT AgentErrorType IO (ConnId, ConnId)) -> IO ()
+testPreparedBeforeRefusal connect_ =
+  withAgentClients2 $ \alice bob -> runRight_ $ do
+    (aliceId, bobId) <- connect_ (setE2EVersionSwitches bob refusal) alice bob
+    exchangeGreetings alice bobId bob aliceId
+    codes <- getConnectionVerifyCodes alice bobId
+    liftIO $ codeTranscript (verifyCodes codes) `shouldBe` Nothing
+
+testRefusalOffers :: (HasCallStack, HasTestEnv) => IO ()
+testRefusalOffers =
+  withAgentClients2 $ \alice bob -> runRight_ $ do
+    liftIO $ setE2EVersionSwitches alice refusal
+    (_, CCLink (CRInvitationUri _ (CR.E2ERatchetParamsUri vr _ _ _)) Nothing) <- A.createConnection alice NRMInteractive 1 True True SCMInvitation Nothing Nothing (IKLinkPQ PQSupportOn) False SMSubscribe
+    liftIO $ vr `shouldBe` mkVersionRange 4 4
+    (_, shortLink, _) <- createKeySetAddress alice
+    keySet_ <- keySetInLink bob shortLink
+    liftIO $ (V.versionRange . snd <$> keySet_) `shouldBe` Just (mkVersionRange 4 4)
+
+testRefusedVersion3Offer :: (HasCallStack, HasTestEnv) => IO ()
+testRefusedVersion3Offer =
+  withAgentClients2 $ \alice bob -> runRight_ $ do
+    liftIO $ setE2EVersionSwitches bob refusal
+    (_, CCLink inv Nothing) <- A.createConnection alice NRMInteractive 1 True True SCMInvitation Nothing Nothing (IKLinkPQ PQSupportOn) False SMSubscribe
+    Left (AGENT A_VERSION) <- liftIO . runExceptT $ A.prepareConnectionToJoin bob 1 True inv PQSupportOn
+    (_, shortLink, _) <- createKeySetAddress alice
+    (_, _, addr) <- getConnShortLink bob 1 shortLink
+    Left (AGENT A_VERSION) <- liftIO . runExceptT $ A.prepareConnectionToJoin bob 1 True addr PQSupportOn
+    (_, CCLink bobAddr Nothing) <- A.createConnection bob NRMInteractive 1 True True SCMContact Nothing Nothing IKPQOn False SMSubscribe
+    (bobId, _) <- A.prepareConnectionToJoin alice 1 True bobAddr PQSupportOn
+    _ <- A.joinConnection alice NRMInteractive 1 bobId True bobAddr "alice's connInfo" PQSupportOn SMSubscribe
+    ("", _, A.REQ invId _ _ "alice's connInfo" _ _) <- get bob
+    Left (AGENT A_VERSION) <- liftIO . runExceptT $ A.prepareConnectionToAccept bob 1 True invId PQSupportOn
+    pure ()
+
+testLoweredVersionRange :: (HasCallStack, HasTestEnv) => IO ()
+testLoweredVersionRange =
+  withAgentClients2 $ \alice bob -> runRight_ $ do
+    liftIO $ mapM_ @[] (`setE2EVersionSwitches` version4 True) [alice, bob]
+    (bobId, CCLink qInfo Nothing) <- A.createConnection alice NRMInteractive 1 True True SCMInvitation Nothing Nothing (IKLinkPQ PQSupportOn) False SMSubscribe
+    let qInfo' = case qInfo of
+          CRInvitationUri crData (CR.E2ERatchetParamsUri _ k1 k2 kem_) -> CRInvitationUri crData $ CR.E2ERatchetParamsUri (mkVersionRange 3 3) k1 k2 kem_
+    (aliceId, _) <- A.prepareConnectionToJoin bob 1 True qInfo' PQSupportOn
+    _ <- A.joinConnection bob NRMInteractive 1 aliceId True qInfo' "bob's connInfo" PQSupportOn SMSubscribe
+    get alice =##> \case ("", c, ERR (AGENT A_VERSION)) -> c == bobId; _ -> False
+
+testLoweredContactInvitationRange :: (HasCallStack, HasTestEnv) => IO ()
+testLoweredContactInvitationRange =
+  withAgentClients2 $ \alice bob -> runRight_ $ do
+    liftIO $ setE2EVersionSwitches alice $ version4 True
+    (_, CCLink qInfo Nothing) <- A.createConnection alice NRMInteractive 1 True True SCMContact Nothing Nothing IKPQOn False SMSubscribe
+    (aliceId, _) <- A.prepareConnectionToJoin bob 1 True qInfo PQSupportOn
+    _ <- A.joinConnection bob NRMInteractive 1 aliceId True qInfo "bob's connInfo" PQSupportOn SMSubscribe
+    ("", _, A.REQ invId _ _ "bob's connInfo" _ _) <- get alice
+    liftIO $ withTransaction (store $ agentEnv bob) $ \db -> do
+      Right (_, Just (KOInvitation (CRInvitationUri crData (CR.E2ERatchetParamsUri _ k1 k2 kem_)))) <- getRatchetX3dhKeys db aliceId
+      setKeptOffer db aliceId $ KOInvitation $ CRInvitationUri crData $ CR.E2ERatchetParamsUri (mkVersionRange 3 4) k1 k2 kem_
+    (bobId, _) <- A.prepareConnectionToAccept alice 1 True invId PQSupportOn
+    _ <- acceptContact alice 1 bobId True invId "alice's connInfo" PQSupportOn SMSubscribe
+    get bob =##> \case ("", c, ERR (AGENT A_VERSION)) -> c == aliceId; _ -> False
+
+testRetriedContactJoinVersion :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testRetriedContactJoinVersion ps = do
+  a <- getAgentA
+  b <- getSMPAgentClient' 2 agentCfg {persistErrorInterval = 0} (initAgentServers {smp = userServers [testSMPServer2]}) testDB2
+  mapM_ @[] (`setE2EVersionSwitches` version4 True) [a, b]
+  withServer2 ps $ do
+    (qInfo, aliceId) <- withServer1 ps $ runRight $ do
+      (_, CCLink qInfo Nothing) <- A.createConnection a NRMInteractive 1 True True SCMContact Nothing Nothing IKPQOn False SMSubscribe
+      (aliceId, _) <- A.prepareConnectionToJoin b 1 True qInfo PQSupportOn
+      pure (qInfo, aliceId)
+    ("", "", DOWN _ _) <- nGet a
+    Left _ <- runExceptT $ A.joinConnection b NRMInteractive 1 aliceId True qInfo "bob's connInfo" PQSupportOn SMSubscribe
+    setE2EVersionSwitches b $ version4 False
+    withServer1 ps $ runRight_ $ do
+      ("", "", UP _ _) <- nGet a
+      _ <- A.joinConnection b NRMInteractive 1 aliceId True qInfo "bob's connInfo" PQSupportOn SMSubscribe
+      ("", _, A.REQ invId _ _ "bob's connInfo" _ _) <- get a
+      (bobId, _) <- A.prepareConnectionToAccept a 1 True invId PQSupportOn
+      _ <- acceptContact a 1 bobId True invId "alice's connInfo" PQSupportOn SMSubscribe
+      ("", _, A.CONF confId _ _ "alice's connInfo") <- get b
+      allowConnection b aliceId confId "bob's connInfo"
+      get a ##> ("", bobId, A.INFO PQSupportOn "bob's connInfo")
+      get a ##> ("", bobId, A.CON PQEncOn)
+      get b ##> ("", aliceId, A.CON PQEncOn)
+      codes <- getConnectionVerifyCodes a bobId
+      liftIO $ isJust (codeTranscript $ verifyCodes codes) `shouldBe` True
+  disposeAgentClient a
+  disposeAgentClient b
+
+testChangedOffer :: (HasCallStack, HasTestEnv) => IO ()
+testChangedOffer =
+  withAgentClients2 $ \alice bob -> runRight_ $ do
+    liftIO $ mapM_ @[] (`setE2EVersionSwitches` version4 True) [alice, bob]
+    (bobId, CCLink qInfo Nothing) <- A.createConnection alice NRMInteractive 1 True True SCMInvitation Nothing Nothing (IKLinkPQ PQSupportOn) False SMSubscribe
+    let qInfo' = case qInfo of
+          CRInvitationUri crData e2eParams -> CRInvitationUri crData {crClientData = Just "changed"} e2eParams
+    (aliceId, _) <- A.prepareConnectionToJoin bob 1 True qInfo' PQSupportOn
+    _ <- A.joinConnection bob NRMInteractive 1 aliceId True qInfo' "bob's connInfo" PQSupportOn SMSubscribe
+    get alice =##> \case ("", c, ERR (AGENT (A_CRYPTO RATCHET_HEADER))) -> c == bobId; _ -> False
+
+testFullLinkKemKey :: (HasCallStack, HasTestEnv) => Bool -> Bool -> IO ()
+testFullLinkKemKey v4On hasKem =
+  withAgentClients2 $ \a _ -> runRight_ $ do
+    liftIO $ setE2EVersionSwitches a $ version4 v4On
+    (_, CCLink (CRInvitationUri _ (CR.E2ERatchetParamsUri _ _ _ kem_)) (Just _)) <-
+      A.createConnection a NRMInteractive 1 True True SCMInvitation (Just $ UserInvLinkData $ UserLinkData "link data") Nothing CR.IKPQOn False SMSubscribe
+    liftIO $ isJust kem_ `shouldBe` hasKem
+
+testRenegotiationVersion :: (HasCallStack, HasTestEnv) => E2EVersionSwitches -> E2EVersionSwitches -> Bool -> IO ()
+testRenegotiationVersion aSwitches bSwitches v4 =
+  withAgentClients2 $ \a b -> runRight_ $ do
+    (aId, bId) <- makeConnection a b
+    liftIO $ setE2EVersionSwitches a aSwitches
+    liftIO $ setE2EVersionSwitches b bSwitches
+    renegotiate a bId b aId
+    exchangeMessages a bId b aId
+    codesA <- getConnectionVerifyCodes a bId
+    codesB <- getConnectionVerifyCodes b aId
+    liftIO $ do
+      codesA `shouldBe` codesB
+      isJust (codeTranscript $ verifyCodes codesA) `shouldBe` v4
+
+testRenegotiatedVersion4TurnedOff :: (HasCallStack, HasTestEnv) => IO ()
+testRenegotiatedVersion4TurnedOff =
+  withAgentClients2 $ \a b -> runRight_ $ do
+    (aId, bId) <- makeConnection a b
+    liftIO $ mapM_ @[] (`setE2EVersionSwitches` version4 True) [a, b]
+    renegotiate a bId b aId
+    liftIO $ mapM_ @[] (`setE2EVersionSwitches` version4 False) [a, b]
+    exchangeMessages a bId b aId
+    codes <- getConnectionVerifyCodes a bId
+    liftIO $ isJust (codeTranscript $ verifyCodes codes) `shouldBe` True
+
+renegotiate :: HasCallStack => AgentClient -> ConnId -> AgentClient -> ConnId -> ExceptT AgentErrorType IO ()
+renegotiate a bId b aId = do
+  ConnectionStats {ratchetSyncState} <- synchronizeRatchet a bId PQSupportOn True
+  liftIO $ ratchetSyncState `shouldBe` RSStarted
+  get a =##> ratchetSyncP bId RSAgreed
+  get b =##> ratchetSyncP aId RSAgreed
+  get a =##> ratchetSyncP bId RSOk
+  get b =##> ratchetSyncP aId RSOk
+
+testRenegotiationKeptMax :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testRenegotiationKeptMax ps = withAgentClients2 $ \a b -> do
+  (aId, bId) <- withSmpServerStoreMsgLogOn ps testPort $ \_ -> runRight $ makeConnection a b
+  ("", "", DOWN _ _) <- nGet a
+  ("", "", DOWN _ _) <- nGet b
+  _ <- runRight $ synchronizeRatchet a bId PQSupportOn True
+  mapM_ @[] (`setE2EVersionSwitches` version4 True) [a, b]
+  withSmpServerStoreMsgLogOn ps testPort $ \_ -> do
+    concurrently_
+      (getInAnyOrder a [ratchetSyncP' bId RSAgreed, serverUpP])
+      (getInAnyOrder b [ratchetSyncP' aId RSAgreed, serverUpP])
+    runRight_ $ do
+      get a =##> ratchetSyncP bId RSOk
+      get b =##> ratchetSyncP aId RSOk
+      exchangeMessages a bId b aId
+      codes <- getConnectionVerifyCodes a bId
+      liftIO $ codeTranscript (verifyCodes codes) `shouldBe` Nothing
+
+testRenegotiationLoweredVersions :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testRenegotiationLoweredVersions ps = withAgentClients2 $ \a b -> do
+  (aId, bId) <- withSmpServerStoreMsgLogOn ps testPort $ \_ -> runRight $ makeConnection a b
+  ("", "", DOWN _ _) <- nGet a
+  ("", "", DOWN _ _) <- nGet b
+  _ <- runRight $ synchronizeRatchet a bId PQSupportOn True
+  _ <- runRight $ synchronizeRatchet b aId PQSupportOn True
+  raiseKeptMax a bId
+  raiseKeptMax b aId
+  mapM_ @[] (`setE2EVersionSwitches` version4 True) [a, b]
+  withSmpServerStoreMsgLogOn ps testPort $ \_ -> do
+    concurrently_
+      (getInAnyOrder a [ratchetSyncP' bId RSAgreed, serverUpP])
+      (getInAnyOrder b [ratchetSyncP' aId RSAgreed, serverUpP])
+    (x, yId, y, xId) <-
+      race (get a) (get b) >>= \case
+        Left r -> (a, bId, b, aId) <$ (r `shouldSatisfy` refusedP bId)
+        Right r -> (b, aId, a, bId) <$ (r `shouldSatisfy` refusedP aId)
+    runRight_ $ do
+      ConnectionStats {ratchetSyncState = rssX} <- getConnectionServers x yId
+      ConnectionStats {ratchetSyncState = rssY} <- getConnectionServers y xId
+      liftIO $ (rssX, rssY) `shouldBe` (RSRequired, RSAgreed)
+      Left A.CMD {cmdErr = PROHIBITED} <- liftIO . runExceptT $ sendMessage x yId SMP.noMsgFlags "hello"
+      _ <- synchronizeRatchet x yId PQSupportOn False
+      get x =##> ratchetSyncP yId RSAgreed
+      get y =##> ratchetSyncP xId RSAgreed
+      get x =##> ratchetSyncP yId RSOk
+      get y =##> ratchetSyncP xId RSOk
+      exchangeMessages x yId y xId
+      codes <- getConnectionVerifyCodes x yId
+      liftIO $ isJust (codeTranscript $ verifyCodes codes) `shouldBe` True
+  where
+    raiseKeptMax :: AgentClient -> ConnId -> IO ()
+    raiseKeptMax c connId = withTransaction (store $ agentEnv c) $ \db -> do
+      Right (_, Just (KOKeyMessage (RatchetKeyMessage e2eParams _))) <- getRatchetX3dhKeys db connId
+      setKeptOffer db connId $ KOKeyMessage $ RatchetKeyMessage e2eParams $ CR.VersionE2E 4
+    refusedP :: ConnId -> AEntityTransmission 'AEConn -> Bool
+    refusedP cId = \case
+      (_, cId', RSYNC RSRequired (Just RATCHET_SYNC) _) -> cId' == cId
+      _ -> False
+
 testConnectionVerifyCodes :: (HasCallStack, HasTestEnv) => IO ()
 testConnectionVerifyCodes =
   withAgentClients2 $ \a b -> runRight_ $ do
@@ -4833,7 +5320,7 @@ testConnectionVerifyCodes =
     codes2 <- getConnectionVerifyCodes b aId
     liftIO $ do
       codes1 `shouldBe` codes2
-      codePQ codes1 `shouldNotBe` Nothing
+      codePQ (verifyCodes codes1) `shouldNotBe` Nothing
     liftIO $ withTransaction (store $ agentEnv a) $ \db ->
       DB.execute_ db "UPDATE ratchets SET rc_verify_code_ad = NULL, rc_verify_code_pq = NULL"
     codes1' <- getConnectionVerifyCodes a bId

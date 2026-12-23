@@ -1,0 +1,96 @@
+(* Version 3 as implemented at simplexmq 8fb4e2f35, paths 1 and 2 (Ratchet.hs pqX3dhSnd, pqX3dhRcv,
+   initSndRatchet, initRcvRatchet, rcEncryptHeader, rcDecrypt, rootKdf; Agent.hs createRatchet_,
+   initRcvRatchet_, processConnInfo).
+   The offering party (Bob in pqdr.md) creates the offer; the replying party (Alice) answers it with its keys
+   and its first message under the new keys (agentConnInfoReply in agentConfirmation); the offering party
+   decrypts that message in its first receiving root step, and completes the setup.
+   kx: the channel of the X448 private keys; kk: the channel of the KEM private keys (see primitives.pvl). *)
+
+fun offerI(bitstring, bitstring, version, G, G, bitstring): bitstring [data]. (* queues, client data, range maximum, K1, K2, KEM *)
+
+event Offered(bitstring).                                               (* the offer as created *)
+event HonestReply(G).                                                   (* K1 of an honest replying party *)
+event OfferX3dh(bitstring, bitstring, bitstring). (* offer, reply, RK; hk and nhk come from the same input *)
+event ReplyX3dh(bitstring, bitstring, bitstring).
+event OfferDone(bitstring, bitstring, bitstring, bitstring). (* code, offer, reply, first message *)
+event ReplySent(bitstring, bitstring, bitstring, bitstring). (* code, offer, reply, first message *)
+
+(* rcDecrypt: the receiving root step with the KEM secret of the header's ciphertext *)
+let OfferStep3(o2: exponent, rk: bitstring, ad0: bitstring, dhA: G, ssR: bitstring,
+               offer: bitstring, rpl: bitstring, eh1: bitstring, eb1: bitstring) =
+  let ck1 = hkdf2(rk, stepIkm(exp(dhA, o2), ssR), infoRootV3) in
+  let pR = adec(hkdf2(emptySalt, ck1, infoChain), bodyAd(ad0, eh1), eb1) in
+  event OfferDone(sha256(ad0), offer, rpl, pR).
+
+(* pqX3dhRcv, initRcvRatchet and the header under hk; the ratchet has a KEM state when ss is present *)
+let OfferX3dh3(o1: exponent, o2: exponent, skO: kemsk, offer: bitstring, rpl: bitstring, ra1: G, ra2: G,
+               ss: bitstring, eh1: bitstring, eb1: bitstring) =
+  let ikm0 = ikm(exp(ra2, o1), exp(ra1, o2), exp(ra2, o2), ss) in
+  let hk = hkdf1(zeroSalt, ikm0, infoX3dhV3) in
+  let nhk = hkdf2(zeroSalt, ikm0, infoX3dhV3) in
+  let rk = hkdf3(zeroSalt, ikm0, infoX3dhV3) in
+  let ad0 = ad(ra1, exp(g, o1)) in
+  event OfferX3dh(offer, rpl, rk);
+  let hdr(hmax, dhA, hKem) = adec(hk, ad0, eh1) in
+  let kemAcc(cth: kemct, kh: kempk) = hKem in
+    (if ss <> none then OfferStep3(o2, rk, ad0, dhA, some(kemdec(skO, cth)), offer, rpl, eh1, eb1))
+  else OfferStep3(o2, rk, ad0, dhA, none, offer, rpl, eh1, eb1).
+
+(* pqO: the offer has a KEM key *)
+let Offerer3(kx: channel, kk: channel, pqO: bool) =
+  new o1: exponent; new o2: exponent; new skO: kemsk;
+  new q: bitstring; new cd: bitstring;
+  (
+    out(kx, (o1, o2))
+  | out(kk, skO)
+  | let offer = offerI(q, cd, v3, exp(g, o1), exp(g, o2), if pqO then kemKey(kpub(skO)) else noKem) in
+    event Offered(offer);
+    out(c, offer);
+    in(c, (rpl: bitstring, eh1: bitstring, eb1: bitstring));
+    let reply(cv, ra1, ra2, rKem) = rpl in
+    if cv = v3 then
+    (* a KEM secret when the reply has a ciphertext *)
+    let kemAcc(ct: kemct, kr: kempk) = rKem in
+      (if pqO then OfferX3dh3(o1, o2, skO, offer, rpl, ra1, ra2, some(kemdec(skO, ct)), eh1, eb1))
+    else OfferX3dh3(o1, o2, skO, offer, rpl, ra1, ra2, none, eh1, eb1)
+  ).
+
+(* pqX3dhSnd, initSndRatchet with the same KEM secret, and the first message *)
+let ReplyX3dh3(r1: exponent, r2: exponent, dhs: exponent, offer: bitstring, oa1: G, oa2: G,
+               ss: bitstring, rKem: bitstring, pR: bitstring) =
+  let rpl = reply(v3, exp(g, r1), exp(g, r2), rKem) in
+  let ikm0 = ikm(exp(oa1, r2), exp(oa2, r1), exp(oa2, r2), ss) in
+  let hk = hkdf1(zeroSalt, ikm0, infoX3dhV3) in
+  let nhk = hkdf2(zeroSalt, ikm0, infoX3dhV3) in
+  let rk = hkdf3(zeroSalt, ikm0, infoX3dhV3) in
+  let ad0 = ad(exp(g, r1), oa1) in
+  event ReplyX3dh(offer, rpl, rk);
+  let ck1 = hkdf2(rk, stepIkm(exp(oa2, dhs), ss), infoRootV3) in
+  let eh1 = aenc(hk, ad0, hdr(v3, exp(g, dhs), rKem)) in
+  let eb1 = aenc(hkdf2(emptySalt, ck1, infoChain), bodyAd(ad0, eh1), pR) in
+  event ReplySent(sha256(ad0), offer, rpl, pR);
+  out(c, (rpl, eh1, eb1)).
+
+(* pqR: the replying party's KEM setting (PQSupport).
+   The joining party creates its keys when it receives the offer. Their internal names in ProVerif have the
+   offer's keys as explicit arguments, so that sessions that receive offers with other keys are kept apart. *)
+let Replier3(kx: channel, kk: channel, pqR: bool) =
+  in(c, offer: bitstring);
+  let offerI(q, cd, vmax, oa1, oa2, kemO) = offer in
+  new r1[oa1, oa2]: exponent; new r2[oa1, oa2]: exponent; new dhs[oa1, oa2]: exponent; new skR[oa1, oa2]: kemsk;
+  new s[oa1, oa2, kemO]: bitstring;
+  new pR[oa1, oa2, kemO]: bitstring;
+  event HonestReply(exp(g, r1));
+  (
+    out(kx, (r1, r2, dhs))
+  | out(kk, skR)
+  | (* compatibleVersion with the range 3..3: the offer's range contains 3 *)
+    if vmax = v3 || vmax = v4 then
+    (* replyKEM_ *)
+    if pqR then (
+      let kemKey(pko: kempk) = kemO in
+        ReplyX3dh3(r1, r2, dhs, offer, oa1, oa2, some(s), kemAcc(kemenc(pko, s), kpub(skR)), pR)
+      else if kemO = noKem then
+        ReplyX3dh3(r1, r2, dhs, offer, oa1, oa2, none, kemProp(kpub(skR)), pR)
+    ) else ReplyX3dh3(r1, r2, dhs, offer, oa1, oa2, none, noKem, pR)
+  ).

@@ -98,12 +98,14 @@ module Simplex.Messaging.Agent
     getConnectionServers,
     getConnectionVerifyCodes,
     getConnectionsVerifyCodes,
+    addressKeySetOutdated,
     setProtocolServers,
     setUserEntitlement,
     checkUserServers,
     testProtocolServer,
     setNtfServers,
     setNetworkConfig,
+    setE2EVersionSwitches,
     setUserNetworkInfo,
     reconnectAllServers,
     reconnectSMPServer,
@@ -167,7 +169,7 @@ import qualified Data.ByteString.Short as SB
 import Data.Composition
 import Data.Either (fromRight, isRight, partitionEithers, rights)
 import Data.Foldable (toList)
-import Data.Functor (($>))
+import Data.Functor (($>), (<&>))
 import Data.Functor.Identity
 import Data.Int (Int64)
 import Data.IntMap.Strict (IntMap)
@@ -627,13 +629,17 @@ getConnectionServers c = withAgentEnv c . getConnectionServers' c
 {-# INLINE getConnectionServers #-}
 
 -- | get connection ratchet associated data hash for verification (should match peer AD hash)
-getConnectionVerifyCodes :: AgentClient -> ConnId -> AE ConnVerifyCodes
+getConnectionVerifyCodes :: AgentClient -> ConnId -> AE ConnVerifyCodesInfo
 getConnectionVerifyCodes c = withAgentEnv c . getConnectionVerifyCodes' c
 {-# INLINE getConnectionVerifyCodes #-}
 
-getConnectionsVerifyCodes :: AgentClient -> [ConnId] -> AE (Map ConnId ConnVerifyCodes)
+getConnectionsVerifyCodes :: AgentClient -> [ConnId] -> AE (Map ConnId ConnVerifyCodesInfo)
 getConnectionsVerifyCodes c = withAgentEnv c . getConnectionsVerifyCodes' c
 {-# INLINE getConnectionsVerifyCodes #-}
+
+addressKeySetOutdated :: AgentClient -> ConnId -> AE Bool
+addressKeySetOutdated c = withAgentEnv c . addressKeySetOutdated' c
+{-# INLINE addressKeySetOutdated #-}
 
 -- | Test protocol server
 testProtocolServer :: forall p. ProtocolTypeI p => AgentClient -> NetworkRequestMode -> UserId -> ProtoServerWithAuth p -> IO (Either ProtocolTestFailure (Maybe (Either String ServerPublicInfo)))
@@ -659,6 +665,23 @@ setNetworkConfig c@AgentClient {useNetworkConfig, proxySessTs} cfg' = do
         pure (True, changed)
   unless ok $ throwE $ CMD PROHIBITED "setNetworkConfig"
   when changed $ liftIO $ reconnectAllServers c
+
+setE2EVersionSwitches :: AgentClient -> E2EVersionSwitches -> IO ()
+setE2EVersionSwitches AgentClient {e2eVersionSwitches} = atomically . writeTVar e2eVersionSwitches
+
+getOfferedE2EVRange :: AgentClient -> AM' CR.VersionRangeE2E
+getOfferedE2EVRange AgentClient {e2eVersionSwitches} = do
+  supported <- asks $ e2eEncryptVRange . config
+  offeredE2EVRange supported <$> readTVarIO e2eVersionSwitches
+
+getJoinE2EVRange :: AgentClient -> ConnId -> AM CR.VersionRangeE2E
+getJoinE2EVRange c connId =
+  withStore' c (`getSndRatchet` connId) >>= \case
+    Right (CR.Ratchet {rcVersion = CR.RatchetVersions {current, maxSupported}}, _) -> pure $ fromMaybe (versionToRange current) $ safeVersionRange current maxSupported
+    Left _ -> lift $ getOfferedE2EVRange c
+
+pqRatchetE2EVRange :: CR.VersionRangeE2E
+pqRatchetE2EVRange = versionToRange CR.pqRatchetE2EEncryptVersion
 
 setUserNetworkInfo :: AgentClient -> UserNetworkInfo -> IO ()
 setUserNetworkInfo c@AgentClient {userNetworkInfo, userNetworkUpdated} ni = withAgentEnv' c $ do
@@ -886,12 +909,12 @@ joinConnAsync :: AgentClient -> ACorrId -> Bool -> ConnId -> Bool -> ConnectionR
 joinConnAsync c corrId updateConn connId enableNtfs cReqUri@CRInvitationUri {} cInfo pqSupport subMode = do
   when updateConn $ throwE $ CMD PROHIBITED "joinConnAsync: updateConn not allowed for invitation URI"
   withInvLock c (strEncode cReqUri) "joinConnAsync" $
-    lift (compatibleInvitationUri cReqUri) >>= \case
+    (lift . compatibleInvitationUri cReqUri =<< getJoinE2EVRange c connId) >>= \case
       Just _ ->
         enqueueCommand c corrId connId Nothing $ AClientCommand $ JOIN (JRConnReq enableNtfs (ACR sConnectionMode cReqUri) pqSupport) subMode cInfo
       Nothing -> throwE $ AGENT A_VERSION
 joinConnAsync c corrId updateConn connId enableNtfs cReqUri@CRContactUri {} cInfo pqSupport subMode =
-  lift (compatibleContactUri cReqUri) >>= \case
+  (lift . compatibleContactUri cReqUri =<< getJoinE2EVRange c connId) >>= \case
     Just (_, _, Compatible connAgentVersion) -> do
       when updateConn $ withStore' c $ \db -> updateNewConnJoin db connId connAgentVersion pqSupport enableNtfs
       enqueueCommand c corrId connId Nothing $ AClientCommand $ JOIN (JRConnReq enableNtfs (ACR sConnectionMode cReqUri) pqSupport) subMode cInfo
@@ -994,7 +1017,7 @@ prepareConnectionLink' :: AgentClient -> UserId -> C.KeyPairEd25519 -> ByteStrin
 prepareConnectionLink' c userId rootKey linkEntityId checkNotices clientData pqInitKeys useDR srv_ = do
   srvWithAuth@(ProtoServerWithAuth srv _) <- maybe (getSMPServer c userId) pure srv_
   when checkNotices $ checkClientNotices c srvWithAuth
-  addrKeys_ <- if useDR then Just <$> generateAddressRatchetKeys pqInitKeys else pure Nothing
+  addrKeys_ <- if useDR then Just <$> (generateAddressRatchetKeys (initialKeysSupport pqInitKeys) =<< lift (getOfferedE2EVRange c)) else pure Nothing
   (connReq, params@PreparedLinkParams {plpLinkKey}) <-
     prepareLinkParams rootKey (Just linkEntityId) clientData pqInitKeys srvWithAuth QMContact (`CRContactUri` (fst <$> addrKeys_)) (snd <$> addrKeys_)
   pure (CCLink connReq $ Just $ CSLContact SLSServer CCTContact srv plpLinkKey, params)
@@ -1004,14 +1027,16 @@ createConnectionForLink' :: AgentClient -> NetworkRequestMode -> UserId -> Bool 
 createConnectionForLink' c nm userId enableNtfs (CCLink connReq _) params@PreparedLinkParams {plpLinkKey, plpRootPrivKey, plpSignedFixedData, plpRatchetKeys} userLinkData subMode = do
   g <- asks random
   AgentConfig {smpAgentVRange} <- asks config
-  let CRContactUri ConnReqUriData {crSmpQueues = SMPQueueUri _ SMPQueueAddress {senderId = sndId} :| _} addrKeys_ = connReq
+  let CRContactUri crData@ConnReqUriData {crSmpQueues = SMPQueueUri _ SMPQueueAddress {senderId = sndId} :| _} addrKeys_ = connReq
       userLinkData' = case addrKeys_ of
         Just arKeys -> let UserContactLinkData ucd = userLinkData in UserContactLinkData ucd {ratchetKeys = Just arKeys}
         Nothing -> userLinkData
       md = SL.encodeSignUserData SCMContact plpRootPrivKey smpAgentVRange userLinkData'
       linkData = (plpSignedFixedData, md)
   qd <- encryptContactLinkData g plpRootPrivKey plpLinkKey sndId linkData
-  (connId, _, qUri) <- createLinkQueue c nm userId enableNtfs SCMContact params subMode qd $ \connId -> mapM_ (storeAddressRatchetKeys c connId) plpRatchetKeys
+  let storeKeys connId = forM_ ((,) <$> plpRatchetKeys <*> addrKeys_) $ \(pks, (_, e2eParams)) -> storeAddressRatchetKeys c connId pks (versionRange e2eParams) crData
+  (connId, _, qUri) <- createLinkQueue c nm userId enableNtfs SCMContact params subMode qd storeKeys
+  forM_ plpRatchetKeys $ markKeySetPublished c connId . fst
   let SMPQueueUri _ SMPQueueAddress {senderId = actualSndId} = qUri
   unless (actualSndId == sndId) $ throwE $ INTERNAL "createConnectionForLink: sender ID mismatch"
   pure connId
@@ -1021,7 +1046,7 @@ prepareInvitationLink' :: AgentClient -> UserId -> CR.InitialKeys -> Maybe SMPSe
 prepareInvitationLink' c userId pqInitKeys srv_ = do
   g <- asks random
   srvWithAuth <- maybe (getSMPServer c userId) pure srv_
-  e2eVR <- asks $ e2eEncryptVRange . config
+  e2eVR <- lift $ getOfferedE2EVRange c
   rootKey <- atomically $ C.generateKeyPair g
   (pks, e2eRcvParams) <- liftIO $ CR.generateRcvE2EParams g (maxVersion e2eVR) (CR.initialPQEncryption True pqInitKeys)
   prepareLinkParams rootKey Nothing Nothing pqInitKeys srvWithAuth QMMessaging (`CRInvitationUri` toVersionRangeT e2eRcvParams e2eVR) pks
@@ -1035,7 +1060,7 @@ createInvitationForLink' c nm userId enableNtfs connReq params@PreparedLinkParam
       md = SL.encodeSignUserData SCMInvitation plpRootPrivKey smpAgentVRange userLinkData
   srvData <- liftError id $ SL.encryptLinkData g (SL.invShortLinkKdf plpLinkKey) (plpSignedFixedData, md)
   let qd = CQRMessaging $ Just CQRData {linkKey = plpLinkKey, privSigKey = plpRootPrivKey, srvReq = (sndId, srvData)}
-  (connId, rq, qUri') <- createLinkQueue c nm userId enableNtfs SCMInvitation params subMode qd $ \connId -> withStore' c $ \db -> createRatchetX3dhKeys db connId plpRatchetKeys
+  (connId, rq, qUri') <- createLinkQueue c nm userId enableNtfs SCMInvitation params subMode qd $ \connId -> withStore' c $ \db -> createRatchetX3dhKeys db connId plpRatchetKeys (KOInvitation connReq)
   (connId,) <$> connReqWithShortLink plpInitKeys qUri connReq qUri' rq
 
 -- | Generate queue keys and sign fixed link data (no network, no database).
@@ -1059,35 +1084,38 @@ createLinkQueue c nm userId enableNtfs cMode PreparedLinkParams {plpNonce, plpQu
     <$> (storeKeys connId >> createRcvQueue c nm userId connId plpSrvWithAuth enableNtfs subMode (Just plpNonce) qd plpQueueE2EKeys)
       `catchE` \e -> withStore' c (`deleteConnRecord` connId) >> throwE e
 
-generateAddressRatchetKeys :: CR.InitialKeys -> AM (AddressRatchetKeys, (RatchetKeyId, CR.RcvE2EPrivRatchetParams 'C.X448))
-generateAddressRatchetKeys pqInitKeys = do
+generateAddressRatchetKeys :: PQSupport -> CR.VersionRangeE2E -> AM (AddressRatchetKeys, (RatchetKeyId, CR.RcvE2EPrivRatchetParams 'C.X448))
+generateAddressRatchetKeys pqSupport e2eVR = do
   g <- asks random
-  e2eVR <- asks $ e2eEncryptVRange . config
-  let pqSupport = case pqInitKeys of CR.IKUsePQ -> PQSupportOn; _ -> PQSupportOff
   (pks, e2eParams) <- liftIO $ CR.generateRcvE2EParams g (maxVersion e2eVR) pqSupport
   ratchetKeyId <- RatchetKeyId <$> atomically (C.randomShortBytes 16 g)
   pure ((ratchetKeyId, toVersionRangeT e2eParams e2eVR), (ratchetKeyId, pks))
 
-storeAddressRatchetKeys :: AgentClient -> ConnId -> (RatchetKeyId, CR.RcvE2EPrivRatchetParams 'C.X448) -> AM ()
-storeAddressRatchetKeys c connId rks = do
+initialKeysSupport :: CR.InitialKeys -> PQSupport
+initialKeysSupport = \case
+  CR.IKUsePQ -> PQSupportOn
+  _ -> PQSupportOff
+
+storeAddressRatchetKeys :: AgentClient -> ConnId -> (RatchetKeyId, CR.RcvE2EPrivRatchetParams 'C.X448) -> CR.VersionRangeE2E -> ConnReqUriData -> AM ()
+storeAddressRatchetKeys c connId rks e2eVR crData = withStore' c $ \db -> createAddressRatchetKeys db connId rks e2eVR crData
+
+markKeySetPublished :: AgentClient -> ConnId -> RatchetKeyId -> AM ()
+markKeySetPublished c connId ratchetKeyId = do
   keep <- asks $ keepAddressKeys . config
   withStore' c $ \db -> do
-    createAddressRatchetKeys db connId rks
+    markAddressKeysPublished db connId ratchetKeyId
     deleteOldAddressRatchetKeys db connId keep
 
-newAddressRatchetKeys :: AgentClient -> ConnId -> CR.InitialKeys -> AM AddressRatchetKeys
-newAddressRatchetKeys c connId pqInitKeys = do
-  (ks, pks) <- generateAddressRatchetKeys pqInitKeys
-  storeAddressRatchetKeys c connId pks
-  pure ks
+addressRatchetKeys :: AddressKeySet -> AddressRatchetKeys
+addressRatchetKeys AddressKeySet {keySetId, keySetKeys, keySetVRange} =
+  (keySetId, toVersionRangeT (CR.mkRcvE2ERatchetParams (maxVersion keySetVRange) keySetKeys) keySetVRange)
 
-currentAddressRatchetKeys :: AgentClient -> ConnId -> AM (Maybe AddressRatchetKeys)
-currentAddressRatchetKeys c connId =
-  withStore' c (`getCurrentAddressRatchetKeys` connId) >>= \case
-    Left _ -> pure Nothing
-    Right (ratchetKeyId, pks) -> do
-      e2eVR <- asks $ e2eEncryptVRange . config
-      pure $ Just (ratchetKeyId, toVersionRangeT (CR.mkRcvE2ERatchetParams (maxVersion e2eVR) pks) e2eVR)
+addressKeySetOutdated' :: AgentClient -> ConnId -> AM Bool
+addressKeySetOutdated' c connId = do
+  offeredVR <- lift $ getOfferedE2EVRange c
+  withStore' c (`getCurrentAddressRatchetKeys` connId) <&> \case
+    Right AddressKeySet {keySetVRange, keySetPublished} -> keySetVRange /= offeredVR || not keySetPublished
+    Left _ -> False
 
 -- | Encrypt signed link data for contact mode.
 encryptContactLinkData :: TVar ChaChaDRG -> C.PrivateKeyEd25519 -> LinkKey -> SMP.SenderId -> (ByteString, ByteString) -> AM ClntQueueReqData
@@ -1172,35 +1200,45 @@ setConnShortLink' :: AgentClient -> NetworkRequestMode -> ConnId -> SConnectionM
 setConnShortLink' c nm connId cMode userLinkData clientData rotateKeys pqKeys_ =
   withConnLock c connId "setConnShortLink" $ do
     SomeConn _ conn <- withStore c (`getConn` connId)
-    (rq, lnkId, sl, d) <- case (conn, cMode, userLinkData) of
+    ((rq, lnkId, sl, d), keySetId_) <- case (conn, cMode, userLinkData) of
       (ContactConnection cData rq, SCMContact, d@UserContactLinkData {}) -> prepareContactLinkData cData rq d
-      (RcvConnection _ rq, SCMInvitation, d@UserInvLinkData {}) -> prepareInvLinkData rq d
+      (RcvConnection _ rq, SCMInvitation, d@UserInvLinkData {}) -> (,Nothing) <$> prepareInvLinkData rq d
       _ -> throwE $ CMD PROHIBITED "setConnShortLink: invalid connection or mode"
     addQueueLink c nm rq lnkId d
+    forM_ keySetId_ $ markKeySetPublished c connId
     pure sl
   where
-    prepareContactLinkData :: ConnData -> RcvQueue -> UserConnLinkData 'CMContact -> AM (RcvQueue, SMP.LinkId, ConnShortLink 'CMContact, QueueLinkData)
+    prepareContactLinkData :: ConnData -> RcvQueue -> UserConnLinkData 'CMContact -> AM ((RcvQueue, SMP.LinkId, ConnShortLink 'CMContact, QueueLinkData), Maybe RatchetKeyId)
     prepareContactLinkData ConnData {} rq@RcvQueue {shortLink} (UserContactLinkData ucd) = do
       liftEitherWith (CMD PROHIBITED . ("setConnShortLink: " <>)) $ validateOwners shortLink ucd
       g <- asks random
       AgentConfig {smpAgentVRange} <- asks config
-      -- rotate makes fresh keys from InitialKeys; otherwise keep current keys or create based on InitialKeys if there are no ratchet keys
-      let currKeys = currentAddressRatchetKeys c connId
-      ratchetKeys <- case pqKeys_ of
-        Just pqKeys ->
-          let newKeys = newAddressRatchetKeys c connId pqKeys
-           in Just <$> if rotateKeys then newKeys else currKeys >>= maybe newKeys pure
-        Nothing -> currKeys
-      let ud = UserContactLinkData ucd {ratchetKeys}
-          cslContact = CSLContact SLSServer CCTContact (qServer rq)
       (ShortLinkCreds {shortLinkId, shortLinkKey, linkPrivSigKey, linkEncFixedData}, k) <- case shortLink of
         Just creds@ShortLinkCreds {shortLinkId, shortLinkKey} -> do
           let (linkId, k) = SL.contactShortLinkKdf shortLinkKey
           unless (shortLinkId == linkId) $ throwE $ INTERNAL "setConnShortLink: link ID is not derived from link"
           pure (creds, k)
         Nothing -> newContactLinkCreds c rq clientData
+      offeredVR <- lift $ getOfferedE2EVRange c
+      newest_ <- eitherToMaybe <$> withStore' c (`getCurrentAddressRatchetKeys` connId)
+      let newKeySet pqSupport = do
+            crData <- liftEither $ fixedConnReqData shortLinkKey k linkEncFixedData
+            (ks, rks) <- generateAddressRatchetKeys pqSupport offeredVR
+            storeAddressRatchetKeys c connId rks offeredVR crData
+            pure $ Just ks
+      ratchetKeys <- case (pqKeys_, newest_) of
+        (Just pqKeys, _) | rotateKeys -> newKeySet $ initialKeysSupport pqKeys
+        (Just pqKeys, Nothing) -> newKeySet $ initialKeysSupport pqKeys
+        (_, Just newest@AddressKeySet {keySetVRange, keySetKeys = (_, _, pKem_)})
+          | keySetVRange /= offeredVR -> newKeySet $ PQSupport $ isJust pKem_ || pqKeys_ == Just CR.IKUsePQ
+          | otherwise -> pure $ Just $ addressRatchetKeys newest
+        (Nothing, Nothing) -> pure Nothing
+      let ud = UserContactLinkData ucd {ratchetKeys}
+          cslContact = CSLContact SLSServer CCTContact (qServer rq)
       d <- liftError id $ SL.encryptUserData g k $ SL.encodeSignUserData SCMContact linkPrivSigKey smpAgentVRange ud
-      pure (rq, shortLinkId, cslContact shortLinkKey, (linkEncFixedData, d))
+      pure ((rq, shortLinkId, cslContact shortLinkKey, (linkEncFixedData, d)), fst <$> ratchetKeys)
+    fixedConnReqData :: LinkKey -> C.SbKey -> SMP.EncFixedDataBytes -> Either AgentErrorType ConnReqUriData
+    fixedConnReqData linkKey k encFD = (\FixedLinkData {linkConnReq = BCRContactUri crData} -> crData) <$> SL.decryptFixedData @'CMContact linkKey k encFD
 
 newContactLinkCreds :: AgentClient -> RcvQueue -> Maybe CRClientData -> AM (ShortLinkCreds, C.SbKey)
 newContactLinkCreds c rq clientData = do
@@ -1273,13 +1311,14 @@ getConnShortLink' c nm userId = \case
             BCRInvitationUri crd _ -> crd
             BCRContactUri crd -> crd
           (srv', sndId') = qAddress $ L.head $ crSmpQueues crData
-      unless (srv `sameSrvHost` srv' && sndId == sndId') $ throwE $ AGENT $ A_LINK "different address"
+      unless (srv `sameSrvHost` srv' && srv `sameKeyHash` srv' && sndId == sndId') $ throwE $ AGENT $ A_LINK "different address"
       let fd = if srv' == srv then fd0 else updateConnReqServer srv fd0
           connReq = case (linkConnReq fd, clData) of
             (BCRInvitationUri crd e2eParams, _) -> CRInvitationUri crd e2eParams
             (BCRContactUri crd, ContactLinkData _ UserContactData {ratchetKeys}) -> CRContactUri crd ratchetKeys
       pure (fd, clData, connReq)
     sameSrvHost ProtocolServer {host = h :| _} ProtocolServer {host = hs} = h `elem` hs
+    sameKeyHash ProtocolServer {keyHash = kh} ProtocolServer {keyHash = kh'} = kh == kh'
     updateConnReqServer :: SMPServer -> FixedLinkData c -> FixedLinkData c
     updateConnReqServer srv fd =
       let connReq' = case linkConnReq fd of
@@ -1310,38 +1349,57 @@ changeConnectionUser' c oldUserId connId newUserId = do
 
 newRcvConnSrv :: forall c. ConnectionModeI c => AgentClient -> NetworkRequestMode -> UserId -> ConnId -> Bool -> SConnectionMode c -> Maybe (UserConnLinkData c) -> Maybe CRClientData -> CR.InitialKeys -> UseRatchetKeys -> SubscriptionMode -> SMPServerWithAuth -> AM (CreatedConnLink c)
 newRcvConnSrv c nm userId connId enableNtfs cMode userLinkData_ clientData pqInitKeys useDR subMode srvWithAuth@(ProtoServerWithAuth srv _) = do
-  addrKeys_ <- case cMode of
-    SCMContact | useDR -> Just <$> newAddressRatchetKeys c connId pqInitKeys
+  keySet_ <- case cMode of
+    SCMContact | useDR -> Just <$> (generateAddressRatchetKeys (initialKeysSupport pqInitKeys) =<< lift (getOfferedE2EVRange c))
     _ -> pure Nothing
+  let addrKeys_ = fst <$> keySet_
   e2eKeys <- atomically . C.generateKeyPair =<< asks random
   case userLinkData_ of
     Just d -> do
       (nonce, qUri, cReq, qd) <- prepareLinkData addrKeys_ (setLinkDataRatchetKeys addrKeys_ d) $ fst e2eKeys
+      storeKeySet keySet_ cReq
       (rq, qUri') <- createRcvQueue c nm userId connId srvWithAuth enableNtfs subMode (Just nonce) qd e2eKeys
+      forM_ keySet_ $ markKeySetPublished c connId . fst . snd
       connReqWithShortLink pqInitKeys qUri cReq qUri' rq
     Nothing -> do
       let qd = case cMode of SCMContact -> CQRContact Nothing; SCMInvitation -> CQRMessaging Nothing
       (_rq, qUri) <- createRcvQueue c nm userId connId srvWithAuth enableNtfs subMode Nothing qd e2eKeys
       cReq <- createConnReq addrKeys_ qUri
+      storeKeySet keySet_ cReq
+      forM_ keySet_ $ markKeySetPublished c connId . fst . snd
       pure $ CCLink cReq Nothing
   where
+    storeKeySet :: Maybe (AddressRatchetKeys, (RatchetKeyId, CR.RcvE2EPrivRatchetParams 'C.X448)) -> ConnectionRequestUri c -> AM ()
+    storeKeySet keySet_ cReq = case (keySet_, cReq) of
+      (Just ((_, e2eParams), rks), CRContactUri crData _) -> storeAddressRatchetKeys c connId rks (versionRange e2eParams) crData
+      _ -> pure ()
     createConnReq :: Maybe AddressRatchetKeys -> SMPQueueUri -> AM (ConnectionRequestUri c)
     createConnReq addrKeys_ qUri = do
-      AgentConfig {smpAgentVRange, e2eEncryptVRange} <- asks config
+      AgentConfig {smpAgentVRange} <- asks config
       let crData = ConnReqUriData SSSimplex smpAgentVRange [qUri] clientData
       case cMode of
         SCMContact -> pure $ CRContactUri crData addrKeys_
         SCMInvitation -> do
           g <- asks random
+          offeredVR <- lift $ getOfferedE2EVRange c
           let pqEnc = CR.initialPQEncryption (isJust userLinkData_) pqInitKeys
-          e2eRcvParams <- withStore' c $ \db -> do
+              invitation :: CR.VersionRangeE2E -> CR.RcvE2ERatchetParams 'C.X448 -> ConnectionRequestUri c
+              invitation e2eVR e2eRcvParams = CRInvitationUri crData $ toVersionRangeT e2eRcvParams e2eVR
+          withStore' c $ \db -> do
             lockConnForUpdate db connId
             getRatchetX3dhKeys db connId >>= \case
-              Right keys -> pure $ CR.mkRcvE2ERatchetParams (maxVersion e2eEncryptVRange) keys
+              Right (keys, keptOffer_) -> do
+                let e2eVR :: CR.VersionRangeE2E
+                    e2eVR = case keptOffer_ of
+                      Just (KORange vr) -> vr
+                      Just (KOInvitation (CRInvitationUri _ e2eParams)) -> versionRange e2eParams
+                      _ -> offeredVR
+                    cReq = invitation e2eVR $ CR.mkRcvE2ERatchetParams (maxVersion e2eVR) keys
+                cReq <$ setKeptOffer db connId (KOInvitation cReq)
               Left _ -> do
-                (pks, e2eRcvParams) <- CR.generateRcvE2EParams g (maxVersion e2eEncryptVRange) pqEnc
-                e2eRcvParams <$ createRatchetX3dhKeys db connId pks
-          pure $ CRInvitationUri crData $ toVersionRangeT e2eRcvParams e2eEncryptVRange
+                (pks, e2eRcvParams) <- CR.generateRcvE2EParams g (maxVersion offeredVR) pqEnc
+                let cReq = invitation offeredVR e2eRcvParams
+                cReq <$ createRatchetX3dhKeys db connId pks (KOInvitation cReq)
     setLinkDataRatchetKeys :: Maybe AddressRatchetKeys -> UserConnLinkData c -> UserConnLinkData c
     setLinkDataRatchetKeys ks = \case
       UserContactLinkData ucd -> UserContactLinkData ucd {ratchetKeys = ks}
@@ -1373,7 +1431,7 @@ connReqWithShortLink pqInitKeys qUri cReq qUri' RcvQueue {server = srv, shortLin
         CRContactUri _ _ -> CCLink cReq $ Just $ CSLContact SLSServer CCTContact srv shortLinkKey
         CRInvitationUri crData (CR.E2ERatchetParamsUri vr k1 k2 _) ->
           let cReq' = case pqInitKeys of
-                CR.IKPQOn -> CRInvitationUri crData $ CR.E2ERatchetParamsUri vr k1 k2 Nothing -- remove PQ keys
+                CR.IKPQOn | maxVersion vr < CR.transcriptE2EEncryptVersion -> CRInvitationUri crData $ CR.E2ERatchetParamsUri vr k1 k2 Nothing -- remove PQ keys
                 _ -> cReq -- either PQ is disabled, or disabled for initial request because there is no short link
            in CCLink cReq' $ Just $ CSLInvitation SLSServer srv shortLinkId shortLinkKey
     | otherwise -> throwE $ INTERNAL "different rcv queue address"
@@ -1395,32 +1453,33 @@ newQueueNtfSubscription c RcvQueue {userId, connId, server, clientNtfCreds} ntfS
   liftIO $ sendNtfSubCommand ns (NSCCreate, [connId])
 
 newConnToJoin :: forall c. AgentClient -> UserId -> ConnId -> Bool -> Maybe UTCTime -> ConnectionRequestUri c -> PQSupport -> AM (ConnId, ContactRequestBinding)
-newConnToJoin c userId connId enableNtfs serviceRequestExpiresAt cReq pqSupport = case cReq of
-  CRInvitationUri {} ->
-    lift (compatibleInvitationUri cReq) >>= \case
-      Just (_, Compatible e2eRcvParams, aVersion) -> create aVersion $ Right e2eRcvParams
-      Nothing -> throwE $ AGENT A_VERSION
-  CRContactUri {} ->
-    lift (compatibleContactUri cReq) >>= \case
-      Just (Compatible SMPQueueInfo {queueAddress = SMPQueueAddress {senderId}}, ratchet_, aVersion) ->
-        create aVersion $ case ratchet_ of
-          Just (_, Compatible e2eRcvParams) -> Right e2eRcvParams
-          Nothing -> Left senderId
-      Nothing -> throwE $ AGENT A_VERSION
+newConnToJoin c userId connId enableNtfs serviceRequestExpiresAt cReq pqSupport = do
+  offeredVR <- lift $ getOfferedE2EVRange c
+  case cReq of
+    CRInvitationUri {} ->
+      lift (compatibleInvitationUri cReq offeredVR) >>= \case
+        Just (_, Compatible e2eRcvParams, aVersion) -> create aVersion $ Right (maxVersion offeredVR, Just $ invitationOffer cReq, e2eRcvParams)
+        Nothing -> throwE $ AGENT A_VERSION
+    CRContactUri crData addrKeys_ ->
+      lift (compatibleContactUri cReq offeredVR) >>= \case
+        Just (Compatible SMPQueueInfo {queueAddress = SMPQueueAddress {senderId}}, ratchet_, aVersion) ->
+          create aVersion $ case ratchet_ of
+            Just (_, Compatible e2eRcvParams) -> Right (maxVersion offeredVR, addressOffer crData <$> addrKeys_, e2eRcvParams)
+            Nothing -> Left (offeredVR, senderId)
+        Nothing -> throwE $ AGENT A_VERSION
   where
-    create :: Compatible VersionSMPA -> Either SMP.SenderId (CR.RcvE2ERatchetParams 'C.X448) -> AM (ConnId, ContactRequestBinding)
+    create :: Compatible VersionSMPA -> Either (CR.VersionRangeE2E, SMP.SenderId) (CR.VersionE2E, Maybe TranscriptOffer, CR.RcvE2ERatchetParams 'C.X448) -> AM (ConnId, ContactRequestBinding)
     create (Compatible connAgentVersion) addrOrParams = do
       g <- asks random
-      maxSupported <- asks $ maxVersion . e2eEncryptVRange . config
       let cData = ConnData {userId, connId, connAgentVersion, enableNtfs, lastExternalSndId = 0, deleted = False, ratchetSyncState = RSOk, pqSupport, serviceRequestExpiresAt}
       withStore c $ \db -> runExceptT $ do
         connId' <- ExceptT $ createNewConn db g cData SCMInvitation
         binding <- case addrOrParams of
-          Right e2eRcvParams -> CRBRatchet . ratchetVerifyCodes . fst <$> createRatchet_ db g connId' maxSupported pqSupport e2eRcvParams
-          Left senderId -> do
+          Right (maxSupported, offer_, e2eRcvParams) -> CRBRatchet . ratchetVerifyCodes . fst <$> createRatchet_ db g connId' maxSupported pqSupport offer_ e2eRcvParams
+          Left (offeredVR, senderId) -> do
             let pqEnc = CR.initialPQEncryption False $ CR.joinContactInitialKeys pqSupport
-            (pks, CR.E2ERatchetParams _ k1 k2 kem_) <- liftIO $ CR.generateRcvE2EParams g maxSupported pqEnc
-            liftIO $ CRBRequest (requestCode k1 k2 kem_ senderId) <$ createRatchetX3dhKeys db connId' pks
+            (pks, CR.E2ERatchetParams _ k1 k2 kem_) <- liftIO $ CR.generateRcvE2EParams g (maxVersion offeredVR) pqEnc
+            liftIO $ CRBRequest (requestCode k1 k2 kem_ senderId) <$ createRatchetX3dhKeys db connId' pks (KORange offeredVR)
         pure (connId', binding)
 
 requestCode :: C.PublicKeyX448 -> C.PublicKeyX448 -> Maybe (CR.RKEMParams 'CR.RKSProposed) -> SMP.SenderId -> ByteString
@@ -1451,23 +1510,25 @@ joinConn c nm userId connId enableNtfs cReq cInfo pqSupport subMode = do
   joinConnSrv c nm userId connId enableNtfs cReq cInfo pqSupport subMode srv
 
 startJoinInvitation :: AgentClient -> UserId -> ConnId -> Maybe SndQueue -> Bool -> ConnectionRequestUri 'CMInvitation -> PQSupport -> AM ((ConnData, SndQueue), (Maybe (CR.SndE2ERatchetParams 'C.X448), Maybe SMP.LinkId))
-startJoinInvitation c userId connId sq_ enableNtfs cReqUri pqSupport =
-  lift (compatibleInvitationUri cReqUri) >>= \case
-    Just (qInfo, Compatible e2eRcvParams@(CR.E2ERatchetParams v _ _ _), Compatible connAgentVersion) -> do
+startJoinInvitation c userId connId sq_ enableNtfs cReqUri pqSupport = do
+  offeredVR <- getJoinE2EVRange c connId
+  lift (compatibleInvitationUri cReqUri offeredVR) >>= \case
+    Just (qInfo, Compatible e2eRcvParams, Compatible connAgentVersion) -> do
       -- this case avoids re-generating queue keys and subsequent failure of SKEY that timed out
       -- e2ePubKey is always present, it's Maybe historically
       g <- asks random
-      maxSupported <- asks $ maxVersion . e2eEncryptVRange . config
-      let cData = ConnData {userId, connId, connAgentVersion, enableNtfs, lastExternalSndId = 0, deleted = False, ratchetSyncState = RSOk, pqSupport, serviceRequestExpiresAt = Nothing}
+      let maxSupported = maxVersion offeredVR
+          cData = ConnData {userId, connId, connAgentVersion, enableNtfs, lastExternalSndId = 0, deleted = False, ratchetSyncState = RSOk, pqSupport, serviceRequestExpiresAt = Nothing}
+          offer_ = Just $ invitationOffer cReqUri
       case sq_ of
         Just sq@SndQueue {e2ePubKey = Just _k} -> do
           e2eSndParams <- withStore c $ \db -> do
             lockConnForUpdate db connId
-            getSndRatchet db connId v >>= \case
+            getSndRatchet db connId >>= \case
               Right r -> pure $ Right $ snd r
               Left e -> do
                 nonBlockingWriteTBQueue (subQ c) ("", connId, AEvt SAEConn (ERR $ INTERNAL $ "no snd ratchet " <> show e))
-                runExceptT $ snd <$> createRatchet_ db g connId maxSupported pqSupport e2eRcvParams
+                runExceptT $ snd <$> createRatchet_ db g connId maxSupported pqSupport offer_ e2eRcvParams
           let Compatible SMPQueueInfo {clientVersion} = qInfo
           pure ((cData, (sq :: SndQueue) {smpClientVersion = clientVersion}), (Just e2eSndParams, Nothing))
         _ -> do
@@ -1478,20 +1539,25 @@ startJoinInvitation c userId connId sq_ enableNtfs cReqUri pqSupport =
           (q, _) <- lift $ newSndQueue userId "" qInfo sndKey_
           withStore c $ \db -> runExceptT $ do
             liftIO $ lockConnForUpdate db connId
-            (_, e2eSndParams) <- liftIO (getSndRatchet db connId v) >>= either (const $ createRatchet_ db g connId maxSupported pqSupport e2eRcvParams) pure
+            (_, e2eSndParams) <- liftIO (getSndRatchet db connId) >>= either (const $ createRatchet_ db g connId maxSupported pqSupport offer_ e2eRcvParams) pure
             sq' <- maybe (ExceptT $ updateNewConnSnd db connId q) pure sq_
             pure ((cData, sq'), (Just e2eSndParams, lnkId_))
     Nothing -> throwE $ AGENT A_VERSION
 
-createRatchet_ :: DB.Connection -> TVar ChaChaDRG -> ConnId -> CR.VersionE2E -> PQSupport -> CR.RcvE2ERatchetParams 'C.X448 -> ExceptT StoreError IO (CR.RatchetX448, CR.SndE2ERatchetParams 'C.X448)
-createRatchet_ db g connId maxSupported pqSupport e2eRcvParams@(CR.E2ERatchetParams v _ rcDHRr kem_) = do
+createRatchet_ :: DB.Connection -> TVar ChaChaDRG -> ConnId -> CR.VersionE2E -> PQSupport -> Maybe TranscriptOffer -> CR.RcvE2ERatchetParams 'C.X448 -> ExceptT StoreError IO (CR.RatchetX448, CR.SndE2ERatchetParams 'C.X448)
+createRatchet_ db g connId maxSupported pqSupport offer_ e2eRcvParams@(CR.E2ERatchetParams v _ rcDHRr kem_) = do
   (pks, e2eSndParams) <- liftIO $ CR.generateSndE2EParams g v (CR.replyKEM_ kem_ pqSupport)
   (_, rcDHRs) <- atomically $ C.generateKeyPair g
-  rcParams <- liftEitherWith (SEAgentError . cryptoError) $ CR.pqX3dhSnd pks e2eRcvParams
+  rcParams <- liftEitherWith (SEAgentError . cryptoError) $ CR.pqX3dhSnd (setupDerivation offer_ e2eSndParams) pks e2eRcvParams
   let rcVs = CR.RatchetVersions {current = v, maxSupported}
-      rc = CR.initSndRatchet rcVs rcDHRr rcDHRs rcParams
+  rc <- liftEitherWith (SEAgentError . cryptoError) $ CR.initSndRatchet rcVs rcDHRr rcDHRs rcParams
   liftIO $ createSndRatchet db connId rc e2eSndParams
   pure (rc, e2eSndParams)
+
+setupDerivation :: Maybe TranscriptOffer -> CR.SndE2ERatchetParams 'C.X448 -> CR.RatchetDerivation
+setupDerivation offer_ reply@(CR.AE2ERatchetParams _ (CR.E2ERatchetParams v _ _ _)) = case offer_ of
+  Just offer | v >= CR.transcriptE2EEncryptVersion -> CR.RDerivationV4 $ transcriptHash $ ConnectTranscript offer reply
+  _ -> CR.RDerivationV3
 
 startJoinInvitationDR :: AgentClient -> UserId -> ConnData -> DRInvitation -> AM SndQueue
 startJoinInvitationDR c userId ConnData {connId} DRInvitation {ratchetState, replyQueue} = do
@@ -1504,29 +1570,29 @@ startJoinInvitationDR c userId ConnData {connId} DRInvitation {ratchetState, rep
 
 connRequestAgentVersion :: AgentClient -> ConnectionRequestUri c -> IO (Maybe VersionSMPA)
 connRequestAgentVersion c cReq = withAgentEnv' c $ case cReq of
-  CRInvitationUri {} -> aVersion <$$> compatibleInvitationUri cReq
-  CRContactUri {} -> aVersion <$$> compatibleContactUri cReq
+  CRInvitationUri {} -> aVersion <$$> (compatibleInvitationUri cReq =<< getOfferedE2EVRange c)
+  CRContactUri {} -> aVersion <$$> (compatibleContactUri cReq =<< getOfferedE2EVRange c)
   where
     aVersion :: (Compatible SMPQueueInfo, r, Compatible VersionSMPA) -> VersionSMPA
     aVersion (_, _, Compatible agentV) = agentV
 
-compatibleInvitationUri :: ConnectionRequestUri 'CMInvitation -> AM' (Maybe (Compatible SMPQueueInfo, Compatible (CR.RcvE2ERatchetParams 'C.X448), Compatible VersionSMPA))
-compatibleInvitationUri (CRInvitationUri ConnReqUriData {crAgentVRange, crSmpQueues = (qUri@(SMPQueueUri _ SMPQueueAddress {queueMode}) :| _)} e2eRcvParamsUri) = do
-  AgentConfig {smpClientVRange, smpAgentVRange, e2eEncryptVRange} <- asks config
+compatibleInvitationUri :: ConnectionRequestUri 'CMInvitation -> CR.VersionRangeE2E -> AM' (Maybe (Compatible SMPQueueInfo, Compatible (CR.RcvE2ERatchetParams 'C.X448), Compatible VersionSMPA))
+compatibleInvitationUri (CRInvitationUri ConnReqUriData {crAgentVRange, crSmpQueues = (qUri@(SMPQueueUri _ SMPQueueAddress {queueMode}) :| _)} e2eRcvParamsUri) offeredVR = do
+  AgentConfig {smpClientVRange, smpAgentVRange} <- asks config
   pure $
     (,,)
       <$> (qUri `compatibleVersion` smpClientVRange)
-      <*> (e2eRcvParamsUri `compatibleVersion` e2eEncryptVRange)
+      <*> (e2eRcvParamsUri `compatibleVersion` offeredVR)
       <*> (crAgentVRange `compatibleVersion` smpAgentVRange)
       <* guard (senderCanSecure queueMode)
 
-compatibleContactUri :: ConnectionRequestUri 'CMContact -> AM' (Maybe (Compatible SMPQueueInfo, Maybe (RatchetKeyId, Compatible (CR.RcvE2ERatchetParams 'C.X448)), Compatible VersionSMPA))
-compatibleContactUri (CRContactUri ConnReqUriData {crAgentVRange, crSmpQueues = (qUri :| _)} addrKeys_) = do
-  AgentConfig {smpClientVRange, smpAgentVRange, e2eEncryptVRange} <- asks config
+compatibleContactUri :: ConnectionRequestUri 'CMContact -> CR.VersionRangeE2E -> AM' (Maybe (Compatible SMPQueueInfo, Maybe (RatchetKeyId, Compatible (CR.RcvE2ERatchetParams 'C.X448)), Compatible VersionSMPA))
+compatibleContactUri (CRContactUri ConnReqUriData {crAgentVRange, crSmpQueues = (qUri :| _)} addrKeys_) offeredVR = do
+  AgentConfig {smpClientVRange, smpAgentVRange} <- asks config
   pure $
     (,,)
       <$> (raiseVRange (minVersion smpClientVRange) qUri `compatibleVersion` smpClientVRange)
-      <*> compatibleRatchetKeys e2eEncryptVRange
+      <*> compatibleRatchetKeys offeredVR
       <*> (crAgentVRange `compatibleVersion` smpAgentVRange)
   where
     raiseVRange minV (SMPQueueUri vr addr) =
@@ -1557,8 +1623,9 @@ joinConnSrv' c nm userId connId enableNtfs inv@CRInvitationUri {} cInfo pqSup su
       ((cData, sq), (e2eSndParams, lnkId_)) <- startJoinInvitation c userId connId sq_ enableNtfs inv pqSup
       secureConfirmQueue c nm cData rq_ sq srv cInfo e2eSndParams subMode
         >>= (mapM_ (delInvSL c connId srv) lnkId_ $>)
-joinConnSrv' c nm userId connId enableNtfs cReqUri@CRContactUri {} cInfo pqSupport subMode srv mkInner =
-  lift (compatibleContactUri cReqUri) >>= \case
+joinConnSrv' c nm userId connId enableNtfs cReqUri@(CRContactUri addrData addrKeys_) cInfo pqSupport subMode srv mkInner = do
+  offeredVR <- getJoinE2EVRange c connId
+  lift (compatibleContactUri cReqUri offeredVR) >>= \case
     Just (qInfo, ratchet_, Compatible v) ->
       withInvLock c (strEncode cReqUri) "joinConnSrv" $ do
         SomeConn cType conn <- withStore c (`getConn` connId)
@@ -1567,13 +1634,13 @@ joinConnSrv' c nm userId connId enableNtfs cReqUri@CRContactUri {} cInfo pqSuppo
             let pqInitKeys = CR.joinContactInitialKeys pqSupport
             CCLink cReq _ <- case conn of
               NewConnection _ -> newRcvConnSrv c NRMBackground userId connId enableNtfs SCMInvitation Nothing Nothing pqInitKeys False subMode srv
-              RcvConnection _ rq -> mkJoinInvitation rq pqInitKeys
+              RcvConnection _ rq -> mkJoinInvitation offeredVR rq pqInitKeys
               _ -> throwE $ CMD PROHIBITED $ "joinConnSrv: bad connection " <> show cType
             pure AgentInvitation {agentVersion = v, connReq = cReq, connInfo = cInfo}
-          Just (ratchetKeyId, Compatible e2eParams@(CR.E2ERatchetParams e2eV _ _ _)) -> do
+          Just (ratchetKeyId, Compatible e2eParams) -> do
             g <- asks random
-            e2eVR <- asks $ e2eEncryptVRange . config
-            let maxV = maxVersion e2eVR
+            let maxV = maxVersion offeredVR
+                offer_ = addressOffer addrData <$> addrKeys_
             rq <- case conn of
               NewConnection _ -> do
                 e2eKeys <- atomically $ C.generateKeyPair g
@@ -1585,7 +1652,7 @@ joinConnSrv' c nm userId connId enableNtfs cReqUri@CRContactUri {} cInfo pqSuppo
                 replyQInfo = SMPQueueInfo rqV (rcvSMPQueueAddress rq)
             (e2eSndParams, encConnInfo) <- withStore c $ \db -> runExceptT $ do
               liftIO $ lockConnForUpdate db connId
-              (rc, e2eSndParams) <- liftIO (getSndRatchet db connId e2eV) >>= either (const $ createRatchet_ db g connId maxV pqSupport e2eParams) pure
+              (rc, e2eSndParams) <- liftIO (getSndRatchet db connId) >>= either (const $ createRatchet_ db g connId maxV pqSupport offer_ e2eParams) pure
               liftIO $ setConnPQSupport db connId pqSupport
               let sndReply = mkInner replyQInfo (serviceReqBinding rc)
               encConnInfo <- fst <$> agentRatchetEncrypt db cData (smpEncode sndReply) e2eEncConnInfoLength (Just $ CR.pqSupportToEnc pqSupport) maxV
@@ -1594,22 +1661,28 @@ joinConnSrv' c nm userId connId enableNtfs cReqUri@CRContactUri {} cInfo pqSuppo
         void $ sendInvitation c nm userId connId qInfo envelope
         pure False
       where
-        mkJoinInvitation rq pqInitKeys = do
+        mkJoinInvitation offeredVR rq pqInitKeys = do
           g <- asks random
-          AgentConfig {smpClientVRange = vr, smpAgentVRange, e2eEncryptVRange = e2eVR} <- asks config
+          AgentConfig {smpClientVRange = vr, smpAgentVRange} <- asks config
           let qUri = SMPQueueUri vr $ (rcvSMPQueueAddress rq) {queueMode = Just QMMessaging}
               crData = ConnReqUriData SSSimplex smpAgentVRange [qUri] Nothing
-          e2eRcvParams <- withStore' c $ \db -> do
+              invitation e2eVR e2eRcvParams = CRInvitationUri crData $ toVersionRangeT e2eRcvParams e2eVR
+          cReq <- withStore' c $ \db -> do
             lockConnForUpdate db connId
             getRatchetX3dhKeys db connId >>= \case
-              Right keys -> pure $ CR.mkRcvE2ERatchetParams (maxVersion e2eVR) keys
+              Right (_, Just (KOInvitation cReq)) -> pure cReq
+              Right (keys, keptOffer_) -> do
+                let e2eVR = case keptOffer_ of
+                      Just (KORange keptVR) -> keptVR
+                      _ -> pqRatchetE2EVRange
+                    cReq = invitation e2eVR $ CR.mkRcvE2ERatchetParams (maxVersion e2eVR) keys
+                cReq <$ setKeptOffer db connId (KOInvitation cReq)
               Left e -> do
                 nonBlockingWriteTBQueue (subQ c) ("", connId, AEvt SAEConn (ERR $ INTERNAL $ "no rcv ratchet " <> show e))
                 let pqEnc = CR.initialPQEncryption False pqInitKeys
-                (pks, e2eRcvParams) <- liftIO $ CR.generateRcvE2EParams g (maxVersion e2eVR) pqEnc
-                createRatchetX3dhKeys db connId pks
-                pure e2eRcvParams
-          let cReq = CRInvitationUri crData $ toVersionRangeT e2eRcvParams e2eVR
+                (pks, e2eRcvParams) <- liftIO $ CR.generateRcvE2EParams g (maxVersion offeredVR) pqEnc
+                let cReq = invitation offeredVR e2eRcvParams
+                cReq <$ createRatchetX3dhKeys db connId pks (KOInvitation cReq)
           pure $ CCLink cReq Nothing
     Nothing -> throwE $ AGENT A_VERSION
 
@@ -2297,9 +2370,9 @@ enqueueMessage c cData sq msgFlags aMessage =
 -- this function is used only for sending messages in batch, it returns the list of successes to enqueue additional deliveries
 enqueueMessageB :: forall t. Traversable t => AgentClient -> t (Either AgentErrorType (Either AgentErrorType (ConnData, NonEmpty SndQueue), Maybe PQEncryption, MsgFlags, ValueOrRef AMessage)) -> AM' (t (Either AgentErrorType ((AgentMsgId, PQEncryption), Maybe ([SndQueue], AgentMsgId))))
 enqueueMessageB c reqs = do
-  cfg <- asks config
+  offeredMax <- maxVersion <$> getOfferedE2EVRange c
   (_, reqMids) <- unsafeWithStore c $ \db ->
-    mapAccumM (\ids r -> storeSentMsg db cfg ids r `E.catchAny` \e -> (ids,) <$> handleInternal e) IM.empty reqs
+    mapAccumM (\ids r -> storeSentMsg db offeredMax ids r `E.catchAny` \e -> (ids,) <$> handleInternal e) IM.empty reqs
   forME reqMids $ submitSentMsg c
   where
     handleInternal :: E.SomeException -> IO (Either AgentErrorType b)
@@ -2313,11 +2386,11 @@ submitSentMsg c ((csqs_, _, _, _), InternalId msgId, pqSecr) = forM csqs_ $ \(cD
 
 storeSentMsg ::
   DB.Connection ->
-  AgentConfig ->
+  CR.VersionE2E ->
   IntMap (Maybe Int64, AMessage) ->
   Either AgentErrorType (Either AgentErrorType (ConnData, NonEmpty SndQueue), Maybe PQEncryption, MsgFlags, ValueOrRef AMessage) ->
   IO (IntMap (Maybe Int64, AMessage), Either AgentErrorType ((Either AgentErrorType (ConnData, NonEmpty SndQueue), Maybe PQEncryption, MsgFlags, ValueOrRef AMessage), InternalId, PQEncryption))
-storeSentMsg db cfg aMessageIds = \case
+storeSentMsg db offeredMax aMessageIds = \case
   Left e -> pure (aMessageIds, Left e)
   Right req@(csqs_, pqEnc_, msgFlags, mbr) -> case mbr of
     VRValue i_ aMessage -> case i_ >>= (`IM.lookup` aMessageIds) of
@@ -2341,7 +2414,6 @@ storeSentMsg db cfg aMessageIds = \case
         Nothing -> pure (aMessageIds, Left $ INTERNAL "enqueueMessageB: storeSentMsg missing saved message body id")
     where
       storeSentMsg_ cData@ConnData {connId} sq sndMsgBodyId aMessage = fmap (first storeError) $ runExceptT $ do
-        let AgentConfig {e2eEncryptVRange} = cfg
         internalTs <- liftIO getCurrentTime
         (internalId, internalSndId, prevMsgHash) <- ExceptT $ updateSndIds db connId
         -- We need to do pre-flight encoding that is not stored in database
@@ -2350,8 +2422,7 @@ storeSentMsg db cfg aMessageIds = \case
         -- (As encoding is different per connection, we can't store shared body, so it's repeated on delivery)
         let agentMsgStr = encodeAgentMsgStr aMessage internalSndId prevMsgHash
             internalHash = C.sha256Hash agentMsgStr
-            currentE2EVersion = maxVersion e2eEncryptVRange
-        (mek, paddedLen, pqEnc) <- agentRatchetEncryptHeader db cData e2eEncAgentMsgLength pqEnc_ currentE2EVersion
+        (mek, paddedLen, pqEnc) <- agentRatchetEncryptHeader db cData e2eEncAgentMsgLength pqEnc_ offeredMax
         withExceptT (SEAgentError . cryptoError) $ CR.rcCheckCanPad paddedLen agentMsgStr
         let msgType = aMessageType aMessage
             -- msgBody is empty, because snd_messages record is linked to snd_message_bodies
@@ -2721,15 +2792,16 @@ synchronizeRatchet' c connId pqSupport' force = withConnLock c connId "synchroni
       | ratchetSyncAllowed cData || force -> do
           -- check queues are not switching?
           let cData' = cData {pqSupport = pqSupport'} :: ConnData
-          AgentConfig {e2eEncryptVRange, smpAgentVRange} <- asks config
+          AgentConfig {smpAgentVRange} <- asks config
           g <- asks random
-          (pks, e2eParams) <- liftIO $ CR.generateRcvE2EParams g (maxVersion e2eEncryptVRange) pqSupport'
+          (pks, e2eParams) <- liftIO $ CR.generateRcvE2EParams g CR.pqRatchetE2EEncryptVersion pqSupport'
+          ownMax <- lift $ maxVersion <$> getOfferedE2EVRange c
           msgId <- withStore c $ \db -> runExceptT $ do
-            msgId <- storeRatchetKey db (L.head sqs) (maxVersion smpAgentVRange) e2eParams Nothing
+            msgId <- storeRatchetKey db (L.head sqs) (maxVersion smpAgentVRange) e2eParams Nothing ownMax
             liftIO $ do
               when (pqSupport' /= pqSupport) $ setConnPQSupport db connId pqSupport'
               setConnRatchetSync db connId RSStarted
-              setRatchetX3dhKeys db connId pks
+              setRatchetX3dhKeys db connId pks $ KOKeyMessage $ RatchetKeyMessage e2eParams ownMax
             pure msgId
           lift $ enqueueRatchetKeyMsgs c cData' sqs msgId
           let cData'' = cData' {ratchetSyncState = RSStarted} :: ConnData
@@ -2899,12 +2971,14 @@ getConnectionServers' c connId = do
   SomeConn _ conn <- withStore c (`getConn` connId)
   connectionStats c conn
 
-getConnectionVerifyCodes' :: AgentClient -> ConnId -> AM ConnVerifyCodes
+getConnectionVerifyCodes' :: AgentClient -> ConnId -> AM ConnVerifyCodesInfo
 getConnectionVerifyCodes' c connId =
   getConnectionsVerifyCodes' c [connId] >>= maybe (throwE $ CONN NOT_FOUND "") pure . M.lookup connId
 
-getConnectionsVerifyCodes' :: AgentClient -> [ConnId] -> AM (Map ConnId ConnVerifyCodes)
-getConnectionsVerifyCodes' c connIds = withStore' c (`getRatchetVerifyCodes` connIds)
+getConnectionsVerifyCodes' :: AgentClient -> [ConnId] -> AM (Map ConnId ConnVerifyCodesInfo)
+getConnectionsVerifyCodes' c connIds = do
+  offeredMax <- lift $ maxVersion <$> getOfferedE2EVRange c
+  withStore' c $ \db -> getRatchetVerifyCodes db offeredMax connIds
 
 connectionStats :: AgentClient -> Connection c -> AM ConnectionStats
 connectionStats c = \case
@@ -3590,7 +3664,10 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                           agentClientMsg g encryptedMsgHash = withStore c $ \db -> runExceptT $ do
                             liftIO $ lockConnForUpdate db connId
                             rc <- ExceptT $ getRatchetForUpdate db connId -- ratchet state pre-decryption - required for processing EREADY
-                            (agentMsgBody, pqEncryption) <- agentRatchetDecrypt' g db connId rc encAgentMessage
+                            (agentMsgBody, pqEncryption, headerMax_) <- agentRatchetDecrypt' g db connId rc encAgentMessage
+                            when (rss == RSAgreed && firstMessageRefused rc headerMax_) $ do
+                              liftIO $ setRatchetRefused db connId >> setConnRatchetSync db connId RSRequired
+                              throwE $ SEAgentError $ AGENT $ A_CRYPTO RATCHET_SYNC
                             liftEither (parse smpP (SEAgentError $ AGENT $ A_MESSAGE "parse msg body 2") agentMsgBody) >>= \case
                               agentMsg@(AgentMessage APrivHeader {sndMsgId, prevMsgHash} aMessage) -> do
                                 let msgType = agentMessageType agentMsg
@@ -3730,15 +3807,22 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                   case e2eEncryption of
                     -- create ratchet from sent invitation and received confirmation keys
                     Just e2eSndParams -> do
-                      keys <- withStore c (`getRatchetX3dhKeys` connId)
-                      processConnInfo =<< initRcvRatchet_ pqSupport keys e2eSndParams
+                      (keys, keptOffer_) <- withStore c (`getRatchetX3dhKeys` connId)
+                      let offerVR :: CR.VersionRangeE2E
+                          offer_ :: Maybe TranscriptOffer
+                          (offerVR, offer_) = case keptOffer_ of
+                            Just (KOInvitation cReq@(CRInvitationUri _ e2eParams)) -> (versionRange e2eParams, Just $ invitationOffer cReq)
+                            Just (KORange vr) -> (vr, Nothing)
+                            _ -> (pqRatchetE2EVRange, Nothing)
+                      processConnInfo (Just $ maxVersion offerVR) =<< initRcvRatchet_ pqSupport offerVR offer_ keys e2eSndParams
                     -- use ratchet initialized from contact address ratchet keys during invitation
                     Nothing -> withStore' c (`getRatchet` connId) >>= \case
                       Left _ -> prohibited "conf: incorrect state"
-                      Right rc -> processConnInfo (rc, pqSupport)
+                      Right rc -> processConnInfo Nothing (rc, pqSupport)
                   where
-                    processConnInfo (rc, pqSupport') = do
+                    processConnInfo offerMax_ (rc, pqSupport') = do
                       (agentMsgBody_, rc') <- decryptConnInfo rc encConnInfo
+                      forM_ offerMax_ $ \offerMax -> checkAgreedVersion offerMax rc rc'
                       case agentMsgBody_ of
                         Right agentMsgBody -> parseMessage "1" agentMsgBody >>= \case
                           AgentConnInfoReply smpQueues connInfo | isNothing serviceRequestExpiresAt -> do
@@ -3794,14 +3878,17 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                 _ -> prohibited "conf: incorrect state"
               _ -> prohibited "conf: status /= new"
 
-          initRcvRatchet_ :: PQSupport -> CR.RcvE2EPrivRatchetParams 'C.X448 -> CR.SndE2ERatchetParams 'C.X448 -> AM (CR.RatchetX448, PQSupport)
-          initRcvRatchet_ pqSupport pks@(_, pk2, _) (CR.AE2ERatchetParams _ e2eSndParams@(CR.E2ERatchetParams e2eVersion _ _ _)) = do
-            e2eEncryptVRange <- asks $ e2eEncryptVRange . config
-            unless (e2eVersion `isCompatible` e2eEncryptVRange) $ throwE $ AGENT A_VERSION
-            rcParams <- liftError cryptoError $ CR.pqX3dhRcv pks e2eSndParams
-            let rcVs = CR.RatchetVersions {current = e2eVersion, maxSupported = maxVersion e2eEncryptVRange}
+          initRcvRatchet_ :: PQSupport -> CR.VersionRangeE2E -> Maybe TranscriptOffer -> CR.RcvE2EPrivRatchetParams 'C.X448 -> CR.SndE2ERatchetParams 'C.X448 -> AM (CR.RatchetX448, PQSupport)
+          initRcvRatchet_ pqSupport offerVR offer_ pks@(_, pk2, _) reply@(CR.AE2ERatchetParams _ e2eSndParams@(CR.E2ERatchetParams e2eVersion _ _ _)) = do
+            unless (e2eVersion `isCompatible` offerVR) $ throwE $ AGENT A_VERSION
+            rcParams <- liftError cryptoError $ CR.pqX3dhRcv (setupDerivation offer_ reply) pks e2eSndParams
+            let rcVs = CR.RatchetVersions {current = e2eVersion, maxSupported = maxVersion offerVR}
                 rc = CR.initRcvRatchet rcVs pk2 rcParams pqSupport
             pure (rc, pqSupport)
+
+          checkAgreedVersion :: CR.VersionE2E -> CR.RatchetX448 -> CR.RatchetX448 -> AM ()
+          checkAgreedVersion offerMax CR.Ratchet {rcVersion = CR.RatchetVersions {current = agreed}} CR.Ratchet {rcPeerMaxVersion} =
+            when (agreed < min offerMax (fromMaybe CR.pqRatchetE2EEncryptVersion rcPeerMaxVersion)) $ throwE $ AGENT A_VERSION
 
           decryptConnInfo :: CR.RatchetX448 -> ByteString -> AM (Either C.CryptoError ByteString, CR.RatchetX448)
           decryptConnInfo rc encConnInfo = do
@@ -4012,11 +4099,16 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                 let ConnData {pqSupport} = toConnData conn'
                 unlessM duplicateRequest $
                   withStore' c (\db -> getAddressRatchetKeys db connId ratchetKeyId) >>= \case
-                    Right (pk1, pk2, pKem) -> do
-                      (rc, connPQSupport) <- initRcvRatchet_ pqSupport (pk1, pk2, pKem) e2eSndParams
+                    Right keySet@AddressKeySet {keySetKeys, keySetVRange, keySetConnReq} -> do
+                      newest_ <- withStore' c (`getNewestPublishedAddressKeys` connId)
+                      when (kemRemoved newest_ keySetKeys) $ throwE $ AGENT A_VERSION
+                      let offer_ = (`addressOffer` addressRatchetKeys keySet) <$> keySetConnReq
+                          offerMax = maybe CR.pqRatchetE2EEncryptVersion (\AddressKeySet {keySetVRange = vr} -> maxVersion vr) newest_
+                      (rc, connPQSupport) <- initRcvRatchet_ pqSupport keySetVRange offer_ keySetKeys e2eSndParams
                       (agentMsgBody_, ratchetState) <- decryptConnInfo rc encConnInfo
                       case agentMsgBody_ of
                         Right agentMsgBody -> do
+                          checkAgreedVersion offerMax rc ratchetState
                           let mkDR replyQueue = DRInvitation {ratchetState, replyQueue, agentVersion, pqSupport = connPQSupport}
                           parseMessage "3" agentMsgBody >>= \case
                             AgentConnInfoReply (replyQueue :| _) cInfo -> do
@@ -4033,6 +4125,9 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                     Left _ -> prohibited "addr inv: unknown ratchetKeyId"
               _ -> prohibited "inv: sent to message conn"
             where
+              kemRemoved newest_ (_, _, pKem_) = case (newest_, e2eSndParams) of
+                (Just AddressKeySet {keySetKeys = (_, _, Just _)}, CR.AE2ERatchetParams _ (CR.E2ERatchetParams _ _ _ (Just _))) -> isNothing pKem_
+                _ -> False
               duplicateRequest = case e2eSndParams of
                 CR.AE2ERatchetParams _ (CR.E2ERatchetParams _ k1 k2 _) -> do
                   let rkHash = C.sha256Hash $ C.pubKeyBytes k1 <> C.pubKeyBytes k2
@@ -4049,27 +4144,25 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
           newRatchetKey :: CR.RcvE2ERatchetParams 'C.X448 -> ByteString -> Connection 'CDuplex -> AM ()
           newRatchetKey e2eOtherPartyParams@(CR.E2ERatchetParams e2eVersion k1Rcv k2Rcv _) info conn'@(DuplexConnection cData'@ConnData {lastExternalSndId, pqSupport} _ sqs) =
             unlessM ratchetExists $ do
-              AgentConfig {e2eEncryptVRange} <- asks config
-              unless (e2eVersion `isCompatible` e2eEncryptVRange) (throwE $ AGENT A_VERSION)
+              unless (e2eVersion `isCompatible` pqRatchetE2EVRange) (throwE $ AGENT A_VERSION)
               keys_ <- getSendRatchetKeys
-              let rcVs = CR.RatchetVersions {current = e2eVersion, maxSupported = maxVersion e2eEncryptVRange}
               case keys_ of
-                Just (keys, replyKey_) -> initRatchet rcVs keys replyKey_ >> notifyAgreed
+                Just (keys, ownMsg_, replyKey_) -> initRatchet keys ownMsg_ replyKey_ >> notifyAgreed
                 Nothing -> withStore' c $ \db -> addProcessedRatchetKeyHash db connId rkHashRcv
             where
               rkHashRcv = rkHash k1Rcv k2Rcv
               rkHash k1 k2 = C.sha256Hash $ C.pubKeyBytes k1 <> C.pubKeyBytes k2
-              answeredKeyHash_ = case smpDecode info of
-                Right (AgentRatchetInfo RatchetInfo {answeredKeyHash}) -> answeredKeyHash
-                _ -> Nothing
+              (answeredKeyHash_, peerMax) = case smpDecode info of
+                Right (AgentRatchetInfo RatchetInfo {answeredKeyHash, infoMaxVersion}) -> (answeredKeyHash, maybe CR.pqRatchetE2EEncryptVersion (max CR.pqRatchetE2EEncryptVersion) infoMaxVersion)
+                _ -> (Nothing, CR.pqRatchetE2EEncryptVersion)
               ratchetExists :: AM Bool
               ratchetExists = withStore' c $ \db -> do
                 exists <- checkRatchetKeyHashExists db connId rkHashRcv
                 pure exists
-              getSendRatchetKeys :: AM (Maybe (CR.RcvE2EPrivRatchetParams 'C.X448, Maybe (CR.RcvE2ERatchetParams 'C.X448)))
+              getSendRatchetKeys :: AM (Maybe (CR.RcvE2EPrivRatchetParams 'C.X448, Maybe RatchetKeyMessage, Maybe RatchetKeyMessage))
               getSendRatchetKeys = getRatchetSyncState >>= \rss' -> case (rss', answeredKeyHash_) of
-                (RSStarted, Nothing) -> Just . (,Nothing) <$> withStore c (`getRatchetX3dhKeys` connId) -- initiating client
-                (RSStarted, Just h) -> fmap (,Nothing) . answeredKeys h <$> withStore c (`getRatchetX3dhKeys` connId)
+                (RSStarted, Nothing) -> Just . ownKeys <$> withStore c (`getRatchetX3dhKeys` connId) -- initiating client
+                (RSStarted, Just h) -> answeredKeys h <$> withStore c (`getRatchetX3dhKeys` connId)
                 (_, Nothing) -> Just <$> sendReplyKey -- receiving client
                 (RSAgreed, Just _) -> do
                   withStore' c $ \db -> addProcessedRatchetKeyHash db connId rkHashRcv >> setConnRatchetSync db connId RSRequired
@@ -4080,13 +4173,19 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                   throwE $ AGENT (A_CRYPTO RATCHET_SYNC)
                 (_, Just _) -> pure Nothing
                 where
-                  answeredKeys h keys@(pk1, pk2, _)
-                    | rkHash (C.publicKey pk1) (C.publicKey pk2) == h = Just keys
+                  ownKeys (keys, keptOffer_) = (keys, keyMessage =<< keptOffer_, Nothing)
+                  keyMessage = \case
+                    KOKeyMessage keyMsg -> Just keyMsg
+                    _ -> Nothing
+                  answeredKeys h keys_@((pk1, pk2, _), _)
+                    | rkHash (C.publicKey pk1) (C.publicKey pk2) == h = Just $ ownKeys keys_
                     | otherwise = Nothing
                   sendReplyKey = do
                     g <- asks random
+                    ownMax <- lift $ maxVersion <$> getOfferedE2EVRange c
                     (pks, e2eParams) <- liftIO $ CR.generateRcvE2EParams g e2eVersion pqSupport
-                    pure (pks, Just e2eParams)
+                    let keyMsg = RatchetKeyMessage e2eParams ownMax
+                    pure (pks, Just keyMsg, Just keyMsg)
                   notifyRatchetSyncError = do
                     let cData'' = cData' {ratchetSyncState = RSRequired} :: ConnData
                         conn'' = updateConnection cData'' conn'
@@ -4098,17 +4197,18 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                     conn'' = updateConnection cData'' conn'
                 cStats <- connectionStats c conn''
                 notify $ RSYNC RSAgreed Nothing cStats
-              recreateRatchet :: Maybe (CR.RcvE2ERatchetParams 'C.X448) -> Maybe AMessage -> CR.Ratchet 'C.X448 -> AM ()
+              recreateRatchet :: Maybe RatchetKeyMessage -> Maybe AMessage -> CR.Ratchet 'C.X448 -> AM ()
               recreateRatchet replyKey_ eready_ rc = do
-                cfg@AgentConfig {smpAgentVRange} <- asks config
+                AgentConfig {smpAgentVRange} <- asks config
+                offeredMax <- lift $ maxVersion <$> getOfferedE2EVRange c
                 (msgId_, r_) <- withStore c $ \db -> runExceptT $ do
-                  msgId_ <- forM replyKey_ $ \e2eParams -> storeRatchetKey db (L.head sqs) (maxVersion smpAgentVRange) e2eParams (Just rkHashRcv)
+                  msgId_ <- forM replyKey_ $ \(RatchetKeyMessage e2eParams ownMax) -> storeRatchetKey db (L.head sqs) (maxVersion smpAgentVRange) e2eParams (Just rkHashRcv) ownMax
                   liftIO $ do
                     addProcessedRatchetKeyHash db connId rkHashRcv
                     setConnRatchetSync db connId RSAgreed
                     deleteRatchet db connId
                     createRatchet db connId rc
-                  r_ <- forM eready_ $ \msg -> liftIO $ storeSentMsg db cfg IM.empty (Right (Right (cData', sqs), Nothing, SMP.MsgFlags {notification = True}, vrValue msg)) >>= either E.throwIO pure . snd
+                  r_ <- forM eready_ $ \msg -> liftIO $ storeSentMsg db offeredMax IM.empty (Right (Right (cData', sqs), Nothing, SMP.MsgFlags {notification = True}, vrValue msg)) >>= either E.throwIO pure . snd
                   pure (msgId_, r_)
                 forM_ msgId_ $ lift . enqueueRatchetKeyMsgs c cData' sqs
                 forM_ r_ $ \r -> lift $ do
@@ -4116,15 +4216,26 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                   enqueueSavedMessageB c $ mapMaybe snd $ rights [r']
               -- compare public keys `k1` in AgentRatchetKey messages sent by self and other party
               -- to determine ratchet initilization ordering
-              initRatchet :: CR.RatchetVersions -> CR.RcvE2EPrivRatchetParams 'C.X448 -> Maybe (CR.RcvE2ERatchetParams 'C.X448) -> AM ()
-              initRatchet rcVs (pk1, pk2, pKem) replyKey_
-                | rkHash (C.publicKey pk1) (C.publicKey pk2) <= rkHashRcv = do
-                    rcParams <- liftError cryptoError $ CR.pqX3dhRcv (pk1, pk2, pKem) e2eOtherPartyParams
+              initRatchet :: CR.RcvE2EPrivRatchetParams 'C.X448 -> Maybe RatchetKeyMessage -> Maybe RatchetKeyMessage -> AM ()
+              initRatchet (pk1, pk2, pKem) ownMsg_ replyKey_
+                | offering = do
+                    rcParams <- liftError cryptoError $ CR.pqX3dhRcv derivation (pk1, pk2, pKem) e2eOtherPartyParams
                     recreateRatchet replyKey_ Nothing $ CR.initRcvRatchet rcVs pk2 rcParams pqSupport
                 | otherwise = do
                     (_, rcDHRs) <- atomically . C.generateKeyPair =<< asks random
-                    rcParams <- liftEitherWith cryptoError $ CR.pqX3dhSnd (pk1, pk2, CR.APRKP CR.SRKSProposed <$> pKem) e2eOtherPartyParams
-                    recreateRatchet replyKey_ (Just $ EREADY lastExternalSndId) $ CR.initSndRatchet rcVs k2Rcv rcDHRs rcParams
+                    rcParams <- liftEitherWith cryptoError $ CR.pqX3dhSnd derivation (pk1, pk2, CR.APRKP CR.SRKSProposed <$> pKem) e2eOtherPartyParams
+                    recreateRatchet replyKey_ (Just $ EREADY lastExternalSndId) =<< liftEitherWith cryptoError (CR.initSndRatchet rcVs k2Rcv rcDHRs rcParams)
+                where
+                  offering = rkHash (C.publicKey pk1) (C.publicKey pk2) <= rkHashRcv
+                  ownMax = maybe CR.pqRatchetE2EEncryptVersion (\(RatchetKeyMessage _ v) -> v) ownMsg_
+                  agreed = min ownMax peerMax
+                  rcVs = CR.RatchetVersions {current = agreed, maxSupported = ownMax}
+                  peerMsg = RatchetKeyMessage e2eOtherPartyParams peerMax
+                  derivation = case ownMsg_ of
+                    Just ownMsg
+                      | agreed >= CR.transcriptE2EEncryptVersion ->
+                          CR.RDerivationV4 $ transcriptHash $ if offering then RenegotiationTranscript ownMsg peerMsg else RenegotiationTranscript peerMsg ownMsg
+                    _ -> CR.RDerivationV3
 
           checkMsgIntegrity :: PrevExternalSndId -> ExternalSndId -> PrevRcvMsgHash -> ByteString -> MsgIntegrity
           checkMsgIntegrity prevExtSndId extSndId internalPrevMsgHash receivedPrevMsgHash
@@ -4187,13 +4298,13 @@ secureConfirmQueue c nm cData@ConnData {connId, connAgentVersion, pqSupport} rq_
   where
     mkConfirmation :: AgentMessage -> AM MsgBody
     mkConfirmation aMessage = do
-      currentE2EVersion <- asks $ maxVersion . e2eEncryptVRange . config
+      offeredMax <- lift $ maxVersion <$> getOfferedE2EVRange c
       withStore c $ \db -> runExceptT $ do
         let agentMsgBody = smpEncode aMessage
         (_, internalSndId, _) <- ExceptT $ updateSndIds db connId
         liftIO $ updateSndMsgHash db connId internalSndId (C.sha256Hash agentMsgBody)
         let pqEnc = CR.pqSupportToEnc pqSupport
-        (encConnInfo, _) <- agentRatchetEncrypt db cData agentMsgBody e2eEncConnInfoLength (Just pqEnc) currentE2EVersion
+        (encConnInfo, _) <- agentRatchetEncrypt db cData agentMsgBody e2eEncConnInfoLength (Just pqEnc) offeredMax
         pure . smpEncode $ AgentConfirmation {agentVersion = connAgentVersion, e2eEncryption_, encConnInfo}
 
 agentSecureSndQueue :: AgentClient -> NetworkRequestMode -> ConnData -> SndQueue -> AM SndQueueSecured
@@ -4223,14 +4334,14 @@ enqueueConfirmation c cmdId cData sq connInfo e2eEncryption_ = do
 
 storeConfirmation :: AgentClient -> Maybe AsyncCmdId -> ConnData -> SndQueue -> Maybe (CR.SndE2ERatchetParams 'C.X448) -> AgentMessage -> AM ()
 storeConfirmation c cmdId_ cData@ConnData {connId, pqSupport, connAgentVersion = v} sq e2eEncryption_ agentMsg = do
-  currentE2EVersion <- asks $ maxVersion . e2eEncryptVRange . config
+  offeredMax <- lift $ maxVersion <$> getOfferedE2EVRange c
   withStore c $ \db -> runExceptT $ do
     internalTs <- liftIO getCurrentTime
     (internalId, internalSndId, prevMsgHash) <- ExceptT $ updateSndIds db connId
     let agentMsgStr = smpEncode agentMsg
         internalHash = C.sha256Hash agentMsgStr
         pqEnc = CR.pqSupportToEnc pqSupport
-    (encConnInfo, pqEncryption) <- agentRatchetEncrypt db cData agentMsgStr e2eEncConnInfoLength (Just pqEnc) currentE2EVersion
+    (encConnInfo, pqEncryption) <- agentRatchetEncrypt db cData agentMsgStr e2eEncConnInfoLength (Just pqEnc) offeredMax
     let msgBody = smpEncode $ AgentConfirmation {agentVersion = v, e2eEncryption_, encConnInfo}
         msgType = agentMessageType agentMsg
         msgData = SndMsgData {internalId, internalSndId, internalTs, msgType, msgBody, pqEncryption, msgFlags = SMP.MsgFlags {notification = True}, internalHash, prevMsgHash, sndMsgPrepData_ = Nothing}
@@ -4243,11 +4354,11 @@ enqueueRatchetKeyMsgs c cData (sq :| sqs) (InternalId msgId) = do
   submitPendingMsg c sq
   mapM_ (enqueueSavedMessage c msgId) $ filter (isActiveSndQ cData) sqs
 
-storeRatchetKey :: DB.Connection -> SndQueue -> VersionSMPA -> CR.RcvE2ERatchetParams 'C.X448 -> Maybe ByteString -> ExceptT StoreError IO InternalId
-storeRatchetKey db sq@SndQueue {connId} agentVersion e2eEncryption answeredKeyHash_ = do
+storeRatchetKey :: DB.Connection -> SndQueue -> VersionSMPA -> CR.RcvE2ERatchetParams 'C.X448 -> Maybe ByteString -> CR.VersionE2E -> ExceptT StoreError IO InternalId
+storeRatchetKey db sq@SndQueue {connId} agentVersion e2eEncryption answeredKeyHash_ ownMax = do
   internalTs <- liftIO getCurrentTime
   (internalId, internalSndId, prevMsgHash) <- ExceptT $ updateSndIds db connId
-  let agentMsg = AgentRatchetInfo RatchetInfo {answeredKeyHash = answeredKeyHash_}
+  let agentMsg = AgentRatchetInfo RatchetInfo {answeredKeyHash = answeredKeyHash_, infoMaxVersion = Just ownMax}
       agentMsgStr = smpEncode agentMsg
       internalHash = C.sha256Hash agentMsgStr
   let msgBody = smpEncode $ AgentRatchetKey {agentVersion, e2eEncryption, info = agentMsgStr}
@@ -4277,15 +4388,21 @@ agentRatchetEncryptHeader db ConnData {connId, pqSupport} getPaddedLen pqEnc_ cu
 agentRatchetDecrypt :: TVar ChaChaDRG -> DB.Connection -> ConnId -> ByteString -> ExceptT StoreError IO (ByteString, PQEncryption)
 agentRatchetDecrypt g db connId encAgentMsg = do
   rc <- ExceptT $ getRatchetForUpdate db connId
-  agentRatchetDecrypt' g db connId rc encAgentMsg
+  (agentMsgBody, pqEncryption, _) <- agentRatchetDecrypt' g db connId rc encAgentMsg
+  pure (agentMsgBody, pqEncryption)
 
-agentRatchetDecrypt' :: TVar ChaChaDRG -> DB.Connection -> ConnId -> CR.RatchetX448 -> ByteString -> ExceptT StoreError IO (ByteString, PQEncryption)
+agentRatchetDecrypt' :: TVar ChaChaDRG -> DB.Connection -> ConnId -> CR.RatchetX448 -> ByteString -> ExceptT StoreError IO (ByteString, PQEncryption, Maybe CR.VersionE2E)
 agentRatchetDecrypt' g db connId rc encAgentMsg = do
   skipped <- liftIO $ getSkippedMsgKeys db connId CR.maxSkippedMsgKeys
   (agentMsgBody_, rc', skippedDiff) <- withExceptT (SEAgentError . cryptoError) $ CR.rcDecrypt g rc skipped encAgentMsg
   agentMsgBody <- liftEither $ first (SEAgentError . cryptoError) agentMsgBody_
   liftIO $ updateRatchet db connId rc' skippedDiff
-  pure (agentMsgBody, CR.rcRcvKEM rc')
+  pure (agentMsgBody, CR.rcRcvKEM rc', CR.rcPeerMaxVersion rc')
+
+firstMessageRefused :: CR.RatchetX448 -> Maybe CR.VersionE2E -> Bool
+firstMessageRefused CR.Ratchet {rcRcv, rcPeerMaxVersion, rcVersion = CR.RatchetVersions {current, maxSupported}} = \case
+  Just headerMax | isNothing rcRcv && isNothing rcPeerMaxVersion -> current < min maxSupported headerMax
+  _ -> False
 
 newSndQueue :: UserId -> ConnId -> Compatible SMPQueueInfo -> Maybe (C.APrivateAuthKey) -> AM' (NewSndQueue, C.PublicKeyX25519)
 newSndQueue userId connId (Compatible (SMPQueueInfo smpClientVersion SMPQueueAddress {smpServer, senderId, queueMode, dhPublicKey = rcvE2ePubDhKey})) sndKey_ = do

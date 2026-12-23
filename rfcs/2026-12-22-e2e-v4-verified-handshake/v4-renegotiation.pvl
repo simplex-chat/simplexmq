@@ -1,0 +1,68 @@
+(* Version 4 as in rfcs/2026-12-22-e2e-v4-verified-handshake.md, path 4: renegotiation.
+   Each party sends agentRatchetKey: its keys at version 3, a KEM key proposed or none, and its maximum in
+   ratchetInfo (R14). The key messages are sent on the connection's queues, which the attacker reads and
+   modifies (it has the per-queue keys). The party whose key hash is not greater is the offering party: it
+   creates a receiving ratchet and checks the first message under it, the other party's EREADY. The other
+   party creates a sending ratchet and sends EREADY. The order of the key hashes is chosen by the attacker
+   (a bit per party); parties derive it from the keys, so the model has more behaviours than the protocol.
+   The parsing of KEM parameters is not checked, which also adds behaviours. *)
+
+fun keyMsg(version, G, G, bitstring, version): bitstring [data]. (* e2eVersion, K1, K2, proposed KEM key, maxVersion *)
+fun renTranscript(bitstring, bitstring, bitstring): bitstring [data]. (* suiteX448 "O" keyMessage "R" keyMessage *)
+
+event HonestKeyMsg(G, version).                                     (* K1 and maximum of an honest party *)
+event RenDone(version, bitstring, bitstring, bitstring, bitstring). (* chosen version, code, offering key message, replying key message, EREADY *)
+event RenSent(version, bitstring, bitstring, bitstring, bitstring). (* chosen version, code, offering key message, replying key message, EREADY *)
+
+letfun x3dhInfo(v: version, th: bitstring) = if v = v4 then infoX3dhV4(th) else infoX3dhV3.
+letfun rootInfo(v: version, ctx: bitstring) = if v = v4 then infoRootV4(sha3(ctx)) else infoRootV3.
+letfun codeOf(v: version, th: bitstring, ad0: bitstring) = if v = v4 then sha3(tcode(th)) else sha256(ad0).
+
+(* offering party: pqX3dhRcv and initRcvRatchet without a KEM secret; the version check of EREADY (R16) *)
+let RenOffering(k1: exponent, k2: exponent, myMax: version, own: bitstring, other: bitstring, b1: G, b2: G, cv: version) =
+  let th = sha3(renTranscript(suiteX448, own, other)) in
+  let ikm0 = ikm(exp(b2, k1), exp(b1, k2), exp(b2, k2), none) in
+  let hk = hkdf1(zeroSalt, ikm0, x3dhInfo(cv, th)) in
+  let rk = hkdf3(zeroSalt, ikm0, x3dhInfo(cv, th)) in
+  let ad0 = ad(b1, exp(g, k1)) in
+  in(c, (eh: bitstring, eb: bitstring));
+  let hdr(hmax, dhA, hKem) = adec(hk, ad0, eh) in
+  let ck1 = hkdf2(rk, stepIkm(exp(dhA, k2), none), rootInfo(cv, stepCtx(dhA, exp(g, k2), none))) in
+  let pe = adec(hkdf2(emptySalt, ck1, infoChain), bodyAd(ad0, eh), eb) in
+  if cv = v4 || myMax = v3 || hmax = v3 then
+  event RenDone(cv, codeOf(cv, th, ad0), own, other, pe).
+
+(* replying party: pqX3dhSnd and initSndRatchet without a KEM secret; it sends EREADY *)
+let RenReplying(k1: exponent, k2: exponent, dhs: exponent, p: bitstring, myMax: version, kemP: bitstring,
+                own: bitstring, other: bitstring, b1: G, b2: G, cv: version) =
+  let th = sha3(renTranscript(suiteX448, other, own)) in
+  let ikm0 = ikm(exp(b1, k2), exp(b2, k1), exp(b2, k2), none) in
+  let hk = hkdf1(zeroSalt, ikm0, x3dhInfo(cv, th)) in
+  let rk = hkdf3(zeroSalt, ikm0, x3dhInfo(cv, th)) in
+  let ad0 = ad(exp(g, k1), b1) in
+  let ck1 = hkdf2(rk, stepIkm(exp(b2, dhs), none), rootInfo(cv, stepCtx(exp(g, dhs), b2, none))) in
+  let eh = aenc(hk, ad0, hdr(myMax, exp(g, dhs), kemP)) in
+  let eb = aenc(hkdf2(emptySalt, ck1, infoChain), bodyAd(ad0, eh), p) in
+  event RenSent(cv, codeOf(cv, th, ad0), other, own, p);
+  out(c, (eh, eb)).
+
+(* myMax: the party's maximum. Honest parties propose a KEM key; the attacker may send key messages
+   without one. *)
+let PartyMax(myMax: version) =
+  new k1: exponent; new k2: exponent; new sk: kemsk; new dhs: exponent; new p: bitstring;
+  event HonestKeyMsg(exp(g, k1), myMax);
+  let kemP = kemProp(kpub(sk)) in
+  let own = keyMsg(v3, exp(g, k1), exp(g, k2), kemP, myMax) in
+  out(c, own);
+  in(c, (other: bitstring, lower: bool));
+  let keyMsg(ov, b1, b2, okem, omax) = other in
+  (* keys at version 3; a maximum absent or unparsed is read as 3 *)
+  if ov = v3 && (omax = v3 || omax = v4) then
+  let cv = (if myMax = v4 && omax = v4 then v4 else v3) in
+  if lower then RenOffering(k1, k2, myMax, own, other, b1, b2, cv)
+  else RenReplying(k1, k2, dhs, p, myMax, kemP, own, other, b1, b2, cv).
+
+(* parties whose maximum, 3 or 4, the attacker chooses per session *)
+let Party =
+  in(c, myMax: version);
+  if myMax = v3 || myMax = v4 then PartyMax(myMax).

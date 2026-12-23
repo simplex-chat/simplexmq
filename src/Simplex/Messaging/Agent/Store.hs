@@ -21,6 +21,7 @@ module Simplex.Messaging.Agent.Store
     RcvQueueSub (..),
     ClientNtfCreds (..),
     InvShortLink (..),
+    AddressKeySet (..),
     SndQueue,
     NewSndQueue,
     StoredSndQueue (..),
@@ -109,7 +110,7 @@ import Simplex.Messaging.Agent.Store.Interface (createDBStore)
 import Simplex.Messaging.Agent.Store.Migrations.App (appMigrations)
 import Simplex.Messaging.Agent.Store.Shared (MigrationConfig (..), MigrationError (..))
 import qualified Simplex.Messaging.Crypto as C
-import Simplex.Messaging.Crypto.Ratchet (MsgEncryptKeyX448, PQEncryption, PQSupport, RatchetX448)
+import Simplex.Messaging.Crypto.Ratchet (MsgEncryptKeyX448, PQEncryption, PQSupport, RatchetX448, RcvE2EPrivRatchetParams, VersionRangeE2E)
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Protocol
   ( MsgBody,
@@ -242,6 +243,14 @@ data InvShortLink = InvShortLink
     sndId :: Maybe SMP.SenderId
   }
   deriving (Show)
+
+data AddressKeySet = AddressKeySet
+  { keySetId :: RatchetKeyId,
+    keySetKeys :: RcvE2EPrivRatchetParams 'C.X448,
+    keySetVRange :: VersionRangeE2E,
+    keySetConnReq :: Maybe ConnReqUriData,
+    keySetPublished :: Bool
+  }
 
 type SndQueue = StoredSndQueue 'DBStored
 

@@ -1,0 +1,19 @@
+(* Version 3, paths 1 and 2: record now, decrypt later. An active attacker on the link channel and on the
+   network in phase 0; every X448 private key given to the attacker in phase 1; sntrup761 holds.
+   Run: run.sh v3-secrecy.pv primitives v3 *)
+
+query cd: bitstring, p: bitstring, p1: bitstring, p2: bitstring, r1: bitstring,
+      q1: bitstring, d1: bitstring, m1: version, a1: G, b1: G,
+      v1: version, x1: G, y1: G, v2: version, x2: G, y2: G, pk1: kempk, ct1: kemct, kr1: kempk, kr2: kempk;
+  (* P1: equal codes, a KEM key offered, and a replying party with KEM on, which proposes a KEM key when the
+     offer it received has none, the offer otherwise unchanged: the replying party's first message stays secret *)
+  event(OfferDone(cd, offerI(q1, d1, m1, a1, b1, kemKey(pk1)), r1, p1))
+  && event(ReplySent(cd, offerI(q1, d1, m1, a1, b1, noKem), reply(v2, x2, y2, kemProp(kr2)), p2))
+  && attacker(p2) phase 1;
+  (* P3: a passive attacker on the link channel: the same offer and reply on both sides *)
+  event(OfferDone(cd, offerI(q1, d1, m1, a1, b1, kemKey(pk1)), reply(v1, x1, y1, kemAcc(ct1, kr1)), p))
+  && event(ReplySent(cd, offerI(q1, d1, m1, a1, b1, kemKey(pk1)), reply(v1, x1, y1, kemAcc(ct1, kr1)), p))
+  && attacker(p) phase 1.
+
+process
+  (!Offerer3(xkeys, hidden, true)) | (!Replier3(xkeys, hidden, true)) | BreakLater

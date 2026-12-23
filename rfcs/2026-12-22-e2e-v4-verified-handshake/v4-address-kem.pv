@@ -1,0 +1,12 @@
+(* Version 4, path 3 (address with key sets): the KEM rule. The earlier key set has maximum 4 and no KEM key;
+   the newest recorded as published has maximum 4 and a KEM key; requesters have maximum 4 and KEM on. The
+   router may serve either key set. An active attacker on the link channel, the router and the network;
+   X448 and sntrup761 hold.
+   Run: run.sh v4-address-kem.pv primitives v4-address *)
+
+query cv: version, rm: version, cd1: bitstring, o1: bitstring, p1: bitstring, x: G, y1: G, k1: kempk;
+  (* KR1: the owner completes no request in which an honest requester proposes a KEM key *)
+  event(OwnerDone(cv, cd1, o1, reply(cv, x, y1, kemProp(k1)), p1, v4, true)) && event(HonestReply(x, rm)).
+
+process
+  (!Owner(hidden, hidden, false, v4, true, v4)) | (!Requester(hidden, hidden, true, v4))

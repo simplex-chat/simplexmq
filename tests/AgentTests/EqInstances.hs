@@ -5,9 +5,10 @@
 module AgentTests.EqInstances where
 
 import Data.Type.Equality
-import Simplex.Messaging.Agent.Protocol (ABinaryConnectionRequestUri (..), AMessage (..), AMessageReceipt (..), AgentMessage (..), APrivHeader (..), ShortLinkCreds (..))
+import Simplex.Messaging.Agent.Protocol (ABinaryConnectionRequestUri (..), AMessage (..), AMessageReceipt (..), AgentMessage (..), APrivHeader (..), KeptOffer (..), RatchetKeyMessage (..), ShortLinkCreds (..))
 import Simplex.Messaging.Agent.Store
 import Simplex.Messaging.Client (ProxiedRelay (..))
+import Simplex.Messaging.Crypto.Ratchet (E2ERatchetParams (..))
 import Simplex.Messaging.Server.Information
 
 instance (Eq rq, Eq sq) => Eq (SomeConn' rq sq) where
@@ -47,6 +48,12 @@ deriving instance Eq AMessageReceipt
 deriving instance Eq AMessage
 
 deriving instance Eq AgentMessage
+
+deriving instance Eq (E2ERatchetParams s a)
+
+deriving instance Eq RatchetKeyMessage
+
+deriving instance Eq KeptOffer
 
 deriving instance Eq Entity
 

@@ -1,0 +1,14 @@
+(* Version 4, path 4 (renegotiation): agreement. An active attacker on the connection's queues and on the
+   network; X448 holds.
+   Run: run.sh v4-renegotiation.pv primitives v4-renegotiation *)
+
+query v: version, cd: bitstring, p: bitstring, p1: bitstring, p2: bitstring,
+      mo: bitstring, mr: bitstring, mo1: bitstring, mr1: bitstring, mo2: bitstring, mr2: bitstring;
+  (* S0: the offering party completes a version-4 renegotiation whose replying party sent the same key
+     messages, code and EREADY *)
+  event(RenDone(v4, cd, mo, mr, p)) && event(RenSent(v4, cd, mo, mr, p));
+  (* A1: equal codes of a version-4 renegotiation imply equal key messages *)
+  event(RenDone(v4, cd, mo1, mr1, p1)) && event(RenSent(v, cd, mo2, mr2, p2)) ==> mo1 = mo2 && mr1 = mr2.
+
+process
+  !Party

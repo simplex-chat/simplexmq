@@ -1,0 +1,20 @@
+(* Version 4, path 3 (address with key sets): record now, decrypt later. An active attacker on the link
+   channel, the router and the network in phase 0; every X448 private key given to the attacker in phase 1;
+   sntrup761 holds.
+   Run: run.sh v4-address-secrecy.pv primitives v4-address *)
+
+query m: version, v: version, nm: version, np: bool, cd: bitstring, r1: bitstring, p1: bitstring, o2: bitstring, p2: bitstring,
+      q1: bitstring, d1: bitstring, i1: bitstring, m1: version, a1: G, b1: G, pk1: kempk,
+      x2: G, y2: G, ct2: kemct, kr2: kempk;
+  (* P1: equal codes of a version-4 setup with a KEM key in the key set and a requester with KEM on: the
+     requester's first message stays secret *)
+  event(OwnerDone(v4, cd, offerC(q1, d1, i1, m1, a1, b1, kemKey(pk1)), r1, p1, nm, np))
+  && event(ReplySent(m, v, cd, o2, reply(v, x2, y2, kemAcc(ct2, kr2)), p2))
+  && attacker(p2) phase 1;
+  (* P2: the same with a requester that proposes a KEM key *)
+  event(OwnerDone(v4, cd, offerC(q1, d1, i1, m1, a1, b1, kemKey(pk1)), r1, p1, nm, np))
+  && event(ReplySent(m, v, cd, o2, reply(v, x2, y2, kemProp(kr2)), p2))
+  && attacker(p2) phase 1.
+
+process
+  (!Owner(xkeys, hidden, false, v3, true, v4)) | (!Requester(xkeys, hidden, true, v4)) | BreakLater

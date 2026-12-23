@@ -9,6 +9,7 @@ module Simplex.Messaging.Crypto.SNTRUP761.Bindings
     KEMCiphertext,
     KEMSharedKey,
     data KEMPublicKey,
+    data KEMCiphertext,
     data KEMSharedKey,
     KEMKeyPair,
     sntrup761Keypair,
@@ -40,7 +41,7 @@ newtype KEMPublicKey = KEMPublicKey_ ByteString
 newtype KEMSecretKey = KEMSecretKey ScrubbedBytes
   deriving (Eq, Show)
 
-newtype KEMCiphertext = KEMCiphertext ByteString
+newtype KEMCiphertext = KEMCiphertext_ ByteString
   deriving (Eq, Show)
 
 newtype KEMSharedKey = KEMSharedKey_ ScrubbedBytes
@@ -49,10 +50,15 @@ newtype KEMSharedKey = KEMSharedKey_ ScrubbedBytes
 pattern KEMPublicKey :: ByteString -> KEMPublicKey
 pattern KEMPublicKey s <- KEMPublicKey_ s
 
+pattern KEMCiphertext :: ByteString -> KEMCiphertext
+pattern KEMCiphertext c <- KEMCiphertext_ c
+
 pattern KEMSharedKey :: ScrubbedBytes -> KEMSharedKey
 pattern KEMSharedKey s <- KEMSharedKey_ s
 
 {-# COMPLETE KEMPublicKey #-}
+
+{-# COMPLETE KEMCiphertext #-}
 
 {-# COMPLETE KEMSharedKey #-}
 
@@ -74,7 +80,7 @@ sntrup761Keypair drg = retryKeyGen (10 :: Int) $ do
 sntrup761Enc :: TVar ChaChaDRG -> KEMPublicKey -> IO (KEMCiphertext, KEMSharedKey)
 sntrup761Enc drg (KEMPublicKey pk) =
   BA.withByteArray pk $ \pkPtr ->
-    bimap KEMCiphertext KEMSharedKey_
+    bimap KEMCiphertext_ KEMSharedKey_
       <$> BA.allocRet
         c_SNTRUP761_SIZE
         ( \kPtr ->
@@ -119,7 +125,7 @@ instance StrEncoding KEMPublicKey where
 
 instance Encoding KEMCiphertext where
   smpEncode (KEMCiphertext c) = smpEncode . Large $ BA.convert c
-  smpP = parseKey KEMCiphertext "SNTRUP761 ciphertext" c_SNTRUP761_CIPHERTEXT_SIZE . unLarge <$?> smpP
+  smpP = parseKey KEMCiphertext_ "SNTRUP761 ciphertext" c_SNTRUP761_CIPHERTEXT_SIZE . unLarge <$?> smpP
 
 instance Encoding KEMSharedKey where
   smpEncode (KEMSharedKey c) = smpEncode (BA.convert c :: ByteString)
@@ -127,7 +133,7 @@ instance Encoding KEMSharedKey where
 
 instance StrEncoding KEMCiphertext where
   strEncode (KEMCiphertext pk) = strEncode (BA.convert pk :: ByteString)
-  strP = parseKey KEMCiphertext "SNTRUP761 ciphertext" c_SNTRUP761_CIPHERTEXT_SIZE <$?> strP @ByteString
+  strP = parseKey KEMCiphertext_ "SNTRUP761 ciphertext" c_SNTRUP761_CIPHERTEXT_SIZE <$?> strP @ByteString
 
 instance StrEncoding KEMSharedKey where
   strEncode (KEMSharedKey pk) = strEncode (BA.convert pk :: ByteString)

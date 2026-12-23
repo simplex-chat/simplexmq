@@ -1,4 +1,4 @@
-Revision 1, 2026-10-01
+Revision 2, 2026-12-23
 
 # SimpleX Network: cryptographic primitive registry
 
@@ -59,18 +59,18 @@ Status values used below:
 | Ed25519 | Default | SMP recipient and notifier keys, NTF token keys, XFTP file keys (agent default `rcvAuthAlg` in [Agent/Env/SQLite.hs](../src/Simplex/Messaging/Agent/Env/SQLite.hs)), short-link signatures and owner auth (`SL.encodeSign`, `SL.newOwnerAuth`), XRCP identity and session keys ([RemoteControl/Invitation.hs](../src/Simplex/RemoteControl/Invitation.hs)), agent service request signatures, client/service TLS certificates ([Transport/Credentials.hs](../src/Simplex/Messaging/Transport/Credentials.hs)) | crypton `Crypto.PubKey.Ed25519` via `C.sign'`/`C.verify'` | pub 32, priv 32, sig 64; X.509 SPKI 44 |
 | Ed448 | Approved | Server CA and online certificates (default `signAlgorithm = ED448` in [Server/CLI.hs](../src/Simplex/Messaging/Server/CLI.hs)); accepted for SMP command signatures and TLS | crypton `Crypto.PubKey.Ed448`; server key generation by the `openssl genpkey` CLI | pub 57, priv 57, sig 114; SPKI 69 |
 | X25519 | Default | Per-queue e2e and server-to-recipient `crypto_box` keys, SMP session DH, command authenticator (SMP v7+), proxy (PRXY/PFWD), notification tokens, XFTP chunk transport, XRCP hello and announcements | crypton `Crypto.PubKey.Curve25519` via `C.dh'` | pub 32, priv 32, secret 32; SPKI 44 |
-| X448 | Restricted | E2E double ratchet only: X3DH and DH ratchet (`CR.RatchetX448`, E2E v3) | crypton `Crypto.PubKey.Curve448` | pub 56, priv 56, secret 56 |
-| sntrup761 | Default | PQ KEM in double ratchet (E2E v3, agent v5+) and XRCP v1 hello | libntruprime's portable code, unmodified (submodule [cbits/libntruprime](../cbits/libntruprime), folder `libntruprime-20260717`), via FFI through [cbits/sntrup761.c](../cbits/sntrup761.c); randomness from ChaChaDRG, one buffer per encapsulation and per key generation attempt ([Bindings.hs](../src/Simplex/Messaging/Crypto/SNTRUP761/Bindings.hs)); key generation limited to 10 attempts | pk 1158, sk 1763, ct 1039, shared 32 |
+| X448 | Restricted | E2E double ratchet only: X3DH and DH ratchet (`CR.RatchetX448`, E2E v3 and v4) | crypton `Crypto.PubKey.Curve448` | pub 56, priv 56, secret 56 |
+| sntrup761 | Default | PQ KEM in double ratchet (E2E v3 and v4, agent v5+) and XRCP v1 hello | libntruprime's portable code, unmodified (submodule [cbits/libntruprime](../cbits/libntruprime), folder `libntruprime-20260717`), via FFI through [cbits/sntrup761.c](../cbits/sntrup761.c); randomness from ChaChaDRG, one buffer per encapsulation and per key generation attempt ([Bindings.hs](../src/Simplex/Messaging/Crypto/SNTRUP761/Bindings.hs)); key generation limited to 10 attempts | pk 1158, sk 1763, ct 1039, shared 32 |
 | XSalsa20-Poly1305, SimpleX crypto_box | Default | SMP message bodies (server to recipient), per-queue e2e envelope, confirmations, proxy forwarding, notifications, XRCP hello, XFTP chunk transport | crypton `Crypto.Cipher.XSalsa`, `Crypto.MAC.Poly1305`; `C.cryptoBox`, `LC.cbInit` | key 32 (DH secret), nonce 24, tag 16 |
 | XSalsa20-Poly1305, SimpleX secretbox | Default | SMP transport block encryption (SMP v11+), short-link data (SMP v15+), XFTP file encryption, local file encryption ([Crypto/File.hs](../src/Simplex/Messaging/Crypto/File.hs)), XRCP session | same; `C.sbEncrypt`, `LC.sbEncryptTailTag`, `LC.sbInit` | key 32, nonce 24, tag 16 |
 | crypto_box authenticator | Default | Deniable sender command authorization with X25519 queue keys (SMP v7+, agent default `sndAuthAlg`) | `C.cbAuthenticate`, `C.cbVerify`: `crypto_box(sha512(msg))` | 80 = 64 + 16 |
-| AES-256-GCM, 16-byte IV | Legacy-only | Double ratchet header and body (E2E v3, [pqdr.md](./pqdr.md)) | crypton `Crypto.Cipher.AES`, `Crypto.Cipher.Types`; `C.encryptAEAD`, `C.decryptAEAD`, `C.initAEAD`; J0 = GHASH(IV) as NIST SP 800-38D defines for non-96-bit IVs | key 32, IV 16, tag 16; padded header 88 (PQ off) or 2310 (PQ on), `CR.paddedHeaderLen` |
+| AES-256-GCM, 16-byte IV | Restricted | Double ratchet header and body only (E2E v3 and v4, [pqdr.md](./pqdr.md)) | crypton `Crypto.Cipher.AES`, `Crypto.Cipher.Types`; `C.encryptAEAD`, `C.decryptAEAD`, `C.initAEAD`; J0 = GHASH(IV) as NIST SP 800-38D defines for non-96-bit IVs | key 32, IV 16, tag 16; padded header 88 (PQ off) or 2310 (PQ on), `CR.paddedHeaderLen` |
 | AES-256-GCM, 12-byte IV | Restricted | WebRTC frame encryption in simplex-chat (`Simplex.Chat.Mobile.WebRTC`), for WebCrypto interoperability | `C.encryptAESNoPad`, `C.decryptAESNoPad`, `C.initAEADGCM`, `C.GCMIV` | key 32, IV 12, tag 16 |
 | HKDF-SHA512 | Default | All KDFs listed in [Domain separation](#domain-separation-and-kdf-inputs) | crypton `Crypto.KDF.HKDF` with `SHA512`; `C.hkdf` (extract + expand) | output per use, at most 255 * 64 |
 | SHA-256 | Default for X.509 fingerprints, otherwise Restricted | X.509 fingerprints (`C.KeyHash`, server identity, XRCP CA, service certificate hash, SMP v16+), XFTP chunk digests, agent message hashes, `requestCode`, ratchet key dedup hash, security code `codeAD = sha256(rcAD)` | crypton; `C.sha256Hash`, `LC.sha256Hash`, `getFingerprint ... HashSHA256` | 32 |
 | SHA-512 | Restricted | XFTP file digests and file description hash, input of the crypto_box authenticator | crypton; `C.sha512Hash`, `LC.sha512Hash` | 64 |
 | SHA-512 (inside sntrup761) | Restricted | sntrup761 internal hash | [cbits/sha512.c](../cbits/sha512.c) calls OpenSSL `SHA512()` from the system `libcrypto` (`extra-libraries: crypto`) | 64 |
-| SHA3-256 | Default | Short-link key `sha3_256(fixedData)` (SMP v15+), XRCP hybrid secret, service request binding (agent v8), secrets of the `/admin` page and keys of the `/report` limits of the SMP server | crypton; `C.sha3_256`, `KEM.kemHybridSecret` | 32 |
+| SHA3-256 | Default | Short-link key `sha3_256(fixedData)` (SMP v15+), XRCP hybrid secret, service request binding (agent v8), secrets of the `/admin` page and keys of the `/report` limits of the SMP server, E2E v4 transcript hash, transcript code and ratchet step context | crypton; `C.sha3_256`, `KEM.kemHybridSecret` | 32 |
 | SHA3-384 | Restricted | Client-supplied sender ID: first 24 bytes of `sha3_384(corrId)`, computed by the agent (`prepareConnectionLink'`, `newRcvConnSrv`) and the server (`createQueue`) | crypton; `C.sha3_384` | 48, truncated to 24 |
 | Keccak-256 | Restricted | Label hash for SMP name queries (`NameQuery NQHash`), must match the on-chain registry | crypton `Keccak_256`; `labelHash` in [SimplexName.hs](../src/Simplex/Messaging/SimplexName.hs) | 32 |
 | MD5 | Legacy-only, non-security | XOR-aggregated queue ID hash `IdsHash` for service subscription reconciliation (SUBS, NSUBS, SOKS, ENDS) | crypton (`C.md5Hash`, `Protocol.queueIdHash`); SQLite UDF `simplex_xor_md5_combine` ([Agent/Store/SQLite.hs](../src/Simplex/Messaging/Agent/Store/SQLite.hs)); PostgreSQL pgcrypto `digest(..., 'md5')` in server and NTF schemas | 16 |
@@ -82,6 +82,13 @@ Status values used below:
 | Key-pair check of reloaded web credentials (`checkKeyPair`) | Restricted | SMP and XFTP server web certificates reloaded from their files ([Transport/Server.hs](../src/Simplex/Messaging/Transport/Server.hs)): the public key of the leaf certificate is compared with a public key obtained from the private key file. RSA: the public fields stored with the private key; Ed25519 and Ed448: derived from the private key; ECDSA P-256: the base point multiplied by the private scalar (variable time), after the certificate point is decoded and validated and the curve names are found equal; other curves are rejected (`tlsSigningCurve`), as with tls 1.9, which signed with P-256 keys only, although tls 2.6 also signs with P-384 and P-521 keys | crypton `Crypto.PubKey.RSA.private_pub`, `Crypto.PubKey.Ed25519.toPublic`, `Crypto.PubKey.Ed448.toPublic`, `Crypto.PubKey.ECC.Prim.pointBaseMul`; crypton-x509 `Data.X509.EC.unserializePoint` | n/a |
 | X.509 | Restricted | Certificate chains, fingerprints, signed session keys (`C.signX509`, `C.verifyX509`) | `crypton-x509`, `crypton-x509-store`, `crypton-x509-validation` | n/a |
 | SQLCipher | Restricted | Agent SQLite database at rest (`PRAGMA key`); cipher parameters are SQLCipher defaults, not set in this repository | `direct-sqlcipher` (git dependency, [cabal.project](../cabal.project)) | n/a |
+
+X448 and AES-256-GCM with 16-byte IVs are kept in E2E v4, in which only key derivations are changed:
+the header, its padding and the message format are unchanged,
+and messages of both versions are encrypted by the same code.
+Each message is encrypted with its own message key, and each header with the header key of its sending chain
+and its own IV from the chain KDF (`CR.chainKdf`: message IV and header IV per message).
+With XSalsa20-Poly1305, the default, the message format and the padded header sizes would be changed.
 
 ## SimpleX box constructions
 
@@ -110,8 +117,11 @@ HKDF is `C.hkdf salt ikm info len` (HKDF-SHA512).
 | Info string | Salt | IKM | Output (split) | Function | Use |
 |---|---|---|---|---|---|
 | `"SimpleXX3DH"` | 64 zero bytes | `dh1 \|\| dh2 \|\| dh3 [\|\| kemShared]` | 96: `hk`, `nhk`, root key (32 each) | `CR.pqX3dh` | Ratchet initialization, added in E2E v2; KEM secret from E2E v3 (current minimum) |
+| `"SimpleXX3DHv4" \|\| th` | 64 zero bytes | same as `SimpleXX3DH` | 96: `hk`, `nhk`, root key (32 each) | `CR.pqX3dh` | Ratchet initialization, E2E v4; `th` is the transcript hash (below) |
 | `"SimpleXVerifyCode"` | 64 zero bytes | same as `SimpleXX3DH` | 32: `rcVCPQ` | `CR.pqX3dh` | Verification code covering all handshake keys, new ratchets |
-| `"SimpleXRootRatchet"` | root key | `dh [\|\| kemShared]` | 96: root key, chain key, next header key | `CR.rootKdf` | DH/PQ ratchet step |
+| `"SimpleXRootRatchet"` | root key | `dh [\|\| kemShared]` | 96: root key, chain key, next header key | `CR.rootKdf` | DH/PQ ratchet step of ratchets created at E2E v3 |
+| `"SimpleXRootRatchetv4" \|\| sha3_256(stepContext)` | root key | `dh` | 96: root key, chain key, next header key | `CR.rootKdf` | DH ratchet step without a KEM secret of ratchets created at E2E v4; `stepContext = pubKeyBytes dhSnd \|\| pubKeyBytes dhRcv` |
+| `"SimpleXRootRatchetKEMv4" \|\| sha3_256(stepContext)` | root key | `dh \|\| kemShared` | 96: root key, chain key, next header key | `CR.rootKdf` | DH/PQ ratchet step of ratchets created at E2E v4; `stepContext = pubKeyBytes dhSnd \|\| pubKeyBytes dhRcv \|\| kemKey \|\| kemCiphertext` (raw) |
 | `"SimpleXChainRatchet"` | empty | chain key | 96: chain key, message key (32 each), message IV (16), header IV (16) | `CR.chainKdf` | Per-message keys |
 | `"SimpleXSbChainInit"` | SMP session ID | X25519 session secret | 64: two 32-byte chain keys | `C.sbcInit` from `Transport.blockEncryption` | SMP transport block encryption, SMP v11+ |
 | `"SimpleXSbChainInit"` | empty | XRCP hybrid secret (below) | 64: two 32-byte chain keys | `C.sbcInit` in [RemoteControl/Client.hs](../src/Simplex/RemoteControl/Client.hs) | XRCP v1 session |
@@ -124,9 +134,11 @@ Other derivations:
 | Value | Construction | Function | Use |
 |---|---|---|---|
 | Service request binding | `sha3_256("SimpleXService" \|\| rcAD)` | `serviceReqBinding` in [Agent.hs](../src/Simplex/Messaging/Agent.hs) | Agent RPC, agent v8 |
+| Transcript hash `th` | `sha3_256(smpEncode SetupTranscript)`; the transcript starts with the suite label `"SimpleXE2Ev4X448"` or `"SimpleXE2Ev4X448SNTRUP761"`, raw bytes | `transcriptHash` in [Agent/Protocol.hs](../src/Simplex/Messaging/Agent/Protocol.hs); suite labels: `E2ESuite` in `CR` | Setups and renegotiations, E2E v4 ([pqdr.md](./pqdr.md#setup-transcript)) |
+| Transcript code | `sha3_256("SimpleXTranscriptCode" \|\| th)` | `CR.pqX3dh` | Connection verification, E2E v4 |
 | BBS header | `"SimpleX badges v1"` | `entitlementBBSHeader` | Badge credentials |
 | XRCP hybrid secret | `sha3_256(x25519Dh \|\| kemShared)` | `KEM.kemHybridSecret` | XRCP v1 |
-| Short-link key | `sha3_256(smpEncode FixedLinkData)` | `SL.encodeSignFixedData`, checked in `SL.decryptLinkData` | SMP v15+ |
+| Short-link key | `sha3_256(smpEncode FixedLinkData)` | `SL.encodeSignFixedData`, checked in `SL.decryptFixedData` | SMP v15+ |
 | Sender ID | `take 24 (sha3_384 corrId)` | `prepareConnectionLink'`, `newRcvConnSrv` in Agent.hs; `createQueue` in [Server.hs](../src/Simplex/Messaging/Server.hs) | Client-supplied sender ID with link data, SMP v15+; the server rejects a mismatch to prevent an ID oracle |
 | Ratchet associated data | `pubKeyBytes sk1 \|\| pubKeyBytes rk1` (raw X448, 112) | `CR.pqX3dh` | AD of every ratchet AEAD |
 | Security code | `sha256(rcAD)` | `ratchetVerifyCodes` in [AgentStore.hs](../src/Simplex/Messaging/Agent/Store/AgentStore.hs) | Connection verification |
@@ -190,7 +202,8 @@ Interoperability is tested between this repository's own implementations.
 | Area | Test module (hspec group) | Kind |
 |---|---|---|
 | Ed25519, Ed448, X25519 crypto_box, secretbox, lazy and tail-tag secretbox, AES-GCM 12-byte IV, X.509 key encoding, X.509 chains, sntrup761, BBS+, entitlements, padding | [tests/CoreTests/CryptoTests.hs](../tests/CoreTests/CryptoTests.hs) | Round-trip; known-answer tests, fixtures ([tests/fixtures/sntrup761](../tests/fixtures/sntrup761)) and implicit rejection keys for sntrup761; fixed lengths for BBS+; fixed bytes for padding |
-| Double ratchet (X25519 and X448), PQ KEM agreement, AES-GCM 16-byte IV | [tests/AgentTests/DoubleRatchetTests.hs](../tests/AgentTests/DoubleRatchetTests.hs) | Round-trip; decoding of a stored v2 ratchet JSON |
+| Double ratchet (X25519 and X448), PQ KEM agreement, AES-GCM 16-byte IV | [tests/AgentTests/DoubleRatchetTests.hs](../tests/AgentTests/DoubleRatchetTests.hs) | Round-trip; decoding of a stored v2 ratchet JSON; fixed outputs of the E2E v3 and v4 initial key and root key derivations from fixed inputs; refusal of low-order X448 keys |
+| E2E v4 setup and renegotiation transcripts (SHA3-256) | [tests/AgentTests/ConnectionRequestTests.hs](../tests/AgentTests/ConnectionRequestTests.hs) | Round-trip; a different hash for each changed field |
 | Short links (HKDF info strings, SHA3-256 link key) | [tests/AgentTests/ShortLinkTests.hs](../tests/AgentTests/ShortLinkTests.hs) | Round-trip, tamper rejection |
 | File encryption | [tests/CoreTests/CryptoFileTests.hs](../tests/CoreTests/CryptoFileTests.hs) | Round-trip |
 | XRCP session (SHA3-256 hybrid, sb chain) | [tests/RemoteControl.hs](../tests/RemoteControl.hs) | End-to-end |

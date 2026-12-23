@@ -1,0 +1,84 @@
+(* Primitives of SimpleX end-to-end encryption, versions 3 and 4, as ideal symbolic primitives. *)
+
+(* typed messages: the binary encodings are tagged and length-prefixed, and parsed strictly *)
+set ignoreTypes = false.
+
+free c: channel.
+
+(* Each session sends its private keys on a key channel: hidden keeps them; xkeys passes them to
+   BreakLater, which gives them to the attacker in phase 1, after every setup. *)
+free hidden: channel [private].
+free xkeys: channel [private].
+
+let BreakLater = !(in(xkeys, k: bitstring); phase 1; out(c, k)).
+
+(* X448: Diffie-Hellman in a prime-order group; DH(pub, priv) = exp(pub, priv). *)
+type exponent.
+type G.
+const g: G [data].
+fun exp(G, exponent): G.
+equation forall x: exponent, y: exponent; exp(exp(g, x), y) = exp(exp(g, y), x).
+
+(* sntrup761: a KEM with the weakest binding: the shared secret is chosen by the encapsulating party
+   and is independent of the encapsulation key and of the ciphertext, so whoever knows a secret can
+   encapsulate it to any key (re-encapsulation). Decapsulation of a ciphertext made for another key
+   fails; sntrup761 returns an implicit-rejection value instead, from which the keys of the two parties
+   differ, and the next AEAD decryption fails. *)
+type kemsk.
+type kempk.
+type kemct.
+fun kpub(kemsk): kempk.
+fun kemenc(kempk, bitstring): kemct.
+reduc forall sk: kemsk, s: bitstring; kemdec(sk, kemenc(kpub(sk), s)) = s.
+
+(* HKDF-SHA512, SHA3-256 and SHA-256 as random oracles; the three 32-byte parts of a 96-byte HKDF output
+   are independent. *)
+fun hkdf1(bitstring, bitstring, bitstring): bitstring.
+fun hkdf2(bitstring, bitstring, bitstring): bitstring.
+fun hkdf3(bitstring, bitstring, bitstring): bitstring.
+fun hkdf32(bitstring, bitstring, bitstring): bitstring.
+fun sha3(bitstring): bitstring.
+fun sha256(bitstring): bitstring.
+
+(* AES-256-GCM as an ideal AEAD; IVs are derived with the keys and omitted. *)
+fun aenc(bitstring, bitstring, bitstring): bitstring.
+reduc forall k: bitstring, a: bitstring, m: bitstring; adec(k, a, aenc(k, a, m)) = m.
+
+(* Encodings: each is injective, so concatenations of fixed-length fields are tuples. *)
+type version.
+const v3: version [data].
+const v4: version [data].
+
+const zeroSalt: bitstring [data].
+const emptySalt: bitstring [data].
+const none: bitstring [data].
+fun some(bitstring): bitstring [data].
+
+(* KEM parameters of offers, replies and headers *)
+const noKem: bitstring [data].
+fun kemKey(kempk): bitstring [data].
+fun kemProp(kempk): bitstring [data].
+fun kemAcc(kemct, kempk): bitstring [data].
+
+(* labels *)
+const infoX3dhV3: bitstring [data].            (* "SimpleXX3DH" *)
+fun infoX3dhV4(bitstring): bitstring [data].   (* "SimpleXX3DHv4" || th *)
+const infoRootV3: bitstring [data].            (* "SimpleXRootRatchet" *)
+fun infoRootV4(bitstring): bitstring [data].   (* "SimpleXRootRatchetv4" || SHA3-256(stepContext) *)
+fun infoRootKemV4(bitstring): bitstring [data]. (* "SimpleXRootRatchetKEMv4" || SHA3-256(stepContext) *)
+const infoChain: bitstring [data].             (* "SimpleXChainRatchet" *)
+const suiteX448: bitstring [data].             (* "SimpleXE2Ev4X448" *)
+const suiteX448Sntrup761: bitstring [data].    (* "SimpleXE2Ev4X448SNTRUP761" *)
+fun tcode(bitstring): bitstring [data].        (* "SimpleXTranscriptCode" || th *)
+
+(* key material *)
+fun ikm(G, G, G, bitstring): bitstring [data].      (* dh1 || dh2 || dh3 [|| ss]: none or some(ss) *)
+fun stepIkm(G, bitstring): bitstring [data].        (* dh [|| ss] *)
+fun stepCtx(G, G, bitstring): bitstring [data].     (* pub(dhSnd) || pub(dhRcv) [|| pub(kemKey) || kemCiphertext]: none or kemCtx *)
+fun kemCtx(kempk, kemct): bitstring [data].
+
+(* messages *)
+fun ad(G, G): bitstring [data].                      (* pub(replyK1) || pub(offerK1) *)
+fun hdr(version, G, bitstring): bitstring [data].    (* maxVersion, DH ratchet key, KEM parameters; counters 0 *)
+fun bodyAd(bitstring, bitstring): bitstring [data].  (* AD || encrypted header *)
+fun reply(version, G, G, bitstring): bitstring [data]. (* chosen version, X448 keys, KEM parameters *)
