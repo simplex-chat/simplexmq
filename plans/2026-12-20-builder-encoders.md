@@ -165,7 +165,8 @@ buildBytes (SizedBuilder n b) = LB.toStrict $ toLazyByteStringWith (untrimmedStr
 - Correct lengths matter beyond the buffer: `pad`, `padMaxLenBS`, `Large` and batch fitting write `builderLength` into the bytes.
 - The primitives are bytestring's: `byteStringCopy`, `shortByteString`, `char8`, `word8`, `word16BE`, `word32BE`, `int64BE`, `string8` (bytestring 0.12.2.0 Data/ByteString/Builder.hs:312, 377-387, 425, 430; Builder/Internal.hs:872, 958), with their lengths.
 - `byteArray` and `fill` are `BoundedPrim`s of their exact size (`boundedPrim`, Data/ByteString/Builder/Prim/Internal.hs:236, an exposed module, bytestring.cabal:134; `primBounded`, Builder/Prim.hs:536-545): one `copyBytes` or one `fillBytes` call, without a ByteString and without a value per byte.
-- `byteArray` writes values of crypton and ram types, such as auth tags and KEM keys, without `BA.convert` to a ByteString; it reads the value by `withByteArray`, the method used by `Headroom` (ram 0.22.1 Data/ByteArray/Types.hs:39-45).
+- `byteArray` writes a value of a crypton or ram type in the instance of its own form, as the auth tag, without `BA.convert` to a ByteString; it reads the value by `withByteArray`, the method used by `Headroom` (ram 0.22.1 Data/ByteArray/Types.hs:39-45).
+- `byteArray` and `fill` request their whole size at once (`ensureFree`, Builder/Internal.hs:820), where `byteStringCopy` copies across buffers (937-950): a driver of `toBuilder` other than `buildBytes` must give a buffer of that size, as `toLazyByteString` does (`max minSize bufSize`, 1191); the `toBuilder` sites of this plan take neither.
 - A string literal writes its characters by `string8`, without a ByteString; `string8` keeps the low 8 bits of each character, as `B.pack`. With `fromString` INLINE, bytestring's rule rewrites `string8` of a literal to `cstring`, which writes it from static memory (Builder.hs:435-441).
 - `bytes` copies its ByteString (`byteStringCopy`): bytestring's `byteString` inserts a ByteString over 8,160 B as its own chunk (Builder/Internal.hs:1017, 1037-1038), which would split the buffer.
 - `buildBytes` allocates one buffer of `n` bytes, the first buffer of `untrimmedStrategy n n` (Builder/Internal.hs:1091-1095; `sanitize`, at least 8 bytes, 1076-1079), and returns its one chunk: `untrimmedStrategy` never trims the last buffer (Builder/Internal.hs:204-209, 239-243), and `LB.toStrict` of a single chunk does not copy (Lazy/Internal.hs:335-336).
@@ -206,7 +207,6 @@ Instances outside Encoding.hs edited in pull request 1, as their encodings are B
 |---|---|---|
 | `IV`, `CbNonce` | Crypto.hs:987, 1473 | `bytes` |
 | `AuthTag` | Crypto.hs:1008 | `byteArray . unAuthTag` |
-| KEM secret key, public key, ciphertext (`Large`), shared key | Crypto/SNTRUP761/Bindings.hs:105, 113, 121, 125 | `byteArray` in place of `BA.convert`, after the length prefix of `Large` or `ByteString` |
 | public keys | Crypto.hs:595, 632 | `smpEncode . encodePubKey`, unchanged: a ByteString |
 | secp256k1 signature | Crypto/Secp256k1.hs:99 | `bytes rsR <> bytes rsS <> word8 (27 + rsRecId)` |
 | Ethereum `Address` | Eth/Address.hs:53 | `bytes` |
@@ -221,7 +221,7 @@ Instances outside Encoding.hs edited in pull request 1, as their encodings are B
 
 - `lengthPrefixed offset payload` takes the payload as a `SizedBuilder` and reads `len = builderLength payload`.
 - A short form writes `word8 (offset + fromIntegral len) <> payload`.
-- A long form writes the big-endian bytes of `len` without leading zeros as `word8`s computed from the `Int`, in place of `B.dropWhile (== 0) $ smpEncode (fromIntegral len :: Word32)`.
+- A long form writes the prefix byte `offset + 55 + k`, then the `k` big-endian bytes of `fromIntegral len :: Word32` without leading zeros, as `word8`s, then the payload: master's bytes (Eth/RLP.hs:31-33), the truncation to `Word32` included, in place of `B.dropWhile (== 0) $ smpEncode (fromIntegral len :: Word32)`.
 - `RLPBytes b` of one byte below 0x80 writes `bytes b`.
 - The vectors of tests/CoreTests/EthCryptoTests.hs:324-361 check it.
 
@@ -230,13 +230,21 @@ Instances outside Encoding.hs edited in pull request 1, as their encodings are B
 | Instance | Code | Per message |
 |---|---|---|
 | public keys: `encodePubKey`, `toStrict . encodeASN1 DER` | Crypto.hs:595, 632, 1565-1566 | 1 per ratchet message header (`msgDHRs`, Crypto/Ratchet.hs:733-734) |
-| signatures: `signatureBytes` | Crypto.hs:851 | 0 with X25519 authenticators |
+| signatures: `signatureBytes` | Crypto.hs:851 | 0 per sent message (`SEND` by X25519 authenticator, `sndAuthAlg`, Agent/Env/SQLite.hs:226); 2 per NSE message (`GET` and `ACK` signed by Ed25519 recipient keys, `rcvAuthAlg`, line 225; `tEncodeAuth`, Protocol.hs:557-566) |
+| KEM secret key, public key, ciphertext, shared key: `BA.convert` | Crypto/SNTRUP761/Bindings.hs:105, 113, 121, 125 | with PQ on, the KEM fields of a ratchet header; small objects (about 1.2 KB at most) |
+| `SignedObject`: `X.encodeSignedObject` | Crypto.hs:1290 | 0, handshakes |
+| `Entitlement`: `strEncode`, `encodeUtf8` | Crypto/Entitlement.hs:77 | 0 |
+| `crClientData`: `encodeUtf8` | Agent/Protocol.hs:1267 | 0 |
 | `Text`, `String`: `encodeUtf8`, `B.pack` | Encoding.hs:171, 177 | not counted |
 | `QueueInfo`: JSON | Server/QueueStore/QueueInfo.hs:84 | 0 |
 | name query domain: `encodeUtf8` | Protocol.hs:1669 | 0 |
-| error types: `bshow`, `encodeUtf8` | Protocol.hs:1694, 1701, 2185, 2217; Transport.hs:728; FileTransfer/Transport.hs:286 | 0, error responses only || `smpEncode = bytes . strEncode`, until pull request 5 | 5 lines, section "Uses" | 0; an invitation once per connection |
+| error types: `bshow`, `encodeUtf8` | Protocol.hs:1694, 1701, 2185, 2217; Transport.hs:728; FileTransfer/Transport.hs:286 | 0, error responses only |
+| `smpEncode = bytes . strEncode`, until pull request 5 | 5 lines, section "Uses", Agent/Protocol.hs:904 (`Large $ strEncode connReq`) among them | 0; an invitation once per connection |
 
-- `encodeASN1 DER` of crypton-asn1-encoding 0.11.0 (simplexmq.cabal:429) joins small strict chunks: the header of each element (`putHeader`, `B.concat`, src/Data/ASN1/Serialize.hs:86-87) and each primitive's bytes (`L.fromChunks`, src/Data/ASN1/BinaryEncoding/Writer.hs:28-41; `encodeASN1`, BinaryEncoding.hs:52); `toStrict` copies them into one ByteString of the key's size. It uses no `Builder` buffer: a key costs small objects, no large object.
+- The KEM fields keep `smpEncode . Large $ BA.convert c`: writing `word16` of the length before `byteArray c` outside the `Large` instance would be an ad hoc encoding of the `Large` form (contributing/CODE.md, "Encodings"); a form type over `ByteArrayAccess` with its own `Encoding` instance needs one type per prefix (none, one byte, two bytes), more than the PQ headers save.
+- `AuthTag` uses `byteArray` in its own instance: its form is the 16 bytes without a prefix.
+
+- `encodeASN1 DER` of crypton-asn1-encoding 0.11.0 (simplexmq.cabal:436 at 9a6f7a6d9) joins small strict chunks: the header of each element (`putHeader`, `B.concat`, src/Data/ASN1/Serialize.hs:86-87) and each primitive's bytes (`L.fromChunks`, src/Data/ASN1/BinaryEncoding/Writer.hs:28-41; `encodeASN1`, BinaryEncoding.hs:52); `toStrict` copies them into one ByteString of the key's size. It uses no `Builder` buffer: a key costs small objects, no large object.
 - Record fields that hold an encoded message stay ByteStrings: `encAgentMessage` of `AgentMsgEnvelope`, the body of `ClientMessage`, the body of `SEND`, as the decoders produce them.
   Their 3 objects per sent message are reconsidered with the measurement after pull request 3.
 
@@ -273,7 +281,7 @@ pad msg paddedLen
     padLen = paddedLen - len - 2
 ```
 
-The message argument of `pad`, `encryptAEAD`, `sbEncrypt_`, `kcbEncrypt` (Crypto/SNTRUP761.hs:30-31), `cbEncrypt`, `sbEncrypt`, `rcEncryptMsg`, `agentRatchetEncrypt` and `agentCbEncrypt` becomes a `SizedBuilder`; their callers pass `smpEncode` of the message.
+The message argument of `pad`, `encryptAEAD`, `sbEncrypt_`, `kcbEncrypt` (Crypto/SNTRUP761.hs:30-31), `cbEncrypt`, `sbEncrypt`, `rcEncryptMsg`, `agentRatchetEncrypt` and `agentCbEncrypt` becomes a `SizedBuilder`; their callers pass `smpEncode` of the message; `kcbEncrypt` has no callers in simplexmq and simplex-chat, and its type follows `sbEncrypt_`.
 `encodeAgentMsgStr` (Agent.hs:2363-2367) returns a `SizedBuilder`: delivery passes it to `rcEncryptMsg`; at enqueue, `buildBytes` at Agent.hs:2351 gives the input of `sha256Hash` (2352), and `rcCheckCanPad` (2355) reads `builderLength`.
 `fill` writes the padding by one `fillBytes` call (section "Builder type"): about 15.6 KB per ratchet message (`e2eEncAgentMsgLength PQSupportOff = 15840`, Agent/Protocol.hs:354-358) and about 16.2 KB per block, without a value per byte.
 A caller that holds a ByteString passes `bytes s`.
@@ -415,7 +423,8 @@ Fixtures of master's bytes, in tests/CoreTests/EncodingTests.hs, added as the fi
 - Padding: `pad` at lengths 0, `paddedLen - 2`, `paddedLen - 1` (error) and `maxMsgLen`, with the fill.
 - crypto_box and secret_box with a fixed key and nonce (`cbEncrypt`, `sbEncrypt`, `cbEncryptMaxLenBS`, `cbAuthenticate`); the block of `tPutBlock` is taken at `sbEncrypt` with a fixed block key and nonce and a batch of one transmission, so the fixture needs no transport.
 - `padMaxLenBS` at message lengths 0, `maxLength` and `maxLength + 1`, the last built with `unsafeMaxLenBS`, as the server's message store builds bodies (Server/MsgStore/Postgres.hs:260, read by Server.hs:2300, at 9a6f7a6d9).
-- One value per instance edited by hand in pull request 1 (section "Encoding class"): `IV`, `CbNonce`, `AuthTag`, the KEM keys, ciphertext and shared key, the secp256k1 signature, `Address`, `QueueInfo`, `ClientMessage`, the name query domain, the SMP, transport and XFTP error types, `SMPQueueInfo` with `legacyEncodeServer`, and `RLPItem` (short and long lengths, besides EthCryptoTests.hs:324-361).
+- One value per instance edited by hand in pull request 1 (section "Encoding class"): `IV`, `CbNonce`, `AuthTag`, the secp256k1 signature, `Address`, `QueueInfo`, `ClientMessage`, the name query domain, the SMP, transport and XFTP error types, `SMPQueueInfo` with `legacyEncodeServer`, and `RLPItem`.
+- `RLPItem`, besides the vectors of EthCryptoTests.hs:324-361 (one long form, a 56-byte string): a string of 256 bytes or more (two length bytes) and a list over 55 bytes (prefix 0xf8 or above).
 - The SMP and XFTP handshakes (Transport.hs:612-632; FileTransfer/Transport.hs:157-171), each version branch.
 - Pull request 5 adds one value per `StrEncoding` instance, written from master's code in its first commit.
 - Values with keys and nonces use fixed constants.
@@ -467,7 +476,7 @@ Large objects of the encoders per sent message (S01–S18), 150 B (12,000 B), wi
 | Option | Objects | Cost | Not chosen because |
 |---|---|---|---|
 | `SizedBuilder`: the length and bytestring's `Builder` as two fields (chosen by the user) | 10 (11) | about 55 lines; bytestring's primitives and bounds checks | |
-| `smpEncode` returns `Builder`; bytes by `toLazyByteString` and `BL.toStrict` at every byte site, padding and `Large` included | 36 (42) | none beyond the class change | each materialisation: one 4,080 B buffer, and for a value over 4,080 B a 32,752 B buffer, its trimmed copy and the copy of `BL.toStrict`, 4 large objects (section "Builder type"); per step: S01 1+1 (4+4), S07+S08 6, S09 4, S10 4, S11+S12 2, S13 4, S14 4, S16 8, S17+S18 2; more than master's 22 (26) |
+| `smpEncode` returns `Builder`; bytes by `toLazyByteString` and `BL.toStrict` at every byte site, padding and `Large` included | 45 (51) | none beyond the class change | rule: a materialisation costs 1 large object up to 4,080 B and 4 above (a 4,080 B buffer, a 32,752 B buffer, its trimmed copy, the copy of `BL.toStrict`; section "Builder type"); a crypto output costs 1; a padded value is a materialisation of about 16 KB; per step: S01 at enqueue, the hash input, 1 (4); S01 at delivery, the `AgentMessage` for its length, 1 (4); S07+S08 9 (padded 4, ciphertext 1, `EncRatchetMessage` 4); S09 4; S10 4 (`ClientMessage` for its length); S11+S12 5 (padded 4, XSalsa20 output 1); S13 4; S14 4 (`tForAuth`); S16 8 (the transmission for its `Large` length 4, the batch for its length 4); S17+S18 5 (padded 4, XSalsa20 output 1); more than master's 22 (26) |
 | `smpEncode` returns `Builder`; own runners: the padded buffer with the length written after the content, the block with each `Large` length written after its transmission and a transmission that does not fit written again into the next block, hashing over 1 KiB chunks, record fields and `tForAuth` in buffers of their maximum size | 10 (10) | three runners on `runBuilder` (Extra.hs:92-136); batching rewritten as writing until the block is full; each record field and `tForAuth` holds a buffer of its maximum size; a small value off the message path costs a first chunk and a copy | more code than the chosen option for 1 object at 12,000 B; buffers of maximum size hold memory longer than exact ones |
 | the length and a `Ptr Word8 -> IO ()` writer (the first version of this plan) | 10 (11) | about 60 lines; own primitives in place of bytestring's | a wrong length in a primitive writes out of the buffer, where bytestring's primitives check the space; the primitives repeat bytestring's |
 | the chosen type with a second constructor for one ByteString, which `buildBytes` returns without a copy | 10 (11) | a branch in `<>` and in `builderLength` | saves a copy only where one ByteString is consumed alone, as `strToJSON` of a key after pull request 5; not two fields |
