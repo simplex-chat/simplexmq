@@ -427,6 +427,8 @@ connectionRequestTests =
       hashOf (offerWith (addr srv (EntityId "\223\142z\251") testDhKey) testE2ERatchetParams) testReply `shouldBe` base
       hashOf (offerWith (withQueue queueNew) testE2ERatchetParams) testReply `shouldBe` base
       hashOf (offerWith (withQueue queue1) testE2ERatchetParams) testReply `shouldBe` base
+      let keySet = (RatchetKeyId "key", testE2ERatchetParams)
+      hashOf (addressOffer (withAddr queueAddrNoQM) keySet) testReply `shouldBe` hashOf (addressOffer (withAddr queueAddrContact) keySet) testReply
       forM_ @[]
         [ hashOf (offerWith (withQueue queueV1) testE2ERatchetParams) testReply,
           hashOf (offerWith (addr srv (EntityId "other") testDhKey) testE2ERatchetParams) testReply,

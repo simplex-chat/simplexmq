@@ -90,6 +90,7 @@ The suite labels are raw bytes without a length prefix. Each party encodes the o
 - a server is entered by its key hash, without its hosts and port;
 - a version range is entered by its maximum: minimum versions are raised in parsing, while a maximum is changed only when it is below the minimum supported version;
 - the link scheme and the agent version range are left out;
+- a queue without a mode is entered with the contact mode, as link data parsing sets it;
 - every other value is entered as it is in the connection request.
 
 On path 3, the client data is that of the address's connection request in its fixed link data; the profile and the other user data are outside the transcript. The reply's queues are sent in `agentConnInfoReply`, under the new keys.

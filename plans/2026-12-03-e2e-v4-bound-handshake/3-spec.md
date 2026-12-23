@@ -290,7 +290,7 @@ Down: the columns dropped in reverse order. Absent values are read as R17 states
 ### Agent/Protocol.hs
 
 - `E2EVersionSwitches`, `offeredE2EVRange`, the transcript types and `Encoding` instances, `KeptOffer` with its `Encoding` (binary connection request, key message), `RatchetInfo` with `infoMaxVersion`, `ConnVerifyCodes` with `codeTranscript`, `ConnVerifyCodesInfo`.
-- `invitationOffer` and `addressOffer`: from a parsed invitation, or the request of an address with its key set: each queue by its server's key hash, SMP client maximum, sender ID, DH key and mode; the client data; the e2e parameters with the range's maximum as version.
+- `invitationOffer` and `addressOffer`: from a parsed invitation, or the request of an address with its key set: each queue by its server's key hash, SMP client maximum, sender ID, DH key and mode, `QMContact` when the mode is absent; the client data; the e2e parameters with the range's maximum as version.
 
 ### Agent/Client.hs
 

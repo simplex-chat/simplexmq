@@ -340,6 +340,7 @@ In this encoding:
 - a version range is entered by its maximum: minimum versions are raised in parsing,
   and a maximum is changed only when it is below the minimum supported version;
 - the link scheme and the agent version range are left out;
+- a queue without a mode is entered with the contact mode, as link data parsing sets it;
 - every other value is entered as it is in the connection request.
 
 The offer of a contact address contains the client data of the address's connection request in its fixed link data;

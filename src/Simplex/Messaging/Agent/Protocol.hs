@@ -1554,7 +1554,7 @@ offerQueues :: ConnReqUriData -> NonEmpty TranscriptQueue
 offerQueues ConnReqUriData {crSmpQueues} = L.map transcriptQueue crSmpQueues
   where
     transcriptQueue (SMPQueueUri vr SMPQueueAddress {smpServer = SMPServer _ _ tqKeyHash, senderId, dhPublicKey, queueMode}) =
-      TranscriptQueue {tqMaxVersion = maxVersion vr, tqKeyHash, tqSenderId = senderId, tqDhKey = dhPublicKey, tqQueueMode = queueMode}
+      TranscriptQueue {tqMaxVersion = maxVersion vr, tqKeyHash, tqSenderId = senderId, tqDhKey = dhPublicKey, tqQueueMode = Just $ fromMaybe QMContact queueMode}
 
 offerClientData :: ConnReqUriData -> Maybe ByteString
 offerClientData ConnReqUriData {crClientData} = encodeUtf8 <$> crClientData
