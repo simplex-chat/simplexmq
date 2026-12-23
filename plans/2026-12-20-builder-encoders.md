@@ -94,52 +94,45 @@ ServerTests, SMPProxyTests and BatchingTests check the server's blocks against t
 
 ### Builder type
 
-`smpEncode` returns a `SizedBuilder`: bytestring's `Builder` with its length.
+`smpEncode` returns a `SizedBuilder`: the length and bytestring's `Builder`, as two fields (decided by the user, 23 Dec).
 
 ```haskell
 -- Simplex.Messaging.Encoding
-data SizedBuilder
-  = Bytes ByteString
-  | Sized Int Builder
-
-builderLength :: SizedBuilder -> Int
-builderLength = \case
-  Bytes s -> B.length s
-  Sized n _ -> n
-
-toBuilder :: SizedBuilder -> Builder
-toBuilder = \case
-  Bytes s -> byteStringCopy s
-  Sized _ b -> b
+data SizedBuilder = SizedBuilder
+  { builderLength :: Int,
+    toBuilder :: Builder
+  }
 
 instance Semigroup SizedBuilder where
-  a <> b = Sized (builderLength a + builderLength b) (toBuilder a <> toBuilder b)
+  SizedBuilder l1 b1 <> SizedBuilder l2 b2 = SizedBuilder (l1 + l2) (b1 <> b2)
 
 instance Monoid SizedBuilder where
-  mempty = Bytes B.empty
+  mempty = SizedBuilder 0 mempty
 
 instance IsString SizedBuilder where
-  fromString = Bytes . B.pack
+  fromString s = SizedBuilder (length s) (string8 s)
 
 bytes :: ByteString -> SizedBuilder
+bytes s = SizedBuilder (B.length s) (byteStringCopy s)
+
 shortBytes :: ShortByteString -> SizedBuilder
 char :: Char -> SizedBuilder
 word8 :: Word8 -> SizedBuilder
 word16 :: Word16 -> SizedBuilder
 word32 :: Word32 -> SizedBuilder
 int64 :: Int64 -> SizedBuilder
+fill :: Int -> Char -> SizedBuilder
 
 buildBytes :: SizedBuilder -> ByteString
-buildBytes = \case
-  Bytes s -> s
-  Sized n b -> BI.unsafeCreate n $ \p -> writeBuilder b p n
+buildBytes (SizedBuilder n b) = LB.toStrict $ toLazyByteStringWith (untrimmedStrategy n n) LB.empty b
 ```
 
-- The primitives wrap bytestring's: `byteStringCopy`, `shortByteString`, `char8`, `word8`, `word16BE`, `word32BE`, `int64BE` (bytestring 0.12.2.0 Data/ByteString/Builder.hs:312, 377-387, 425; Builder/Internal.hs:872, 958), with their lengths 1, 2, 4 and 8.
-- `bytes` keeps its ByteString: `buildBytes (bytes s)` returns `s` without a copy, as `Tail s` and a field passed through.
-- `toBuilder` copies every ByteString (`byteStringCopy`): bytestring's `byteString` inserts a ByteString over 8,160 B as its own chunk (Builder/Internal.hs:1017, 1037-1038), which would split the buffer.
-- `buildBytes` allocates one `mallocPlainForeignPtrBytes` of `n` bytes (bytestring Data/ByteString/Internal/Type.hs:641-663, 725-726, 781-782) and runs the builder into it by `runBuilder` (Data/ByteString/Builder/Extra.hs:92-136), which checks the space before each write.
-- `writeBuilder b p n` expects `(n, Done)` from `runBuilder b p n`; on any other result, which only a primitive with a wrong length causes, `buildBytes` returns `BL.toStrict (toLazyByteString b)`. A wrong length costs a copy, never a write out of the buffer.
+- The primitives are bytestring's: `byteStringCopy`, `shortByteString`, `char8`, `word8`, `word16BE`, `word32BE`, `int64BE`, `string8` (bytestring 0.12.2.0 Data/ByteString/Builder.hs:312, 377-387, 425, 430; Builder/Internal.hs:872, 958), with their lengths.
+- `fill n c` writes `max 0 n` bytes `c` by `primUnfoldrFixed char8` (Builder/Prim.hs:487-488, 597-610), without a ByteString of the fill.
+- A string literal writes its characters by `string8`, without a ByteString; `string8` keeps the low 8 bits of each character, as `B.pack`.
+- `bytes` copies its ByteString (`byteStringCopy`): bytestring's `byteString` inserts a ByteString over 8,160 B as its own chunk (Builder/Internal.hs:1017, 1037-1038), which would split the buffer.
+- `buildBytes` allocates one buffer of `n` bytes, the first buffer of `untrimmedStrategy n n` (Builder/Internal.hs:1091-1095; `sanitize`, at least 8 bytes, 1076-1079), and returns its one chunk: `untrimmedStrategy` never trims the last buffer (Builder/Internal.hs:204-209, 239-243), and `LB.toStrict` of a single chunk does not copy (Lazy/Internal.hs:335-336).
+- A wrong length cannot corrupt output: each write checks the space left in the buffer. A length too small adds a second buffer and the copy of `LB.toStrict`; a length too large leaves unused bytes in the buffer.
 - `toBuilder` is used where bytestring's `Builder` is consumed now: Server.hs:2416, 2523; Server/MsgStore/Postgres.hs:289; FileTransfer/Server.hs:265; simplex-chat Remote/Protocol.hs:274, Remote/Transport.hs:33.
 
 The length is carried because 4 kinds of site need it before the content or need an exact buffer:
@@ -148,7 +141,7 @@ The length is carried because 4 kinds of site need it before the content or need
 |---|---|---|
 | a batch's transmissions | `Large` writes the length before each transmission; `batchTransmissions_` fits transmissions into a block by their lengths | Protocol.hs:557-566, 2405-2415 |
 | hashing, signing, unpadded encryption, database fields, record fields | one contiguous buffer, allocated once at its exact size | section "Uses" |
-| padding | the maximum length is checked before writing (`CryptoLargeMsgError`) | Crypto.hs:1069-1073 |
+| padding | the length is written before the message, and the maximum length is checked before writing (`CryptoLargeMsgError`) | Crypto.hs:1113-1119 |
 | `padMaxLenBS` | its buffer size depends on the message length | Crypto.hs:1153-1157 |
 
 A plain `Builder` materialised by `toLazyByteString` allocates a first buffer of 4,080 B (`safeStrategy smallChunkSize defaultChunkSize`, Builder/Internal.hs:1120-1122; `smallChunkSize = 4 * 1024 - 16`, Lazy/Internal.hs:250-256), a large object at any length; a value over 4,080 B takes a second buffer of 32,752 B and a copy into one strict ByteString.
@@ -177,7 +170,7 @@ class Encoding a where
 - It follows the message path because it removes no large object per message: on the message path, `strEncode` encodes only an invitation's link (Agent/Protocol.hs:904), once per connection.
 - It removes the concatenations of composite string forms: links, server addresses, store log lines (Server/StoreLog.hs:282), statistics (Notifications/Server/Stats.hs:243-267), and the JSON of links and keys in simplex-chat's API responses (`strToJSON`).
 - Until pull request 5, a form defined through the other class converts: `strEncode = buildBytes . smpEncode` at 13 lines, `smpEncode = bytes . strEncode` at 5 lines (section "Uses").
-- `strEncode` of a ByteString stays `U.encode` wrapped by `bytes`: `buildBytes` returns it without a copy.
+- `strEncode` of a ByteString becomes `bytes . U.encode`; where it is consumed alone, as in `strToJSON` of a key, `buildBytes` copies the base64 string once more than master.
 
 ### Protocol encoding
 
@@ -195,9 +188,7 @@ class Encoding a where
 ```haskell
 pad :: SizedBuilder -> Int -> Either CryptoError ByteString
 pad msg paddedLen
-  | len <= maxMsgLen && padLen >= 0 = Right $ BI.unsafeCreate paddedLen $ \p -> do
-      writeBuilder (toBuilder $ word16 (fromIntegral len) <> msg) p (len + 2)
-      fillBytes (p `plusPtr` (len + 2)) 35 padLen
+  | len <= maxMsgLen && padLen >= 0 = Right . buildBytes $ word16 (fromIntegral len) <> msg <> fill padLen '#'
   | otherwise = Left CryptoLargeMsgError
   where
     len = builderLength msg
@@ -206,7 +197,7 @@ pad msg paddedLen
 
 The message argument of `pad`, `encryptAEAD`, `sbEncrypt_`, `cbEncrypt`, `sbEncrypt`, `rcEncryptMsg`, `agentRatchetEncrypt` and `agentCbEncrypt` becomes a `SizedBuilder`; their callers pass `smpEncode` of the message.
 A caller that holds a ByteString passes `bytes s`.
-`padMaxLenBS` (Crypto.hs:1153-1157) writes its length, message and fill into one buffer of `2 + len + max 0 padLen` bytes, the bytes of master for every input, `unsafeMaxLenBS` values longer than `maxLength` included.
+`padMaxLenBS` (Crypto.hs:1153-1157) is `buildBytes` of its length, message and `fill padLen '#'`: one buffer of `2 + len + max 0 padLen` bytes, the bytes of master for every input, `unsafeMaxLenBS` values longer than `maxLength` included (master's `B.replicate` of a negative length is empty, as `fill`).
 Its length prefix is `word16 (fromIntegral len)`, as master's `encodeWord16 (fromIntegral len)`.
 
 ### crypto_box output with the tag in place
@@ -349,7 +340,7 @@ Fixtures of master's bytes, in tests/CoreTests/EncodingTests.hs, added as the fi
 - The fixture file is written by the test with an environment variable, as the sntrup761 fixtures (scripts/ci/README.md), from master's code, and compared in every later run.
 - Cost: hand-written values, one per constructor, about 1 day; generators are not written.
 
-Builder laws are QuickCheck properties on generated ByteStrings and every primitive: `buildBytes (a <> b) == buildBytes a <> buildBytes b`; `builderLength b == B.length (buildBytes b)`; `runBuilder` of each primitive into a buffer of its length returns `Done`.
+Builder laws are QuickCheck properties on generated ByteStrings and every primitive: `buildBytes (a <> b) == buildBytes a <> buildBytes b`; `builderLength b == B.length (buildBytes b)`; `toLazyByteStringWith (untrimmedStrategy n n)` of each primitive and of their `<>` gives at most one chunk.
 The existing agent, server, XFTP and notification tests check interoperation.
 
 ## Pull requests
@@ -392,13 +383,14 @@ Large objects of the encoders per sent message (S01–S18), 150 B (12,000 B), wi
 
 | Option | Objects | Cost | Not chosen because |
 |---|---|---|---|
-| `SizedBuilder`: bytestring's `Builder` with its length (chosen) | 10 (11) | about 60 lines; bytestring's primitives and bounds checks | |
+| `SizedBuilder`: the length and bytestring's `Builder` as two fields (chosen by the user) | 10 (11) | about 40 lines; bytestring's primitives and bounds checks | |
 | `smpEncode` returns `Builder`; bytes by `toLazyByteString` and `BL.toStrict` at every byte site, padding and `Large` included | 29 (33) | none beyond the class change | each materialisation: one 4,080 B buffer, and for a value over 4,080 B a 32,752 B buffer and a copy (section "Builder type"); per step: S01 1+1 (3+3), S07+S08 5, S09 3, S10 3, S11+S12 2, S13 3, S14 3, S16 6, S17+S18 2; more than master's 22 (26) |
 | `smpEncode` returns `Builder`; own runners: the padded buffer with the length written after the content, the block with each `Large` length written after its transmission and a transmission that does not fit written again into the next block, hashing over 1 KiB chunks, record fields and `tForAuth` in buffers of their maximum size | 10 (10) | three runners on `runBuilder` (Extra.hs:92-136); batching rewritten as writing until the block is full; each record field and `tForAuth` holds a buffer of its maximum size; a small value off the message path costs a first chunk and a copy | more code than the chosen option for 1 object at 12,000 B; buffers of maximum size hold memory longer than exact ones |
-| `SizedBuilder` as a length and a `Ptr Word8 -> IO ()` writer | 10 (11) | about 60 lines; own primitives | a wrong length in a primitive writes out of the buffer; the chosen option copies instead |
+| the length and a `Ptr Word8 -> IO ()` writer (the first version of this plan) | 10 (11) | about 60 lines; own primitives in place of bytestring's | a wrong length writes out of the buffer, where the chosen option copies; the primitives repeat bytestring's |
+| the chosen type with a second constructor for one ByteString, which `buildBytes` returns without a copy | 10 (11) | a branch in `<>` and in `builderLength` | saves a copy only where one ByteString is consumed alone, as `strToJSON` of a key after pull request 5; not two fields |
 | `smpBuild :: a -> SizedBuilder` beside `smpEncode :: a -> ByteString` | 10 (11) on the converted path | each instance converted by hand | every instance and call site not converted still allocates per field (rejected by the user, 23 Dec) |
 | `unsafeCreate` with hand-written `poke` offsets per type | 10 (11) | offsets per type, without composition | most code; an offset error corrupts output |
-| a library with a sized strict builder, as bytestring-strict-builder | 10 (11) | a new dependency of the client library | its versions and bounds against GHC 9.14.2 unchecked; the chosen code is about 60 lines |
+| a library with a sized strict builder, as bytestring-strict-builder | 10 (11) | a new dependency of the client library | its versions and bounds against GHC 9.14.2 unchecked; the chosen code is about 40 lines |
 | `strEncode` returns `SizedBuilder` in pull request 1 | as pull request 1 | 183 simplex-chat and 328 simplexmq `strEncode` lines in the first pull request | doubles pull request 1 for no object per message; pull request 5 does it |
 | the tag and ciphertext as two chunks to `cPut` | | none in simplexmq | `tls` sends each chunk as a record: a 16-byte record per block |
 | record fields with encoded messages as builders | 7 (8) | `AgentMsgEnvelope`, `ClientMsgEnvelope` and `SEND` bodies as type parameters, used by the server and the decoders | 3 objects per sent message; reconsidered after pull request 3 |
