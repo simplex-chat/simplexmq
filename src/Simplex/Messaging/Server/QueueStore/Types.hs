@@ -54,7 +54,7 @@ class StoreQueueClass q => QueueStoreClass q s where
   addReviewedQueue :: s -> q -> ContactLink -> SystemSeconds -> IO (Either ErrorType ())
   setReportedLink :: s -> ReportedQueueId -> ConnShortLink 'CMContact -> IO (Either ErrorType ())
   setReportStatus :: s -> ReportedQueueId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType ())
-  getReportedQueues :: s -> ReportList -> Int -> IO (Either ErrorType [ReportedQueue])
+  getReportedQueues :: s -> ReportList -> Maybe (SystemSeconds, ReportedQueueId) -> Int -> IO (Either ErrorType [ReportedQueue])
   getReportedQueue :: s -> ReportedQueueId -> IO (Either ErrorType (Maybe ReportedQueue))
   getRecipientReportedQueue :: s -> RecipientId -> IO (Either ErrorType (Maybe ReportedQueue))
   getLinkReportedQueue :: s -> ContactLink -> IO (Either ErrorType (Maybe ReportedQueue))

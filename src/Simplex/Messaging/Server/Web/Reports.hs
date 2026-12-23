@@ -27,6 +27,7 @@ module Simplex.Messaging.Server.Web.Reports
     processAdminCommand,
     processReport,
     allowReport,
+    maxShownQueues,
     maxReportLinks,
     maxCommentLength,
     maxFailedLogins,
@@ -125,7 +126,7 @@ data AdminCommand
   deriving (Eq, Show)
 
 data SessionCommand
-  = ACGetList ReportList Int
+  = ACGetList ReportList (Maybe (SystemSeconds, ReportedQueueId))
   | ACGetReports ReportedQueueId
   | ACGetLinks [ContactLink]
   | ACAddLink ContactLink
@@ -206,6 +207,9 @@ newReportsWeb serverStarted pageHtml contacts adminPassword adminPageToken = do
 
 sessionTTL :: Int64
 sessionTTL = 43200
+
+maxShownQueues :: Int
+maxShownQueues = 100
 
 maxReportLinks :: Int
 maxReportLinks = 10
@@ -337,8 +341,8 @@ processAdminCommand w env addr token_ = \case
       pure token
     sessionCommand :: SessionCommand -> ExceptT AdminError IO AdminResponse
     sessionCommand = \case
-      ACGetList list n -> do
-        rqs <- storeResult $ getReportedQueues @(StoreQueue s) qs list (max 0 n)
+      ACGetList list after_ -> do
+        rqs <- storeResult $ getReportedQueues @(StoreQueue s) qs list after_ maxShownQueues
         linksResponse =<< mapM (storeResult . reportedLink st) rqs
       ACGetReports rqId -> do
         rq <- reportedQueue rqId

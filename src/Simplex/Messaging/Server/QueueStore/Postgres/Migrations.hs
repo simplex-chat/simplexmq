@@ -1254,7 +1254,7 @@ CREATE TABLE reported_queues(
   new_report_count BIGINT NOT NULL
 );
 
-CREATE INDEX idx_reported_queues_report_status ON reported_queues(report_status, status_at);
+CREATE INDEX idx_reported_queues_report_status ON reported_queues(report_status, status_at, reported_queue_id);
 CREATE INDEX idx_reported_queues_sender_id ON reported_queues(sender_id);
 CREATE INDEX idx_reported_queues_link_id ON reported_queues(link_id);
 

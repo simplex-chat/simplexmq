@@ -439,10 +439,12 @@ instance StoreQueueClass q => QueueStoreClass q (STMQueueStore q) where
         TM.insert rqId (rq {reportStatus = status, statusAt = ts, statusReportId = rId, newReportCount = 0}, rs) $ reports st
         pure (rId, reportCount)
 
-  getReportedQueues :: STMQueueStore q -> ReportList -> Int -> IO (Either ErrorType [ReportedQueue])
-  getReportedQueues st list n = Right . select <$> readTVarIO (reports st)
+  getReportedQueues :: STMQueueStore q -> ReportList -> Maybe (SystemSeconds, ReportedQueueId) -> Int -> IO (Either ErrorType [ReportedQueue])
+  getReportedQueues st list after_ n = Right . select <$> readTVarIO (reports st)
     where
-      select = take n . sortOn (Down . statusAt) . filter ((list ==) . reportList) . map fst . M.elems
+      select = take n . sortOn (Down . position) . filter shown . map fst . M.elems
+      shown rq = reportList rq == list && maybe True (position rq <) after_
+      position ReportedQueue {statusAt, reportedQueueId} = (statusAt, reportedQueueId)
 
   getReportedQueue :: STMQueueStore q -> ReportedQueueId -> IO (Either ErrorType (Maybe ReportedQueue))
   getReportedQueue st rqId = Right . fmap fst <$> TM.lookupIO rqId (reports st)

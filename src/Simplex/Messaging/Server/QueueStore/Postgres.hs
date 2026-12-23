@@ -509,16 +509,19 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
           RETURNING status_report_id, report_count
         |]
 
-  getReportedQueues :: PostgresQueueStore q -> ReportList -> Int -> IO (Either ErrorType [ReportedQueue])
-  getReportedQueues st list n =
+  getReportedQueues :: PostgresQueueStore q -> ReportList -> Maybe (SystemSeconds, ReportedQueueId) -> Int -> IO (Either ErrorType [ReportedQueue])
+  getReportedQueues st list after_ n =
     E.uninterruptibleMask_ $ runExceptT $ withDB' "getReportedQueues" st $ \db -> case list of
-      RLNew -> DB.query db (listQuery "report_status = ?") (RSNew, n)
-      RLReview -> DB.query db (listQuery "report_status = ?") (RSReview, n)
-      RLReported -> DB.query db (listQuery "report_status IN (?, ?) AND new_report_count > 0") (RSDismissed, RSUnblocked, n)
-      RLBlocked -> DB.query db (listQuery "report_status IN (?, ?)") (RSBlocked BRSpam, RSBlocked BRContent, n)
-      RLProcessed -> DB.query db (listQuery "report_status IN (?, ?) AND new_report_count = 0") (RSDismissed, RSUnblocked, n)
+      RLNew -> DB.query db (listQuery "report_status = ?") (Only RSNew :. afterParams :. Only n)
+      RLReview -> DB.query db (listQuery "report_status = ?") (Only RSReview :. afterParams :. Only n)
+      RLReported -> DB.query db (listQuery "report_status IN (?, ?) AND new_report_count > 0") ((RSDismissed, RSUnblocked) :. afterParams :. Only n)
+      RLBlocked -> DB.query db (listQuery "report_status IN (?, ?)") ((RSBlocked BRSpam, RSBlocked BRContent) :. afterParams :. Only n)
+      RLProcessed -> DB.query db (listQuery "report_status IN (?, ?) AND new_report_count = 0") ((RSDismissed, RSUnblocked) :. afterParams :. Only n)
     where
-      listQuery cond = reportedQueueQuery <> " WHERE " <> cond <> " ORDER BY status_at DESC LIMIT ?"
+      listQuery cond = reportedQueueQuery <> " WHERE " <> cond <> afterCond <> " ORDER BY status_at DESC, reported_queue_id DESC LIMIT ?"
+      (afterCond, afterParams) = case after_ of
+        Nothing -> ("", [])
+        Just (ts, rqId) -> (" AND (status_at, reported_queue_id) < (?, ?)", [toField ts, toField rqId])
 
   getReportedQueue :: PostgresQueueStore q -> ReportedQueueId -> IO (Either ErrorType (Maybe ReportedQueue))
   getReportedQueue st rqId =

@@ -89,7 +89,7 @@ class QueueStoreClass q s where
   addReviewedQueue :: s -> q -> ContactLink -> SystemSeconds -> IO (Either ErrorType ())
   setReportedLink :: s -> ReportedQueueId -> ConnShortLink 'CMContact -> IO (Either ErrorType ())
   setReportStatus :: s -> ReportedQueueId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType ())
-  getReportedQueues :: s -> ReportList -> Int -> IO (Either ErrorType [ReportedQueue])
+  getReportedQueues :: s -> ReportList -> Maybe (SystemSeconds, ReportedQueueId) -> Int -> IO (Either ErrorType [ReportedQueue])
   getReportedQueue :: s -> ReportedQueueId -> IO (Either ErrorType (Maybe ReportedQueue))
   getRecipientReportedQueue :: s -> RecipientId -> IO (Either ErrorType (Maybe ReportedQueue))
   getLinkReportedQueue :: s -> ContactLink -> IO (Either ErrorType (Maybe ReportedQueue))
@@ -122,7 +122,7 @@ data AdminCommand
   | ACSession SessionCommand
 
 data SessionCommand
-  = ACGetList ReportList Int
+  = ACGetList ReportList (Maybe (SystemSeconds, ReportedQueueId))
   | ACGetReports ReportedQueueId
   | ACGetLinks [ContactLink]
   | ACAddLink ContactLink
@@ -167,7 +167,7 @@ data LinkImage = LIPicture Text | LINotShown
 data AdminError = AELogin | AELoginLimit | AESession | AENotFound | AEList ReportList | AEQuota Int | AEStore ErrorType
 ```
 
-- `ACGetList` returns at most the given number of links, with the latest status first; the page asks for 100, and "Show 100 more" asks for 100 more while the count of the list is higher.
+- `ACGetList` returns at most 100 links, ordered by `statusAt` and `reportedQueueId`, the latest first, after the given position of the last shown link. "Show 100 more" asks for the next 100 while the count of the list is higher; after a command, the page asks again for as many links as it showed.
 - `ACGetList` and `ACGetLinks` both return `ARLinks`; a deleted link has only `reported`, found by its link ID or sender ID; a link that does not exist has neither.
 - "Review all", "Block all" and "Block selected" are sent as one command per link; the errors are shown with their links after the last command. Blocking stops at the first `AEQuota`.
 - The last field of `ARLinks` and `ARReports` is the number of blocks left today, from `blocksLeftToday`: `Nothing` when `daily_block_queue_quota` is 0, 0 when blocking is prohibited or the quota of the day is used.
@@ -309,7 +309,7 @@ Table `reported_queues`:
 - `status_report_id BIGINT NOT NULL`
 - `report_count BIGINT NOT NULL`
 - `new_report_count BIGINT NOT NULL`
-- index `(report_status, status_at)`
+- index `(report_status, status_at, reported_queue_id)`
 - index `sender_id`
 - index `link_id`
 
@@ -347,7 +347,7 @@ RDELETE <reported queue ID>
 | links in Add links, checked by `limitLinks` of `report.js` | 10 |
 | link in a report or in a command, as sent and as encoded by the server | 4096 characters |
 | request body | 65536 bytes |
-| queues shown in a list, at first and added by "Show more" | 100 |
+| queues returned by `ACGetList`, shown at first and added by "Show more" | 100 |
 | profile image | 2048 pixels a side |
 
 ## 7. Admin access

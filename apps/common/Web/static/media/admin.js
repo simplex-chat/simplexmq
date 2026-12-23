@@ -355,8 +355,20 @@
       h("div", {class: "reports-actions"}, blocksLeft === null ? null : h("span", {class: "reports-meta"}, blocksLeftText()), action("Log out", logout)))
   }
 
+  const getList = async (list) => {
+    let response = await send("getList", [list, null])
+    const links = response[1]
+    while (links.length < listSize && response[1].length === LIST_PAGE) {
+      const {statusAt, reportedQueueId} = links[links.length - 1].reported
+      response = await send("getList", [list, [statusAt, reportedQueueId]])
+      links.push(...response[1])
+    }
+    const [counts, , left] = response
+    return [counts, links, left]
+  }
+
   const listView = async (list) => {
-    const [counts, links, left] = await send("getList", [list, listSize])
+    const [counts, links, left] = await getList(list)
     blocksLeft = left
     const blockable = links.filter(canBlock)
     const selection = blockable.length > 0 ? selectionView(blockable) : null

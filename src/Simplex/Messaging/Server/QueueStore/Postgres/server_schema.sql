@@ -591,7 +591,7 @@ CREATE INDEX idx_reported_queues_link_id ON smp_server.reported_queues USING btr
 
 
 
-CREATE INDEX idx_reported_queues_report_status ON smp_server.reported_queues USING btree (report_status, status_at);
+CREATE INDEX idx_reported_queues_report_status ON smp_server.reported_queues USING btree (report_status, status_at, reported_queue_id);
 
 
 
