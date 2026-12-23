@@ -540,6 +540,13 @@ newtype EntityId = EntityId {unEntityId :: ShortByteString}
   deriving (Eq, Ord, Show)
   deriving newtype (Encoding, StrEncoding)
 
+instance J.ToJSON EntityId where
+  toJSON = strToJSON
+  toEncoding = strToJEncoding
+
+instance J.FromJSON EntityId where
+  parseJSON = strParseJSON "EntityId"
+
 pattern NoEntity :: EntityId
 pattern NoEntity = EntityId ""
 

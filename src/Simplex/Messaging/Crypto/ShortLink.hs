@@ -21,6 +21,7 @@ module Simplex.Messaging.Crypto.ShortLink
     encryptUserData,
     decryptLinkData,
     decryptFixedData,
+    decryptUnverifiedUserData,
   )
 where
 
@@ -122,6 +123,9 @@ decryptFixedData linkKey k encFD = do
     | LinkKey (C.sha3_256 fd) /= linkKey -> linkDataErr "link data hash"
     | not (C.verify' rootKey sig fd) -> linkDataErr "link data signature"
     | otherwise -> Right fd'
+
+decryptUnverifiedUserData :: ConnectionModeI c => C.SbKey -> QueueLinkData -> Either AgentErrorType (ConnLinkData c)
+decryptUnverifiedUserData k (_, encMD) = decodeLinkData . snd =<< decryptSigned k encMD
 
 decryptSigned :: C.SbKey -> EncDataBytes -> Either AgentErrorType (C.Signature 'C.Ed25519, ByteString)
 decryptSigned k (EncDataBytes d) = do

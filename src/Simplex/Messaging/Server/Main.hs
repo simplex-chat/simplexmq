@@ -45,7 +45,7 @@ import Control.Monad
 import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
-import Data.Char (isAlpha, isAscii, toUpper)
+import Data.Char (isAlpha, isAlphaNum, isAscii, toUpper)
 import Data.Either (fromRight)
 import Data.Functor (($>))
 import Data.Ini (Ini, lookupValue, readIniFile)
@@ -66,14 +66,16 @@ import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (parseAll)
 import Network.URI (URI (..), URIAuth (..), parseAbsoluteURI)
 import Simplex.Messaging.Protocol (BasicAuth (..), ProtoServerWithAuth (ProtoServerWithAuth), data SMPServer)
-import Simplex.Messaging.Server (AttachHTTP, runSMPServer)
+import Network.Wai (Middleware)
+import Simplex.Messaging.Server (AttachHTTP, runSMPServerEnv)
 import Simplex.Messaging.Server.CLI
 import Simplex.Messaging.Server.Env.STM
 import Simplex.Messaging.Server.Expiration
 import Simplex.Messaging.Server.Information
 import Simplex.Messaging.Server.Main.Init
 import Simplex.Messaging.Server.Web (EmbeddedWebParams (..), WebHttpsParams (..))
-import Simplex.Messaging.Server.MsgStore.Types (SQSType (..), SMSType (..))
+import Simplex.Messaging.Server.Web.Reports (newReportsWeb, reportsMiddleware)
+import Simplex.Messaging.Server.MsgStore.Types (MsgStoreClass, SQSType (..), SMSType (..))
 import Simplex.Messaging.Server.Names (NamesConfig (..), RpcAuth (..))
 import Simplex.Messaging.Transport (supportedProxyClientSMPRelayVRange, alpnSupportedSMPHandshakes, supportedServerSMPRelayVRange)
 import Simplex.Messaging.Transport.Client (TransportHost (..), defaultSocksProxy)
@@ -97,26 +99,28 @@ import Simplex.Messaging.Server.MsgStore.Postgres
 import Simplex.Messaging.Server.MsgStore.STM (STMStoreConfig (..))
 import Simplex.Messaging.Server.MsgStore.Types (MsgStoreClass (..), newMsgStore)
 import Simplex.Messaging.Server.QueueStore.Postgres.Config
-import Simplex.Messaging.Server.QueueStore.Postgres (PostgresQueueStore, batchInsertQueues, batchInsertServices, foldQueueRecs, foldServiceRecs)
+import Simplex.Messaging.Server.QueueStore.Postgres (PostgresQueueStore, batchInsertQueues, batchInsertReports, batchInsertServices, foldQueueRecs, foldServiceRecs, getAllQueueReports)
 import Simplex.Messaging.Server.QueueStore.STM (STMQueueStore (..))
 import Simplex.Messaging.Server.QueueStore.Types
 import Simplex.Messaging.Server.StoreLog (closeStoreLog, logNewService, logCreateQueue, openWriteStoreLog)
+import Simplex.Messaging.Server.StoreLog.ReadWrite (writeQueueReports)
 import Simplex.Messaging.Util (ifM)
 import System.Directory (renameFile)
 import System.IO (IOMode (..), withFile)
 #endif
 
 smpServerCLI :: FilePath -> FilePath -> IO ()
-smpServerCLI = smpServerCLI_ (\_ _ _ -> pure ()) (\_ -> pure ()) (\_ -> error "attachStaticFiles not available")
+smpServerCLI = smpServerCLI_ (\_ _ _ -> pure ()) (\_ -> pure ()) (\_ _ -> error "attachStaticFiles not available") Nothing
 
 smpServerCLI_ ::
   (ServerInformation -> Maybe TransportHost -> FilePath -> IO ()) ->
   (EmbeddedWebParams -> IO ()) ->
-  (FilePath -> (AttachHTTP -> IO ()) -> IO ()) ->
+  (FilePath -> Middleware -> (AttachHTTP -> IO ()) -> IO ()) ->
+  Maybe ByteString ->
   FilePath ->
   FilePath ->
   IO ()
-smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
+smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPath logPath =
   getCliCommand' (cliCommandP cfgPath logPath iniFile) serverVersion >>= \case
     Init opts ->
       doesFileExist iniFile >>= \case
@@ -284,6 +288,8 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
     storeMsgsFilePath = combine logPath "smp-server-messages.log"
     storeMsgsJournalDir = storeMsgsJournalDir' logPath
     storeNtfsFilePath = combine logPath "smp-server-ntfs.log"
+    minAdminPasswordLength = 16
+    minAdminPageTokenLength = 16
     readStoreType :: Ini -> Either String AStoreType
     readStoreType ini = case (iniStoreQueues, iniStoreMessage) of
       ("memory", "memory") -> Right $ ASType SQSMemory SMSMemory
@@ -417,19 +423,38 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
                     newQueuesAllowed = allowNewQueues cfg,
                     basicAuthEnabled = isJust newQueueBasicAuth
                   }
+          env <- newEnv cfg
+          started <- newEmptyTMVarIO
+          routes <- webRoutes started env
           case webStaticPath' of
             Just path | sharedHTTP -> do
-              runWebServer path Nothing ServerInformation {config, information}
-              attachStaticFiles path $ \attachHTTP -> do
+              runWebServer path Nothing routes ServerInformation {config, information}
+              attachStaticFiles path routes $ \attachHTTP -> do
                 logDebug "Allocated web server resources"
-                runSMPServer cfg (Just attachHTTP) `finally` logDebug "Releasing web server resources..."
+                runSMPServerEnv started env (Just attachHTTP) `finally` logDebug "Releasing web server resources..."
             Just path -> do
-              runWebServer path webHttpsParams' ServerInformation {config, information}
-              runSMPServer cfg Nothing
+              runWebServer path webHttpsParams' routes ServerInformation {config, information}
+              runSMPServerEnv started env Nothing
             Nothing -> do
               logWarn "No server static path set"
-              runSMPServer cfg Nothing
+              runSMPServerEnv started env Nothing
           logDebug "Bye"
+        webRoutes :: MsgStoreClass s => TMVar Bool -> Env s -> IO Middleware
+        webRoutes started env@Env {config = ServerConfig {information}} = case reportsHtml_ of
+          Nothing -> pure id
+          Just pageHtml -> do
+            adminPassword <- forM (eitherToMaybe $ lookupValue "WEB" "admin_password" ini) $ \p ->
+              if T.length p < minAdminPasswordLength
+                then exitError $ "Error: [WEB] admin_password must have " <> show minAdminPasswordLength <> " characters or more"
+                else pure $ encodeUtf8 p
+            adminPageToken <- forM (eitherToMaybe $ lookupValue "WEB" "admin_page_token" ini) $ \t ->
+              if T.length t < minAdminPageTokenLength || T.any (not . pageTokenChar) t
+                then exitError $ "Error: [WEB] admin_page_token must have " <> show minAdminPageTokenLength <> " characters or more, only letters, digits, - and _"
+                else pure $ encodeUtf8 t
+            w <- newReportsWeb started pageHtml (operatorContacts =<< information) adminPassword adminPageToken
+            pure $ reportsMiddleware w env
+        operatorContacts ServerPublicInfo {adminContacts, complaintsContacts} = complaintsContacts <|> adminContacts
+        pageTokenChar ch = isAscii ch && isAlphaNum ch || ch == '-' || ch == '_'
         logStats = settingIsOn "STORE_LOG" "log_stats" ini
         c = combine cfgPath . ($ defaultX509Config)
         restoreMessagesFile path = case iniOnOff "STORE_LOG" "restore_messages" ini of
@@ -539,14 +564,14 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
             }
         textToOwnServers :: Text -> [ByteString]
         textToOwnServers = map encodeUtf8 . T.words
-        runWebServer webStaticPath webHttpsParams si = do
+        runWebServer webStaticPath webHttpsParams webRoutes si = do
           let onionHost =
                 either (const Nothing) (find isOnion) $
                   strDecode @(L.NonEmpty TransportHost) . encodeUtf8 =<< lookupValue "TRANSPORT" "host" ini
               webHttpPort = eitherToMaybe (lookupValue "WEB" "http" ini) >>= readMaybe . T.unpack
           generateSite si onionHost webStaticPath
           when (isJust webHttpPort || isJust webHttpsParams) $
-            serveStaticFiles EmbeddedWebParams {webStaticPath, webHttpPort, webHttpsParams}
+            serveStaticFiles EmbeddedWebParams {webStaticPath, webRoutes, webHttpPort, webHttpsParams}
           where
             isOnion = \case THOnionHost _ -> True; _ -> False
         webHttpsParams' = do
@@ -626,6 +651,7 @@ importStoreLogToDatabase storeLogFile dbOpts = do
   ps :: PostgresQueueStore PostgresQueue <- newQueueStore @PostgresQueue storeCfg
   sCnt <- batchInsertServices services' ps
   qCnt <- batchInsertQueues True qs ps
+  (`batchInsertReports` ps) =<< readTVarIO (reports st)
   closeQueueStore @PostgresQueue ps
   renameFile storeLogFile $ storeLogFile <> ".bak"
   pure (sCnt, qCnt)
@@ -652,6 +678,7 @@ exportDatabaseToStoreLog dbOpts storeLogFilePath = do
   sl <- openWriteStoreLog False storeLogFilePath
   Sum sCnt <- foldServiceRecs ps $ \sr -> logNewService sl sr $> Sum (1 :: Int)
   Sum qCnt <- foldQueueRecs True True ps $ \(rId, qr) -> logCreateQueue sl rId qr $> Sum (1 :: Int)
+  mapM_ (writeQueueReports sl) =<< getAllQueueReports ps
   closeStoreLog sl
   closeQueueStore @PostgresQueue ps
   pure (sCnt, qCnt)
