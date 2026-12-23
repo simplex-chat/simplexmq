@@ -628,11 +628,11 @@ getConnectionServers c = withAgentEnv c . getConnectionServers' c
 {-# INLINE getConnectionServers #-}
 
 -- | get connection ratchet associated data hash for verification (should match peer AD hash)
-getConnectionVerifyCodes :: AgentClient -> ConnId -> AE ConnVerifyCodes
+getConnectionVerifyCodes :: AgentClient -> ConnId -> AE ConnVerifyCodesInfo
 getConnectionVerifyCodes c = withAgentEnv c . getConnectionVerifyCodes' c
 {-# INLINE getConnectionVerifyCodes #-}
 
-getConnectionsVerifyCodes :: AgentClient -> [ConnId] -> AE (Map ConnId ConnVerifyCodes)
+getConnectionsVerifyCodes :: AgentClient -> [ConnId] -> AE (Map ConnId ConnVerifyCodesInfo)
 getConnectionsVerifyCodes c = withAgentEnv c . getConnectionsVerifyCodes' c
 {-# INLINE getConnectionsVerifyCodes #-}
 
@@ -2934,11 +2934,11 @@ getConnectionServers' c connId = do
   SomeConn _ conn <- withStore c (`getConn` connId)
   connectionStats c conn
 
-getConnectionVerifyCodes' :: AgentClient -> ConnId -> AM ConnVerifyCodes
+getConnectionVerifyCodes' :: AgentClient -> ConnId -> AM ConnVerifyCodesInfo
 getConnectionVerifyCodes' c connId =
   getConnectionsVerifyCodes' c [connId] >>= maybe (throwE $ CONN NOT_FOUND "") pure . M.lookup connId
 
-getConnectionsVerifyCodes' :: AgentClient -> [ConnId] -> AM (Map ConnId ConnVerifyCodes)
+getConnectionsVerifyCodes' :: AgentClient -> [ConnId] -> AM (Map ConnId ConnVerifyCodesInfo)
 getConnectionsVerifyCodes' c connIds = do
   offeredMax <- lift $ maxVersion <$> getOfferedE2EVRange c
   withStore' c $ \db -> getRatchetVerifyCodes db offeredMax connIds

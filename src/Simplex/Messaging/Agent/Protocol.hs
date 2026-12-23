@@ -169,6 +169,7 @@ module Simplex.Messaging.Agent.Protocol
     ConfirmationId,
     InvitationId,
     ConnVerifyCodes (..),
+    ConnVerifyCodesInfo (..),
     ContactRequestBinding (..),
     KeptOffer (..),
     RatchetKeyMessage (..),
@@ -1424,7 +1425,12 @@ type InvitationId = ShortByteString
 data ConnVerifyCodes = ConnVerifyCodes
   { codeAD :: ByteString,
     codePQ :: Maybe ByteString,
-    codeTranscript :: Maybe ByteString,
+    codeTranscript :: Maybe ByteString
+  }
+  deriving (Eq, Show)
+
+data ConnVerifyCodesInfo = ConnVerifyCodesInfo
+  { verifyCodes :: ConnVerifyCodes,
     upgradeVersion4 :: Bool
   }
   deriving (Eq, Show)

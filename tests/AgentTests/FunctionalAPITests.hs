@@ -1617,11 +1617,11 @@ testAcceptContactDRPrepared ratchetDeleted =
         liftIO $ withTransaction (store $ agentEnv alice) (`DB.execute_` "DELETE FROM ratchets")
         Left (CONN NOT_FOUND _) <- tryError $ getConnectionVerifyCodes alice bobId
         pure ()
-      else getConnectionVerifyCodes alice bobId >>= liftIO . (`shouldBe` codes)
+      else getConnectionVerifyCodes alice bobId >>= liftIO . (`shouldBe` codes) . verifyCodes
     void $ acceptContact alice 1 bobId True invId "alice's connInfo" PQSupportOn SMSubscribe
     ("", _, A.CONF confId _ _ "alice's connInfo") <- get bob
     allowConfirmGreet alice bobId bob aliceId confId IKPQOn pqEnc
-    getConnectionVerifyCodes alice bobId >>= liftIO . (`shouldBe` codes)
+    getConnectionVerifyCodes alice bobId >>= liftIO . (`shouldBe` codes) . verifyCodes
 
 runAgentClientContactTestPQ3 :: (HasCallStack, HasTestEnv) => Bool -> (AgentClient, InitialKeys) -> (AgentClient, PQSupport) -> (AgentClient, PQSupport) -> AgentMsgId -> IO ()
 runAgentClientContactTestPQ3 viaProxy (alice, aPQ) (bob, bPQ) (tom, tPQ) baseId = runRight_ $ do
@@ -4874,7 +4874,7 @@ testE2EVersion aCfg bCfg connect aOn bOn v4 =
     codesB <- getConnectionVerifyCodes b aId
     liftIO $ do
       codesA `shouldBe` codesB
-      isJust (codeTranscript codesA) `shouldBe` v4
+      isJust (codeTranscript $ verifyCodes codesA) `shouldBe` v4
 
 makeContactConnection :: HasCallStack => AgentClient -> AgentClient -> ExceptT AgentErrorType IO (ConnId, ConnId)
 makeContactConnection = makeContactConnection_ $ pure ()
@@ -4904,7 +4904,7 @@ testUpgradeVersion4 =
     codesA <- getConnectionVerifyCodes a bId
     codesB <- getConnectionVerifyCodes b aId
     liftIO $ do
-      (codeTranscript codesA, upgradeVersion4 codesA) `shouldBe` (Nothing, True)
+      (codeTranscript $ verifyCodes codesA, upgradeVersion4 codesA) `shouldBe` (Nothing, True)
       codesB `shouldBe` codesA
 
 testVersion4AfterTurnedOff :: (HasCallStack, HasTestEnv) => IO ()
@@ -4917,7 +4917,7 @@ testVersion4AfterTurnedOff =
     codesA <- getConnectionVerifyCodes a bId
     codesB <- getConnectionVerifyCodes b aId
     liftIO $ do
-      isJust (codeTranscript codesA) `shouldBe` True
+      isJust (codeTranscript $ verifyCodes codesA) `shouldBe` True
       codesB `shouldBe` codesA
 
 testPreparedContactJoinVersion :: (HasCallStack, HasTestEnv) => Bool -> Bool -> IO ()
@@ -4928,7 +4928,7 @@ testPreparedContactJoinVersion bOnPrepared v4 =
     (aliceId, bobId) <- makeContactConnection_ (setE2EVersionSwitches bob $ E2EVersionSwitches $ not bOnPrepared) alice bob
     exchangeGreetings alice bobId bob aliceId
     codes <- getConnectionVerifyCodes alice bobId
-    liftIO $ isJust (codeTranscript codes) `shouldBe` v4
+    liftIO $ isJust (codeTranscript $ verifyCodes codes) `shouldBe` v4
 
 testPreparedJoinVersion :: (HasCallStack, HasTestEnv) => Bool -> Bool -> IO ()
 testPreparedJoinVersion bOnPrepared v4 =
@@ -4946,7 +4946,7 @@ testPreparedJoinVersion bOnPrepared v4 =
     get bob ##> ("", aliceId, A.CON PQEncOn)
     exchangeGreetings alice bobId bob aliceId
     codes <- getConnectionVerifyCodes alice bobId
-    liftIO $ isJust (codeTranscript codes) `shouldBe` v4
+    liftIO $ isJust (codeTranscript $ verifyCodes codes) `shouldBe` v4
 
 testLoweredVersionRange :: (HasCallStack, HasTestEnv) => IO ()
 testLoweredVersionRange =
@@ -4990,7 +4990,7 @@ testRenegotiationVersion aOn bOn v4 =
     codesB <- getConnectionVerifyCodes b aId
     liftIO $ do
       codesA `shouldBe` codesB
-      isJust (codeTranscript codesA) `shouldBe` v4
+      isJust (codeTranscript $ verifyCodes codesA) `shouldBe` v4
 
 testRenegotiatedVersion4TurnedOff :: (HasCallStack, HasTestEnv) => IO ()
 testRenegotiatedVersion4TurnedOff =
@@ -5001,7 +5001,7 @@ testRenegotiatedVersion4TurnedOff =
     liftIO $ mapM_ @[] (`setE2EVersionSwitches` E2EVersionSwitches False) [a, b]
     exchangeMessages a bId b aId
     codes <- getConnectionVerifyCodes a bId
-    liftIO $ isJust (codeTranscript codes) `shouldBe` True
+    liftIO $ isJust (codeTranscript $ verifyCodes codes) `shouldBe` True
 
 renegotiate :: HasCallStack => AgentClient -> ConnId -> AgentClient -> ConnId -> ExceptT AgentErrorType IO ()
 renegotiate a bId b aId = do
@@ -5028,7 +5028,7 @@ testRenegotiationKeptMax ps = withAgentClients2 $ \a b -> do
       get b =##> ratchetSyncP aId RSOk
       exchangeMessages a bId b aId
       codes <- getConnectionVerifyCodes a bId
-      liftIO $ codeTranscript codes `shouldBe` Nothing
+      liftIO $ codeTranscript (verifyCodes codes) `shouldBe` Nothing
 
 testRenegotiationLoweredVersions :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
 testRenegotiationLoweredVersions ps = withAgentClients2 $ \a b -> do
@@ -5060,7 +5060,7 @@ testRenegotiationLoweredVersions ps = withAgentClients2 $ \a b -> do
       get y =##> ratchetSyncP xId RSOk
       exchangeMessages x yId y xId
       codes <- getConnectionVerifyCodes x yId
-      liftIO $ isJust (codeTranscript codes) `shouldBe` True
+      liftIO $ isJust (codeTranscript $ verifyCodes codes) `shouldBe` True
   where
     raiseKeptMax :: AgentClient -> ConnId -> IO ()
     raiseKeptMax c connId = withTransaction (store $ agentEnv c) $ \db -> do
@@ -5079,7 +5079,7 @@ testConnectionVerifyCodes =
     codes2 <- getConnectionVerifyCodes b aId
     liftIO $ do
       codes1 `shouldBe` codes2
-      codePQ codes1 `shouldNotBe` Nothing
+      codePQ (verifyCodes codes1) `shouldNotBe` Nothing
     liftIO $ withTransaction (store $ agentEnv a) $ \db ->
       DB.execute_ db "UPDATE ratchets SET rc_verify_code_ad = NULL, rc_verify_code_pq = NULL"
     codes1' <- getConnectionVerifyCodes a bId

@@ -130,10 +130,16 @@ The new fields are `Maybe` and skipped by earlier releases (`defaultJSON`, `omit
 data ConnVerifyCodes = ConnVerifyCodes
   { codeAD :: ByteString,
     codePQ :: Maybe ByteString,
-    codeTranscript :: Maybe ByteString, -- new
-    upgradeVersion4 :: Bool -- new: created at version 3, version 4 on, and the other agent's last header maximum at least 4
+    codeTranscript :: Maybe ByteString -- new
+  }
+
+data ConnVerifyCodesInfo = ConnVerifyCodesInfo -- new: the result of getConnectionVerifyCodes and getConnectionsVerifyCodes
+  { verifyCodes :: ConnVerifyCodes,
+    upgradeVersion4 :: Bool -- created at version 3, version 4 offered, and the other agent's last header maximum at least 4
   }
 ```
+
+`ConnVerifyCodes` is also the binding `CRBRatchet` of `prepareConnectionToJoin`, `prepareConnectionToAccept` and `REQ`, in which the flag has no meaning, so the flag is beside the codes.
 
 ### Renegotiation info (AP) (R14)
 
@@ -235,7 +241,7 @@ Protocol: as the RFC states. Agent API:
 | Function | Change |
 |---|---|
 | `setE2EVersionSwitches :: AgentClient -> E2EVersionSwitches -> IO ()` | new: sets the TVar; applies to offers, choices, key sets and ratchet key messages made after it (R10) |
-| `getConnectionVerifyCodes`, `getConnectionsVerifyCodes` | return `codeTranscript` and `upgradeVersion4` |
+| `getConnectionVerifyCodes :: AgentClient -> ConnId -> AE ConnVerifyCodesInfo`, `getConnectionsVerifyCodes :: AgentClient -> [ConnId] -> AE (Map ConnId ConnVerifyCodesInfo)` | return the codes, with `codeTranscript`, and `upgradeVersion4` beside them |
 | `addressKeySetOutdated :: AgentClient -> ConnId -> AE Bool` | new: True when the newest key set's range differs from the offered range, or it has no record of publication (R15; the apps plan's R13 calls it at each start and at a change of the option) |
 | `setConnShortLink`, `setConnShortLinkAsync`, `createConnectionForLink`, `createConnection` with `UseRatchetKeys` | key sets created with the offered range, chosen and recorded as in section 2 |
 | `prepareConnectionToJoin`, `prepareConnectionToAccept` | the reply's version and maximum fixed at preparation (R5) |
@@ -279,7 +285,7 @@ Down: the columns dropped in reverse order. Absent values are read as R17 states
 
 ### Agent/Protocol.hs
 
-- `E2EVersionSwitches`, `offeredE2EVRange`, the transcript types and `Encoding` instances, `KeptOffer` with its `Encoding` (binary connection request, key message), `RatchetInfo` with `infoMaxVersion`, `ConnVerifyCodes` fields.
+- `E2EVersionSwitches`, `offeredE2EVRange`, the transcript types and `Encoding` instances, `KeptOffer` with its `Encoding` (binary connection request, key message), `RatchetInfo` with `infoMaxVersion`, `ConnVerifyCodes` with `codeTranscript`, `ConnVerifyCodesInfo`.
 - `invitationOffer` and `addressOffer`: from a parsed invitation, or the request of an address with its key set: each queue by its server's key hash, SMP client maximum, sender ID, DH key and mode; the client data; the e2e parameters with the range's maximum as version.
 
 ### Agent/Client.hs
@@ -315,7 +321,7 @@ Renegotiation (R14, R16):
 - `newRatchetKey`: the other maximum from `infoMaxVersion` (3 when absent, unparsed or below 3); own maximum from `KOKeyMessage` (3 without it) or, for a reply, the offered maximum; `RatchetVersions {current = min ownMax peerMax, maxSupported = ownMax}`; with version 4, `th` of `RenegotiationTranscript` ordered by key hash; `RDerivationV4 th`.
 - `getRatchetForUpdate` refuses a ratchet with `rc_refused` set (`A_CRYPTO RATCHET_SYNC`); `agentRatchetDecrypt'` returns the decrypted header's maximum with the message; the check of section 2, the refusal mark and the state Required are in its caller, `agentClientMsg`, and `RSYNC` is sent by `notifySync`.
 
-Codes (R12): `createSndRatchet` and `createRatchet` (AS:1474-1532) write `rc_verify_code_transcript` and `rc_peer_max_version` in their `INSERT` and `ON CONFLICT` updates; `ratchetVerifyCodes` and `verifyCodesRow` include the transcript code; `getRatchetVerifyCodes :: DB.Connection -> CR.VersionE2E -> [ConnId] -> IO (Map ConnId ConnVerifyCodes)` (AS:1534-1567) reads both columns with the cached codes and takes the offered maximum, passed by the agent (A:2902-2907) as `maxVersion (offeredE2EVRange supported switches)`; it sets `upgradeVersion4 = isNothing codeTranscript && peerMax >= 4 && offeredMax >= 4`, as the refusal alone also offers version 4.
+Codes (R12): `createSndRatchet` and `createRatchet` (AS:1474-1532) write `rc_verify_code_transcript` and `rc_peer_max_version` in their `INSERT` and `ON CONFLICT` updates; `ratchetVerifyCodes` and `verifyCodesRow` include the transcript code; `getRatchetVerifyCodes :: DB.Connection -> CR.VersionE2E -> [ConnId] -> IO (Map ConnId ConnVerifyCodesInfo)` (AS:1534-1567) reads both columns with the cached codes and takes the offered maximum, passed by the agent (A:2902-2907) as `maxVersion (offeredE2EVRange supported switches)`; it sets `upgradeVersion4 = isNothing codeTranscript && peerMax >= 4 && offeredMax >= 4`, as the refusal alone also offers version 4.
 
 Key sets (R15): `generateAddressRatchetKeys` takes the offered range and the KEM rule; `setConnShortLink'`, `createConnectionForLink'`, `newRcvConnSrv`, NEW and LSET follow the pseudocode of section 2; `published_at` is set after the router accepts the link data (`addQueueLink`, `createRcvQueue` with link data, LSET); `deleteOldAddressRatchetKeys` removes key sets with three newer published ones; a retried NEW keeps its connection ID, so the newest key set, whose range is the offered range, is reused, and the stored command is unchanged; a request with a removed key set is refused as today.
 

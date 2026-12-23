@@ -313,8 +313,13 @@ data Ratchet a = Ratchet
 data ConnVerifyCodes = ConnVerifyCodes
   { codeAD :: ByteString, -- every connection, as today
     codePQ :: Maybe ByteString, -- as today
-    codeTranscript :: Maybe ByteString, -- new: present for version-4 connections, 32 bytes, equal on both devices; optional, for compatibility of the agent API
-    upgradeVersion4 :: Bool -- new: a version-3 connection, version 4 on, and the other agent's last header maximum at least 4 (apps plan R8)
+    codeTranscript :: Maybe ByteString -- new: present for version-4 connections, 32 bytes, equal on both devices; optional, for compatibility of the agent API
+  }
+
+-- new: returned with the codes
+data ConnVerifyCodesInfo = ConnVerifyCodesInfo
+  { verifyCodes :: ConnVerifyCodes,
+    upgradeVersion4 :: Bool -- a version-3 connection, version 4 on, and the other agent's last header maximum at least 4 (apps plan R8)
   }
 ```
 

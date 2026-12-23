@@ -1503,7 +1503,7 @@ createSndRatchet db connId ratchetState (CR.AE2ERatchetParams s (CR.E2ERatchetPa
 
 ratchetVerifyCodes :: RatchetX448 -> ConnVerifyCodes
 ratchetVerifyCodes CR.Ratchet {rcAD, rcVCPQ, rcTranscriptCode} =
-  ConnVerifyCodes {codeAD = C.sha256Hash $ unStr rcAD, codePQ = unStr <$> rcVCPQ, codeTranscript = unStr <$> rcTranscriptCode, upgradeVersion4 = False}
+  ConnVerifyCodes {codeAD = C.sha256Hash $ unStr rcAD, codePQ = unStr <$> rcVCPQ, codeTranscript = unStr <$> rcTranscriptCode}
 
 verifyCodesRow :: ConnVerifyCodes -> (Binary ByteString, Maybe (Binary ByteString), Maybe (Binary ByteString))
 verifyCodesRow ConnVerifyCodes {codeAD, codePQ, codeTranscript} = (Binary codeAD, Binary <$> codePQ, Binary <$> codeTranscript)
@@ -1546,7 +1546,7 @@ createRatchet db connId rc =
     |]
     ((connId, rc, CR.rcPeerMaxVersion rc) :. verifyCodesRow (ratchetVerifyCodes rc))
 
-getRatchetVerifyCodes :: DB.Connection -> CR.VersionE2E -> [ConnId] -> IO (Map ConnId ConnVerifyCodes)
+getRatchetVerifyCodes :: DB.Connection -> CR.VersionE2E -> [ConnId] -> IO (Map ConnId ConnVerifyCodesInfo)
 getRatchetVerifyCodes db offeredMax connIds = do
   (saved, computed) <- partitionEithers . mapMaybe rowCodes <$> selectCodes
   stored <- saveCodes computed
@@ -1558,7 +1558,7 @@ getRatchetVerifyCodes db offeredMax connIds = do
     toCodes (connId, Binary codeAD, codePQ_, codeTranscript_, peerMax_) =
       let codeTranscript = fromBinary <$> codeTranscript_
           upgradeVersion4 = isNothing codeTranscript && offeredMax >= CR.transcriptE2EEncryptVersion && maybe False (>= CR.transcriptE2EEncryptVersion) peerMax_
-       in (connId, ConnVerifyCodes {codeAD, codePQ = fromBinary <$> codePQ_, codeTranscript, upgradeVersion4})
+       in (connId, ConnVerifyCodesInfo {verifyCodes = ConnVerifyCodes {codeAD, codePQ = fromBinary <$> codePQ_, codeTranscript}, upgradeVersion4})
     codesRow (connId, codeAD, codePQ_, codeTranscript_, _) = (codeAD, codePQ_, codeTranscript_, connId)
     codesQuery :: Query
     codesQuery = "SELECT conn_id, rc_verify_code_ad, rc_verify_code_pq, rc_verify_code_transcript, rc_peer_max_version, CASE WHEN rc_verify_code_ad IS NULL THEN ratchet_state END FROM ratchets"
