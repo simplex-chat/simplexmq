@@ -251,6 +251,8 @@ import Simplex.Messaging.Crypto.Ratchet
     RcvE2ERatchetParams,
     RcvE2ERatchetParamsUri,
     SndE2ERatchetParams,
+    VersionE2E,
+    VersionRangeE2E,
     data PQSupportOff,
     data PQSupportOn,
   )
