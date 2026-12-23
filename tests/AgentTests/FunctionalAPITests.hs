@@ -99,6 +99,7 @@ import Data.Time.Clock.System (SystemTime (..), getSystemTime)
 import Data.Tuple (swap)
 import Data.Type.Equality (testEquality, (:~:) (Refl))
 import Data.Word (Word16)
+import qualified Data.X509.CertificateStore as XS
 import GHC.Stack (withFrozenCallStack)
 import SMPAgentClient
 import SMPClient
@@ -131,7 +132,7 @@ import Simplex.Messaging.Server.MsgStore.Types (SMSType (..), SQSType (..))
 import Simplex.Messaging.Server.QueueStore.QueueInfo
 import Simplex.Messaging.Server.StoreLog (StoreLogRecord (..))
 import Simplex.Messaging.Transport (ASrvTransport, SMPVersion, VersionSMP, currentServerSMPRelayVersion, minClientSMPRelayVersion, minServerSMPRelayVersion, alpnSupportedSMPHandshakes)
-import Simplex.Messaging.Transport.Server (TransportServerConfig (..))
+import Simplex.Messaging.Transport.Server (ServerCredentials (..), TransportServerConfig (..))
 import Simplex.Messaging.Util (bshow, diffToMicroseconds)
 import Simplex.Messaging.Version (VersionRange (..))
 import qualified Simplex.Messaging.Version as V
@@ -506,6 +507,7 @@ functionalAPITests ps = do
       it "should get 1-time link data after restart" $ testInvitationShortLinkRestart ps
       it "should connect via contact short link after restart" $ testContactShortLinkRestart ps
       it "should connect via added contact short link after restart" $ testAddContactShortLinkRestart ps
+      it "should refuse contact short link with another server key hash" $ testContactShortLinkKeyHash ps
     it "should create and get short links with the old contact queues" $ testOldContactQueueShortLink ps
     it "should connect via prepared connection link" $ testPrepareCreateConnectionLink ps
     it "should connect via prepared invitation link" $ testPrepareCreateInvitationLink ps
@@ -2331,6 +2333,21 @@ testContactShortLinkRestart ps = withAgentClients2 $ \a b -> do
     (fd4, ContactLinkData _ updatedCtData', _) <- runRight $ getConnShortLink b 1 shortLink
     linkConnReq fd4 `shouldBe` connReq
     updatedCtData' `shouldBe` updatedCtData
+
+testContactShortLinkKeyHash :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testContactShortLinkKeyHash ps@(t, msType) = withAgentClients2 $ \a b -> do
+  let linkData = UserContactLinkData UserContactData {direct = True, owners = [], relays = [], userData = UserLinkData "some user data", ratchetKeys = Nothing}
+  (_, CCLink _ (Just shortLink)) <- withSmpServer ps $
+    runRight $ A.createConnection a NRMInteractive 1 True True SCMContact (Just linkData) Nothing CR.IKPQOn False SMOnlyCreate
+  waitDisconnected a
+  ca2 : _ <- XS.readCertificates "tests/fixtures/ca2.crt"
+  let creds2 = ServerCredentials {caCertificateFile = Just "tests/fixtures/ca2.crt", privateKeyFile = "tests/fixtures/server2.key", certificateFile = "tests/fixtures/server2.crt"}
+      shortLink' = case shortLink of
+        CSLContact sch ct srv k -> CSLContact sch ct srv {keyHash = C.certificateFingerprint ca2} k
+  withSmpServerConfigOn t (updateCfg (cfgMS msType) $ \cfg' -> cfg' {smpCredentials = creds2}) testPort $ \_ ->
+    runExceptT (getConnShortLink b 1 shortLink') >>= \case
+      Left (AGENT (A_LINK "different address")) -> pure ()
+      r -> expectationFailure $ "unexpected result: " <> either show (const "link data") r
 
 testAddContactShortLinkRestart :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
 testAddContactShortLinkRestart ps = withAgentClients2 $ \a b -> do

@@ -333,7 +333,7 @@ Key sets (R15): `generateAddressRatchetKeys` takes the KEM rule as `PQSupport` a
 
 Path 3 (R1, R4): the requester's offer is `addressOffer` of the request's `ConnReqUriData` and key set, from link data or the full link (`newConnToJoin`, `joinConnSrv'`), with the offered maximum; the owner (`smpContactRequest`) builds the offer from the key set's stored request, checks the reply version against the key set's range, refuses with `A_VERSION` a reply that proposes a KEM key through a key set without one when the newest published key set has one, and makes the version check with the newest published key set's maximum (3 without one). A key set without a stored request (created by an earlier release) gives no transcript, so version 3 is derived.
 
-Short links (R1): `getConnShortLink'` adds `keyHash srv == keyHash srv'` to its check. The check is not tested: a link with another key hash fails the TLS server identity check of the router before link data is read.
+Short links (R1): `getConnShortLink'` adds `keyHash srv == keyHash srv'` to its check. Its test restarts the router with the same store and another identity (tests/fixtures/ca2.crt, server2.crt) and resolves the link with that identity's key hash.
 
 ### Agent/Store/AgentStore.hs
 
