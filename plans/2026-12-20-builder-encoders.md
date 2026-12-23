@@ -93,6 +93,13 @@ ServerTests, SMPProxyTests and BatchingTests check the server's blocks against t
 
 ## Design
 
+### Principle
+
+- Inside simplexmq and simplex-chat, every encoding is a `SizedBuilder`: `smpEncode`, `strEncode`, `bshow`, the length-prefixed forms, Text (`text`), and every helper that builds part of an encoding.
+- A ByteString or lazy ByteString remains only where a third-party library takes or returns one: crypto, ASN.1, x509, aeson, http-types, the network and the database drivers.
+- A library's output is written into the builder directly, by `byteArray`, `lazyBytes` or `bytes`, without a conversion between ByteString types; a library's input is produced by `buildBytes` once.
+- Values of our types stored as bytes (decoded fields, keys, nonces, bodies from the parser) are written by `bytes`, which copies them and allocates nothing.
+
 ### Builder type
 
 `smpEncode` returns a `SizedBuilder`: the length and bytestring's `Builder`, as two fields (decided by the user, 23 Dec).
@@ -180,7 +187,7 @@ buildBytes (SizedBuilder n b) = LB.toStrict $ toLazyByteStringWith (untrimmedStr
 - `bytes` copies its ByteString (`byteStringCopy`): bytestring's `byteString` inserts a ByteString over 8,160 B as its own chunk (Builder/Internal.hs:1017, 1037-1038), which would split the buffer.
 - `buildBytes` allocates one buffer of `n` bytes, the first buffer of `untrimmedStrategy n n` (Builder/Internal.hs:1091-1095; `sanitize`, at least 8 bytes, 1076-1079), and returns its one chunk: `untrimmedStrategy` never trims the last buffer (Builder/Internal.hs:204-209, 239-243), and `LB.toStrict` of a single chunk does not copy (Lazy/Internal.hs:335-336).
 - `buildBytes` of an empty builder allocates nothing; `sanitize 0` would allocate 8 bytes.
-- `toBuilder` is used where bytestring's `Builder` takes an `smpEncode`: simplex-chat Remote/Protocol.hs:274 and Remote/Transport.hs:33 in pull request 1; Server.hs:2416, 2523 and Server/MsgStore/Postgres.hs:289, which take `strEncode`, in pull request 5.
+- `toBuilder` is used where bytestring's `Builder` takes an `smpEncode`: simplex-chat Remote/Protocol.hs:274 and Remote/Transport.hs:33 in pull request 1; Server.hs:2416, 2523 and Server/MsgStore/Postgres.hs:289, which take `strEncode`, also in pull request 1.
 - tests/CoreTests/EncodingTests.hs defines its own `int64` (lines 29-30) and imports Simplex.Messaging.Encoding without a list (line 18): pull request 1 imports it `hiding (int64)` there. No other exported name clashes in simplexmq src, tests and apps or in simplex-chat src and tests (independent review of 74f4555fd).
 
 The length is carried because 4 kinds of site need it before the content or need an exact buffer:
@@ -194,6 +201,23 @@ The length is carried because 4 kinds of site need it before the content or need
 
 A plain `Builder` materialised by `toLazyByteString` allocates a first buffer of 4,080 B (`safeStrategy smallChunkSize defaultChunkSize`, Builder/Internal.hs:1120-1122; `smallChunkSize = 4 * 1024 - 16`, Lazy/Internal.hs:250-256), a large object at any length; a value over 4,080 B takes a second buffer of 32,752 B, its trimmed copy when it is less than half full (`2 * used < size`, Builder/Internal.hs:1108-1111, 204-209), and the copy of `BL.toStrict` into one strict ByteString.
 Every value on the send path from `EncRatchetMessage` on is about 16 KB, so each materialisation costs 4 large objects where a `SizedBuilder` costs 1 (section "Alternatives").
+
+### Strict lengths
+
+Pull request 1 decides by measurement between two variants, which differ in one line under `StrictData` (simplexmq.cabal:354):
+
+| Variant | Definition |
+|---|---|
+| strict length | `data SizedBuilder = SizedBuilder Int Builder` |
+| lazy length | `data SizedBuilder = SizedBuilder ~Int Builder` |
+
+- Hypothesis, to be tested: the strict length allocates less. A lazy length makes a `(+)` thunk per `<>`, which holds both parts' lengths until it is read, and every length is read: `buildBytes` allocates by it first, and `pad`, `largePrefixed`, `lenPrefixed` and batch fitting write it. A strict length forces `LB.length` in `lazyBytes` when the builder is made.
+- Lazy inputs of encodings, all small and produced in full by their library before the encoding: aeson's `J.encode` (Protocol.hs:1803; Server/QueueStore.hs:310; Server/QueueStore/QueueInfo.hs:84; Agent/Protocol.hs:2295; RemoteControl/Invitation.hs:73) and `encodeASN1 DER` of keys (Crypto.hs:1566). Writing them copies them in full anyway.
+- No file data passes through `smpEncode` or `strEncode`: XFTP encrypts file chunks outside the encodings; its encodings there are the length (`smpEncode len`, Crypto/Lazy.hs:77) and the file header (FileTransfer/Crypto.hs:43-44). Forcing a length at construction changes no streaming.
+- Measurement: the census harness (fork branch `ep/encoders-census`, tests/EncodersCensus.hs) on the pull request's head, once per variant, as two fork branches that differ in that line, run by workflow encoders-census.yml.
+- Measured per message, for each window and micro entry: allocated bytes, large pinned objects and bytes, small pinned bytes.
+- Time per message: the windows record their wall time (`seconds`, tests/EncodersCensus.hs:593); the harness adds the time of each micro entry by `getMonotonicTimeNSec` (GHC.Clock), as micro entries record no time now (tests/EncodersCensus.hs:157-176). simplexmq has no benchmark suite (simplexmq.cabal has no `benchmark` stanza).
+- The variant with fewer allocated bytes and pinned objects per message is kept; time per message decides between equal ones. The pull request body states both results.
 
 ### Encoding class
 
@@ -255,15 +279,33 @@ Instances outside Encoding.hs edited in pull request 1, as their encodings are B
 
 ### ByteStrings that remain
 
-Each remaining ByteString inside an encoding, with its defence:
+Each remaining ByteString inside an encoding is a library boundary or a stored value of our types (section "Principle"):
 
-| ByteString | Code | Defence | Per message |
+| ByteString | Code | Boundary | Per message |
 |---|---|---|---|
-| fields that are ByteStrings: `IV`, `CbNonce`, `Address`, secp256k1 `rsR` and `rsS`, `Tail`, the `ByteString` and `Large` instances, decoded bodies | Crypto.hs:987, 1473; Eth/Address.hs:53; Crypto/Secp256k1.hs:99; Encoding.hs | the value exists as bytes before the encoding; `bytes` copies it into the buffer and allocates nothing | 0 new |
-| the chunks of `encodeASN1 DER` | crypton-asn1-encoding 0.11.0 (simplexmq.cabal:436): `putHeader`, `B.concat` (src/Data/ASN1/Serialize.hs:86-87); `L.fromChunks` of headers and primitives (src/Data/ASN1/BinaryEncoding/Writer.hs:28-41) | allocated inside the library, which returns a lazy ByteString; `lazyBytes` copies its chunks without `toStrict` | small objects of 1 key per ratchet header (`msgDHRs`, Crypto/Ratchet.hs:733-734); no large object, the library uses no `Builder` buffer |
-| aeson's `J.encode` of `QueueInfo` | Server/QueueStore/QueueInfo.hs:84 | the length of JSON is known only after it is written; aeson writes it once, `lazyBytes` copies it without `LB.toStrict` | 0 |
+| stored values of our types: `IV`, `CbNonce`, `Address`, secp256k1 `rsR` and `rsS`, `Tail`, the `ByteString` and `Large` instances, decoded bodies | Crypto.hs:987, 1473; Eth/Address.hs:53; Crypto/Secp256k1.hs:99; Encoding.hs | produced by crypton (random bytes, crypto outputs) or by attoparsec (decoded slices); `bytes` copies them and allocates nothing | 0 new |
+| `encodeASN1 DER` of keys | crypton-asn1-encoding 0.11.0 (simplexmq.cabal:436): `putHeader`, `B.concat` (src/Data/ASN1/Serialize.hs:86-87); `L.fromChunks` (src/Data/ASN1/BinaryEncoding/Writer.hs:28-41) | the library returns a lazy ByteString; `lazyBytes` copies it without `toStrict` | the library's small objects for 1 key per ratchet header (`msgDHRs`, Crypto/Ratchet.hs:733-734); no large object |
+| aeson's `J.encode` | Protocol.hs:1803; Server/QueueStore.hs:310; Server/QueueStore/QueueInfo.hs:84; Agent/Protocol.hs:2295; RemoteControl/Invitation.hs:73 | the library returns a lazy ByteString; `lazyBytes` copies it without `LB.toStrict` | 0 |
 | `X.encodeSignedObject` | Crypto.hs:1290 | x509 returns the signed object's bytes | 0; handshakes |
-| `show` in `bshow` | Util.hs:122-123 | `show` returns a `String`; `fromString` writes it without a ByteString | 0 |
+| query strings (`QSP`) | Agent/QueryString.hs:19-30, used by links (Agent/Protocol.hs:1238-1247; FileTransfer/Description.hs:285-288; RemoteControl/Invitation.hs:73) | http-types' `renderSimpleQuery` takes and returns ByteStrings (`Q.SimpleQuery`): each value is `buildBytes` of its builder, and the result is written by `bytes` | 0; links |
+
+`encodeUtf8` (text's, Data.Text.Encoding) in simplexmq src at 9a6f7a6d9: 92 lines without imports and comments.
+
+| Use | Lines | Change |
+|---|---|---|
+| feeds an encoding | 17 | `text` in place of `encodeUtf8` |
+| a value for http-types' query string | 2 | stays: library input |
+| input of a parser or decoder (attoparsec, aeson, base16, base64, our decoders over attoparsec) | 35 | stays: library input |
+| input of another library: hashing, x509, HTTP headers, BBS signing, SQLite and LibPQ, PostgreSQL connection strings | 13 | stays: library input |
+| values of our types typed ByteString, not encodings: server web page templates (`render`, Server/Web.hs:349), config fields, the error text of `SEInternal`, a word map's keys | 25 | unchanged in this plan: data types outside the encodings |
+
+- Feeds an encoding, `text` in pull request 1: FileTransfer/Types.hs:320, 321; Messaging/Protocol.hs:1669, 1701, 2185, 2217, 2298, 2299, 2336, 2337, 2341; Messaging/Encoding.hs:171; Messaging/SimplexName.hs:126; Messaging/Agent/Protocol.hs:1267; Messaging/Crypto/Entitlement.hs:77; Messaging/Encoding/String.hs:115; RemoteControl/Types.hs:102 (paths under src/Simplex).
+- http-types' query string: FileTransfer/Description.hs:288; Messaging/Agent/Protocol.hs:1247.
+- Parser and decoder inputs: the `FromField` instances (Notifications/Protocol.hs:439, 633; Notifications/Types.hs:186; Notifications/Server/Store/Postgres.hs:777, 782, 786, 798; Server/QueueStore.hs:354, 358; Server/QueueStore/Postgres.hs:909, 919, 932; Server/QueueStore/QueueInfo.hs:67; Agent/Protocol.hs:647, 679, 712, 778; Agent/Store/AgentStore.hs:2222, 2230, 2242; SimplexName.hs:165); JSON parsers (Notifications/Protocol.hs:466, 642; Agent/Protocol.hs:1387; Encoding/String.hs:261; Util.hs:364); INI and CLI values (FileTransfer/Server/Main.hs:236; Server/Main.hs:347, 570, 729, 1022; Server/CLI.hs:378); base64 and base16 inputs (Server/Reports.hs:83; Notifications/Server/Store/Postgres.hs:243); a link parser (Server/Web/Reports.hs:589); under src/Simplex/Messaging.
+- Other library inputs: SimplexName.hs:87 (Keccak); Notifications/Server/Push/APNS.hs:361 (HTTP header); Transport/Credentials.hs:65 (x509); Server/CLI.hs:431, 432 (PostgreSQL); Server/Web/Reports.hs:326 (password comparison); Server/Names/HttpResolver.hs:108, 110, 118 (HTTP); Agent/Store/SQLite.hs:215 (SQLite C string); Agent/Store/Postgres/Migrations.hs:55 (LibPQ); Crypto/Entitlement.hs:105 (BBS disclosed messages); Notifications/Protocol.hs:467 (the push token as `ShortByteString`); under src/Simplex/Messaging.
+- Values of our types: Server/Web.hs:278-317 (18 lines) and Server/Web/Reports.hs:635 (templates); Server/Main.hs:449, 453, 566 and Notifications/Server/Main.hs:191 (config); Agent/Store/AgentStore.hs:369 (`SEInternal`); Crypto/BIP39.hs:140 (word map); under src/Simplex/Messaging.
+- simplex-chat src: 15 lines feed `strEncode` and take `text` in its pull request: Protocol.hs:300, 736, 1289; Messages.hs:980, 1079, 1080, 1081, 1097; Types.hs:1046, 1067, 1087; Badges/Code.hs:176; Badges/Types.hs:442, 444, 446 (under src/Simplex/Chat); its other 54 lines are outside the encodings.
+- `bshow` writes the `String` of `show` by `fromString`, without a ByteString.
 
 ### StrEncoding
 
