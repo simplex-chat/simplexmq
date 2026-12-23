@@ -1,0 +1,16 @@
+(* Version 4, paths 1 and 2: changed offers without codes. Parties of maximum 4. An active attacker on the
+   link channel and on the network; X448 and sntrup761 hold. Each query states that the offering party
+   completes a setup whose honest replying party sent the same reply for a changed offer.
+   Run: run.sh v4-witness.pv primitives v4 *)
+
+query m: version, v: version, cd1: bitstring, cd2: bitstring, p1: bitstring, p2: bitstring,
+      q1: bitstring, d1: bitstring, m1: version, a1: G, b1: G, k1: bitstring, pk1: kempk, r1: bitstring;
+  (* W1: the KEM key removed from the offer *)
+  event(OfferDone(v4, cd1, offerI(q1, d1, m1, a1, b1, kemKey(pk1)), r1, p1))
+  && event(ReplySent(m, v, cd2, offerI(q1, d1, m1, a1, b1, noKem), r1, p2));
+  (* W2: the range maximum of the offer lowered *)
+  event(OfferDone(v4, cd1, offerI(q1, d1, v4, a1, b1, k1), r1, p1))
+  && event(ReplySent(m, v, cd2, offerI(q1, d1, v3, a1, b1, k1), r1, p2)).
+
+process
+  (!Offerer4(hidden, hidden, true, v4)) | (!Replier4(hidden, hidden, true, v4))

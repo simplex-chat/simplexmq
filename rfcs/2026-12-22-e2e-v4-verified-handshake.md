@@ -21,7 +21,7 @@ The Trail of Bits review reported these issues (TOB-SMPLXCHAT-1, 2, 9 and 69).
 
 In version 4, the key derivations and the security code of a connection depend on its whole setup:
 
-- The initial keys are derived with the hash of a setup transcript as context: the offer as created, with its queues, versions, X448 keys and KEM key, and the reply, with the chosen version, X448 keys and KEM parameters. When the offer is changed in transit, the two parties derive different keys, so the setup fails instead of losing its post-quantum secret.
+- The initial keys are derived with the hash of a setup transcript as context: the offer as created, with its queues, versions, X448 keys and KEM key, and the reply, with the chosen version, X448 keys and KEM parameters. When the offer is changed in transit, the two parties derive different keys, so the setup fails.
 - A second security code is computed from the same hash, so users who compare equal codes confirm the whole setup, post-quantum keys included.
 - Each derivation of the root key also depends on the DH public keys of its step and, with a KEM secret, on the KEM key and ciphertext, so the keys differ for another KEM key or ciphertext, whatever the binding properties of the KEM.
 - The first field of the transcript is a label of the cipher suite, and the label of each step differs with and without a KEM secret, so the two kinds of derivation are separated by their labels.
@@ -218,17 +218,17 @@ Version 3, today:
 | Recorder: an adversary that records traffic, with a future quantum computer | Decrypt recorded messages whose keys have no KEM secret: setups made without one, and the messages sent before a KEM secret is agreed | Decrypt messages whose keys depend on a KEM secret, without breaking sntrup761 |
 | Routers | Drop, delay or reorder messages; store and serve link data | Read setups and messages, which are encrypted end to end |
 
-Version 4: the same parties, with the properties that hold. Each property is stated so that it can be checked; a ProVerif model of versions 3 and 4 is being built, and its results will be cited in the last column.
+Version 4: the same parties, with the properties that hold. Each property is checked by the ProVerif models in [2026-12-22-e2e-v4-verified-handshake](2026-12-22-e2e-v4-verified-handshake/README.md); their README states what is modelled and the simplifications.
 
 | ID | Party | Property | Verified by |
 |---|---|---|---|
-| S1 | Link channel | When the offer of a version-4 setup is changed in transit, the two parties derive different keys, and the offering party does not complete the setup | ProVerif: pending |
-| S2 | Link channel | Equal transcript codes imply equal transcripts: the same offer, as created, and the same reply | ProVerif: pending |
-| S3 | Link channel, routers | When both parties offer and choose with maximum 4, a setup is completed only at version 4 | ProVerif: pending |
-| S4 | Recorder | The keys of a version-4 setup with a KEM secret, and of each step with a KEM secret, are secret without breaking sntrup761, and they differ for another KEM key or ciphertext with the same secret | ProVerif: pending |
-| S5 | Queue keys | With codes compared, a version-4 renegotiation is verified as a whole: both key messages with their maxima, so a lower agreed version is detected | ProVerif: pending |
-| S6 | Other party | An all-zero DH output is refused in setups and steps, versions 3 and 4 | Tests: DoubleRatchetTests; ProVerif: pending |
-| S7 | Routers | A request through an earlier key set of an address is refused when the version agreed through it is lower than the highest version common to the newest key set recorded as published and the requester, or when that key set has a KEM key and the request's key set has none while the requester proposes one | ProVerif: pending |
+| S1 | Link channel | When the offer of a version-4 setup is changed in transit, the two parties derive different keys, and the offering party does not complete the setup | ProVerif: v4-keys T1; v4-witness W1, W2 and v4-address-witness W1, W2 for a removed KEM key and a lowered maximum |
+| S2 | Link channel | Equal transcript codes imply equal transcripts: the same offer, as created, and the same reply | ProVerif: v4-agreement A1; v4-address A1 |
+| S3 | Link channel, routers | When both parties offer and choose with maximum 4, a setup is completed only at version 4 | ProVerif: v4-version V1; v4-address-version V1; v4-renegotiation-version V1 |
+| S4 | Recorder | The keys of a version-4 setup with a KEM secret, and of each step with a KEM secret, are secret without breaking sntrup761, and they differ for another KEM key or ciphertext with the same secret | ProVerif: v4-secrecy P1, P2; v4-address-secrecy P1, P2; v4-keys K1; step-v4 P, R3a |
+| S5 | Queue keys | With codes compared, a version-4 renegotiation is verified as a whole: both key messages with their maxima, so a lower agreed version is detected | ProVerif: v4-renegotiation A1; v4-renegotiation-version V1 |
+| S6 | Other party | An all-zero DH output is refused in setups and steps, versions 3 and 4 | Tests: DoubleRatchetTests; ProVerif, with one low-order point, initial keys and first root steps: dh-check-v4 Z1-Z3 |
+| S7 | Routers | A request through an earlier key set of an address is refused when the version agreed through it is lower than the highest version common to the newest key set recorded as published and the requester, or when that key set has a KEM key and the request's key set has none while the requester proposes one | ProVerif: v4-address-version V1; v4-address-kem KR1 |
 
 ## Open points
 
@@ -251,4 +251,4 @@ In the first release, version 4 is supported and version 3 is used, with the ver
 | TOB-SMPLXCHAT-11 | The whole setup is in the transcript code, so users who compare it authenticate the setup |
 | TOB-SMPLXCHAT-69 | All-zero X448 outputs are refused in setups and steps of versions 3 and 4 |
 
-Formal proofs are separate work: a ProVerif model of versions 3 and 4 is under way.
+ProVerif models of versions 3 and 4: [2026-12-22-e2e-v4-verified-handshake](2026-12-22-e2e-v4-verified-handshake/README.md).

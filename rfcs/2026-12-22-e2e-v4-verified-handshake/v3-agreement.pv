@@ -1,0 +1,28 @@
+(* Version 3, paths 1 and 2: agreement. An active attacker on the link channel and on the network;
+   X448 and sntrup761 hold.
+   Run: run.sh v3-agreement.pv primitives v3 *)
+
+query cd: bitstring, p: bitstring,
+      r1: bitstring, p1: bitstring, r2: bitstring, p2: bitstring,
+      q1: bitstring, d1: bitstring, m1: version, a1: G, b1: G, k1: bitstring,
+      q2: bitstring, d2: bitstring, m2: version, a2: G, b2: G, k2: bitstring,
+      v1: version, x1: G, y1: G, e1: bitstring, v2: version, x2: G, y2: G, e2: bitstring,
+      pk1: kempk, ct1: kemct, kr1: kempk;
+  (* S0: an offering party completes a setup with a KEM secret, whose replying party sent the same offer,
+     reply and code *)
+  event(OfferDone(cd, offerI(q1, d1, m1, a1, b1, kemKey(pk1)), reply(v1, x1, y1, kemAcc(ct1, kr1)), p))
+  && event(ReplySent(cd, offerI(q1, d1, m1, a1, b1, kemKey(pk1)), reply(v1, x1, y1, kemAcc(ct1, kr1)), p));
+  (* W1 (TOB-SMPLXCHAT-2): the offering party completes the setup, with the code of the replying party,
+     after the KEM key was removed from its offer *)
+  event(OfferDone(cd, offerI(q1, d1, m1, a1, b1, kemKey(pk1)), r1, p1))
+  && event(ReplySent(cd, offerI(q1, d1, m1, a1, b1, noKem), r1, p2));
+  (* W2 (TOB-SMPLXCHAT-2): the same after the range maximum of the offer was changed *)
+  event(OfferDone(cd, offerI(q1, d1, v3, a1, b1, k1), r1, p1))
+  && event(ReplySent(cd, offerI(q1, d1, v4, a1, b1, k1), r1, p2));
+  (* A5: equal codes imply equal X448 keys of the offer and of the reply *)
+  event(OfferDone(cd, offerI(q1, d1, m1, a1, b1, k1), reply(v1, x1, y1, e1), p1))
+  && event(ReplySent(cd, offerI(q2, d2, m2, a2, b2, k2), reply(v2, x2, y2, e2), p2))
+  ==> a1 = a2 && b1 = b2 && x1 = x2 && y1 = y2.
+
+process
+  (!Offerer3(hidden, hidden, true)) | (!Replier3(hidden, hidden, true))

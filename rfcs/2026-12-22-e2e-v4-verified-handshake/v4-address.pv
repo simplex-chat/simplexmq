@@ -1,0 +1,18 @@
+(* Version 4, path 3 (address with key sets): agreement. The earlier key set has maximum 3 and no KEM key;
+   the newest has maximum 4 and a KEM key; requesters have maximum 4. An active attacker on the link
+   channel, the router and the network; X448 and sntrup761 hold.
+   Run: run.sh v4-address.pv primitives v4-address *)
+
+query m: version, v: version, nm: version, np: bool,
+      cd: bitstring, p: bitstring, o1: bitstring, r1: bitstring, p1: bitstring, o2: bitstring, r2: bitstring, p2: bitstring,
+      q1: bitstring, d1: bitstring, i1: bitstring, m1: version, a1: G, b1: G, pk1: kempk,
+      x: G, y1: G, ct1: kemct, kr1: kempk;
+  (* S0: the owner completes a version-4 request with a KEM secret, whose requester sent the same offer,
+     reply and code *)
+  event(OwnerDone(v4, cd, offerC(q1, d1, i1, m1, a1, b1, kemKey(pk1)), reply(v4, x, y1, kemAcc(ct1, kr1)), p, nm, np))
+  && event(ReplySent(m, v4, cd, offerC(q1, d1, i1, m1, a1, b1, kemKey(pk1)), reply(v4, x, y1, kemAcc(ct1, kr1)), p));
+  (* A1: equal codes of a version-4 setup imply equal offers and replies *)
+  event(OwnerDone(v4, cd, o1, r1, p1, nm, np)) && event(ReplySent(m, v, cd, o2, r2, p2)) ==> o1 = o2 && r1 = r2.
+
+process
+  (!Owner(hidden, hidden, false, v3, true, v4)) | (!Requester(hidden, hidden, true, v4))

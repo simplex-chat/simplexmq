@@ -1,0 +1,120 @@
+(* Version 4 as in rfcs/2026-12-22-e2e-v4-verified-handshake.md, path 3: an address with key sets.
+   The owner (offering party) has two key sets: an earlier one and the newest one recorded as published,
+   each with its version range and with or without a KEM key, as each main file sets; a key set created
+   after one with a KEM key has one too (R15). The router may serve either key set. A requester (replying
+   party) answers a key set with agentContactRequest: its keys, the key set's ID and its first message. The owner answers
+   requests with either key set; it checks the version against the newest key set and refuses a request
+   through the earlier key set without a KEM key when the newest has one and the reply proposes a KEM key
+   (R4).
+   kx: the channel of the X448 private keys; kk: the channel of the KEM private keys (see primitives.pvl). *)
+
+fun offerC(bitstring, bitstring, bitstring, version, G, G, bitstring): bitstring [data]. (* "C": queues, client data, key set ID, range maximum, K1, K2, KEM *)
+fun transcript(bitstring, bitstring, bitstring): bitstring [data].
+
+event HonestReply(G, version). (* K1 and maximum of an honest requester *)
+event OwnerDone(version, bitstring, bitstring, bitstring, bitstring, version, bool). (* chosen version, code, offer, reply, first message, newest maximum, newest has a KEM key *)
+event ReplySent(version, version, bitstring, bitstring, bitstring, bitstring). (* own maximum, chosen version, code, offer, reply, first message *)
+
+letfun suiteOf(ss: bitstring) = if ss = none then suiteX448 else suiteX448Sntrup761.
+letfun x3dhInfo(v: version, th: bitstring) = if v = v4 then infoX3dhV4(th) else infoX3dhV3.
+letfun rootInfo(v: version, ss: bitstring, ctx: bitstring) =
+  if v = v4 then (if ss = none then infoRootV4(sha3(ctx)) else infoRootKemV4(sha3(ctx))) else infoRootV3.
+letfun codeOf(v: version, th: bitstring, ad0: bitstring) = if v = v4 then sha3(tcode(th)) else sha256(ad0).
+
+(* the version check with the newest key set recorded as published, and the KEM rule *)
+let AnswerChecks(cv: version, offer: bitstring, rpl: bitstring, rKem: bitstring, hmax: version, code: bitstring, pR: bitstring,
+                 isOld: bool, oldPq: bool, newMax: version, newPq: bool) =
+  if cv = v4 || newMax = v3 || hmax = v3 then
+  let kemProp(kx: kempk) = rKem in
+    (if not(newPq && isOld && not(oldPq)) then event OwnerDone(cv, code, offer, rpl, pR, newMax, newPq))
+  else event OwnerDone(cv, code, offer, rpl, pR, newMax, newPq).
+
+(* the receiving root step *)
+let AnswerStep(k2: exponent, cv: version, offer: bitstring, rpl: bitstring, rKem: bitstring, th: bitstring, rk: bitstring,
+               ad0: bitstring, dhA: G, hmax: version, ssR: bitstring, kcR: bitstring, eh1: bitstring, eb1: bitstring,
+               isOld: bool, oldPq: bool, newMax: version, newPq: bool) =
+  let ck1 = hkdf2(rk, stepIkm(exp(dhA, k2), ssR), rootInfo(cv, ssR, stepCtx(dhA, exp(g, k2), kcR))) in
+  let pR = adec(hkdf2(emptySalt, ck1, infoChain), bodyAd(ad0, eh1), eb1) in
+  AnswerChecks(cv, offer, rpl, rKem, hmax, codeOf(cv, th, ad0), pR, isOld, oldPq, newMax, newPq).
+
+(* the initial keys from the key set of the request *)
+let AnswerX3dh(offer: bitstring, k1: exponent, k2: exponent, sk: kemsk, rpl: bitstring, cv: version, ra1: G, ra2: G,
+               rKem: bitstring, ss: bitstring, eh1: bitstring, eb1: bitstring,
+               isOld: bool, oldPq: bool, newMax: version, newPq: bool) =
+  let th = sha3(transcript(suiteOf(ss), offer, rpl)) in
+  let ikm0 = ikm(exp(ra2, k1), exp(ra1, k2), exp(ra2, k2), ss) in
+  let hk = hkdf1(zeroSalt, ikm0, x3dhInfo(cv, th)) in
+  let rk = hkdf3(zeroSalt, ikm0, x3dhInfo(cv, th)) in
+  let ad0 = ad(ra1, exp(g, k1)) in
+  let hdr(hmax, dhA, hKem) = adec(hk, ad0, eh1) in
+  let kemAcc(cth: kemct, kh: kempk) = hKem in
+    (if ss <> none then AnswerStep(k2, cv, offer, rpl, rKem, th, rk, ad0, dhA, hmax, some(kemdec(sk, cth)), kemCtx(kpub(sk), cth), eh1, eb1, isOld, oldPq, newMax, newPq))
+  else AnswerStep(k2, cv, offer, rpl, rKem, th, rk, ad0, dhA, hmax, none, none, eh1, eb1, isOld, oldPq, newMax, newPq).
+
+(* smpContactRequest with the key set of the request: the reply's version within the key set's range *)
+let Answer(offer: bitstring, isOld: bool, k1: exponent, k2: exponent, sk: kemsk, pq: bool, kmax: version,
+           oldPq: bool, newMax: version, newPq: bool, rpl: bitstring, eh1: bitstring, eb1: bitstring) =
+  let reply(cv, ra1, ra2, rKem) = rpl in
+  if cv = v3 || (cv = v4 && kmax = v4) then
+  let kemAcc(ct: kemct, kr: kempk) = rKem in
+    (if pq then AnswerX3dh(offer, k1, k2, sk, rpl, cv, ra1, ra2, rKem, some(kemdec(sk, ct)), eh1, eb1, isOld, oldPq, newMax, newPq))
+  else AnswerX3dh(offer, k1, k2, sk, rpl, cv, ra1, ra2, rKem, none, eh1, eb1, isOld, oldPq, newMax, newPq).
+
+(* the earlier key set: KEM key oldPq, maximum oldMax; the newest key set recorded as published: KEM key
+   newPq, maximum newMax; a key set created after one with a KEM key has one too *)
+let Owner(kx: channel, kk: channel, oldPq: bool, oldMax: version, newPq: bool, newMax: version) =
+  if newPq || not(oldPq) then
+  new a1: exponent; new a2: exponent; new b1: exponent; new b2: exponent; new skA: kemsk; new skB: kemsk;
+  new q: bitstring; new cd: bitstring; new idOld: bitstring; new idNew: bitstring;
+  (
+    out(kx, (a1, a2, b1, b2))
+  | out(kk, (skA, skB))
+  | let offerOld = offerC(q, cd, idOld, oldMax, exp(g, a1), exp(g, a2), if oldPq then kemKey(kpub(skA)) else noKem) in
+    let offerNew = offerC(q, cd, idNew, newMax, exp(g, b1), exp(g, b2), if newPq then kemKey(kpub(skB)) else noKem) in
+    out(c, offerOld);
+    out(c, offerNew);
+    !(
+      in(c, (rpl: bitstring, kid: bitstring, eh1: bitstring, eb1: bitstring));
+      if kid = idNew then Answer(offerNew, false, b1, b2, skB, newPq, newMax, oldPq, newMax, newPq, rpl, eh1, eb1)
+      else if kid = idOld then Answer(offerOld, true, a1, a2, skA, oldPq, oldMax, oldPq, newMax, newPq, rpl, eh1, eb1)
+    )
+  ).
+
+(* the first message of a request *)
+let RequestX3dh(r1: exponent, r2: exponent, dhs: exponent, rmax: version, cv: version, offer: bitstring, kid: bitstring,
+                oa1: G, oa2: G, ss: bitstring, rKem: bitstring, kc: bitstring, pR: bitstring) =
+  let rpl = reply(cv, exp(g, r1), exp(g, r2), rKem) in
+  let th = sha3(transcript(suiteOf(ss), offer, rpl)) in
+  let ikm0 = ikm(exp(oa1, r2), exp(oa2, r1), exp(oa2, r2), ss) in
+  let hk = hkdf1(zeroSalt, ikm0, x3dhInfo(cv, th)) in
+  let rk = hkdf3(zeroSalt, ikm0, x3dhInfo(cv, th)) in
+  let ad0 = ad(exp(g, r1), oa1) in
+  let ck1 = hkdf2(rk, stepIkm(exp(oa2, dhs), ss), rootInfo(cv, ss, stepCtx(exp(g, dhs), oa2, kc))) in
+  let eh1 = aenc(hk, ad0, hdr(rmax, exp(g, dhs), rKem)) in
+  let eb1 = aenc(hkdf2(emptySalt, ck1, infoChain), bodyAd(ad0, eh1), pR) in
+  event ReplySent(rmax, cv, codeOf(cv, th, ad0), offer, rpl, pR);
+  out(c, (rpl, kid, eh1, eb1)).
+
+(* pqR: the requester's KEM setting; rmax: its maximum.
+   The requester creates its keys when it receives the key set. Their internal names in ProVerif have the
+   key set's keys as explicit arguments, so that sessions that receive key sets with other keys are kept
+   apart. *)
+let Requester(kx: channel, kk: channel, pqR: bool, rmax: version) =
+  in(c, offer: bitstring);
+  let offerC(q, cd, kid, vmax, oa1, oa2, kemO) = offer in
+  new r1[oa1, oa2]: exponent; new r2[oa1, oa2]: exponent; new dhs[oa1, oa2]: exponent; new skR[oa1, oa2]: kemsk;
+  new s[oa1, oa2, kemO]: bitstring;
+  new pR[oa1, oa2, kemO]: bitstring;
+  event HonestReply(exp(g, r1), rmax);
+  (
+    out(kx, (r1, r2, dhs))
+  | out(kk, skR)
+  | if vmax = v3 || vmax = v4 then
+    let cv = (if vmax = v4 && rmax = v4 then v4 else v3) in
+    if pqR then (
+      let kemKey(pko: kempk) = kemO in
+        RequestX3dh(r1, r2, dhs, rmax, cv, offer, kid, oa1, oa2, some(s), kemAcc(kemenc(pko, s), kpub(skR)), kemCtx(pko, kemenc(pko, s)), pR)
+      else if kemO = noKem then
+        RequestX3dh(r1, r2, dhs, rmax, cv, offer, kid, oa1, oa2, none, kemProp(kpub(skR)), none, pR)
+    ) else RequestX3dh(r1, r2, dhs, rmax, cv, offer, kid, oa1, oa2, none, noKem, none, pR)
+  ).

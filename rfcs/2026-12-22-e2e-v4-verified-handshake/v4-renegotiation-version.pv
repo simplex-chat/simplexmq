@@ -1,0 +1,13 @@
+(* Version 4, path 4 (renegotiation): the version check of the offering party. Parties of maximum 4; the
+   attacker changes the maxima in the key messages. An active attacker on the connection's queues and on
+   the network; X448 holds.
+   Run: run.sh v4-renegotiation-version.pv primitives v4-renegotiation *)
+
+query cv: version, mx: version, cd1: bitstring, p1: bitstring,
+      eo: version, ao: G, bo: G, ko: bitstring, om: version, e1: version, x: G, y1: G, k1: bitstring, m1: version;
+  (* V1: an offering party that completes a renegotiation with an honest replying party agrees on version 4 *)
+  event(RenDone(cv, cd1, keyMsg(eo, ao, bo, ko, om), keyMsg(e1, x, y1, k1, m1), p1)) && event(HonestKeyMsg(x, mx))
+  ==> cv = v4.
+
+process
+  !PartyMax(v4)

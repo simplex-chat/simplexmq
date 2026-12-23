@@ -1,0 +1,57 @@
+(* One generic root-key derivation of the double ratchet (R3): the sending step of one party and the receiving
+   step of the other (Ratchet.hs ratchetStep, initSndRatchet, rootKdf). The state before the step is given:
+   the attacker chooses the root key and the peer keys that the sending party holds, and delivers the
+   header fields that the receiving party reads. The receiving party's DH ratchet key and KEM key are its
+   own. v selects the derivation: version 3 (label "SimpleXRootRatchet") or version 4 (label and
+   SHA3-256 of the step context).
+   kx: the channel of the X448 private keys of the step. *)
+
+event HonestKem(kempk).                                              (* KEM key of an honest receiving party *)
+event StepSnd(bitstring, G, G, kempk, kemct, bitstring).             (* root key, dhSnd, dhRcv, KEM key, ciphertext, derived keys *)
+event StepRcv(bitstring, G, G, kempk, kemct, bitstring).
+event StepSnd0(bitstring, G, G, bitstring).                          (* the same without a KEM secret *)
+event StepRcv0(bitstring, G, G, bitstring).
+
+letfun stepKeys(rk: bitstring, ikmS: bitstring, info: bitstring) = (hkdf1(rk, ikmS, info), hkdf2(rk, ikmS, info), hkdf3(rk, ikmS, info)).
+letfun kemInfo(v: version, ctx: bitstring) = if v = v4 then infoRootKemV4(sha3(ctx)) else infoRootV3.
+letfun plainInfo(v: version, ctx: bitstring) = if v = v4 then infoRootV4(sha3(ctx)) else infoRootV3.
+
+(* the sending party: a new DH ratchet key; with a KEM secret, encapsulated to the peer's KEM key *)
+let StepSender(v: version, kx: channel) =
+  in(c, (rk: bitstring, dhRcv: G, kemKey: kempk));
+  new dhs: exponent; new s: bitstring;
+  out(kx, dhs);
+  let ct = kemenc(kemKey, s) in
+  let ikmS = stepIkm(exp(dhRcv, dhs), some(s)) in
+  let ks = stepKeys(rk, ikmS, kemInfo(v, stepCtx(exp(g, dhs), dhRcv, kemCtx(kemKey, ct)))) in
+  event StepSnd(rk, exp(g, dhs), dhRcv, kemKey, ct, ks);
+  out(c, (exp(g, dhs), ct)).
+
+let StepSender0(v: version, kx: channel) =
+  in(c, (rk: bitstring, dhRcv: G));
+  new dhs: exponent;
+  out(kx, dhs);
+  let ikmS = stepIkm(exp(dhRcv, dhs), none) in
+  let ks = stepKeys(rk, ikmS, plainInfo(v, stepCtx(exp(g, dhs), dhRcv, none))) in
+  event StepSnd0(rk, exp(g, dhs), dhRcv, ks);
+  out(c, exp(g, dhs)).
+
+(* the receiving party: its own DH ratchet key and KEM key; the header's DH key and ciphertext *)
+let StepReceiver(v: version, kx: channel) =
+  new r: exponent; new skR: kemsk;
+  event HonestKem(kpub(skR));
+  out(kx, r);
+  out(c, (exp(g, r), kpub(skR)));
+  in(c, (rk: bitstring, dhSnd: G, ct: kemct));
+  let ikmR = stepIkm(exp(dhSnd, r), some(kemdec(skR, ct))) in
+  let ks = stepKeys(rk, ikmR, kemInfo(v, stepCtx(dhSnd, exp(g, r), kemCtx(kpub(skR), ct)))) in
+  event StepRcv(rk, dhSnd, exp(g, r), kpub(skR), ct, ks).
+
+let StepReceiver0(v: version, kx: channel) =
+  new r: exponent;
+  out(kx, r);
+  out(c, exp(g, r));
+  in(c, (rk: bitstring, dhSnd: G));
+  let ikmR = stepIkm(exp(dhSnd, r), none) in
+  let ks = stepKeys(rk, ikmR, plainInfo(v, stepCtx(dhSnd, exp(g, r), none))) in
+  event StepRcv0(rk, dhSnd, exp(g, r), ks).

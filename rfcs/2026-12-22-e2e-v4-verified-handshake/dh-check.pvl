@@ -1,0 +1,68 @@
+(* The check of DH results (R7), paths 1 and 2. X448 with one low-order point: the parties' DH output of
+   lowOrder with any private key is the all-zero value zeroOut; other points behave as in primitives.pvl.
+   The other party, or an attacker in the middle, may send lowOrder as any X448 key. With check = true the
+   parties refuse an all-zero output, as version 4 and version 3 from the first release do (RFC, Check of DH
+   results); with check = false they do not, as version 3 at simplexmq 8fb4e2f35. Only the DH outputs, the
+   initial keys and the first message are modelled; the check does not depend on the version, so the
+   version-3 labels are used.
+   The low-order point is modelled in the keys that give two or more DH outputs: the reply's K2 and the
+   first message's DH ratchet key at the offering party, the offer's K2 at the replying party. For each such
+   key, a party continues both with the zero outputs, when the key is lowOrder, and with the ordinary
+   outputs: the model has more behaviours than the protocol, which keeps the analysis free of disequality
+   constraints. *)
+
+const lowOrder: G [data].
+const zeroOut: G [data].
+
+event DhOfferDone(G, G, G, G). (* dh1, dh2, dh3, DH of the first receiving root step *)
+event DhReplySent(G, G, G, G). (* dh1, dh2, dh3, DH of the first sending root step *)
+
+letfun allowed(check: bool, d: G) = not(check) || d <> zeroOut.
+
+let DhOfferFinish(check: bool, ad0: bitstring, rk: bitstring, d1: G, d2: G, d3: G, ds: G, eh1: bitstring, eb1: bitstring) =
+  if allowed(check, ds) then
+  let ck1 = hkdf2(rk, stepIkm(ds, none), infoRootV3) in
+  let pR = adec(hkdf2(emptySalt, ck1, infoChain), bodyAd(ad0, eh1), eb1) in
+  event DhOfferDone(d1, d2, d3, ds).
+
+let DhOfferStep(check: bool, o2: exponent, ad0: bitstring, d1: G, d2: G, d3: G, eh1: bitstring, eb1: bitstring) =
+  if allowed(check, d1) && allowed(check, d2) && allowed(check, d3) then
+  let ikm0 = ikm(d1, d2, d3, none) in
+  let hk = hkdf1(zeroSalt, ikm0, infoX3dhV3) in
+  let rk = hkdf3(zeroSalt, ikm0, infoX3dhV3) in
+  let hdr(hmax, dhA, hKem) = adec(hk, ad0, eh1) in
+  (if dhA = lowOrder then DhOfferFinish(check, ad0, rk, d1, d2, d3, zeroOut, eh1, eb1))
+  | DhOfferFinish(check, ad0, rk, d1, d2, d3, exp(dhA, o2), eh1, eb1).
+
+let DhOfferK2(check: bool, o1: exponent, o2: exponent, ad0: bitstring, ra2: G, d2: G, eh1: bitstring, eb1: bitstring) =
+  (if ra2 = lowOrder then DhOfferStep(check, o2, ad0, zeroOut, d2, zeroOut, eh1, eb1))
+  | DhOfferStep(check, o2, ad0, exp(ra2, o1), d2, exp(ra2, o2), eh1, eb1).
+
+let DhOfferer(check: bool) =
+  new o1: exponent; new o2: exponent;
+  out(c, (exp(g, o1), exp(g, o2)));
+  in(c, (ra1: G, ra2: G, eh1: bitstring, eb1: bitstring));
+  let ad0 = ad(ra1, exp(g, o1)) in
+  DhOfferK2(check, o1, o2, ad0, ra2, exp(ra1, o2), eh1, eb1).
+
+let DhReplyStep(check: bool, r1: exponent, r2: exponent, dhs: exponent, pR: bitstring, oa1: G,
+                d1: G, d2: G, d3: G, ds: G) =
+  if allowed(check, d1) && allowed(check, d2) && allowed(check, d3) && allowed(check, ds) then
+  let ikm0 = ikm(d1, d2, d3, none) in
+  let hk = hkdf1(zeroSalt, ikm0, infoX3dhV3) in
+  let rk = hkdf3(zeroSalt, ikm0, infoX3dhV3) in
+  let ad0 = ad(exp(g, r1), oa1) in
+  let ck1 = hkdf2(rk, stepIkm(ds, none), infoRootV3) in
+  let eh1 = aenc(hk, ad0, hdr(v3, exp(g, dhs), noKem)) in
+  let eb1 = aenc(hkdf2(emptySalt, ck1, infoChain), bodyAd(ad0, eh1), pR) in
+  event DhReplySent(d1, d2, d3, ds);
+  out(c, (exp(g, r1), exp(g, r2), eh1, eb1)).
+
+let DhReplyK2(check: bool, r1: exponent, r2: exponent, dhs: exponent, pR: bitstring, oa1: G, oa2: G, d1: G) =
+  (if oa2 = lowOrder then DhReplyStep(check, r1, r2, dhs, pR, oa1, d1, zeroOut, zeroOut, zeroOut))
+  | DhReplyStep(check, r1, r2, dhs, pR, oa1, d1, exp(oa2, r1), exp(oa2, r2), exp(oa2, dhs)).
+
+let DhReplier(check: bool) =
+  in(c, (oa1: G, oa2: G));
+  new r1[oa1, oa2]: exponent; new r2[oa1, oa2]: exponent; new dhs[oa1, oa2]: exponent; new pR[oa1, oa2]: bitstring;
+  DhReplyK2(check, r1, r2, dhs, pR, oa1, oa2, exp(oa1, r2)).

@@ -1,0 +1,19 @@
+(* Version 4, paths 1 and 2: the version check. Parties of maximum 4; the attacker changes the range
+   maximum of an offer and the chosen version of a reply. An active attacker on the link channel and on the
+   network; X448 and sntrup761 hold.
+   Run: run.sh v4-version.pv primitives v4 *)
+
+query cv: version, v: version, m: version, cd1: bitstring, cd2: bitstring, p1: bitstring, p2: bitstring, hm: version,
+      q1: bitstring, d1: bitstring, m1: version, m2: version, a1: G, b1: G, k1: bitstring, k2: bitstring,
+      x1: G, y1: G, y2: G, e1: bitstring, e2: bitstring;
+  (* V1: an offering party that completes a setup with an honest replying party agrees on version 4 *)
+  event(OfferDone(cv, cd1, offerI(q1, d1, m1, a1, b1, k1), reply(cv, x1, y1, e1), p1)) && event(HonestReply(x1, m))
+  ==> cv = v4;
+  (* V0: the same before the version check, for an offer that reached the replying party with its range
+     maximum or KEM key changed, the offer otherwise unchanged *)
+  event(OfferUnchecked(cv, offerI(q1, d1, m1, a1, b1, k1), reply(cv, x1, y1, e1), hm))
+  && event(ReplySent(m, v, cd2, offerI(q1, d1, m2, a1, b1, k2), reply(v, x1, y2, e2), p2))
+  ==> cv = v4.
+
+process
+  (!Offerer4(hidden, hidden, true, v4)) | (!Replier4(hidden, hidden, true, v4))

@@ -1,0 +1,16 @@
+(* The check of DH results: version 3 at simplexmq 8fb4e2f35, without the check. The other party, or an
+   attacker on the link channel and the network, sends low-order X448 keys.
+   Run: run.sh dh-check-v3.pv primitives dh-check *)
+
+query d1: G, d2: G, d3: G, ds: G;
+  (* Z1: an offering party completes a setup with all-zero dh1 and dh3, from the reply's K2 *)
+  event(DhOfferDone(zeroOut, d2, zeroOut, ds));
+  (* Z2: an offering party completes a setup with an all-zero DH output in its first receiving root step,
+     from the first message's DH ratchet key *)
+  event(DhOfferDone(d1, d2, d3, zeroOut));
+  (* Z3: a replying party sends its first message under keys from all-zero dh2, dh3 and first root step,
+     from the offer's K2 *)
+  event(DhReplySent(d1, zeroOut, zeroOut, zeroOut)).
+
+process
+  (!DhOfferer(false)) | (!DhReplier(false))

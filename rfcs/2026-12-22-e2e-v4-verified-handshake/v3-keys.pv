@@ -1,0 +1,19 @@
+(* Version 3, paths 1 and 2: the initial keys. An active attacker on the link channel and on the network;
+   X448 and sntrup761 hold.
+   Run: run.sh v3-keys.pv primitives v3 *)
+
+query q1: bitstring, d1: bitstring, m1: version, a1: G, b1: G, pk1: kempk, v1: version, x1: G, y1: G, ct1: kemct, kr1: kempk,
+      pk2: kempk, v2: version, x2: G, y2: G, ct2: kemct, kr2: kempk,
+      k1: bitstring, k2: bitstring, r1: bitstring, r2: bitstring, rk: bitstring;
+  (* K1 (TOB-SMPLXCHAT-1): equal initial keys with a KEM secret, for offers that differ at most in the KEM key,
+     imply the same KEM key and ciphertext *)
+  event(OfferX3dh(offerI(q1, d1, m1, a1, b1, kemKey(pk1)), reply(v1, x1, y1, kemAcc(ct1, kr1)), rk))
+  && event(ReplyX3dh(offerI(q1, d1, m1, a1, b1, kemKey(pk2)), reply(v2, x2, y2, kemAcc(ct2, kr2)), rk))
+  ==> pk1 = pk2 && ct1 = ct2;
+  (* T1: equal initial keys, for offers that differ at most in the KEM parameters, imply equal offers and replies *)
+  event(OfferX3dh(offerI(q1, d1, m1, a1, b1, k1), r1, rk))
+  && event(ReplyX3dh(offerI(q1, d1, m1, a1, b1, k2), r2, rk))
+  ==> k1 = k2 && r1 = r2.
+
+process
+  (!Offerer3(hidden, hidden, true)) | (!Replier3(hidden, hidden, true))

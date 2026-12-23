@@ -1,0 +1,17 @@
+(* Version 4, path 3 (address with key sets): changed key sets without codes. The earlier key set has maximum
+   3 and no KEM key; the newest has maximum 4 and a KEM key; requesters have maximum 4. An active attacker on
+   the link channel, the router and the network; X448 and sntrup761 hold. Each query states that the owner
+   completes a request whose honest requester sent the same reply for a changed key set.
+   Run: run.sh v4-address-witness.pv primitives v4-address *)
+
+query m: version, v: version, nm: version, np: bool, cd1: bitstring, cd2: bitstring, p1: bitstring, p2: bitstring,
+      q1: bitstring, d1: bitstring, i1: bitstring, m1: version, a1: G, b1: G, k1: bitstring, pk1: kempk, r1: bitstring;
+  (* W1: the KEM key removed from the key set *)
+  event(OwnerDone(v4, cd1, offerC(q1, d1, i1, m1, a1, b1, kemKey(pk1)), r1, p1, nm, np))
+  && event(ReplySent(m, v, cd2, offerC(q1, d1, i1, m1, a1, b1, noKem), r1, p2));
+  (* W2: the range maximum of the key set lowered *)
+  event(OwnerDone(v4, cd1, offerC(q1, d1, i1, v4, a1, b1, k1), r1, p1, nm, np))
+  && event(ReplySent(m, v, cd2, offerC(q1, d1, i1, v3, a1, b1, k1), r1, p2)).
+
+process
+  (!Owner(hidden, hidden, false, v3, true, v4)) | (!Requester(hidden, hidden, true, v4))

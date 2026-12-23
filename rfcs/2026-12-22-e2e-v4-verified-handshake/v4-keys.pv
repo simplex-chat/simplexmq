@@ -1,0 +1,17 @@
+(* Version 4, paths 1 and 2: the initial keys. An active attacker on the link channel and on the network;
+   X448 and sntrup761 hold.
+   Run: run.sh v4-keys.pv primitives v4 *)
+
+query v: version, q1: bitstring, d1: bitstring, m1: version, a1: G, b1: G, pk1: kempk, x1: G, y1: G, ct1: kemct, kr1: kempk,
+      q2: bitstring, d2: bitstring, m2: version, a2: G, b2: G, pk2: kempk, x2: G, y2: G, ct2: kemct, kr2: kempk,
+      o1: bitstring, r1: bitstring, o2: bitstring, r2: bitstring, rk: bitstring;
+  (* K1 (TOB-SMPLXCHAT-1): equal initial keys of a version-4 setup with a KEM secret imply the same KEM
+     key and ciphertext *)
+  event(OfferX3dh(v4, offerI(q1, d1, m1, a1, b1, kemKey(pk1)), reply(v4, x1, y1, kemAcc(ct1, kr1)), rk))
+  && event(ReplyX3dh(v, offerI(q2, d2, m2, a2, b2, kemKey(pk2)), reply(v, x2, y2, kemAcc(ct2, kr2)), rk))
+  ==> pk1 = pk2 && ct1 = ct2;
+  (* T1: equal initial keys of a version-4 setup imply equal offers and replies *)
+  event(OfferX3dh(v4, o1, r1, rk)) && event(ReplyX3dh(v, o2, r2, rk)) ==> o1 = o2 && r1 = r2.
+
+process
+  (!Offerer4(hidden, hidden, true, v4)) | (!Replier4(hidden, hidden, true, v4))

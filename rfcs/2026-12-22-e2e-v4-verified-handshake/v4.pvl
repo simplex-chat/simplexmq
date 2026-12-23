@@ -1,0 +1,111 @@
+(* Version 4 as in rfcs/2026-12-22-e2e-v4-verified-handshake.md, paths 1 and 2.
+   Each party has a maximum version, 3 or 4, fixed with its keys (R5); each main file sets it. A setup uses
+   the derivations of its chosen version (R8). The offering party checks the
+   reply's version against its kept offer, and the chosen version against the header maximum of the first
+   message (R4).
+   kx: the channel of the X448 private keys; kk: the channel of the KEM private keys (see primitives.pvl). *)
+
+fun offerI(bitstring, bitstring, version, G, G, bitstring): bitstring [data]. (* "I": queues, client data, range maximum, K1, K2, KEM *)
+fun transcript(bitstring, bitstring, bitstring): bitstring [data].          (* suite "O" offer "R" reply *)
+
+event Offered(bitstring).                                                    (* the offer as created *)
+event HonestReply(G, version).                                               (* K1 and maximum of an honest replying party *)
+event OfferX3dh(version, bitstring, bitstring, bitstring). (* chosen version, offer, reply, RK; hk and nhk come from the same input *)
+event ReplyX3dh(version, bitstring, bitstring, bitstring).
+event OfferUnchecked(version, bitstring, bitstring, version).   (* chosen version, offer, reply, header maximum *)
+event OfferDone(version, bitstring, bitstring, bitstring, bitstring). (* chosen version, code, offer, reply, first message *)
+event ReplySent(version, version, bitstring, bitstring, bitstring, bitstring). (* own maximum, chosen version, code, offer, reply, first message *)
+
+letfun suiteOf(ss: bitstring) = if ss = none then suiteX448 else suiteX448Sntrup761.
+letfun x3dhInfo(v: version, th: bitstring) = if v = v4 then infoX3dhV4(th) else infoX3dhV3.
+letfun rootInfo(v: version, ss: bitstring, ctx: bitstring) =
+  if v = v4 then (if ss = none then infoRootV4(sha3(ctx)) else infoRootKemV4(sha3(ctx))) else infoRootV3.
+letfun codeOf(v: version, th: bitstring, ad0: bitstring) = if v = v4 then sha3(tcode(th)) else sha256(ad0).
+
+(* the receiving root step, with the offering party's KEM key and the header's ciphertext in the step
+   context; the version check: refused when agreed < min(offerMax, headerMax) *)
+let OfferStep4(o2: exponent, omax: version, offer: bitstring, rpl: bitstring, cv: version, th: bitstring,
+               rk: bitstring, ad0: bitstring, dhA: G, hmax: version, ssR: bitstring, kcR: bitstring,
+               eh1: bitstring, eb1: bitstring) =
+  let ck1 = hkdf2(rk, stepIkm(exp(dhA, o2), ssR), rootInfo(cv, ssR, stepCtx(dhA, exp(g, o2), kcR))) in
+  let pR = adec(hkdf2(emptySalt, ck1, infoChain), bodyAd(ad0, eh1), eb1) in
+  event OfferUnchecked(cv, offer, rpl, hmax);
+  if cv = v4 || omax = v3 || hmax = v3 then
+  event OfferDone(cv, codeOf(cv, th, ad0), offer, rpl, pR).
+
+(* the initial keys from the kept offer and the received reply *)
+let OfferX3dh4(o1: exponent, o2: exponent, skO: kemsk, omax: version, offer: bitstring, rpl: bitstring,
+               cv: version, ra1: G, ra2: G, ss: bitstring, eh1: bitstring, eb1: bitstring) =
+  let th = sha3(transcript(suiteOf(ss), offer, rpl)) in
+  let ikm0 = ikm(exp(ra2, o1), exp(ra1, o2), exp(ra2, o2), ss) in
+  let hk = hkdf1(zeroSalt, ikm0, x3dhInfo(cv, th)) in
+  let nhk = hkdf2(zeroSalt, ikm0, x3dhInfo(cv, th)) in
+  let rk = hkdf3(zeroSalt, ikm0, x3dhInfo(cv, th)) in
+  let ad0 = ad(ra1, exp(g, o1)) in
+  event OfferX3dh(cv, offer, rpl, rk);
+  let hdr(hmax, dhA, hKem) = adec(hk, ad0, eh1) in
+  let kemAcc(cth: kemct, kh: kempk) = hKem in
+    (if ss <> none then OfferStep4(o2, omax, offer, rpl, cv, th, rk, ad0, dhA, hmax, some(kemdec(skO, cth)), kemCtx(kpub(skO), cth), eh1, eb1))
+  else OfferStep4(o2, omax, offer, rpl, cv, th, rk, ad0, dhA, hmax, none, none, eh1, eb1).
+
+(* pqO: the offer has a KEM key; omax: the maximum of the offer *)
+let Offerer4(kx: channel, kk: channel, pqO: bool, omax: version) =
+  new o1: exponent; new o2: exponent; new skO: kemsk;
+  new q: bitstring; new cd: bitstring;
+  (
+    out(kx, (o1, o2))
+  | out(kk, skO)
+  | (* the offer as created, kept with its keys *)
+    let offer = offerI(q, cd, omax, exp(g, o1), exp(g, o2), if pqO then kemKey(kpub(skO)) else noKem) in
+    event Offered(offer);
+    out(c, offer);
+    in(c, (rpl: bitstring, eh1: bitstring, eb1: bitstring));
+    let reply(cv, ra1, ra2, rKem) = rpl in
+    (* the reply's version within the kept offer's range *)
+    if cv = v3 || (cv = v4 && omax = v4) then
+    let kemAcc(ct: kemct, kr: kempk) = rKem in
+      (if pqO then OfferX3dh4(o1, o2, skO, omax, offer, rpl, cv, ra1, ra2, some(kemdec(skO, ct)), eh1, eb1))
+    else OfferX3dh4(o1, o2, skO, omax, offer, rpl, cv, ra1, ra2, none, eh1, eb1)
+  ).
+
+(* the initial keys from the offer as parsed; the first sending root step with the offer's KEM key and the
+   reply's ciphertext in the step context; the header with the maximum fixed with the keys *)
+let ReplyX3dh4(r1: exponent, r2: exponent, dhs: exponent, rmax: version, cv: version, offer: bitstring, oa1: G, oa2: G,
+               ss: bitstring, rKem: bitstring, kc: bitstring, pR: bitstring) =
+  let rpl = reply(cv, exp(g, r1), exp(g, r2), rKem) in
+  let th = sha3(transcript(suiteOf(ss), offer, rpl)) in
+  let ikm0 = ikm(exp(oa1, r2), exp(oa2, r1), exp(oa2, r2), ss) in
+  let hk = hkdf1(zeroSalt, ikm0, x3dhInfo(cv, th)) in
+  let nhk = hkdf2(zeroSalt, ikm0, x3dhInfo(cv, th)) in
+  let rk = hkdf3(zeroSalt, ikm0, x3dhInfo(cv, th)) in
+  let ad0 = ad(exp(g, r1), oa1) in
+  event ReplyX3dh(cv, offer, rpl, rk);
+  let ck1 = hkdf2(rk, stepIkm(exp(oa2, dhs), ss), rootInfo(cv, ss, stepCtx(exp(g, dhs), oa2, kc))) in
+  let eh1 = aenc(hk, ad0, hdr(rmax, exp(g, dhs), rKem)) in
+  let eb1 = aenc(hkdf2(emptySalt, ck1, infoChain), bodyAd(ad0, eh1), pR) in
+  event ReplySent(rmax, cv, codeOf(cv, th, ad0), offer, rpl, pR);
+  out(c, (rpl, eh1, eb1)).
+
+(* pqR: the replying party's KEM setting (PQSupport); rmax: its maximum.
+   The joining party creates its keys when it receives the offer. Their internal names in ProVerif have the
+   offer's keys as explicit arguments, so that sessions that receive offers with other keys are kept apart. *)
+let Replier4(kx: channel, kk: channel, pqR: bool, rmax: version) =
+  in(c, offer: bitstring);
+  let offerI(q, cd, vmax, oa1, oa2, kemO) = offer in
+  new r1[oa1, oa2]: exponent; new r2[oa1, oa2]: exponent; new dhs[oa1, oa2]: exponent; new skR[oa1, oa2]: kemsk;
+  new s[oa1, oa2, kemO]: bitstring;
+  new pR[oa1, oa2, kemO]: bitstring;
+  event HonestReply(exp(g, r1), rmax);
+  (
+    out(kx, (r1, r2, dhs))
+  | out(kk, skR)
+  | (* the lower of the two maxima, for an offer with the range 3..3 or 3..4 *)
+    if vmax = v3 || vmax = v4 then
+    let cv = (if vmax = v4 && rmax = v4 then v4 else v3) in
+    if pqR then (
+      let kemKey(pko: kempk) = kemO in
+        ReplyX3dh4(r1, r2, dhs, rmax, cv, offer, oa1, oa2, some(s), kemAcc(kemenc(pko, s), kpub(skR)), kemCtx(pko, kemenc(pko, s)), pR)
+      else if kemO = noKem then
+        ReplyX3dh4(r1, r2, dhs, rmax, cv, offer, oa1, oa2, none, kemProp(kpub(skR)), none, pR)
+    ) else ReplyX3dh4(r1, r2, dhs, rmax, cv, offer, oa1, oa2, none, noKem, none, pR)
+  ).
