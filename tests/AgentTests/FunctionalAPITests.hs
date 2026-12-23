@@ -721,6 +721,7 @@ functionalAPITests ps = do
     describe "address key sets" $ do
       it "should publish a new key set when the offered range changes" $ withSmpServer ps testKeySetRange
       it "should publish the newest key set without a record of publication" $ withSmpServer ps testKeySetPublication
+      it "should keep a key set until three newer key sets are published" $ testKeySetRemoval ps
       it "should keep an address without key sets without them" $ withSmpServer ps testNoKeySets
       it "should refuse a request through an earlier key set with a lower version" $ withSmpServer ps testEarlierKeySetVersion
       it "should refuse a request through an earlier key set without a KEM key" $ withSmpServer ps testEarlierKeySetKEM
@@ -5002,6 +5003,27 @@ testKeySetPublication =
     addressKeySetOutdated a addrConnId >>= liftIO . (`shouldBe` False)
     keyId' <- fmap fst <$> keySetInLink b shortLink
     liftIO $ keyId' `shouldBe` keyId
+
+testKeySetRemoval :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testKeySetRemoval ps = withAgentClients2 $ \a b -> do
+  (addrConnId, connReq1) <- withSmpServer ps $ runRight $ do
+    (addrConnId, _, connReq1) <- createKeySetAddress a
+    pure (addrConnId, connReq1)
+  ("", "", DOWN _ _) <- nGet a
+  Left _ <- runExceptT $ rotateKeySet a addrConnId
+  withSmpServer ps $ runRight_ $ do
+    ("", "", UP _ _) <- nGet a
+    replicateM_ 2 $ rotateKeySet a addrConnId
+    requestVia b connReq1
+    ("", _, A.REQ {}) <- get a
+    rotateKeySet a addrConnId
+    requestVia b connReq1
+    get a =##> \case ("", c, ERR _) -> c == addrConnId; _ -> False
+  where
+    rotateKeySet c connId = void $ A.setConnShortLink c NRMInteractive connId SCMContact keySetLinkData Nothing True (Just IKPQOn)
+    requestVia c connReq = do
+      (connId, _) <- A.prepareConnectionToJoin c 1 True connReq PQSupportOn
+      void $ A.joinConnection c NRMInteractive 1 connId True connReq "bob's connInfo" PQSupportOn SMSubscribe
 
 testNoKeySets :: (HasCallStack, HasTestEnv) => IO ()
 testNoKeySets =
