@@ -53,6 +53,8 @@ module Simplex.Messaging.Crypto.Ratchet
     RatchetVersions (..),
     TranscriptHash (..),
     RatchetDerivation (..),
+    E2ESuite (..),
+    pqRatchetE2EEncryptVersion,
     currentE2EEncryptVersion,
     transcriptE2EEncryptVersion,
     supportedE2EEncryptVRange,
@@ -149,17 +151,17 @@ type VersionRangeE2E = VersionRange E2EVersion
 pattern VersionE2E :: Word16 -> VersionE2E
 pattern VersionE2E v = Version v
 
-_pqRatchetE2EEncryptVersion :: VersionE2E
-_pqRatchetE2EEncryptVersion = VersionE2E 3
+pqRatchetE2EEncryptVersion :: VersionE2E
+pqRatchetE2EEncryptVersion = VersionE2E 3
 
 minSupportedE2EEncryptVersion :: VersionE2E
-minSupportedE2EEncryptVersion = _pqRatchetE2EEncryptVersion
+minSupportedE2EEncryptVersion = pqRatchetE2EEncryptVersion
 
 transcriptE2EEncryptVersion :: VersionE2E
 transcriptE2EEncryptVersion = VersionE2E 4
 
 currentE2EEncryptVersion :: VersionE2E
-currentE2EEncryptVersion = VersionE2E 3
+currentE2EEncryptVersion = VersionE2E 4
 
 supportedE2EEncryptVRange :: VersionRangeE2E
 supportedE2EEncryptVRange = mkVersionRange minSupportedE2EEncryptVersion currentE2EEncryptVersion
@@ -464,6 +466,15 @@ generateSndE2EParams g v = \case
   Just (AUseKEM s useKEM) -> do
     ((pk1, pk2, pKem), e2eParams) <- generateE2EParams g v (Just useKEM)
     pure ((pk1, pk2, APRKP s <$> pKem), AE2ERatchetParams s e2eParams)
+
+data E2ESuite = SuiteX448 | SuiteX448SNTRUP761
+  deriving (Eq, Show)
+
+instance Encoding E2ESuite where
+  smpEncode = \case
+    SuiteX448 -> "SimpleXE2Ev4X448"
+    SuiteX448SNTRUP761 -> "SimpleXE2Ev4X448SNTRUP761"
+  smpP = A.string "SimpleXE2Ev4X448" *> (SuiteX448SNTRUP761 <$ A.string "SNTRUP761" <|> pure SuiteX448)
 
 newtype TranscriptHash = TranscriptHash ByteString
 
@@ -925,7 +936,7 @@ rcCheckCanPad paddedMsgLen msg =
 
 rcEncryptHeader :: AlgorithmI a => Ratchet a -> Maybe PQEncryption -> VersionE2E -> ExceptT CryptoError IO (MsgEncryptKey a, Ratchet a)
 rcEncryptHeader Ratchet {rcSnd = Nothing} _ _ = throwE CERatchetState
-rcEncryptHeader rc@Ratchet {rcSnd = Just sr@SndRatchet {rcCKs, rcHKs}, rcDHRs, rcKEM, rcNs, rcPN, rcAD = Str rcAD, rcSupportKEM, rcEnableKEM, rcVersion} pqEnc_ supportedE2EVersion = do
+rcEncryptHeader rc@Ratchet {rcSnd = Just sr@SndRatchet {rcCKs, rcHKs}, rcDHRs, rcKEM, rcNs, rcPN, rcAD = Str rcAD, rcSupportKEM, rcEnableKEM, rcVersion, rcCreatedVersion} pqEnc_ offeredMaxVersion = do
   -- state.CKs, mk = KDF_CK(state.CKs)
   let (ck', mk, iv, ehIV) = chainKdf rcCKs
       v = max minSupportedE2EEncryptVersion $ current rcVersion
@@ -933,10 +944,10 @@ rcEncryptHeader rc@Ratchet {rcSnd = Just sr@SndRatchet {rcCKs, rcHKs}, rcDHRs, r
       rcEnableKEM' = fromMaybe rcEnableKEM pqEnc_
       -- support for PQ encryption (and therefore large headers/small envelopes) can only be enabled, it cannot be disabled
       rcSupportKEM' = pqEnableSupport rcSupportKEM rcEnableKEM'
-      -- This sets max version to support PQ encryption.
-      -- Current version upgrade happens when peer decrypts the message.
-      -- TODO note that maxSupported will not downgrade here below current (v).
-      maxSupported' = max supportedE2EVersion $ if pqEnc_ == Just PQEncOn then minSupportedE2EEncryptVersion else v
+      maxSupported'
+        | rcNs == 0 && rcPN == 0 = maxSupported rcVersion
+        | rcCreatedVersion >= Just transcriptE2EEncryptVersion = transcriptE2EEncryptVersion
+        | otherwise = offeredMaxVersion
       rcVersion' = rcVersion {maxSupported = maxSupported'}
   -- enc_header = HENCRYPT(state.HKs, header)
   (ehAuthTag, ehBody) <- encryptAEAD rcHKs ehIV (paddedHeaderLen rcSupportKEM') rcAD (msgHeader maxSupported')

@@ -34,8 +34,10 @@ offeredE2EVRange :: VersionRangeE2E -> E2EVersionSwitches -> VersionRangeE2E
 offeredE2EVRange supported E2EVersionSwitches {version4On, refuseVersion3}
   | refuseVersion3 = 4..4
   | version4On = supported -- 3..4
-  | otherwise = 3..3
+  | otherwise = supported, its maximum capped at 3 -- 3..3, or a configured range of an earlier release
 ```
+
+`refuseVersion3` is added in commit 6, with the refusal; until then the record has `version4On` only.
 
 `AgentClient` gets `e2eVersionSwitches :: TVar E2EVersionSwitches`, both off at start, so that a change of the option applies at once, without a restart. `AgentConfig.e2eEncryptVRange` stays the supported range: it is used to accept replies, headers and key messages (R10: setups started with version 4 on are completed), and `offeredE2EVRange` everywhere an offer, a key set, a choice or a ratchet key message is made.
 
@@ -66,23 +68,24 @@ data TranscriptOffer
   | TOAddress (NonEmpty TranscriptQueue) (Maybe ByteString) RatchetKeyId (CR.RcvE2ERatchetParams 'C.X448) -- path 3
 
 data SetupTranscript
-  = ConnectTranscript CR.E2ESuite TranscriptOffer (CR.SndE2ERatchetParams 'C.X448) -- reply: chosen version, keys, KEM
+  = ConnectTranscript TranscriptOffer (CR.SndE2ERatchetParams 'C.X448) -- reply: chosen version, keys, KEM; the suite follows from the reply's KEM state
   | RenegotiationTranscript RatchetKeyMessage RatchetKeyMessage -- the offering party's, then the replying party's
 
 data RatchetKeyMessage = RatchetKeyMessage (CR.RcvE2ERatchetParams 'C.X448) CR.VersionE2E -- keys and the sender's maximum
 
-transcriptOffer :: ConnectionRequestUri c -> Maybe AddressRatchetKeys -> TranscriptOffer -- the canonical form: key hash, maxima, scheme and agent range left out
+invitationOffer :: ConnectionRequestUri 'CMInvitation -> TranscriptOffer -- the canonical form: key hash, maxima, scheme and agent range left out
+addressOffer :: ConnReqUriData -> AddressRatchetKeys -> TranscriptOffer
 transcriptHash :: SetupTranscript -> CR.TranscriptHash
 ```
 
 `Encoding` instances follow the RFC's ABNF:
 - the suite as the raw bytes of its label, without a length prefix (`smpEncode` of a `ByteString` adds one, Encoding.hs:105-106); the byte after `SimpleXE2Ev4X448` is the role tag `O` in a transcript of `SuiteX448` and `S` in one of `SuiteX448SNTRUP761`, so the transcripts of the two suites differ;
-- `ConnectTranscript`: suite, then `smpEncode ('O', offer, 'R', reply)`;
+- `ConnectTranscript`: suite (`SuiteX448SNTRUP761` when the reply has a ciphertext), then `smpEncode ('O', offer, 'R', reply)`;
 - `RenegotiationTranscript`: the suite of `SuiteX448`, then `smpEncode ('O', offerMsg, 'R', replyMsg)`, each `RatchetKeyMessage` as `smpEncode (e2eParams, maxVersion)`;
 - `TOInvitation` as `('I', queues, clientData, e2e)`, `TOAddress` as `('C', queues, clientData, ratchetKeyId, e2e)`, the client data as `Maybe (Large ByteString)`, as in `ConnReqUriData` (Protocol.hs:1265-1267);
 - a queue as `(maxVersion, keyHash, senderId, dhKey, queueMode)`.
 
-The transcript is encoded only to be hashed: it has no parser.
+The transcript is hashed; its parsers are used by a round-trip test of the encoding.
 
 ### Kept offers and replies (AP, stored in AS) (R5)
 
@@ -265,7 +268,7 @@ Down: the columns dropped in reverse order. Absent values are read as R17 states
 - `rootKdf :: (AlgorithmI a, DhAlgorithm a) => Maybe VersionE2E -> RootStep -> RatchetKey -> PublicKey a -> PrivateKey a -> Maybe RatchetKEMStep -> Either CryptoError (RatchetKey, RatchetKey, Key)`, its first argument the ratchet's `rcCreatedVersion`: all-zero check; version 3 as today; version 4 with the label and `SHA3-256(stepContext)` of the RFC, `dhSnd`/`dhRcv` ordered by `RootStep`. Its three call sites: `initSndRatchet` (sending), `ratchetStep` receiving and sending.
 - `pqRatchetStep` returns `RatchetKEMStep` values: receiving: own `rcPQRs` public key, the header's ciphertext, the decapsulated secret; sending: `rcPQRr`, `rcPQRct`, `rcPQRss`.
 - `initSndRatchet` returns `Either CryptoError`; `initRcvRatchet` stays total. Both set `rcTranscriptCode` from `rcVerifyCodeTranscript`, and `rcCreatedVersion` to 4 when it is present.
-- `rcEncryptHeader`: the third argument is the header maximum, computed by the agent (section "Agent.hs"); `maxSupported` is set to it.
+- `rcEncryptHeader`: the third argument is the offered maximum, passed by the agent; the header maximum is computed from it and the ratchet, as section "Agent.hs" states, and `maxSupported` is set to it.
 - `rcDecrypt`: sets `rcPeerMaxVersion = Just msgMaxVersion` when a header is decrypted with the current or the next header key; skipped-key messages leave it unchanged.
 - An all-zero output is reported as `CERatchetHeader`, which the agent reports as `A_CRYPTO RATCHET_HEADER` (RFC Errors).
 
@@ -276,7 +279,7 @@ Down: the columns dropped in reverse order. Absent values are read as R17 states
 ### Agent/Protocol.hs
 
 - `E2EVersionSwitches`, `offeredE2EVRange`, the transcript types and `Encoding` instances, `KeptOffer` with its `Encoding` (binary connection request, key message), `RatchetInfo` with `infoMaxVersion`, `ConnVerifyCodes` fields.
-- `transcriptOffer`: from a parsed invitation, or a contact request with its key set: each queue by its server's key hash, SMP client maximum, sender ID, DH key and mode; the client data; the e2e parameters with the range's maximum as version.
+- `invitationOffer` and `addressOffer`: from a parsed invitation, or the request of an address with its key set: each queue by its server's key hash, SMP client maximum, sender ID, DH key and mode; the client data; the e2e parameters with the range's maximum as version.
 
 ### Agent/Client.hs
 
@@ -288,7 +291,8 @@ Offers and choices (R5, R9, R10, R13):
 - `createConnReq`, `prepareLinkData`, `prepareInvitationLink'`, `mkJoinInvitation`, `newConnToJoin`: the offered range from the switches; the invitation as created stored as `KOInvitation` in `ratchets.e2e_offer` in the transaction that stores its keys.
 - `connReqWithShortLink`: with `IKPQOn`, the KEM key is removed from the full link only when the offered range's maximum is 3 (R1).
 - `compatibleInvitationUri`, `compatibleContactUri`: compatible version against the offered range; with the refusal on, an offer whose maximum is below 4 is refused with `A_VERSION`.
-- `createRatchet_`: `maxSupported` = offered maximum; with version 4 chosen, `th` from `transcriptOffer` of the parsed offer and the reply parameters, `RDerivationV4 th`.
+- `createRatchet_` and `initRcvRatchet_` take the offer as `Maybe TranscriptOffer`, `Nothing` on path 3 until commit 5; `setupDerivation` gives `RDerivationV4 th` when version 4 is chosen and the offer is given, else `RDerivationV3`.
+- `createRatchet_`: `maxSupported` = offered maximum; with version 4 chosen, `th` from `invitationOffer` of the parsed offer and the reply parameters.
 - `maxSupported` of every new ratchet is the maximum that its agent offered or sent, as it is the `ownMax` of the version check and the header maximum of the first message: in `createRatchet_` (A:1491) and for the path-3 requester (A:1575-1576), the offered maximum; in `initRcvRatchet_` (A:3802), the maximum of the kept offer or key set; in `newRatchetKey` (A:4055), the own maximum sent in `ratchetInfo`.
 - `getSndRatchet` callers (A:1466, A:1481, A:1588): the version of a prepared reply is read from the stored ratchet, not recomputed at join (R5).
 
@@ -296,14 +300,13 @@ Offering side (R1, R4, R5):
 - `initRcvRatchet_`: the reply version checked against the kept offer's range (paths 1, 2) or the key set's range (path 3), else `A_VERSION`; with version 4, `th` from the `KeptOffer` (or the key set row) and the reply, `RDerivationV4 th`.
 - `processConnInfo` (paths 1, 2) and `smpContactRequest` (path 3): after `decryptConnInfo`, the version check with `rcPeerMaxVersion` of the decrypted ratchet, before the ratchet is stored; path 3 uses the newest key set recorded as published and its KEM rule. A refusal: `A_VERSION`, nothing stored.
 
-Header maximum (R5, R10): `agentRatchetEncryptHeader` computes it from the ratchet and the switches:
+Header maximum (R5, R10): the agent passes `maxVersion (offeredE2EVRange supported switches)` to `rcEncryptHeader`, which computes the header maximum from it and the ratchet:
 
 ```haskell
-headerMaxVersion :: E2EVersionSwitches -> VersionRangeE2E -> RatchetX448 -> VersionE2E
-headerMaxVersion sw supported rc
-  | rcNs rc == 0 && rcPN rc == 0 = maxSupported (rcVersion rc) -- no message sent yet with this ratchet: the kept maximum
-  | rcCreatedVersion rc >= Just transcriptE2EEncryptVersion = transcriptE2EEncryptVersion
-  | otherwise = maxVersion (offeredE2EVRange supported sw)
+maxSupported'
+  | rcNs == 0 && rcPN == 0 = maxSupported rcVersion -- no message sent yet with this ratchet: the kept maximum
+  | rcCreatedVersion >= Just transcriptE2EEncryptVersion = transcriptE2EEncryptVersion
+  | otherwise = offeredMaxVersion
 ```
 
 Renegotiation (R14, R16):
@@ -319,7 +322,7 @@ Short links (R1): `getConnShortLink'` adds `keyHash srv == keyHash srv'` to its 
 
 ### Agent/Store/AgentStore.hs
 
-Functions for the new columns: `setKeptOffer`, `getKeptOffer`, `getNewestPublishedAddressKeys`, `getAddressKeysRow` (range, request, publication), `markAddressKeysPublished`, `setRatchetRefused`; changes of `createSndRatchet`, `createRatchet`, `updateRatchet`, `getRatchetVerifyCodes`, `deleteOldAddressRatchetKeys`, `createAddressRatchetKeys`.
+Functions for the new columns: `createRatchetX3dhKeys` stores the kept offer with the keys, `getRatchetX3dhKeys` returns it with them, `setKeptOffer`, `getNewestPublishedAddressKeys`, `getAddressKeysRow` (range, request, publication), `markAddressKeysPublished`, `setRatchetRefused`; changes of `createSndRatchet`, `createRatchet`, `updateRatchet`, `getRatchetVerifyCodes`, `deleteOldAddressRatchetKeys`, `createAddressRatchetKeys`.
 
 ### Protocol documents
 

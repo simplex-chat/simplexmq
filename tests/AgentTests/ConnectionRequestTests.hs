@@ -19,6 +19,8 @@ module AgentTests.ConnectionRequestTests
   ) where
 
 import AgentTests.EqInstances ()
+import Control.Concurrent.STM (atomically)
+import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.Either (isLeft)
@@ -26,6 +28,7 @@ import Network.HTTP.Types (urlEncode)
 import Simplex.Messaging.Agent.Protocol
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.Ratchet
+import Simplex.Messaging.Crypto.SNTRUP761.Bindings (sntrup761Enc, sntrup761Keypair)
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Protocol (EntityId (..), ProtocolServer (..), QueueMode (..), currentSMPClientVersion, data VersionSMPC)
@@ -381,7 +384,50 @@ connectionRequestTests =
       smpEncodingTest $ KORange $ mkVersionRange (VersionE2E 3) (VersionE2E 4)
       smpEncodingTest $ KOInvitation invConnRequest
       smpEncodingTest $ KOKeyMessage $ RatchetKeyMessage (E2ERatchetParams (VersionE2E 3) testDhPubKey testDhPubKey Nothing) (VersionE2E 4)
+    it "should serialize and parse setup transcripts" $ do
+      g <- C.newRandom
+      (kemKey, _) <- sntrup761Keypair g
+      (kemCt, _) <- sntrup761Enc g kemKey
+      let acceptedReply = AE2ERatchetParams SRKSAccepted $ E2ERatchetParams (VersionE2E 4) testDhPubKey testDhPubKey (Just $ RKParamsAccepted kemCt kemKey)
+      transcriptEncodingTest $ ConnectTranscript (invitationOffer invConnRequest) testReply
+      transcriptEncodingTest $ ConnectTranscript (invitationOffer invConnRequest) acceptedReply
+      transcriptEncodingTest $ ConnectTranscript (addressOffer connReqData (RatchetKeyId "key", testE2ERatchetParams)) testReply
+    it "should hash setups that differ in any field of the offer or the reply differently" $ do
+      g <- C.newRandom
+      dhKey' <- fst <$> atomically (C.generateKeyPair g)
+      (kemKey, _) <- sntrup761Keypair g
+      (kemCt, _) <- sntrup761Enc g kemKey
+      let hashOf offer r = (\(TranscriptHash h) -> h) $ transcriptHash $ ConnectTranscript offer r
+          offerWith crData e2eParams = invitationOffer $ CRInvitationUri crData e2eParams
+          withQueue q = connReqData {crSmpQueues = [q]}
+          withAddr a = withQueue $ SMPQueueUri (mkVersionRange (VersionSMPC 1) currentSMPClientVersion) a
+          addr s sndId dhKey = withAddr SMPQueueAddress {smpServer = s, senderId = sndId, dhPublicKey = dhKey, queueMode = Just QMMessaging}
+          e2eParams vr kem_ = E2ERatchetParamsUri vr testDhPubKey testDhPubKey kem_
+          reply = AE2ERatchetParams SRKSProposed . E2ERatchetParams (VersionE2E 4) testDhPubKey testDhPubKey
+          base = hashOf (offerWith connReqData testE2ERatchetParams) testReply
+      hashOf (offerWith (addr srv (EntityId "\223\142z\251") testDhKey) testE2ERatchetParams) testReply `shouldBe` base
+      hashOf (offerWith (withQueue queueNew) testE2ERatchetParams) testReply `shouldBe` base
+      hashOf (offerWith (withQueue queue1) testE2ERatchetParams) testReply `shouldBe` base
+      forM_
+        [ hashOf (offerWith (withQueue queueV1) testE2ERatchetParams) testReply,
+          hashOf (offerWith (addr srv (EntityId "other") testDhKey) testE2ERatchetParams) testReply,
+          hashOf (offerWith (addr srv (EntityId "\223\142z\251") dhKey') testE2ERatchetParams) testReply,
+          hashOf (offerWith (addr (SMPServer "smp.simplex.im" "5223" (C.KeyHash "other")) (EntityId "\223\142z\251") testDhKey) testE2ERatchetParams) testReply,
+          hashOf (offerWith (withAddr queueAddrNoQM) testE2ERatchetParams) testReply,
+          hashOf (offerWith connReqData {crClientData = Just "data"} testE2ERatchetParams) testReply,
+          hashOf (offerWith connReqData $ e2eParams (mkVersionRange (VersionE2E 3) (VersionE2E 4)) Nothing) testReply,
+          hashOf (offerWith connReqData $ e2eParams (versionToRange $ VersionE2E 3) (Just $ RKParamsProposed kemKey)) testReply,
+          hashOf (addressOffer connReqData (RatchetKeyId "key", testE2ERatchetParams)) testReply,
+          hashOf (offerWith connReqData testE2ERatchetParams) (reply $ Just $ RKParamsProposed kemKey),
+          hashOf (offerWith connReqData testE2ERatchetParams) (AE2ERatchetParams SRKSProposed $ E2ERatchetParams (VersionE2E 3) testDhPubKey testDhPubKey Nothing),
+          hashOf (offerWith connReqData testE2ERatchetParams) (AE2ERatchetParams SRKSAccepted $ E2ERatchetParams (VersionE2E 4) testDhPubKey testDhPubKey (Just $ RKParamsAccepted kemCt kemKey))
+        ]
+        (`shouldNotBe` base)
   where
+    transcriptEncodingTest :: HasCallStack => SetupTranscript -> Expectation
+    transcriptEncodingTest t = (smpEncode <$> smpDecode @SetupTranscript (smpEncode t)) `shouldBe` Right (smpEncode t)
+    testReply :: SndE2ERatchetParams 'C.X448
+    testReply = AE2ERatchetParams SRKSProposed $ E2ERatchetParams (VersionE2E 4) testDhPubKey testDhPubKey Nothing
     smpEncodingTest :: (Encoding a, Eq a, Show a, HasCallStack) => a -> Expectation
     smpEncodingTest a = smpDecode (smpEncode a) `shouldBe` Right a
 

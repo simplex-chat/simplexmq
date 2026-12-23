@@ -363,6 +363,7 @@ data AgentClient = AgentClient
     xftpClients :: TMap XFTPTransportSession XFTPClientVar,
     userEntitlements :: TMap UserId EntitlementCredential,
     useNetworkConfig :: TVar (NetworkConfig, NetworkConfig), -- (slow, fast) networks
+    e2eVersionSwitches :: TVar E2EVersionSwitches,
     presetDomains :: [HostName],
     presetServers :: [SMPServer],
     userNetworkInfo :: TVar UserNetworkInfo,
@@ -536,6 +537,7 @@ newAgentClient clientId InitialAgentServers {smp, ntf, xftp, entitlements, netCf
   xftpClients <- TM.emptyIO
   userEntitlements <- newTVarIO entitlements
   useNetworkConfig <- newTVarIO (slowNetworkConfig netCfg, netCfg)
+  e2eVersionSwitches <- newTVarIO E2EVersionSwitches {version4On = False}
   userNetworkInfo <- newTVarIO $ UserNetworkInfo UNOther True
   userNetworkUpdated <- newTVarIO Nothing
   subscrConns <- newTVarIO S.empty
@@ -580,6 +582,7 @@ newAgentClient clientId InitialAgentServers {smp, ntf, xftp, entitlements, netCf
         xftpClients,
         userEntitlements,
         useNetworkConfig,
+        e2eVersionSwitches,
         presetDomains,
         presetServers,
         userNetworkInfo,

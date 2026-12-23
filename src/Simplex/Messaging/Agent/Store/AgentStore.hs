@@ -154,6 +154,7 @@ module Simplex.Messaging.Agent.Store.AgentStore
     -- Double ratchet persistence
     createRatchetX3dhKeys,
     getRatchetX3dhKeys,
+    setKeptOffer,
     setRatchetX3dhKeys,
     createAddressRatchetKeys,
     getCurrentAddressRatchetKeys,
@@ -1392,18 +1393,22 @@ deleteSndMsgsExpired db ttl limit = do
     |]
     (cutoffTs, limit)
 
-createRatchetX3dhKeys :: DB.Connection -> ConnId -> CR.RcvE2EPrivRatchetParams 'C.X448 -> IO ()
-createRatchetX3dhKeys db connId (x3dhPrivKey1, x3dhPrivKey2, pqPrivKem) =
-  DB.execute db "INSERT INTO ratchets (conn_id, x3dh_priv_key_1, x3dh_priv_key_2, pq_priv_kem) VALUES (?, ?, ?, ?)" (connId, x3dhPrivKey1, x3dhPrivKey2, pqPrivKem)
+createRatchetX3dhKeys :: DB.Connection -> ConnId -> CR.RcvE2EPrivRatchetParams 'C.X448 -> KeptOffer -> IO ()
+createRatchetX3dhKeys db connId (x3dhPrivKey1, x3dhPrivKey2, pqPrivKem) keptOffer =
+  DB.execute db "INSERT INTO ratchets (conn_id, x3dh_priv_key_1, x3dh_priv_key_2, pq_priv_kem, e2e_offer) VALUES (?, ?, ?, ?, ?)" (connId, x3dhPrivKey1, x3dhPrivKey2, pqPrivKem, keptOffer)
 
-getRatchetX3dhKeys :: DB.Connection -> ConnId -> IO (Either StoreError (CR.RcvE2EPrivRatchetParams 'C.X448))
+getRatchetX3dhKeys :: DB.Connection -> ConnId -> IO (Either StoreError (CR.RcvE2EPrivRatchetParams 'C.X448, Maybe KeptOffer))
 getRatchetX3dhKeys db connId =
   firstRow' keys SEX3dhKeysNotFound $
-    DB.query db "SELECT x3dh_priv_key_1, x3dh_priv_key_2, pq_priv_kem FROM ratchets WHERE conn_id = ?" (Only connId)
+    DB.query db "SELECT x3dh_priv_key_1, x3dh_priv_key_2, pq_priv_kem, e2e_offer FROM ratchets WHERE conn_id = ?" (Only connId)
   where
     keys = \case
-      (Just k1, Just k2, pKem) -> Right (k1, k2, pKem)
+      (Just k1, Just k2, pKem, keptOffer_) -> Right ((k1, k2, pKem), keptOffer_)
       _ -> Left SEX3dhKeysNotFound
+
+setKeptOffer :: DB.Connection -> ConnId -> KeptOffer -> IO ()
+setKeptOffer db connId keptOffer =
+  DB.execute db "UPDATE ratchets SET e2e_offer = ? WHERE conn_id = ?" (keptOffer, connId)
 
 -- used to remember new keys when starting ratchet re-synchronization
 setRatchetX3dhKeys :: DB.Connection -> ConnId -> CR.RcvE2EPrivRatchetParams 'C.X448 -> IO ()
@@ -1502,13 +1507,13 @@ ratchetVerifyCodes CR.Ratchet {rcAD, rcVCPQ, rcTranscriptCode} =
 verifyCodesRow :: ConnVerifyCodes -> (Binary ByteString, Maybe (Binary ByteString), Maybe (Binary ByteString))
 verifyCodesRow ConnVerifyCodes {codeAD, codePQ, codeTranscript} = (Binary codeAD, Binary <$> codePQ, Binary <$> codeTranscript)
 
-getSndRatchet :: DB.Connection -> ConnId -> CR.VersionE2E -> IO (Either StoreError (RatchetX448, CR.AE2ERatchetParams 'C.X448))
-getSndRatchet db connId v =
+getSndRatchet :: DB.Connection -> ConnId -> IO (Either StoreError (RatchetX448, CR.AE2ERatchetParams 'C.X448))
+getSndRatchet db connId =
   firstRow' result SEX3dhKeysNotFound $
     DB.query db "SELECT ratchet_state, x3dh_pub_key_1, x3dh_pub_key_2, pq_pub_kem FROM ratchets WHERE conn_id = ?" (Only connId)
   where
     result = \case
-      (Just ratchetState, Just k1, Just k2, pKem_) ->
+      (Just ratchetState@CR.Ratchet {rcVersion = CR.RatchetVersions {current = v}}, Just k1, Just k2, pKem_) ->
         let params = case pKem_ of
               Nothing -> CR.AE2ERatchetParams CR.SRKSProposed (CR.E2ERatchetParams v k1 k2 Nothing)
               Just (CR.ARKP s pKem) -> CR.AE2ERatchetParams s (CR.E2ERatchetParams v k1 k2 (Just pKem))

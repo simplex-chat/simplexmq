@@ -172,6 +172,14 @@ module Simplex.Messaging.Agent.Protocol
     ContactRequestBinding (..),
     KeptOffer (..),
     RatchetKeyMessage (..),
+    E2EVersionSwitches (..),
+    offeredE2EVRange,
+    TranscriptQueue (..),
+    TranscriptOffer (..),
+    SetupTranscript (..),
+    transcriptHash,
+    invitationOffer,
+    addressOffer,
     MsgIntegrity (..),
     MsgErrorType (..),
     QueueStatus (..),
@@ -244,15 +252,20 @@ import Simplex.Messaging.Agent.Store.DB (Binary (..), FromField (..), ToField (.
 import Simplex.Messaging.Client (ProxyClientError)
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.Ratchet
-  ( InitialKeys (..),
+  ( AE2ERatchetParams (..),
+    E2ESuite (..),
+    InitialKeys (..),
     PQEncryption (..),
     PQSupport,
     RatchetX448,
     RcvE2ERatchetParams,
     RcvE2ERatchetParamsUri,
+    SRatchetKEMState (..),
     SndE2ERatchetParams,
+    TranscriptHash (..),
     VersionE2E,
     VersionRangeE2E,
+    pqRatchetE2EEncryptVersion,
     data PQSupportOff,
     data PQSupportOn,
   )
@@ -1446,6 +1459,82 @@ data RatchetKeyMessage = RatchetKeyMessage (RcvE2ERatchetParams 'C.X448) Version
 instance Encoding RatchetKeyMessage where
   smpEncode (RatchetKeyMessage e2eParams maxVersion) = smpEncode (e2eParams, maxVersion)
   smpP = RatchetKeyMessage <$> smpP <*> smpP
+
+newtype E2EVersionSwitches = E2EVersionSwitches {version4On :: Bool}
+  deriving (Eq, Show)
+
+offeredE2EVRange :: VersionRangeE2E -> E2EVersionSwitches -> VersionRangeE2E
+offeredE2EVRange supported E2EVersionSwitches {version4On}
+  | version4On = supported
+  | otherwise = fromMaybe supported $ safeVersionRange (minVersion supported) (min pqRatchetE2EEncryptVersion $ maxVersion supported)
+
+data TranscriptQueue = TranscriptQueue
+  { tqMaxVersion :: VersionSMPC,
+    tqKeyHash :: C.KeyHash,
+    tqSenderId :: SMP.SenderId,
+    tqDhKey :: C.PublicKeyX25519,
+    tqQueueMode :: Maybe QueueMode
+  }
+  deriving (Eq, Show)
+
+instance Encoding TranscriptQueue where
+  smpEncode TranscriptQueue {tqMaxVersion, tqKeyHash, tqSenderId, tqDhKey, tqQueueMode} =
+    smpEncode (tqMaxVersion, tqKeyHash, tqSenderId, tqDhKey, tqQueueMode)
+  smpP = do
+    (tqMaxVersion, tqKeyHash, tqSenderId, tqDhKey, tqQueueMode) <- smpP
+    pure TranscriptQueue {tqMaxVersion, tqKeyHash, tqSenderId, tqDhKey, tqQueueMode}
+
+data TranscriptOffer
+  = TOInvitation (NonEmpty TranscriptQueue) (Maybe ByteString) (RcvE2ERatchetParams 'C.X448)
+  | TOAddress (NonEmpty TranscriptQueue) (Maybe ByteString) RatchetKeyId (RcvE2ERatchetParams 'C.X448)
+  deriving (Show)
+
+instance Encoding TranscriptOffer where
+  smpEncode = \case
+    TOInvitation qs clientData e2eParams -> smpEncode ('I', qs, Large <$> clientData, e2eParams)
+    TOAddress qs clientData ratchetKeyId e2eParams -> smpEncode ('C', qs, Large <$> clientData, ratchetKeyId, e2eParams)
+  smpP =
+    smpP >>= \case
+      'I' -> TOInvitation <$> smpP <*> (unLarge <$$> smpP) <*> smpP
+      'C' -> TOAddress <$> smpP <*> (unLarge <$$> smpP) <*> smpP <*> smpP
+      _ -> fail "bad TranscriptOffer"
+
+data SetupTranscript = ConnectTranscript TranscriptOffer (SndE2ERatchetParams 'C.X448)
+  deriving (Show)
+
+instance Encoding SetupTranscript where
+  smpEncode (ConnectTranscript offer reply) = smpEncode (setupSuite reply) <> smpEncode ('O', offer, 'R', reply)
+  smpP = do
+    suite <- smpP
+    offer <- A.char 'O' *> smpP
+    reply <- A.char 'R' *> smpP
+    if suite == setupSuite reply then pure $ ConnectTranscript offer reply else fail "bad transcript suite"
+
+setupSuite :: SndE2ERatchetParams 'C.X448 -> E2ESuite
+setupSuite (AE2ERatchetParams s _) = case s of
+  SRKSAccepted -> SuiteX448SNTRUP761
+  SRKSProposed -> SuiteX448
+
+transcriptHash :: SetupTranscript -> TranscriptHash
+transcriptHash = TranscriptHash . C.sha3_256 . smpEncode
+
+invitationOffer :: ConnectionRequestUri 'CMInvitation -> TranscriptOffer
+invitationOffer (CRInvitationUri crData e2eParams) = TOInvitation (offerQueues crData) (offerClientData crData) (offerE2EParams e2eParams)
+
+addressOffer :: ConnReqUriData -> AddressRatchetKeys -> TranscriptOffer
+addressOffer crData (ratchetKeyId, e2eParams) = TOAddress (offerQueues crData) (offerClientData crData) ratchetKeyId (offerE2EParams e2eParams)
+
+offerQueues :: ConnReqUriData -> NonEmpty TranscriptQueue
+offerQueues ConnReqUriData {crSmpQueues} = L.map transcriptQueue crSmpQueues
+  where
+    transcriptQueue (SMPQueueUri vr SMPQueueAddress {smpServer = SMPServer _ _ tqKeyHash, senderId, dhPublicKey, queueMode}) =
+      TranscriptQueue {tqMaxVersion = maxVersion vr, tqKeyHash, tqSenderId = senderId, tqDhKey = dhPublicKey, tqQueueMode = queueMode}
+
+offerClientData :: ConnReqUriData -> Maybe ByteString
+offerClientData ConnReqUriData {crClientData} = encodeUtf8 <$> crClientData
+
+offerE2EParams :: RcvE2ERatchetParamsUri 'C.X448 -> RcvE2ERatchetParams 'C.X448
+offerE2EParams e2eParams = toVersionT e2eParams $ maxVersion $ versionRange e2eParams
 
 extraSMPServerHosts :: Map TransportHost TransportHost
 extraSMPServerHosts =
