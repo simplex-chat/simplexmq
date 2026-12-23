@@ -1637,7 +1637,7 @@ joinConnSrv' c nm userId connId enableNtfs cReqUri@CRContactUri {} cInfo pqSuppo
               Right (keys, keptOffer_) -> do
                 let e2eVR = case keptOffer_ of
                       Just (KORange keptVR) -> keptVR
-                      _ -> offeredVR
+                      _ -> pqRatchetE2EVRange
                     cReq = invitation e2eVR $ CR.mkRcvE2ERatchetParams (maxVersion e2eVR) keys
                 cReq <$ setKeptOffer db connId (KOInvitation cReq)
               Left e -> do
