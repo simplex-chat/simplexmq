@@ -898,7 +898,7 @@ joinConnAsync :: AgentClient -> ACorrId -> Bool -> ConnId -> Bool -> ConnectionR
 joinConnAsync c corrId updateConn connId enableNtfs cReqUri@CRInvitationUri {} cInfo pqSupport subMode = do
   when updateConn $ throwE $ CMD PROHIBITED "joinConnAsync: updateConn not allowed for invitation URI"
   withInvLock c (strEncode cReqUri) "joinConnAsync" $
-    lift (compatibleInvitationUri c cReqUri) >>= \case
+    lift (compatibleInvitationUri cReqUri =<< getOfferedE2EVRange c) >>= \case
       Just _ ->
         enqueueCommand c corrId connId Nothing $ AClientCommand $ JOIN (JRConnReq enableNtfs (ACR sConnectionMode cReqUri) pqSupport) subMode cInfo
       Nothing -> throwE $ AGENT A_VERSION
@@ -1421,7 +1421,7 @@ newConnToJoin c userId connId enableNtfs serviceRequestExpiresAt cReq pqSupport 
   offeredVR <- lift $ getOfferedE2EVRange c
   case cReq of
     CRInvitationUri {} ->
-      lift (compatibleInvitationUri c cReq) >>= \case
+      lift (compatibleInvitationUri cReq offeredVR) >>= \case
         Just (_, Compatible e2eRcvParams, aVersion) -> create aVersion $ Right (maxVersion offeredVR, Just $ invitationOffer cReq, e2eRcvParams)
         Nothing -> throwE $ AGENT A_VERSION
     CRContactUri {} ->
@@ -1474,14 +1474,15 @@ joinConn c nm userId connId enableNtfs cReq cInfo pqSupport subMode = do
   joinConnSrv c nm userId connId enableNtfs cReq cInfo pqSupport subMode srv
 
 startJoinInvitation :: AgentClient -> UserId -> ConnId -> Maybe SndQueue -> Bool -> ConnectionRequestUri 'CMInvitation -> PQSupport -> AM ((ConnData, SndQueue), (Maybe (CR.SndE2ERatchetParams 'C.X448), Maybe SMP.LinkId))
-startJoinInvitation c userId connId sq_ enableNtfs cReqUri pqSupport =
-  lift (compatibleInvitationUri c cReqUri) >>= \case
+startJoinInvitation c userId connId sq_ enableNtfs cReqUri pqSupport = do
+  offeredVR <- lift $ getOfferedE2EVRange c
+  lift (compatibleInvitationUri cReqUri offeredVR) >>= \case
     Just (qInfo, Compatible e2eRcvParams, Compatible connAgentVersion) -> do
       -- this case avoids re-generating queue keys and subsequent failure of SKEY that timed out
       -- e2ePubKey is always present, it's Maybe historically
       g <- asks random
-      maxSupported <- lift $ maxVersion <$> getOfferedE2EVRange c
-      let cData = ConnData {userId, connId, connAgentVersion, enableNtfs, lastExternalSndId = 0, deleted = False, ratchetSyncState = RSOk, pqSupport, serviceRequestExpiresAt = Nothing}
+      let maxSupported = maxVersion offeredVR
+          cData = ConnData {userId, connId, connAgentVersion, enableNtfs, lastExternalSndId = 0, deleted = False, ratchetSyncState = RSOk, pqSupport, serviceRequestExpiresAt = Nothing}
           offer_ = Just $ invitationOffer cReqUri
       case sq_ of
         Just sq@SndQueue {e2ePubKey = Just _k} -> do
@@ -1533,16 +1534,15 @@ startJoinInvitationDR c userId ConnData {connId} DRInvitation {ratchetState, rep
 
 connRequestAgentVersion :: AgentClient -> ConnectionRequestUri c -> IO (Maybe VersionSMPA)
 connRequestAgentVersion c cReq = withAgentEnv' c $ case cReq of
-  CRInvitationUri {} -> aVersion <$$> compatibleInvitationUri c cReq
+  CRInvitationUri {} -> aVersion <$$> (compatibleInvitationUri cReq =<< getOfferedE2EVRange c)
   CRContactUri {} -> aVersion <$$> compatibleContactUri cReq
   where
     aVersion :: (Compatible SMPQueueInfo, r, Compatible VersionSMPA) -> VersionSMPA
     aVersion (_, _, Compatible agentV) = agentV
 
-compatibleInvitationUri :: AgentClient -> ConnectionRequestUri 'CMInvitation -> AM' (Maybe (Compatible SMPQueueInfo, Compatible (CR.RcvE2ERatchetParams 'C.X448), Compatible VersionSMPA))
-compatibleInvitationUri c (CRInvitationUri ConnReqUriData {crAgentVRange, crSmpQueues = (qUri@(SMPQueueUri _ SMPQueueAddress {queueMode}) :| _)} e2eRcvParamsUri) = do
+compatibleInvitationUri :: ConnectionRequestUri 'CMInvitation -> CR.VersionRangeE2E -> AM' (Maybe (Compatible SMPQueueInfo, Compatible (CR.RcvE2ERatchetParams 'C.X448), Compatible VersionSMPA))
+compatibleInvitationUri (CRInvitationUri ConnReqUriData {crAgentVRange, crSmpQueues = (qUri@(SMPQueueUri _ SMPQueueAddress {queueMode}) :| _)} e2eRcvParamsUri) offeredVR = do
   AgentConfig {smpClientVRange, smpAgentVRange} <- asks config
-  offeredVR <- getOfferedE2EVRange c
   pure $
     (,,)
       <$> (qUri `compatibleVersion` smpClientVRange)
