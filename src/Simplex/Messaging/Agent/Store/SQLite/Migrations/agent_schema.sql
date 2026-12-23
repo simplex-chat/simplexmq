@@ -485,7 +485,8 @@ CREATE TABLE address_ratchet_keys(
   x3dh_priv_key_1 BLOB NOT NULL,
   x3dh_priv_key_2 BLOB NOT NULL,
   pq_priv_kem BLOB,
-  created_at TEXT NOT NULL DEFAULT(datetime('now')),
+  created_at TEXT NOT NULL DEFAULT(datetime('now'))
+  ,
   conn_req BLOB,
   e2e_min_version INTEGER,
   e2e_max_version INTEGER,
