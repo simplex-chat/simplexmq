@@ -20,6 +20,7 @@ module Simplex.Messaging.Crypto.ShortLink
     encryptFixedData,
     encryptUserData,
     decryptLinkData,
+    decryptUnverifiedUserData,
   )
 where
 
@@ -102,10 +103,10 @@ encryptData g k len s = do
 
 decryptLinkData :: forall c. ConnectionModeI c => LinkKey -> C.SbKey -> QueueLinkData -> Either AgentErrorType (FixedLinkData c, ConnLinkData c)
 decryptLinkData linkKey k (encFD, encMD) = do
-  (sig1, fd) <- decrypt encFD
-  (sig2, md) <- decrypt encMD
-  fd'@FixedLinkData {rootKey} <- decode fd
-  md' <- decode @(ConnLinkData c) md
+  (sig1, fd) <- decryptSigned k encFD
+  (sig2, md) <- decryptSigned k encMD
+  fd'@FixedLinkData {rootKey} <- decodeLinkData fd
+  md' <- decodeLinkData @(ConnLinkData c) md
   let signedBy k' = C.verify' k' sig2 md
   if
     | LinkKey (C.sha3_256 fd) /= linkKey -> linkErr "link data hash"
@@ -117,12 +118,17 @@ decryptLinkData linkKey k (encFD, encMD) = do
           unless (signedBy rootKey || any (signedBy . ownerKey) owners) $ linkErr "user data signature"
   Right (fd', md')
   where
-    decrypt (EncDataBytes d) = do
-      (nonce, Tail ct) <- decode d
-      (sig, Tail s) <- decode =<< first cryptoError (C.sbDecrypt k nonce ct)
-      pure (sig, s)
-    decode :: Encoding a => ByteString -> Either AgentErrorType a
-    decode = msgErr . smpDecode
-    msgErr = first (const $ AGENT $ A_MESSAGE "parse link data")
     linkErr :: String -> Either AgentErrorType ()
     linkErr = Left . AGENT . A_LINK
+
+decryptUnverifiedUserData :: ConnectionModeI c => C.SbKey -> QueueLinkData -> Either AgentErrorType (ConnLinkData c)
+decryptUnverifiedUserData k (_, encMD) = decodeLinkData . snd =<< decryptSigned k encMD
+
+decryptSigned :: C.SbKey -> EncDataBytes -> Either AgentErrorType (C.Signature 'C.Ed25519, ByteString)
+decryptSigned k (EncDataBytes d) = do
+  (nonce, Tail ct) <- decodeLinkData d
+  (sig, Tail s) <- decodeLinkData =<< first cryptoError (C.sbDecrypt k nonce ct)
+  pure (sig, s)
+
+decodeLinkData :: Encoding a => ByteString -> Either AgentErrorType a
+decodeLinkData = first (const $ AGENT $ A_MESSAGE "parse link data") . smpDecode
