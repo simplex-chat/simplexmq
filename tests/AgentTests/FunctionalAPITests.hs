@@ -728,6 +728,9 @@ functionalAPITests ps = do
       withSmpServer ps $ testPreparedContactJoinVersion False False
     it "should refuse a setup with a lowered version range" $
       withSmpServer ps testLoweredVersionRange
+    it "should refuse a setup with a lowered version range in the invitation to an address" $
+      withSmpServer ps testLoweredContactInvitationRange
+    it "should keep the offer of a retried join to an address" $ testRetriedContactJoinVersion ps
     it "should refuse a setup when the offer was changed" $
       withSmpServer ps testChangedOffer
     it "should keep the KEM key in the full link of a version 4 invitation" $ do
@@ -4958,6 +4961,50 @@ testLoweredVersionRange =
     (aliceId, _) <- A.prepareConnectionToJoin bob 1 True qInfo' PQSupportOn
     _ <- A.joinConnection bob NRMInteractive 1 aliceId True qInfo' "bob's connInfo" PQSupportOn SMSubscribe
     get alice =##> \case ("", c, ERR (AGENT A_VERSION)) -> c == bobId; _ -> False
+
+testLoweredContactInvitationRange :: (HasCallStack, HasTestEnv) => IO ()
+testLoweredContactInvitationRange =
+  withAgentClients2 $ \alice bob -> runRight_ $ do
+    liftIO $ setE2EVersionSwitches alice $ E2EVersionSwitches True
+    (_, CCLink qInfo Nothing) <- A.createConnection alice NRMInteractive 1 True True SCMContact Nothing Nothing IKPQOn False SMSubscribe
+    (aliceId, _) <- A.prepareConnectionToJoin bob 1 True qInfo PQSupportOn
+    _ <- A.joinConnection bob NRMInteractive 1 aliceId True qInfo "bob's connInfo" PQSupportOn SMSubscribe
+    ("", _, A.REQ invId _ _ "bob's connInfo" _ _) <- get alice
+    liftIO $ withTransaction (store $ agentEnv bob) $ \db -> do
+      Right (_, Just (KOInvitation (CRInvitationUri crData (CR.E2ERatchetParamsUri _ k1 k2 kem_)))) <- getRatchetX3dhKeys db aliceId
+      setKeptOffer db aliceId $ KOInvitation $ CRInvitationUri crData $ CR.E2ERatchetParamsUri (mkVersionRange 3 4) k1 k2 kem_
+    (bobId, _) <- A.prepareConnectionToAccept alice 1 True invId PQSupportOn
+    _ <- acceptContact alice 1 bobId True invId "alice's connInfo" PQSupportOn SMSubscribe
+    get bob =##> \case ("", c, ERR (AGENT A_VERSION)) -> c == aliceId; _ -> False
+
+testRetriedContactJoinVersion :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testRetriedContactJoinVersion ps = do
+  a <- getAgentA
+  b <- getAgentB
+  mapM_ @[] (`setE2EVersionSwitches` E2EVersionSwitches True) [a, b]
+  withServer2 ps $ do
+    (qInfo, aliceId) <- withServer1 ps $ runRight $ do
+      (_, CCLink qInfo Nothing) <- A.createConnection a NRMInteractive 1 True True SCMContact Nothing Nothing IKPQOn False SMSubscribe
+      (aliceId, _) <- A.prepareConnectionToJoin b 1 True qInfo PQSupportOn
+      pure (qInfo, aliceId)
+    ("", "", DOWN _ _) <- nGet a
+    Left _ <- runExceptT $ A.joinConnection b NRMInteractive 1 aliceId True qInfo "bob's connInfo" PQSupportOn SMSubscribe
+    setE2EVersionSwitches b $ E2EVersionSwitches False
+    withServer1 ps $ runRight_ $ do
+      ("", "", UP _ _) <- nGet a
+      _ <- A.joinConnection b NRMInteractive 1 aliceId True qInfo "bob's connInfo" PQSupportOn SMSubscribe
+      ("", _, A.REQ invId _ _ "bob's connInfo" _ _) <- get a
+      (bobId, _) <- A.prepareConnectionToAccept a 1 True invId PQSupportOn
+      _ <- acceptContact a 1 bobId True invId "alice's connInfo" PQSupportOn SMSubscribe
+      ("", _, A.CONF confId _ _ "alice's connInfo") <- get b
+      allowConnection b aliceId confId "bob's connInfo"
+      get a ##> ("", bobId, A.INFO PQSupportOn "bob's connInfo")
+      get a ##> ("", bobId, A.CON PQEncOn)
+      get b ##> ("", aliceId, A.CON PQEncOn)
+      codes <- getConnectionVerifyCodes a bobId
+      liftIO $ isJust (codeTranscript $ verifyCodes codes) `shouldBe` True
+  disposeAgentClient a
+  disposeAgentClient b
 
 testChangedOffer :: (HasCallStack, HasTestEnv) => IO ()
 testChangedOffer =
