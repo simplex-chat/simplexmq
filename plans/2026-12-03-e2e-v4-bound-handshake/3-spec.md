@@ -32,7 +32,7 @@ data E2EVersionSwitches = E2EVersionSwitches
 -- the range offered in new offers, key sets and ratchet key messages, and the maximum of choices (R9, R10, R13)
 offeredE2EVRange :: VersionRangeE2E -> E2EVersionSwitches -> VersionRangeE2E
 offeredE2EVRange supported E2EVersionSwitches {version4On, refuseVersion3}
-  | refuseVersion3 = 4..4
+  | refuseVersion3 = supported, its minimum raised to 4 -- 4..4
   | version4On = supported -- 3..4
   | otherwise = supported, its maximum capped at 3 -- 3..3, or a configured range of an earlier release
 ```
@@ -303,7 +303,7 @@ Down: the columns dropped in reverse order. Absent values are read as R17 states
 Offers and choices (R5, R9, R10, R13):
 - `createConnReq`, `prepareLinkData`, `prepareInvitationLink'`, `mkJoinInvitation`, `newConnToJoin`: the offered range from the switches; the invitation as created stored as `KOInvitation` in `ratchets.e2e_offer` in the transaction that stores its keys.
 - `connReqWithShortLink`: with `IKPQOn`, the KEM key is removed from the full link only when the offered range's maximum is 3 (R1).
-- `compatibleInvitationUri`, `compatibleContactUri`: compatible version against the offered range; with the refusal on, an offer whose maximum is below 4 is refused with `A_VERSION`.
+- `compatibleInvitationUri`, `compatibleContactUri`: compatible version against the offered range; with the refusal on, an offer whose maximum is below 4 is refused with `A_VERSION`. At join (`joinConnAsync`, `startJoinInvitation`, `joinConnSrv'`), the offer of a connection with a prepared reply is checked against the range from the reply's version to its kept maximum (`getJoinE2EVRange`), so that a reply prepared before the refusal is turned on is sent (R5, R13).
 - `createRatchet_` and `initRcvRatchet_` take the offer as `Maybe TranscriptOffer`, `Nothing` on path 3 until commit 5; `setupDerivation` gives `RDerivationV4 th` when version 4 is chosen and the offer is given, else `RDerivationV3`.
 - `createRatchet_`: `maxSupported` = offered maximum; with version 4 chosen, `th` from `invitationOffer` of the parsed offer and the reply parameters.
 - `maxSupported` of every new ratchet is the maximum that its agent offered or sent, as it is the `ownMax` of the version check and the header maximum of the first message: in `createRatchet_` (A:1491) and for the path-3 requester (A:1575-1576), the offered maximum; in `initRcvRatchet_` (A:3802), the maximum of the kept offer or key set; in `newRatchetKey` (A:4055), the own maximum sent in `ratchetInfo`.
@@ -361,7 +361,7 @@ Functions for the new columns: `createRatchetX3dhKeys` stores the kept offer wit
 | R9, R10 | the version matrix: off/off, off/on, on/off, on/on on paths 1-4 gives 3, 3, 3, 4; switching off keeps version-4 connections working; headers of version-3 ratchets carry maximum 3 with version 4 off | FunctionalAPITests |
 | R11 | existing version-3 connections stay at version 3 after the switch is turned on, until renegotiation | FunctionalAPITests |
 | R12 | `codeTranscript` equal on both sides of a version-4 connection, absent at version 3; `upgradeVersion4` true only for a version-3 connection with both agents on | FunctionalAPITests |
-| R13 | with the refusal on: offers 4..4; an offer with maximum 3 is refused with `A_VERSION`; renegotiation with a version-3 agent is made at version 3 (Q3 a) | FunctionalAPITests |
+| R13 | with the refusal on: offers 4..4; an offer with maximum 3 is refused with `A_VERSION`; setups with an agent with version 4 on are made at version 4 on paths 1-3; a setup prepared before the refusal is turned on is completed at version 3 on paths 1-3; renegotiation with a version-3 agent is made at version 3 (Q3 a) | FunctionalAPITests |
 | R14 | `ratchetInfo` encodings with and without `maxVersion`, and its parse by today's parser (trailing bytes skipped); renegotiation at the lower maximum in the matrix | ConnectionRequestTests, FunctionalAPITests |
 | R15 | key sets created with the offered range; republication when the range changes; `published_at` set after acceptance; three newer published key sets remove an older one; `addressKeySetOutdated` | FunctionalAPITests |
 | R16 | a renegotiation whose first message is refused leaves the state Required, and messages under that ratchet are not decrypted | FunctionalAPITests |

@@ -267,6 +267,7 @@ import Simplex.Messaging.Crypto.Ratchet
     VersionE2E,
     VersionRangeE2E,
     pqRatchetE2EEncryptVersion,
+    transcriptE2EEncryptVersion,
     data PQSupportOff,
     data PQSupportOn,
   )
@@ -1470,11 +1471,15 @@ instance Encoding RatchetKeyMessage where
   smpEncode (RatchetKeyMessage e2eParams maxVersion) = smpEncode (e2eParams, maxVersion)
   smpP = RatchetKeyMessage <$> smpP <*> smpP
 
-newtype E2EVersionSwitches = E2EVersionSwitches {version4On :: Bool}
+data E2EVersionSwitches = E2EVersionSwitches
+  { version4On :: Bool,
+    refuseVersion3 :: Bool
+  }
   deriving (Eq, Show)
 
 offeredE2EVRange :: VersionRangeE2E -> E2EVersionSwitches -> VersionRangeE2E
-offeredE2EVRange supported E2EVersionSwitches {version4On}
+offeredE2EVRange supported E2EVersionSwitches {version4On, refuseVersion3}
+  | refuseVersion3 = fromMaybe supported $ safeVersionRange transcriptE2EEncryptVersion (maxVersion supported)
   | version4On = supported
   | otherwise = fromMaybe supported $ safeVersionRange (minVersion supported) (min pqRatchetE2EEncryptVersion $ maxVersion supported)
 

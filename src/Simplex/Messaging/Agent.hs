@@ -674,6 +674,12 @@ getOfferedE2EVRange AgentClient {e2eVersionSwitches} = do
   supported <- asks $ e2eEncryptVRange . config
   offeredE2EVRange supported <$> readTVarIO e2eVersionSwitches
 
+getJoinE2EVRange :: AgentClient -> ConnId -> AM CR.VersionRangeE2E
+getJoinE2EVRange c connId =
+  withStore' c (`getSndRatchet` connId) >>= \case
+    Right (CR.Ratchet {rcVersion = CR.RatchetVersions {current, maxSupported}}, _) -> pure $ fromMaybe (versionToRange current) $ safeVersionRange current maxSupported
+    Left _ -> lift $ getOfferedE2EVRange c
+
 pqRatchetE2EVRange :: CR.VersionRangeE2E
 pqRatchetE2EVRange = versionToRange CR.pqRatchetE2EEncryptVersion
 
@@ -903,12 +909,12 @@ joinConnAsync :: AgentClient -> ACorrId -> Bool -> ConnId -> Bool -> ConnectionR
 joinConnAsync c corrId updateConn connId enableNtfs cReqUri@CRInvitationUri {} cInfo pqSupport subMode = do
   when updateConn $ throwE $ CMD PROHIBITED "joinConnAsync: updateConn not allowed for invitation URI"
   withInvLock c (strEncode cReqUri) "joinConnAsync" $
-    lift (compatibleInvitationUri cReqUri =<< getOfferedE2EVRange c) >>= \case
+    (lift . compatibleInvitationUri cReqUri =<< getJoinE2EVRange c connId) >>= \case
       Just _ ->
         enqueueCommand c corrId connId Nothing $ AClientCommand $ JOIN (JRConnReq enableNtfs (ACR sConnectionMode cReqUri) pqSupport) subMode cInfo
       Nothing -> throwE $ AGENT A_VERSION
 joinConnAsync c corrId updateConn connId enableNtfs cReqUri@CRContactUri {} cInfo pqSupport subMode =
-  lift (compatibleContactUri cReqUri =<< getOfferedE2EVRange c) >>= \case
+  (lift . compatibleContactUri cReqUri =<< getJoinE2EVRange c connId) >>= \case
     Just (_, _, Compatible connAgentVersion) -> do
       when updateConn $ withStore' c $ \db -> updateNewConnJoin db connId connAgentVersion pqSupport enableNtfs
       enqueueCommand c corrId connId Nothing $ AClientCommand $ JOIN (JRConnReq enableNtfs (ACR sConnectionMode cReqUri) pqSupport) subMode cInfo
@@ -1505,7 +1511,7 @@ joinConn c nm userId connId enableNtfs cReq cInfo pqSupport subMode = do
 
 startJoinInvitation :: AgentClient -> UserId -> ConnId -> Maybe SndQueue -> Bool -> ConnectionRequestUri 'CMInvitation -> PQSupport -> AM ((ConnData, SndQueue), (Maybe (CR.SndE2ERatchetParams 'C.X448), Maybe SMP.LinkId))
 startJoinInvitation c userId connId sq_ enableNtfs cReqUri pqSupport = do
-  offeredVR <- lift $ getOfferedE2EVRange c
+  offeredVR <- getJoinE2EVRange c connId
   lift (compatibleInvitationUri cReqUri offeredVR) >>= \case
     Just (qInfo, Compatible e2eRcvParams, Compatible connAgentVersion) -> do
       -- this case avoids re-generating queue keys and subsequent failure of SKEY that timed out
@@ -1618,7 +1624,7 @@ joinConnSrv' c nm userId connId enableNtfs inv@CRInvitationUri {} cInfo pqSup su
       secureConfirmQueue c nm cData rq_ sq srv cInfo e2eSndParams subMode
         >>= (mapM_ (delInvSL c connId srv) lnkId_ $>)
 joinConnSrv' c nm userId connId enableNtfs cReqUri@(CRContactUri addrData addrKeys_) cInfo pqSupport subMode srv mkInner = do
-  offeredVR <- lift $ getOfferedE2EVRange c
+  offeredVR <- getJoinE2EVRange c connId
   lift (compatibleContactUri cReqUri offeredVR) >>= \case
     Just (qInfo, ratchet_, Compatible v) ->
       withInvLock c (strEncode cReqUri) "joinConnSrv" $ do

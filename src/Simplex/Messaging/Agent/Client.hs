@@ -537,7 +537,7 @@ newAgentClient clientId InitialAgentServers {smp, ntf, xftp, entitlements, netCf
   xftpClients <- TM.emptyIO
   userEntitlements <- newTVarIO entitlements
   useNetworkConfig <- newTVarIO (slowNetworkConfig netCfg, netCfg)
-  e2eVersionSwitches <- newTVarIO E2EVersionSwitches {version4On = False}
+  e2eVersionSwitches <- newTVarIO E2EVersionSwitches {version4On = False, refuseVersion3 = False}
   userNetworkInfo <- newTVarIO $ UserNetworkInfo UNOther True
   userNetworkUpdated <- newTVarIO Nothing
   subscrConns <- newTVarIO S.empty
