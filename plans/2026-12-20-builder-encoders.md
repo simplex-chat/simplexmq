@@ -28,31 +28,31 @@ Census of one message, simplexmq b1b0efd7, GHC 9.14.2, bytestring 0.12.2.0, cryp
 
 An object of 3,277 B or more is a large object (80% of a 4 KiB block).
 Small pinned bytes are the filled bytes of small pinned blocks; every `smpEncode` of a field and every `encodeWord16` allocates one now (bytestring Data/ByteString/Internal/Type.hs:781-782).
-After pull request 1, `smpEncode` of a field allocates no pinned memory, except the library outputs of section "ByteStrings that remain": a `SizedBuilder` is an ordinary heap value, moved by the copying collector; pinned memory is allocated by `buildBytes`, padding, crypto outputs and those instances.
-The tables below count large objects; small pinned bytes are measured after each pull request.
+After the change, `smpEncode` of a field allocates no pinned memory, except the library outputs of section "ByteStrings that remain": a `SizedBuilder` is an ordinary heap value, moved by the copying collector; pinned memory is allocated by `buildBytes`, padding, crypto outputs and those library outputs.
+The tables below count large objects; small pinned bytes are measured before and after the change.
 
 ## Encoders of a sent message
 
 Large pinned objects per call, census micro entries (150 B, PQ off; 12,000 B where it differs).
-"After" counts the objects left after pull requests 1–3.
+"After" counts the objects left after the whole change; "Part" names the part of the change that removes each object (section "Pull requests").
 
-| Step | Code (master 72406cfd) | Now | After | Objects left |
-|---|---|---|---|---|
-| S01 AgentMessage encoded at enqueue, hashed | Agent.hs:2570-2571, 2582-2586 | 0 (2 at 12,000 B) | 0 (1) | the encoding, input of `sha256Hash` |
-| S01 AgentMessage encoded at delivery | Agent.hs:2653 | 0 (2) | 0 (0) | |
-| S07+S08 `rcEncryptMsg`: pad, AES-GCM, `EncRatchetMessage` | Ratchet.hs:961-965, 773-775; Crypto.hs:1069-1073, 1113-1119 | 5 | 3 | padded plaintext; ciphertext; `EncRatchetMessage` |
-| S09 `AgentMsgEnvelope` | Agent.hs:2656-2658; Agent/Protocol.hs:897-903 | 1 | 1 | `sendAgentMessage` argument |
-| S10 `ClientMessage` | Agent/Client.hs:2138-2139; Protocol.hs:1183-1184 | 1 | 0 | |
-| S11+S12 `agentCbEncrypt`: pad, crypto_box | Agent/Client.hs:2263-2271; Crypto.hs:1322-1353 | 4 | 2 | padded plaintext; XSalsa20 output with the tag |
-| S13 `ClientMsgEnvelope` | Agent/Client.hs:2271; Protocol.hs:1159-1161 | 1 | 1 | `SEND` body |
-| S14 `encodeTransmissionForAuth` of `SEND` | Client.hs:1428-1433; Protocol.hs:1907, 2420-2438 | 3 | 1 | `tForAuth`, input of the authenticator or signature |
-| S15 `cbAuthenticate` | Client.hs:1450-1467; Crypto.hs:1399-1400 | 0 | 0 | |
-| S16 `tEncodeBatch1` | Client.hs:1382; Protocol.hs:557-566, 2405-2415 | 3 | 0 | |
-| S17+S18 `tPutBlock`: pad, secret_box | Client.hs:675-680; Protocol.hs:2365-2371; Transport.hs:724-731 | 4 | 2 | padded block; XSalsa20 output with the tag |
-| T01 TLS send of a block | Transport.hs:453-455; `tls` | 8 | 8 | section "TLS records" |
-| sum of encoders (S01–S18) | | 22 (26) | 10 (11) | |
+| Step | Code (master 72406cfd) | Now | After | Part | Objects left |
+|---|---|---|---|---|---|
+| S01 AgentMessage encoded at enqueue, hashed | Agent.hs:2570-2571, 2582-2586 | 0 (2 at 12,000 B) | 0 (1) | builders 0 (1) | the encoding, input of `sha256Hash` |
+| S01 AgentMessage encoded at delivery | Agent.hs:2653 | 0 (2) | 0 (0) | builders 0 (2) | |
+| S07+S08 `rcEncryptMsg`: pad, AES-GCM, `EncRatchetMessage` | Ratchet.hs:961-965, 773-775; Crypto.hs:1069-1073, 1113-1119 | 5 | 2 | builders 2, message bodies 1 | padded plaintext; ciphertext |
+| S09 `AgentMsgEnvelope` | Agent.hs:2656-2658; Agent/Protocol.hs:897-903 | 1 | 0 | message bodies 1 | |
+| S10 `ClientMessage` | Agent/Client.hs:2138-2139; Protocol.hs:1183-1184 | 1 | 0 | builders 1 | |
+| S11+S12 `agentCbEncrypt`: pad, crypto_box | Agent/Client.hs:2263-2271; Crypto.hs:1322-1353 | 4 | 2 | builders 1, Headroom 1 | padded plaintext; XSalsa20 output with the tag |
+| S13 `ClientMsgEnvelope` | Agent/Client.hs:2271; Protocol.hs:1159-1161 | 1 | 1 | | `SEND` body (section "Message bodies") |
+| S14 `encodeTransmissionForAuth` of `SEND` | Client.hs:1428-1433; Protocol.hs:1907, 2420-2438 | 3 | 1 | transmissions 2 | `tForAuth`, input of the authenticator or signature |
+| S15 `cbAuthenticate` | Client.hs:1450-1467; Crypto.hs:1399-1400 | 0 | 0 | | |
+| S16 `tEncodeBatch1` | Client.hs:1382; Protocol.hs:557-566, 2405-2415 | 3 | 0 | transmissions 3 | |
+| S17+S18 `tPutBlock`: pad, secret_box | Client.hs:675-680; Protocol.hs:2365-2371; Transport.hs:724-731 | 4 | 2 | builders 1, Headroom 1 | padded block; XSalsa20 output with the tag |
+| T01 TLS send of a block | Transport.hs:453-455; `tls` | 8 | 8 | | section "TLS records" |
+| sum of encoders (S01–S18) | | 22 (26) | 8 (9) | builders 5 (8), Headroom 2, transmissions 5, message bodies 2 | |
 
-Per sent message: 37 → 25 large objects at 150 B, 44 → 29 at 12,000 B (estimate from the micro entries; measured after each pull request).
+Per sent message: 37 → 23 large objects at 150 B, 44 → 27 at 12,000 B (estimate from the micro entries; measured before and after the change).
 With a service certificate, `authTransmission` copies `tForAuth` once more (`fp <> t`, Client.hs:1465), as now.
 
 ### Proxied send
@@ -71,12 +71,12 @@ The census measured direct sends only. Counts by code reading, per message, afte
 
 ## Encoders of a message received by GET (NSE)
 
-| Step | Code | Now | After |
-|---|---|---|---|
-| `GET` command block: transmission, pad, secret_box | Client.hs:909-913, 1371-1382; Transport.hs:724-731 | 5 | 2 |
-| `ACK` command block (R13, S19) | Client.hs:1112-1116 | 5 | 2 |
-| TLS send of the two blocks (T01) | | 16 | 16 (section "TLS records") |
-| copy of each received transmission with the session ID (R02) | Protocol.hs:1836 | 1 | 0 |
+| Step | Code | Now | After | Part |
+|---|---|---|---|---|
+| `GET` command block: transmission, pad, secret_box | Client.hs:909-913, 1371-1382; Transport.hs:724-731 | 5 | 2 | builders 2, Headroom 1 |
+| `ACK` command block (R13, S19) | Client.hs:1112-1116 | 5 | 2 | builders 2, Headroom 1 |
+| TLS send of the two blocks (T01) | | 16 | 16 (section "TLS records") | |
+| copy of each received transmission with the session ID (R02) | Protocol.hs:1836 | 1 | 0 | received transmission 1 |
 
 The `GET` block has no micro entry; its count is taken from the `ACK` block entry S19 (harness line 367).
 Per NSE message: 46 → 39 large objects.
@@ -87,7 +87,7 @@ Of the other 19 objects, 8 are TLS receive of two blocks (T02), 2 block decrypti
 Code at 9a6f7a6d9.
 The SMP server delivers `MSG` and responses by `tPut` of `encodeTransmission` (Server.hs:1293; Protocol.hs:2356-2371, 2428-2433), with `encodeProtocol` of `BrokerMsg` (Protocol.hs:2033), and encrypts each delivered message body with `cbEncryptMaxLenBS`, which pads with `padMaxLenBS` (Server.hs:2300; Crypto.hs:1153-1157, 1345-1346).
 The relay's forwarded responses use `batchTransmissions` of `encodeTransmission` (Server.hs:2232); the notification server uses `tPut` of `encodeTransmission` (Notifications/Server.hs:796).
-Pull requests 1–3 apply to these paths: per delivered message, the message body is padded in place with its tag in place, and the transmission and batch are written into the padded block.
+The parts builders, Headroom and transmissions apply to these paths: per delivered message, the message body is padded in place with its tag in place, and the transmission and batch are written into the padded block.
 The census does not measure the server.
 ServerTests, SMPProxyTests and BatchingTests check the server's blocks against the client's parser.
 
@@ -187,8 +187,8 @@ buildBytes (SizedBuilder n b) = LB.toStrict $ toLazyByteStringWith (untrimmedStr
 - `bytes` copies its ByteString (`byteStringCopy`): bytestring's `byteString` inserts a ByteString over 8,160 B as its own chunk (Builder/Internal.hs:1017, 1037-1038), which would split the buffer.
 - `buildBytes` allocates one buffer of `n` bytes, the first buffer of `untrimmedStrategy n n` (Builder/Internal.hs:1091-1095; `sanitize`, at least 8 bytes, 1076-1079), and returns its one chunk: `untrimmedStrategy` never trims the last buffer (Builder/Internal.hs:204-209, 239-243), and `LB.toStrict` of a single chunk does not copy (Lazy/Internal.hs:335-336).
 - `buildBytes` of an empty builder allocates nothing; `sanitize 0` would allocate 8 bytes.
-- `toBuilder` is used where bytestring's `Builder` takes an `smpEncode`: simplex-chat Remote/Protocol.hs:274 and Remote/Transport.hs:33 in pull request 1; Server.hs:2416, 2523 and Server/MsgStore/Postgres.hs:289, which take `strEncode`, also in pull request 1.
-- tests/CoreTests/EncodingTests.hs defines its own `int64` (lines 29-30) and imports Simplex.Messaging.Encoding without a list (line 18): pull request 1 imports it `hiding (int64)` there. No other exported name clashes in simplexmq src, tests and apps or in simplex-chat src and tests (independent review of 74f4555fd).
+- `toBuilder` is used where bytestring's `Builder` takes an `smpEncode`: simplex-chat Remote/Protocol.hs:274 and Remote/Transport.hs:33; Server.hs:2416, 2523 and Server/MsgStore/Postgres.hs:289, which take `strEncode`.
+- tests/CoreTests/EncodingTests.hs defines its own `int64` (lines 29-30) and imports Simplex.Messaging.Encoding without a list (line 18): the change imports it `hiding (int64)` there. No other exported name clashes in simplexmq src, tests and apps or in simplex-chat src and tests (independent review of 74f4555fd).
 
 The length is carried because 4 kinds of site need it before the content or need an exact buffer:
 
@@ -204,20 +204,25 @@ Every value on the send path from `EncRatchetMessage` on is about 16 KB, so each
 
 ### Strict lengths
 
-Pull request 1 decides by measurement between two variants, which differ in one line under `StrictData` (simplexmq.cabal:354):
+The finished change decides by measurement between two variants, which differ in one line under `StrictData` (simplexmq.cabal:354):
 
 | Variant | Definition |
 |---|---|
 | strict length | `data SizedBuilder = SizedBuilder Int Builder` |
 | lazy length | `data SizedBuilder = SizedBuilder ~Int Builder` |
 
-- Hypothesis, to be tested: the strict length allocates less. A lazy length makes a `(+)` thunk per `<>`, which holds both parts' lengths until it is read, and every length is read: `buildBytes` allocates by it first, and `pad`, `largePrefixed`, `lenPrefixed` and batch fitting write it. A strict length forces `LB.length` in `lazyBytes` when the builder is made.
+Two hypotheses, both tested:
+
+- Strict length: a `<>` adds two evaluated lengths, so no chain of `(+)` thunks holds the parts until the length is read; every length is read, as `buildBytes` allocates by it first and `pad`, `largePrefixed`, `lenPrefixed` and batch fitting write it.
+- Lazy length (the user's case, 23 Dec): "evaluating length eagerly would result in early instantiation of parts and lazybytestring is stil bytestring inside". With a lazy length, the parts, such as a lazy ByteString whose chunks are strict pinned ByteStrings, are evaluated only when `buildBytes` reads the length, not when the builder is made.
+- The difference is largest where a builder is made long before it is written: the caller makes the transmission builder, and the send thread writes it after the queue `sndQ` (Client.hs:675-682). With strict lengths, the parts are evaluated before the queue and live across it.
 - Lazy inputs of encodings, all small and produced in full by their library before the encoding: aeson's `J.encode` (Protocol.hs:1803; Server/QueueStore.hs:310; Server/QueueStore/QueueInfo.hs:84; Agent/Protocol.hs:2295; RemoteControl/Invitation.hs:73) and `encodeASN1 DER` of keys (Crypto.hs:1566). Writing them copies them in full anyway.
 - No file data passes through `smpEncode` or `strEncode`: XFTP encrypts file chunks outside the encodings; its encodings there are the length (`smpEncode len`, Crypto/Lazy.hs:77) and the file header (FileTransfer/Crypto.hs:43-44). Forcing a length at construction changes no streaming.
-- Measurement: the census harness (fork branch `ep/encoders-census`, tests/EncodersCensus.hs) on the pull request's head, once per variant, as two fork branches that differ in that line, run by workflow encoders-census.yml.
+- Measurement: the census harness (fork branch `ep/encoders-census`, tests/EncodersCensus.hs) on the finished change, once per variant, as two fork branches that differ in that line, run by workflow encoders-census.yml.
 - Measured per message, for each window and micro entry: allocated bytes, large pinned objects and bytes, small pinned bytes.
+- The send window covers the queue path: `A.sendMessage` through the SMP client's send thread (tests/EncodersCensus.hs:467). The harness adds `max_live_bytes` and `max_mem_in_use_bytes` of `RTSStats` (GHC.Stats, which it reads at 578 and 585) to each window.
 - Time per message: the windows record their wall time (`seconds`, tests/EncodersCensus.hs:593); the harness adds the time of each micro entry by `getMonotonicTimeNSec` (GHC.Clock), as micro entries record no time now (tests/EncodersCensus.hs:157-176). simplexmq has no benchmark suite (simplexmq.cabal has no `benchmark` stanza).
-- The variant with fewer allocated bytes and pinned objects per message is kept; time per message decides between equal ones. The pull request body states both results.
+- The variant with fewer allocated bytes, pinned objects and live bytes per message is kept; time per message decides between equal ones. The pull request body states both results.
 
 ### Encoding class
 
@@ -230,7 +235,7 @@ class Encoding a where
 ```
 
 - Every instance writes into the builder; every instance and caller uses the same `smpEncode`, `<>` and string literals; an instance that composes `smpEncode` of its fields is unchanged.
-- The length-prefixed forms are defined once, in Encoding.hs, and used by every instance and by the batch of pull request 3:
+- The length-prefixed forms are defined once, in Encoding.hs, and used by every instance and by the batch (section "Protocol encoding"):
 
 ```haskell
 lenPrefixed :: SizedBuilder -> SizedBuilder
@@ -243,16 +248,16 @@ largePrefixed b = word16 (fromIntegral $ builderLength b) <> b
 - Changed instances in Encoding.hs: `Char` (`char`), `Word16`, `Word32`, `Int64` (`int64`, the bytes of `w32` of the high word and the low word), `ByteString` (`lenPrefixed . bytes`), `ShortByteString` (`lenPrefixed . shortBytes`, the length prefix of master's `smpEncode . SB.fromShort`), `Maybe` (`"1" <> smpEncode a`), `Tail` (`bytes`), `Large` (`largePrefixed . bytes`), `Text` (`lenPrefixed . text`), `String` (`lenPrefixed . fromString`), `smpEncodeList` and the tuple instances (`mconcat` in place of `B.cons` and `B.concat`).
 - `fromIntegral` truncates the length as master's `lenEncode` and `fromIntegral` do (Encoding.hs:116-118, 143).
 - A ByteString is produced by `buildBytes` only where bytes are consumed; the compiler finds every such site, listed in section "Uses".
-- Pull request 1 adds a rule to contributing/CODE.md, section "Encodings": an `Encoding` instance composes forms with `<>` and calls no `buildBytes`; `buildBytes` is called only where bytes are consumed.
+- The change adds a rule to contributing/CODE.md, section "Encodings": an `Encoding` instance composes forms with `<>` and calls no `buildBytes`; `buildBytes` is called only where bytes are consumed.
 
-Instances outside Encoding.hs edited in pull request 1, as their encodings are ByteStrings or ByteString functions (paths under src/Simplex/Messaging):
+Instances outside Encoding.hs edited by hand, as their encodings are ByteStrings or ByteString functions (paths under src/Simplex/Messaging):
 
 | Instance | Code | Edit |
 |---|---|---|
 | `IV`, `CbNonce` | Crypto.hs:987, 1473 | `bytes` |
 | `AuthTag` | Crypto.hs:1008 | `byteArray . unAuthTag` |
 | public keys | Crypto.hs:595, 632, 1565-1566 | `lenPrefixed . lazyBytes` of `encodeASN1 DER`, without `toStrict` |
-| signatures | Crypto.hs:851 | `lenPrefixed . byteArray` of crypton's signature, in place of `smpEncode . signatureBytes` |
+| signatures | Crypto.hs:833-835, 850-851, 876-878 | `CryptoSignature` gains `signatureBuilder :: s -> SizedBuilder`: `byteArray` of crypton's `Ed25519.Signature` and `Ed448.Signature`, both `ByteArrayAccess` (crypton 2.3.0 Crypto/PubKey/Ed25519.hs:64-65, Ed448.hs:68-69), `mempty` for `Nothing`; the instance is `lenPrefixed . signatureBuilder`; `signatureBytes` stays for library inputs: base64 in `strEncode` (838) and x509 signing (1228) |
 | KEM secret key, public key, ciphertext | Crypto/SNTRUP761/Bindings.hs:105, 113, 121 | `largePrefixed . byteArray`, in place of `smpEncode . Large . BA.convert` |
 | KEM shared key | Crypto/SNTRUP761/Bindings.hs:125 | `lenPrefixed . byteArray`, in place of `smpEncode . BA.convert` |
 | secp256k1 signature | Crypto/Secp256k1.hs:99 | `bytes rsR <> bytes rsS <> word8 (27 + rsRecId)` |
@@ -265,7 +270,7 @@ Instances outside Encoding.hs edited in pull request 1, as their encodings are B
 | `SignedObject` | Crypto.hs:1290 | `bytes` of `X.encodeSignedObject` |
 | `Entitlement` | Crypto/Entitlement.hs:77 | `strEncode` returns `SizedBuilder` (section "StrEncoding"); `text` in place of `encodeUtf8` |
 | `crClientData` | Agent/Protocol.hs:1267 | `text` in place of `encodeUtf8` |
-| `smpEncode` through `strEncode` | Protocol.hs:1810; SimplexName.hs:140; Transport/Client.hs:79; Agent/Protocol.hs:904; Crypto/Entitlement.hs:77 | composes: `strEncode` returns `SizedBuilder` in the same pull request |
+| `smpEncode` through `strEncode` | Protocol.hs:1810; SimplexName.hs:140; Transport/Client.hs:79; Agent/Protocol.hs:904; Crypto/Entitlement.hs:77 | composes: `strEncode` returns `SizedBuilder` |
 | `legacyEncodeServer`, used by `SMPQueueInfo` | Protocol.hs:1418-1435; Agent/Protocol.hs:1451 | returns `SizedBuilder` |
 | `RLPItem` | Eth/RLP.hs:21-33 | rewritten, below |
 
@@ -286,7 +291,7 @@ Each remaining ByteString inside an encoding is a library boundary or a stored v
 | stored values of our types: `IV`, `CbNonce`, `Address`, secp256k1 `rsR` and `rsS`, `Tail`, the `ByteString` and `Large` instances, decoded bodies | Crypto.hs:987, 1473; Eth/Address.hs:53; Crypto/Secp256k1.hs:99; Encoding.hs | produced by crypton (random bytes, crypto outputs) or by attoparsec (decoded slices); `bytes` copies them and allocates nothing | 0 new |
 | `encodeASN1 DER` of keys | crypton-asn1-encoding 0.11.0 (simplexmq.cabal:436): `putHeader`, `B.concat` (src/Data/ASN1/Serialize.hs:86-87); `L.fromChunks` (src/Data/ASN1/BinaryEncoding/Writer.hs:28-41) | the library returns a lazy ByteString; `lazyBytes` copies it without `toStrict` | the library's small objects for 1 key per ratchet header (`msgDHRs`, Crypto/Ratchet.hs:733-734); no large object |
 | aeson's `J.encode` | Protocol.hs:1803; Server/QueueStore.hs:310; Server/QueueStore/QueueInfo.hs:84; Agent/Protocol.hs:2295; RemoteControl/Invitation.hs:73 | the library returns a lazy ByteString; `lazyBytes` copies it without `LB.toStrict` | 0 |
-| `X.encodeSignedObject` | Crypto.hs:1290 | x509 returns the signed object's bytes | 0; handshakes |
+| `X.encodeSignedObject` | Crypto.hs:1290 | a field of x509's `SignedExact` that holds the signed structure's bytes (crypton-x509 1.11.1, simplexmq.cabal:438, Data/X509/Signed.hs:78, set at 212); `bytes` copies it | 0; handshakes |
 | query strings (`QSP`) | Agent/QueryString.hs:19-30, used by links (Agent/Protocol.hs:1238-1247; FileTransfer/Description.hs:285-288; RemoteControl/Invitation.hs:73) | http-types' `renderSimpleQuery` takes and returns ByteStrings (`Q.SimpleQuery`): each value is `buildBytes` of its builder, and the result is written by `bytes` | 0; links |
 
 `encodeUtf8` (text's, Data.Text.Encoding) in simplexmq src at 9a6f7a6d9: 92 lines without imports and comments.
@@ -299,7 +304,7 @@ Each remaining ByteString inside an encoding is a library boundary or a stored v
 | input of another library: hashing, x509, HTTP headers, BBS signing, SQLite and LibPQ, PostgreSQL connection strings | 13 | stays: library input |
 | values of our types typed ByteString, not encodings: server web page templates (`render`, Server/Web.hs:349), config fields, the error text of `SEInternal`, a word map's keys | 25 | unchanged in this plan: data types outside the encodings |
 
-- Feeds an encoding, `text` in pull request 1: FileTransfer/Types.hs:320, 321; Messaging/Protocol.hs:1669, 1701, 2185, 2217, 2298, 2299, 2336, 2337, 2341; Messaging/Encoding.hs:171; Messaging/SimplexName.hs:126; Messaging/Agent/Protocol.hs:1267; Messaging/Crypto/Entitlement.hs:77; Messaging/Encoding/String.hs:115; RemoteControl/Types.hs:102 (paths under src/Simplex).
+- Feeds an encoding, `text`: FileTransfer/Types.hs:320, 321; Messaging/Protocol.hs:1669, 1701, 2185, 2217, 2298, 2299, 2336, 2337, 2341; Messaging/Encoding.hs:171; Messaging/SimplexName.hs:126; Messaging/Agent/Protocol.hs:1267; Messaging/Crypto/Entitlement.hs:77; Messaging/Encoding/String.hs:115; RemoteControl/Types.hs:102 (paths under src/Simplex).
 - http-types' query string: FileTransfer/Description.hs:288; Messaging/Agent/Protocol.hs:1247.
 - Parser and decoder inputs: the `FromField` instances (Notifications/Protocol.hs:439, 633; Notifications/Types.hs:186; Notifications/Server/Store/Postgres.hs:777, 782, 786, 798; Server/QueueStore.hs:354, 358; Server/QueueStore/Postgres.hs:909, 919, 932; Server/QueueStore/QueueInfo.hs:67; Agent/Protocol.hs:647, 679, 712, 778; Agent/Store/AgentStore.hs:2222, 2230, 2242; SimplexName.hs:165); JSON parsers (Notifications/Protocol.hs:466, 642; Agent/Protocol.hs:1387; Encoding/String.hs:261; Util.hs:364); INI and CLI values (FileTransfer/Server/Main.hs:236; Server/Main.hs:347, 570, 729, 1022; Server/CLI.hs:378); base64 and base16 inputs (Server/Reports.hs:83; Notifications/Server/Store/Postgres.hs:243); a link parser (Server/Web/Reports.hs:589); under src/Simplex/Messaging.
 - Other library inputs: SimplexName.hs:87 (Keccak); Notifications/Server/Push/APNS.hs:361 (HTTP header); Transport/Credentials.hs:65 (x509); Server/CLI.hs:431, 432 (PostgreSQL); Server/Web/Reports.hs:326 (password comparison); Server/Names/HttpResolver.hs:108, 110, 118 (HTTP); Agent/Store/SQLite.hs:215 (SQLite C string); Agent/Store/Postgres/Migrations.hs:55 (LibPQ); Crypto/Entitlement.hs:105 (BBS disclosed messages); Notifications/Protocol.hs:467 (the push token as `ShortByteString`); under src/Simplex/Messaging.
@@ -309,12 +314,11 @@ Each remaining ByteString inside an encoding is a library boundary or a stored v
 
 ### StrEncoding
 
-- Pull request 1 changes `strEncode :: a -> SizedBuilder` with `smpEncode`: every instance of both classes writes into the builder, and a form defined through the other class composes (`strEncode = smpEncode` at 13 lines, `smpEncode` through `strEncode` at 5 lines, section "Uses").
-- The split into a later pull request is dropped: it kept 18 conversions between ByteString and builder for its duration, against "every instance writes into the builder".
+- The change makes `strEncode :: a -> SizedBuilder` together with `smpEncode`: every instance of both classes writes into the builder, and a form defined through the other class composes (`strEncode = smpEncode` at 13 lines, `smpEncode` through `strEncode` at 5 lines, section "Uses").
 - It removes the concatenations of composite string forms: links, server addresses, store log lines (Server/StoreLog.hs:282), statistics (Notifications/Server/Stats.hs:243-267), and the JSON of links and keys in simplex-chat's API responses (`strToJSON`).
 - On the message path, `strEncode` encodes only an invitation's link (Agent/Protocol.hs:904), once per connection: no large object per message.
 - `strEncode` of a ByteString is `bytes . U.encode`: base64-bytestring returns a ByteString; where it is consumed alone, as in `strToJSON` of a key, `buildBytes` copies it once more than master (a small object per key in JSON, off the message path).
-- Pull request 1 lists the `strEncode` lines that produce bytes by file and line, after reading each; section "Uses" gives their counts by the text of each line.
+- The pull request lists the `strEncode` lines that produce bytes by file and line, after reading each; section "Uses" gives their counts by the text of each line.
 
 ### bshow
 
@@ -335,20 +339,32 @@ Record fields that hold an encoded message, ByteStrings on master:
 | the body of `ClientMessage` | Protocol.hs:1166, 1183-1185 | Agent/Client.hs:1956, 1963, 2122 | Agent.hs:3686 |
 | the body of `SEND` (`MsgBody`) | Protocol.hs:618, 1907, 2007 | Client.hs:1067, 1072 | Server.hs:1692, stored |
 
-- Pull request 5 gives `AgentMsgEnvelope` and `ClientMessage` a type parameter for the body: `ByteString` from the decoder, `SizedBuilder` on send.
-  - A class of the tail form with instances for `ByteString` (`bytes`, `A.takeByteString`) and `SizedBuilder` gives one `Encoding` instance per type for both parameters.
+- The part "message bodies" gives `AgentMsgEnvelope` and `ClientMessage` a type parameter for the body: `Tail` from the decoder, `TailBuilder` on send.
+  - `newtype TailBuilder = TailBuilder SizedBuilder`, with `smpEncode (TailBuilder b) = b` and `smpP = TailBuilder . bytes <$> A.takeByteString`: the tail form of a builder, as `Tail` is of a ByteString (Encoding.hs:133-139).
+  - One instance per type, `Encoding b => Encoding (AgentMsgEnvelope b)` and `Encoding b => Encoding (ClientMessage b)`, encodes the body by `smpEncode` of `b` and parses it by `smpP` of `b`.
+  - The parser of `TailBuilder` parses: it reads the rest of the input, as `Tail`'s, and `smpEncode <$> smpP` returns the bytes it read; a round-trip property tests it. Production code parses only `Tail`.
   - `rcEncryptMsg` returns the `EncRatchetMessage` builder; the sender composes it into `AgentMsgEnvelope`, then into `ClientMessage`, then into the padded buffer of `agentCbEncrypt`.
   - The receiver's types are `AgentMsgEnvelope ByteString` and `ClientMessage ByteString`: hashing and decryption read the decoded bytes, as now.
-  - Removes buffers 3 and 4 of section "Buffers that stay": 2 large objects per sent message.
+  - Removes the `EncRatchetMessage` and `AgentMsgEnvelope` buffers of master (S07, S09): 2 large objects per sent message; section "Buffers that stay" shows them as builders.
   - Cost: the two types and their 12 and 5 mentions in src (Agent.hs, Agent/Client.hs, Agent/Protocol.hs, Protocol.hs).
+
+Alternatives for the body type, with costs:
+
+| Option | Cost | Not chosen because |
+|---|---|---|
+| a type parameter, `Tail` on receive and `TailBuilder` on send (chosen) | one newtype and instance, 3 lines; the parameter on 2 types | |
+| a new class of the tail form, with instances for `ByteString` and `SizedBuilder` | a class and 2 instances | repeats `Tail`, which is already the tail form of `Encoding` |
+| an encode-only superclass of `Encoding` | `smpEncode` moves to the superclass: every instance of `Encoding`, 158 in simplexmq src and 11 in simplex-chat, splits into two instances | the largest change, for 2 types |
+| an encode-only function for the send type | none beyond the function | an encoding outside the type's instance, against contributing/CODE.md "Encodings" |
+| a sum type of bytes and builder in the field, one instance | one type; receivers read bytes through a function that builds a builder | the receiver's type admits a builder; the type parameter keeps bytes on receive by type |
 - The body of `SEND` stays a ByteString (buffer 7, 1 large object per sent message).
   - Defence: `SEND` is a constructor of the `Command` GADT (Protocol.hs:618), which the client encodes (1907), the server decodes (2007) and the server stores as the message body (Server.hs:1692). A builder body needs a type parameter on `Command` and on every type that holds a command: the transmission types of client and server and the `ProtocolEncoding` instances of SMP, NTF and XFTP.
   - The body is the `ClientMsgEnvelope` with the XSalsa20 output (buffer 6): writing it into the transmission without buffer 7 saves 1 object per sent message.
 
 ### Protocol encoding
 
-- Pull request 1: `encodeProtocol :: Version v -> msg -> SizedBuilder` in class `ProtocolEncoding` (Protocol.hs:1878); the instances' local `e = smpEncode` are unchanged. The transmission encoders keep their ByteString types and apply `buildBytes` (8 lines, section "Uses"); tests/SMPNamesTests.hs:140-149 apply `buildBytes`.
-- Pull request 3: the transmission encoders return builders, as below; `encodeProtocol` is unchanged.
+- Part "builders": `encodeProtocol :: Version v -> msg -> SizedBuilder` in class `ProtocolEncoding` (Protocol.hs:1878); the instances' local `e = smpEncode` are unchanged. The transmission encoders keep their ByteString types and apply `buildBytes` (8 lines, section "Uses"); tests/SMPNamesTests.hs:140-149 apply `buildBytes`.
+- Part "transmissions": the transmission encoders return builders, as below, and the `buildBytes` of part "builders" at those 8 lines go.
 - Instances: SMP commands and broker messages (Protocol.hs:1885, 2033), NTF (Notifications/Protocol.hs:228, 334), XFTP (FileTransfer/Protocol.hs:217, 327).
 - `TransmissionForAuth {tForAuth :: ~ByteString, tToSend :: SizedBuilder}`: `tForAuth` is built once, only when a key authorizes the command.
 - `encodeTransmission` returns a `SizedBuilder`, and `SentRawTransmission = (Maybe TAuthorizations, SizedBuilder)` (Protocol.hs:575, 2428-2433): the server's transmissions are written into the padded block, as the client's.
@@ -407,8 +423,8 @@ instance ByteArray Headroom where
 flowchart LR
   AM["AgentMessage<br>builder"] --> P1["padded plaintext<br>buffer 1"]
   P1 --> G["AES-GCM<br>ciphertext 2"]
-  G --> ERM["EncRatchetMessage<br>3"]
-  ERM --> AME["AgentMsgEnvelope<br>4"]
+  G --> ERM["EncRatchetMessage<br>builder"]
+  ERM --> AME["AgentMsgEnvelope<br>builder"]
   AME --> CM["ClientMessage<br>builder"]
   CM --> P2["padded plaintext<br>buffer 5"]
   P2 --> X1["XSalsa20 output<br>with the tag 6"]
@@ -425,7 +441,7 @@ flowchart LR
 
 - Crypto calls read and write contiguous pinned memory: buffers 1, 2, 5, 6, 8, 9 and 10.
   Each padded buffer is written once from its builder, so a crypto input costs one allocation.
-- Buffers 3, 4 and 7: record fields that hold an encoded message; pull request 5 removes 3 and 4, and 7 stays (section "Message bodies").
+- Buffer 7: the body of `SEND` (section "Message bodies"); the `EncRatchetMessage` and `AgentMsgEnvelope` of master are builders.
 - Buffer 10 goes to `cPut` as one strict chunk: `tls` sends each chunk of a lazy ByteString as its own record (tls 2.6.4 Network/TLS/Core.hs:404).
 
 ## Uses
@@ -444,21 +460,21 @@ A line inside an instance's method definition composes; other lines are read one
 Lines contain the word `smpEncode`; `smpEncodeList` alone is not counted.
 The 141 other lines of simplexmq src, without 41 lines of pragmas, the class signature and imports, and 2 comments:
 
-| What the change requires | Lines | Pull request |
+| What the change requires | Lines | Part |
 |---|---|---|
-| composes: helpers used by instances, `e = smpEncode` of `encodeProtocol`, `encodeAgentMsgStr` | 12 | 1 |
-| padded encryption input: a builder | 9 | 1 |
-| transmission encoders: `buildBytes`, then builders | 8 | 1, then 3 |
-| `strEncode` through `smpEncode`: `buildBytes`, then composes | 13 | 1, then 5 |
-| bytes: hashing, HMAC, signing | 6 | 1 |
-| bytes: unpadded encryption, nonce | 5 | 1 |
-| bytes: ByteString values, record fields, `MaxLenBS`, lengths | 19 | 1 |
-| bytes: database fields | 21 | 1 |
-| bytes: JSON | 2 | 1 |
-| bytes: text | 2 | 1 |
-| bytes: network write | 1 | 1 |
+| composes: helpers used by instances, `e = smpEncode` of `encodeProtocol`, `encodeAgentMsgStr` | 12 | builders |
+| padded encryption input: a builder | 9 | builders |
+| transmission encoders: builders | 8 | transmissions |
+| `strEncode` through `smpEncode`: composes | 13 | builders |
+| bytes: hashing, HMAC, signing | 6 | builders |
+| bytes: unpadded encryption, nonce | 5 | builders |
+| bytes: ByteString values, record fields, `MaxLenBS`, lengths | 19 | builders; 3 of them (Agent.hs:2438; Messaging/Crypto/Ratchet.hs:965; the `ClientMessage` at Agent/Client.hs:1963) builders in part "message bodies" |
+| bytes: database fields | 21 | builders |
+| bytes: JSON | 2 | builders |
+| bytes: text | 2 | builders |
+| bytes: network write | 1 | builders |
 
-Simplexmq src lines that produce bytes, each given `buildBytes` in pull request 1 (paths under src/Simplex):
+Simplexmq src lines that produce bytes, each given `buildBytes` (paths under src/Simplex):
 
 - hashing, HMAC, signing: FileTransfer/Description.hs:254 (257 composes into it); Messaging/Agent.hs:1427; Messaging/Crypto/BIP32.hs:76; Messaging/Crypto/ShortLink.hs:66, 71, 79.
 - unpadded encryption, nonce: Messaging/Client.hs:1292; Messaging/Server.hs:2243; FileTransfer/Crypto.hs:43; Messaging/Crypto/Lazy.hs:77; Messaging/Protocol.hs:733.
@@ -467,10 +483,10 @@ Simplexmq src lines that produce bytes, each given `buildBytes` in pull request 
 - JSON: Messaging/Notifications/Protocol.hs:638, 639.
 - text: Messaging/Agent/Client.hs:1300; Messaging/Server/Names.hs:75.
 - network write: RemoteControl/Client.hs:370.
-- transmission encoders, builders in pull request 3: Messaging/Protocol.hs:559, 561, 562, 2410, 2424, 2430, 2437; Messaging/Transport.hs:896.
-- `strEncode` through `smpEncode`, composes in pull request 1, as `strEncode` returns `SizedBuilder` there: Messaging/Protocol.hs:498, 957, 2226, 2300; Messaging/Notifications/Protocol.hs:550, 609, 630; Messaging/Agent/Protocol.hs:2078; Messaging/Encoding/String.hs:144, 150; Messaging/Server/QueueStore.hs:132; Messaging/Server/StoreLog.hs:121; Messaging/Crypto/Secp256k1.hs:116.
+- transmission encoders, builders in part "transmissions": Messaging/Protocol.hs:559, 561, 562, 2410, 2424, 2430, 2437; Messaging/Transport.hs:896.
+- `strEncode` through `smpEncode`, composes, as `strEncode` returns `SizedBuilder`: Messaging/Protocol.hs:498, 957, 2226, 2300; Messaging/Notifications/Protocol.hs:550, 609, 630; Messaging/Agent/Protocol.hs:2078; Messaging/Encoding/String.hs:144, 150; Messaging/Server/QueueStore.hs:132; Messaging/Server/StoreLog.hs:121; Messaging/Crypto/Secp256k1.hs:116.
 
-Padded encryption input, a builder in pull request 1: Messaging/Agent/Client.hs:1957, 1963, 2123; Messaging/Agent.hs:1591; Messaging/Crypto/Ratchet.hs:939; Messaging/Server.hs:2208; FileTransfer/Client.hs:192; FileTransfer/Server.hs:265; RemoteControl/Client.hs:313.
+Padded encryption input, a builder: Messaging/Agent/Client.hs:1957, 1963, 2123; Messaging/Agent.hs:1591; Messaging/Crypto/Ratchet.hs:939; Messaging/Server.hs:2208; FileTransfer/Client.hs:192; FileTransfer/Server.hs:265; RemoteControl/Client.hs:313.
 
 Simplexmq tests: 156 lines and 1 comment; each line consumes bytes: comparisons with expected bytes, decoders, crypto inputs; 88 of them in XFTPWebTests.hs (`shouldBe` of `smpEncode val`), then FunctionalAPITests 10, XFTPServerTests 9, CryptoTests 9, DoubleRatchetTests 9, EthCryptoTests 8, SMPNamesTests 7, EncodingTests 6, 10 in 7 other modules.
 
@@ -485,11 +501,11 @@ Simplexmq tests: 156 lines and 1 comment; each line consumes bytes: comparisons 
 The 218 other lines of simplexmq src without 2 comments, by their text: 36 pragmas and signatures, 64 text, 28 database fields, 8 JSON, 5 network writes, 3 hashing, 6 ByteString functions, 1 comparison, 28 `<>` (mostly multi-line instance definitions), 39 other, such as `B.writeFile` and lock keys.
 The 109 other lines of simplex-chat src: 5 pragmas and imports, 69 text, 11 database fields, 2 JSON, 22 other.
 `smpEncode` through `strEncode`: Messaging/Protocol.hs:1810; Messaging/SimplexName.hs:140; Messaging/Transport/Client.hs:79; Messaging/Agent/Protocol.hs:904; Messaging/Crypto/Entitlement.hs:77.
-The `strEncode` lines are listed by file and line in pull request 1, after each is read.
+The `strEncode` lines are listed by file and line in the pull request, after each is read.
 
 ## simplex-chat
 
-- Pull request 1 of simplexmq has a simplex-chat pull request at the same time (`DO NOT MERGE` until simplexmq merges): simplex-chat does not compile against the changed class.
+- One simplex-chat pull request follows the simplexmq pull request (`DO NOT MERGE` until simplexmq merges): simplex-chat does not compile against the changed classes.
 - Its 11 instance definitions and 6 lines inside them compose unchanged.
 - Its 37 other lines (without 5 imports), each given `buildBytes`, `mconcat` or `toBuilder`:
   - database fields: Protocol.hs:458; Store/Groups.hs:1658, 1740; Store/Messages.hs:261, 348, 630, 2844.
@@ -500,20 +516,19 @@ The `strEncode` lines are listed by file and line in pull request 1, after each 
   - text: View.hs:287, 288.
   - `strEncode` with `smpEncode`: Protocol.hs:226; Badges.hs:330, 332.
 - Paths are under src/Simplex/Chat.
-- Pull requests 2–4 change no type that simplex-chat uses; its pull request moves simplexmq to each merged commit.
-- The simplex-chat pull request of pull request 1 also changes its 183 `strEncode` lines and its uses of `bshow`.
-- Pull request 5 changes no type that simplex-chat uses.
+- It also changes its 183 `strEncode` lines, its uses of `bshow`, and the 15 `encodeUtf8` lines of section "ByteStrings that remain".
+- The parts Headroom, transmissions, received transmission and message bodies change no type that simplex-chat uses: it calls none of `pad`, `cbEncrypt`, `sbEncrypt`, `encryptAEAD`, `encodeTransmission`, `tPut`, `tPutBlock` (independent review of 74f4555fd).
 
 ## Output unchanged
 
-Fixtures of master's bytes, in tests/CoreTests/EncodingTests.hs, added as the first commit of pull request 1, before the class changes:
+Fixtures of master's bytes, in tests/CoreTests/EncodingTests.hs, added as the first commit of the pull request, before the class changes:
 
-- One value per constructor of each type on the paths of pull requests 1–3: the base instances, `AgentMessage`, `AMessage`, `APrivHeader`, `AgentMsgEnvelope`, `EncRatchetMessage`, `EncMessageHeader`, `ClientMessage`, `PrivHeader`, `ClientMsgEnvelope`, `PubHeader`, every SMP command and broker message, the NTF and XFTP commands and responses.
+- One value per constructor of each type on the changed paths: the base instances, `AgentMessage`, `AMessage`, `APrivHeader`, `AgentMsgEnvelope`, `EncRatchetMessage`, `EncMessageHeader`, `ClientMessage`, `PrivHeader`, `ClientMsgEnvelope`, `PubHeader`, every SMP command and broker message, the NTF and XFTP commands and responses.
 - Transmissions and batches: `encodeTransmissionForAuth`, `tEncodeBatch1`, `batchTransmissions'` of 1, 2 and 255 transmissions.
 - Padding: `pad` at lengths 0, `paddedLen - 2`, `paddedLen - 1` (error) and `maxMsgLen`, with the fill.
 - crypto_box and secret_box with a fixed key and nonce (`cbEncrypt`, `sbEncrypt`, `cbEncryptMaxLenBS`, `cbAuthenticate`); the block of `tPutBlock` is taken at `sbEncrypt` with a fixed block key and nonce and a batch of one transmission, so the fixture needs no transport.
 - `padMaxLenBS` at message lengths 0, `maxLength` and `maxLength + 1`, the last built with `unsafeMaxLenBS`, as the server's message store builds bodies (Server/MsgStore/Postgres.hs:260, read by Server.hs:2300, at 9a6f7a6d9).
-- One value per instance edited by hand in pull request 1 (section "Encoding class"): `IV`, `CbNonce`, `AuthTag`, the secp256k1 signature, `Address`, `QueueInfo`, `ClientMessage`, the name query domain, the SMP, transport and XFTP error types, `SMPQueueInfo` with `legacyEncodeServer`, and `RLPItem`.
+- One value per instance edited by hand (section "Encoding class"): `IV`, `CbNonce`, `AuthTag`, the secp256k1 signature, `Address`, `QueueInfo`, `ClientMessage`, the name query domain, the SMP, transport and XFTP error types, `SMPQueueInfo` with `legacyEncodeServer`, and `RLPItem`.
 - `RLPItem`, besides the vectors of EthCryptoTests.hs:324-361 (one long form, a 56-byte string): a string of 256 bytes or more (two length bytes) and a list over 55 bytes (prefix 0xf8 or above).
 - The SMP and XFTP handshakes (Transport.hs:612-632; FileTransfer/Transport.hs:157-171), each version branch.
 - One value per `StrEncoding` instance, and `bshow` of the types its uses show.
@@ -526,31 +541,34 @@ The existing agent, server, XFTP and notification tests check interoperation.
 
 ## Pull requests
 
+Decision (the user, 23 Dec): "it's all one change - one pr to simplexmq, another to simplex-chat - I am not goint to review it piecemeal"; "reviewability comes from holistic changes that are thought through together".
+
 ```mermaid
 flowchart LR
-  PR1["1 smpEncode, strEncode, bshow<br>return SizedBuilder;<br>pad in place; agent path"] --> PR2["2 crypto_box output<br>with the tag in place"]
-  PR2 --> PR3["3 SMP transmissions<br>and blocks as builders"]
-  PR3 --> PR4["4 received transmission<br>not copied"]
-  PR4 --> PR5["5 message bodies<br>as builders on send"]
-  PR1 -.- SC1["simplex-chat:<br>Encoding, StrEncoding,<br>bshow sites"]
+  MQ["simplexmq pull request:<br>builders, Headroom,<br>transmissions,<br>received transmission,<br>message bodies"] --> SC["simplex-chat pull request:<br>Encoding, StrEncoding,<br>bshow, text sites"]
+  TLS["tls upstream<br>pull request"] -.- MQ
 ```
 
-| # | Change | Large objects removed per message (estimate from the census) |
+- One simplexmq pull request holds the whole change; one simplex-chat pull request follows it; the `tls` pull request is separate (section "TLS records").
+- The parts of the change, named in the tables above:
+
+| Part | Change | Large objects removed per message (estimate from the census) |
 |---|---|---|
-| 1 | fixtures; module Encoding.Builder: `SizedBuilder`, `lazyBytes`, `text`, `byteArray`, `fill`; `lenPrefixed`, `largePrefixed`; `smpEncode`, `strEncode`, `bshow` and `encodeProtocol` return it; every instance writes into the builder, `RLPItem` rewritten; `buildBytes` at the byte sites; `pad`, the padded encryptions, `rcEncryptMsg` and `agentCbEncrypt` take builders; delivery passes the `encodeAgentMsgStr` builder; `padMaxLenBS` in one buffer; the CODE.md rule; simplex-chat pull request | send: 5 at 150 B (S07 2, S10 1, S11 1, S17 1); 8 at 12,000 B (with S01 3); NSE: 4 (two command blocks) |
-| 2 | `Headroom`; `cryptoBox` writes the tag into the output; the unit test of the headroom | send: 2 (S12, S18); NSE: 2 (two command blocks) |
-| 3 | `encodeTransmissionForAuth`, `encodeTransmission`, batches (`largePrefixed` of each transmission), `sndQ` and `tPutBlock` on builders | send: 5 (S14 2, S16 3) |
-| 4 | `RawTransmission.authorized` built only by the server's decoder (Protocol.hs:1836, 2475-2477); `tDecodeClient` reads no `authorized` (Protocol.hs:2489-2495) | NSE: 1; subscription receive: 1 |
-| 5 | `AgentMsgEnvelope` and `ClientMessage` with a body type parameter; `rcEncryptMsg` returns the `EncRatchetMessage` builder (section "Message bodies") | send: 2 (buffers 3 and 4) |
+| builders | fixtures; module Encoding.Builder: `SizedBuilder`, `lazyBytes`, `text`, `byteArray`, `fill`; `lenPrefixed`, `largePrefixed`; `smpEncode`, `strEncode`, `bshow` and `encodeProtocol` return it; every instance writes into the builder, `RLPItem` rewritten; `buildBytes` at the byte sites; `pad`, the padded encryptions, `rcEncryptMsg` and `agentCbEncrypt` take builders; delivery passes the `encodeAgentMsgStr` builder; `padMaxLenBS` in one buffer; the CODE.md rule | send: 5 at 150 B (S07 2, S10 1, S11 1, S17 1); 8 at 12,000 B (with S01 3); NSE: 4 (two command blocks) |
+| Headroom | `Headroom`; `cryptoBox` writes the tag into the output; the unit test of the headroom | send: 2 (S12, S18); NSE: 2 (two command blocks) |
+| transmissions | `encodeTransmissionForAuth`, `encodeTransmission`, batches (`largePrefixed` of each transmission), `sndQ` and `tPutBlock` on builders | send: 5 (S14 2, S16 3) |
+| received transmission | `RawTransmission.authorized` built only by the server's decoder (Protocol.hs:1836, 2475-2477); `tDecodeClient` reads no `authorized` (Protocol.hs:2489-2495) | NSE: 1; subscription receive: 1 |
+| message bodies | `AgentMsgEnvelope` and `ClientMessage` with a body type parameter; `rcEncryptMsg` returns the `EncRatchetMessage` builder (section "Message bodies") | send: 2 (S07 1, S09 1) |
 
-After pull requests 1–5, per sent message: 37 → 23 large objects at 150 B, 44 → 27 at 12,000 B; encoders S01–S18: 22 → 8 (26 → 9).
-Small pinned objects removed per message besides the field encodings: the `toStrict` copy of `msgDHRs`, 2 auth tags (`BA.convert`), with PQ on 2 KEM fields, and per NSE message 2 signatures; small pinned bytes are measured after each pull request.
+After the change, per sent message: 37 → 23 large objects at 150 B, 44 → 27 at 12,000 B; encoders S01–S18: 22 → 8 (26 → 9); per NSE message: 46 → 39.
+Small pinned objects removed per message besides the field encodings: the `toStrict` copy of `msgDHRs`, 2 auth tags (`BA.convert`), with PQ on 2 KEM fields, and per NSE message 2 signatures.
 
-Measured after each pull request:
+Measured before and after the change:
 
 - The census harness (fork branch `ep/encoders-census`) is merged with the pull request's head, its micro entries are adapted to the changed signatures, and workflow encoders-census.yml runs on the fork.
 - The windows "send", "receive", "receive with receipt" and "receive by GET" are compared with run 50212543807: large pinned objects and bytes, small pinned bytes, allocated bytes per message.
-- The pull request body states the result.
+- The strict and lazy lengths are compared on the finished change (section "Strict lengths").
+- The pull request body states the results.
 
 ## Out of this plan
 
@@ -571,10 +589,11 @@ Large objects of the encoders per sent message (S01–S18), 150 B (12,000 B), wi
 | `smpEncode` returns `Builder`; bytes by `toLazyByteString` and `BL.toStrict` at every byte site, padding and `Large` included | 45 (51) | none beyond the class change | rule: a materialisation costs 1 large object up to 4,080 B and 4 above (a 4,080 B buffer, a 32,752 B buffer, its trimmed copy, the copy of `BL.toStrict`; section "Builder type"); a crypto output costs 1; a padded value is a materialisation of about 16 KB; per step: S01 at enqueue, the hash input, 1 (4); S01 at delivery, the `AgentMessage` for its length, 1 (4); S07+S08 9 (padded 4, ciphertext 1, `EncRatchetMessage` 4); S09 4; S10 4 (`ClientMessage` for its length); S11+S12 5 (padded 4, XSalsa20 output 1); S13 4; S14 4 (`tForAuth`); S16 8 (the transmission for its `Large` length 4, the batch for its length 4); S17+S18 5 (padded 4, XSalsa20 output 1); more than master's 22 (26) |
 | `smpEncode` returns `Builder`; own runners: the padded buffer with the length written after the content, the block with each `Large` length written after its transmission and a transmission that does not fit written again into the next block, hashing over 1 KiB chunks, record fields and `tForAuth` in buffers of their maximum size | 10 (10) | three runners on `runBuilder` (Extra.hs:92-136); batching rewritten as writing until the block is full; each record field and `tForAuth` holds a buffer of its maximum size; a small value off the message path costs a first chunk and a copy | more code than the chosen option for 1 object at 12,000 B; buffers of maximum size hold memory longer than exact ones |
 | the length and a `Ptr Word8 -> IO ()` writer (the first version of this plan) | 10 (11) | about 60 lines; own primitives in place of bytestring's | a wrong length in a primitive writes out of the buffer, where bytestring's primitives check the space; the primitives repeat bytestring's |
-| the chosen type with a second constructor for one ByteString, which `buildBytes` returns without a copy | 10 (11) | a branch in `<>` and in `builderLength` | saves a copy only where one ByteString is consumed alone, as `strToJSON` of a key after pull request 5; not two fields |
+| the chosen type with a second constructor for one ByteString, which `buildBytes` returns without a copy | 10 (11) | a branch in `<>` and in `builderLength` | saves a copy only where one ByteString is consumed alone, as `strToJSON` of a key; not two fields |
 | `smpBuild :: a -> SizedBuilder` beside `smpEncode :: a -> ByteString` | 10 (11) on the converted path | each instance converted by hand | every instance and call site not converted still allocates per field (rejected by the user, 23 Dec) |
 | `unsafeCreate` with hand-written `poke` offsets per type | 10 (11) | offsets per type, without composition | most code; an offset error corrupts output |
 | a library with a sized strict builder, as bytestring-strict-builder | 10 (11) | a new dependency of the client library | its versions and bounds against GHC 9.14.2 unchecked; the chosen code is about 55 lines |
-| `strEncode` returns `SizedBuilder` in a later pull request | as pull request 1 | 18 conversions between ByteString and builder until then | instances that do not write into the builder for that time; pull request 1 does it |
-| the body of `SEND` as a builder on send | 7 (8) after pull request 5 | a type parameter on `Command` and every type that holds a command, in client, server, NTF and XFTP | section "Message bodies" |
-| the tag and ciphertext as two chunks to `cPut` | | none in simplexmq | `tls` sends each chunk as a record: a 16-byte record per block || AES-GCM ciphertext with headroom for `EncRatchetMessage` | | crypton's AEAD output path, not read | unexamined; reconsidered after pull request 3 |
+| several pull requests, each part reviewed alone | as the chosen | conversions between ByteString and builder between the parts, such as 18 for `StrEncoding` | the user reviews the change whole (section "Pull requests") |
+| the body of `SEND` as a builder on send | 7 (8) | a type parameter on `Command` and every type that holds a command, in client, server, NTF and XFTP | section "Message bodies" |
+| the tag and ciphertext as two chunks to `cPut` | | none in simplexmq | `tls` sends each chunk as a record: a 16-byte record per block |
+| AES-GCM ciphertext with headroom | | crypton's AEAD output path, not read | unexamined; reconsidered after the measurement of the change |
