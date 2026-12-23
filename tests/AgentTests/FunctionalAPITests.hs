@@ -4890,7 +4890,7 @@ testUpgradeVersion4 :: (HasCallStack, HasTestEnv) => IO ()
 testUpgradeVersion4 =
   withAgentClients2 $ \a b -> runRight_ $ do
     (aId, bId) <- makeConnection a b
-    liftIO $ mapM_ (`setE2EVersionSwitches` E2EVersionSwitches True) [a, b]
+    liftIO $ mapM_ @[] (`setE2EVersionSwitches` E2EVersionSwitches True) [a, b]
     exchangeGreetings a bId b aId
     codesA <- getConnectionVerifyCodes a bId
     codesB <- getConnectionVerifyCodes b aId
@@ -4901,9 +4901,9 @@ testUpgradeVersion4 =
 testVersion4AfterTurnedOff :: (HasCallStack, HasTestEnv) => IO ()
 testVersion4AfterTurnedOff =
   withAgentClients2 $ \a b -> runRight_ $ do
-    liftIO $ mapM_ (`setE2EVersionSwitches` E2EVersionSwitches True) [a, b]
+    liftIO $ mapM_ @[] (`setE2EVersionSwitches` E2EVersionSwitches True) [a, b]
     (aId, bId) <- makeConnection a b
-    liftIO $ mapM_ (`setE2EVersionSwitches` E2EVersionSwitches False) [a, b]
+    liftIO $ mapM_ @[] (`setE2EVersionSwitches` E2EVersionSwitches False) [a, b]
     exchangeGreetings a bId b aId
     codesA <- getConnectionVerifyCodes a bId
     codesB <- getConnectionVerifyCodes b aId
@@ -4942,10 +4942,10 @@ testPreparedJoinVersion bOnPrepared v4 =
 testLoweredVersionRange :: (HasCallStack, HasTestEnv) => IO ()
 testLoweredVersionRange =
   withAgentClients2 $ \alice bob -> runRight_ $ do
-    liftIO $ mapM_ (`setE2EVersionSwitches` E2EVersionSwitches True) [alice, bob]
+    liftIO $ mapM_ @[] (`setE2EVersionSwitches` E2EVersionSwitches True) [alice, bob]
     (bobId, CCLink qInfo Nothing) <- A.createConnection alice NRMInteractive 1 True True SCMInvitation Nothing Nothing (IKLinkPQ PQSupportOn) False SMSubscribe
     let qInfo' = case qInfo of
-          CRInvitationUri crData (CR.E2ERatchetParamsUri _ k1 k2 kem_) -> CRInvitationUri crData $ CR.E2ERatchetParamsUri (mkVersionRange (CR.VersionE2E 3) (CR.VersionE2E 3)) k1 k2 kem_
+          CRInvitationUri crData (CR.E2ERatchetParamsUri _ k1 k2 kem_) -> CRInvitationUri crData $ CR.E2ERatchetParamsUri (mkVersionRange 3 3) k1 k2 kem_
     (aliceId, _) <- A.prepareConnectionToJoin bob 1 True qInfo' PQSupportOn
     _ <- A.joinConnection bob NRMInteractive 1 aliceId True qInfo' "bob's connInfo" PQSupportOn SMSubscribe
     get alice =##> \case ("", c, ERR (AGENT A_VERSION)) -> c == bobId; _ -> False
@@ -4953,7 +4953,7 @@ testLoweredVersionRange =
 testChangedOffer :: (HasCallStack, HasTestEnv) => IO ()
 testChangedOffer =
   withAgentClients2 $ \alice bob -> runRight_ $ do
-    liftIO $ mapM_ (`setE2EVersionSwitches` E2EVersionSwitches True) [alice, bob]
+    liftIO $ mapM_ @[] (`setE2EVersionSwitches` E2EVersionSwitches True) [alice, bob]
     (bobId, CCLink qInfo Nothing) <- A.createConnection alice NRMInteractive 1 True True SCMInvitation Nothing Nothing (IKLinkPQ PQSupportOn) False SMSubscribe
     let qInfo' = case qInfo of
           CRInvitationUri crData e2eParams -> CRInvitationUri crData {crClientData = Just "changed"} e2eParams

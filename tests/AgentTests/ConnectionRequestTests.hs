@@ -408,7 +408,7 @@ connectionRequestTests =
       hashOf (offerWith (addr srv (EntityId "\223\142z\251") testDhKey) testE2ERatchetParams) testReply `shouldBe` base
       hashOf (offerWith (withQueue queueNew) testE2ERatchetParams) testReply `shouldBe` base
       hashOf (offerWith (withQueue queue1) testE2ERatchetParams) testReply `shouldBe` base
-      forM_
+      forM_ @[]
         [ hashOf (offerWith (withQueue queueV1) testE2ERatchetParams) testReply,
           hashOf (offerWith (addr srv (EntityId "other") testDhKey) testE2ERatchetParams) testReply,
           hashOf (offerWith (addr srv (EntityId "\223\142z\251") dhKey') testE2ERatchetParams) testReply,
