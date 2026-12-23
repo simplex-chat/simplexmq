@@ -191,15 +191,21 @@ onDecrypted = when (syncState == Agreed && firstMessageRefused rc headerMax_) $
 Pseudocode of a publication:
 
 ```
-publishLinkData(conn, userData, rotate) =
-  newest = getNewestKeySet conn
-  keySet = if rotate || newest == Nothing || range newest /= offeredRange
-             then createKeySet conn (kem = rotate || hasKem newest || pqInitKeys == IKUsePQ) offeredRange request
-             else newest
-  setLinkData conn (userData with keySet)
-  markPublished keySet
+publishLinkData(conn, userData, rotate, pqInitKeys_) =  -- setConnShortLink'
+  newest_ = getNewestKeySet conn
+  keySet_ = case (pqInitKeys_, newest_) of
+    (Just pqKeys, _) | rotate -> Just $ createKeySet conn (kem = pqKeys == IKUsePQ) offeredRange request
+    (Just pqKeys, Nothing) -> Just $ createKeySet conn (kem = pqKeys == IKUsePQ) offeredRange request
+    (_, Just newest)
+      | range newest /= offeredRange -> Just $ createKeySet conn (kem = hasKem newest || pqInitKeys_ == Just IKUsePQ) offeredRange request
+      | otherwise -> Just newest
+    (Nothing, Nothing) -> Nothing  -- an address without key sets is kept without them, as today
+  setLinkData conn (userData with keySet_)
+  forM_ keySet_ markPublished
   deleteKeySetsWithThreeNewerPublished conn
 ```
+
+A key set is created with rotation, with a change of range, or with initial keys given to an address without key sets, as today's `setConnShortLink'` does with initial keys (A:1200-1205).
 
 ## 3. Flows
 
@@ -242,7 +248,7 @@ Protocol: as the RFC states. Agent API:
 |---|---|
 | `setE2EVersionSwitches :: AgentClient -> E2EVersionSwitches -> IO ()` | new: sets the TVar; applies to offers, choices, key sets and ratchet key messages made after it (R10) |
 | `getConnectionVerifyCodes :: AgentClient -> ConnId -> AE ConnVerifyCodesInfo`, `getConnectionsVerifyCodes :: AgentClient -> [ConnId] -> AE (Map ConnId ConnVerifyCodesInfo)` | return the codes, with `codeTranscript`, and `upgradeVersion4` beside them |
-| `addressKeySetOutdated :: AgentClient -> ConnId -> AE Bool` | new: True when the newest key set's range differs from the offered range, or it has no record of publication (R15; the apps plan's R13 calls it at each start and at a change of the option) |
+| `addressKeySetOutdated :: AgentClient -> ConnId -> AE Bool` | new: False for an address without key sets; otherwise True when the newest key set's range differs from the offered range, or it has no record of publication (R15; the apps plan's R13 calls it at each start and at a change of the option) |
 | `setConnShortLink`, `setConnShortLinkAsync`, `createConnectionForLink`, `createConnection` with `UseRatchetKeys` | key sets created with the offered range, chosen and recorded as in section 2 |
 | `prepareConnectionToJoin`, `prepareConnectionToAccept` | the reply's version and maximum fixed at preparation (R5) |
 | `getConnShortLink` | refuses a link whose server key hash differs from that of the first queue in its link data (R1) |
