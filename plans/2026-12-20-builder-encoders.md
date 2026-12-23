@@ -1,27 +1,18 @@
 # Each message written into one buffer by sized builders
 
-## Question
+## TLS records
 
-Q1. TLS records.
-- Premises:
-  - TLS takes 8 large pinned objects per 16 KB block sent (T01, 82,128 B) and 4 per block received (T02).
-  - That is 8 of 37 large objects per sent message and 24 of 46 per NSE message; this plan removes 12 and 7.
-  - The allocations are in the record layer of `tls` 2.6.4, which encrypts all transport: each lazy chunk becomes a record (Network/TLS/Core.hs:404), the AEAD ciphertext and tag are concatenated (Record/Encrypt.hs:125-126), and the header and record are concatenated (Record/Send.hs:25).
-  - Estimate of 18 Dec, for blocks sent only: 8 → about 2 large objects per block, 3 days of work.
-  - Options A and B remove 6 per sent message (8 → 2) and 12 per NSE message (16 → 4 of its 24; the 8 of receives stay), and take at most 0.043 MiB off the NSE's peak.
-- A, recommended: an upstream pull request to `tls` only, used once released.
-  Our code holds no patch to TLS; the saving arrives with an upstream release, at a time we do not control.
-- B: our patched `tls` in cabal.project until upstream releases the change.
-  The saving arrives with our release; we review and rebase a patch of a security-critical library at each `tls` release.
-- C: out of scope.
-  TLS stays at 8 objects per sent block and 4 per received block.
+- Decision (23 Dec): an upstream pull request to `tls`, used once released; simplexmq holds no patch to `tls`.
+- TLS takes 8 large pinned objects per 16 KB block sent (T01, 82,128 B) and 4 per block received (T02): 8 of 37 per sent message and 24 of 46 per NSE message.
+- The allocations are in the record layer of `tls` 2.6.4: each lazy chunk becomes a record (Network/TLS/Core.hs:404), the AEAD ciphertext and tag are concatenated (Record/Encrypt.hs:125-126), and the header and record are concatenated (Record/Send.hs:25).
+- The upstream change, for blocks sent: 8 → about 2 large objects per block; 6 fewer per sent message and 12 fewer per NSE message.
 
 ## Problem
 
 The agent, the SMP client and the transport build each message by concatenating ByteStrings.
 Each intermediate ByteString is a pinned allocation, large or small, and pinned blocks fragment the heap, as with the long-lived values moved to ShortByteString in #2151.
-The benefit of this plan is fewer pinned allocations per message.
-Encoders and TLS together can take at most about 0.25 MiB off the NSE's peak, as a minor collection starts after every 256 KiB of large objects (`-A256k`, measured 18 Dec).
+The benefit of this plan is fewer pinned allocations per message, and so less fragmented memory, in every process that runs the agent: the apps, the Android service and the NSE.
+In the NSE, encoders and TLS together can take at most about 0.25 MiB off the NSE's peak, as a minor collection starts after every 256 KiB of large objects (`-A256k`, measured 18 Dec).
 
 Census of one message, simplexmq b1b0efd7, GHC 9.14.2, bytestring 0.12.2.0, crypton 2.3.0, tls 2.6.4 (fork runs [50211037863](https://github.com/evgeny-simplex/simplexmq/actions/runs/50211037863) and [50212543807](https://github.com/evgeny-simplex/simplexmq/actions/runs/50212543807), harness: fork branch `ep/encoders-census`, tests/EncodersCensus.hs), baseline from run 50212543807:
 
@@ -57,7 +48,7 @@ Large pinned objects per call, census micro entries (150 B, PQ off; 12,000 B whe
 | S15 `cbAuthenticate` | Client.hs:1450-1467; Crypto.hs:1399-1400 | 0 | 0 | |
 | S16 `tEncodeBatch1` | Client.hs:1382; Protocol.hs:557-566, 2405-2415 | 3 | 0 | |
 | S17+S18 `tPutBlock`: pad, secret_box | Client.hs:675-680; Protocol.hs:2365-2371; Transport.hs:724-731 | 4 | 2 | padded block; XSalsa20 output with the tag |
-| T01 TLS send of a block | Transport.hs:453-455; `tls` | 8 | 8 | Q1 |
+| T01 TLS send of a block | Transport.hs:453-455; `tls` | 8 | 8 | section "TLS records" |
 | sum of encoders (S01–S18) | | 22 (26) | 10 (11) | |
 
 Per sent message: 37 → 25 large objects at 150 B, 44 → 29 at 12,000 B (estimate from the micro entries; measured after each pull request).
@@ -83,7 +74,7 @@ The census measured direct sends only. Counts by code reading, per message, afte
 |---|---|---|---|
 | `GET` command block: transmission, pad, secret_box | Client.hs:909-913, 1371-1382; Transport.hs:724-731 | 5 | 2 |
 | `ACK` command block (R13, S19) | Client.hs:1112-1116 | 5 | 2 |
-| TLS send of the two blocks (T01) | | 16 | 16 (Q1) |
+| TLS send of the two blocks (T01) | | 16 | 16 (section "TLS records") |
 | copy of each received transmission with the session ID (R02) | Protocol.hs:1836 | 1 | 0 |
 
 The `GET` block has no micro entry; its count is taken from the `ACK` block entry S19 (harness line 367).
@@ -229,7 +220,7 @@ flowchart LR
   AU --> B
   B --> P3["padded block<br>buffer 9"]
   P3 --> X2["XSalsa20 output<br>with the tag 10"]
-  X2 --> TLS["TLS records (Q1)"]
+  X2 --> TLS["TLS records"]
 ```
 
 - Crypto calls read and write contiguous pinned memory: buffers 1, 2, 5, 6, 8, 9 and 10.
