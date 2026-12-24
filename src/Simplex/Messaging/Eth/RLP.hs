@@ -9,11 +9,10 @@ where
 
 import Control.Monad (when)
 import qualified Data.Attoparsec.ByteString as A
-import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import Data.Word (Word32, Word8)
-import Simplex.Messaging.Encoding (Encoding (..), builderLength)
+import Simplex.Messaging.Encoding (Encoding (..), buildBytes, builderLength)
 import Simplex.Messaging.Encoding.Builder (bytes, word8)
 import Simplex.Messaging.Parsers (parseAll)
 import Simplex.Messaging.Util ((<$?>))
@@ -29,10 +28,10 @@ instance Encoding RLPItem where
     where
       lengthPrefixed offset payload
         | len < 56 = word8 (offset + fromIntegral len) <> payload
-        | otherwise = word8 (offset + 55 + fromIntegral (length lenBytes)) <> foldMap word8 lenBytes <> payload
+        | otherwise = word8 (offset + 55 + fromIntegral (B.length lenBytes)) <> bytes lenBytes <> payload
         where
           len = builderLength payload
-          lenBytes = dropWhile (== 0) [fromIntegral ((fromIntegral len :: Word32) `shiftR` (8 * i)) | i <- [3, 2, 1, 0]]
+          lenBytes = B.dropWhile (== 0) . buildBytes $ smpEncode (fromIntegral len :: Word32)
   smpP = A.anyWord8 >>= item
     where
       item :: Word8 -> A.Parser RLPItem

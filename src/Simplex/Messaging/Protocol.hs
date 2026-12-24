@@ -2373,7 +2373,7 @@ tPutLog th s = do
     _ -> pure ()
   pure r
 
--- ByteString in TBTransmissions includes byte with transmissions count
+-- the builder in TBTransmissions includes byte with transmissions count
 data TransportBatch r = TBTransmissions SizedBuilder Int [r] | TBTransmission SizedBuilder r | TBError TransportError r
 
 batchTransmissions :: THandleParams v p -> NonEmpty (Either TransportError SentRawTransmission) -> [TransportBatch ()]

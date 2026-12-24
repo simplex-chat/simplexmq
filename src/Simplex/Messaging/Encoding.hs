@@ -16,7 +16,6 @@ module Simplex.Messaging.Encoding
     _smpP,
     smpEncodeList,
     smpListP,
-    lenEncode,
     lenPrefixed,
     largePrefixed,
     SizedBuilder,
@@ -31,7 +30,7 @@ import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.Bits (shiftL, (.|.))
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
-import Data.ByteString.Internal (c2w, w2c)
+import Data.ByteString.Internal (c2w)
 import Data.ByteString.Short (ShortByteString)
 import qualified Data.ByteString.Short as SB
 import Data.Text (Text)
@@ -118,10 +117,6 @@ instance Encoding ShortByteString where
   {-# INLINE smpEncode #-}
   smpP = smpP >>= \s -> pure $! SB.toShort s
   {-# INLINE smpP #-}
-
-lenEncode :: Int -> Char
-lenEncode = w2c . fromIntegral
-{-# INLINE lenEncode #-}
 
 lenP :: Parser Int
 lenP = fromIntegral . c2w <$> A.anyChar

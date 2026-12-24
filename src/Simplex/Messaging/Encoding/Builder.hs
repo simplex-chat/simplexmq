@@ -65,12 +65,6 @@ instance Monoid SizedBuilder where
   mempty = SizedBuilder 0 mempty
   {-# INLINE mempty #-}
 
-instance Eq SizedBuilder where
-  a == b = buildBytes a == buildBytes b
-
-instance Show SizedBuilder where
-  show = show . buildBytes
-
 instance IsString SizedBuilder where
   fromString s = SizedBuilder (length s) (BB.string8 s)
   {-# INLINE fromString #-}

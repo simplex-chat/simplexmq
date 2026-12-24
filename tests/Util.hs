@@ -5,6 +5,7 @@
 {-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TypeFamilies #-}
+{-# OPTIONS_GHC -Wno-orphans #-}
 
 module Util where
 
@@ -21,6 +22,7 @@ import GHC.Conc (getNumCapabilities, getNumProcessors, setNumCapabilities)
 import GHC.IO.Exception (IOException (..))
 import qualified GHC.IO.Exception as IOException
 import Network.Socket (ServiceName)
+import Simplex.Messaging.Encoding.Builder (SizedBuilder, buildBytes)
 import System.Directory (createDirectoryIfMissing, doesFileExist, removeDirectoryRecursive, removeFile)
 import System.Environment (lookupEnv)
 import System.FilePath ((</>))
@@ -30,6 +32,12 @@ import System.Timeout (timeout)
 import Test.Hspec hiding (fit, it, xit)
 import qualified Test.Hspec as Hspec
 import Test.Hspec.Core.Spec (Example (..), Result (..), ResultStatus (..))
+
+instance Eq SizedBuilder where
+  a == b = buildBytes a == buildBytes b
+
+instance Show SizedBuilder where
+  show = show . buildBytes
 
 withNumCapabilities :: Int -> IO a -> IO a
 withNumCapabilities new a = withMVar capabilitiesLock $ \_ -> getNumCapabilities >>= \old -> bracket_ (setNumCapabilities new) (setNumCapabilities old) a
