@@ -275,7 +275,7 @@ Instances outside Encoding.hs edited by hand, as their encodings are ByteStrings
 | transport error types | Transport.hs:728; FileTransfer/Transport.hs:286 | as SMP error types |
 | `SignedObject` | Crypto.hs:1290 | unchanged: `smpEncode . Large` of `X.encodeSignedObject` is `largePrefixed . bytes` |
 | `Entitlement` | Crypto/Entitlement.hs:77 | `strEncode` returns `SizedBuilder` (section "StrEncoding"); `text` in place of `encodeUtf8` |
-| `crClientData` | Agent/Protocol.hs:1267 | `TailBuilder . largePrefixed . text`, in place of `Large . encodeUtf8`: the bytes of `Large`, written inside the `Maybe` instance |
+| `crClientData` | Agent/Protocol.hs:1267 | `LargeBuilder . text`, in place of `Large . encodeUtf8`: `LargeBuilder` is the form of `Large` over a builder, with the decoder of `Large`; simplex-chat's `encodeBinaryBatch` writes its elements by it |
 | `smpEncode` through `strEncode` | Protocol.hs:1810; SimplexName.hs:140; Transport/Client.hs:79; Agent/Protocol.hs:904; Crypto/Entitlement.hs:77 | composes: `strEncode` returns `SizedBuilder` |
 | `legacyEncodeServer`, used by `SMPQueueInfo` | Protocol.hs:1418-1435; Agent/Protocol.hs:1451 | returns `SizedBuilder` |
 | `RLPItem` | Eth/RLP.hs:21-33 | rewritten, below |
@@ -335,6 +335,8 @@ Each remaining ByteString inside an encoding is a library boundary or a stored v
   - 14 compose: 3 in `Encoding` instances (Protocol.hs:1694; Transport.hs:728; FileTransfer/Transport.hs:286), 11 in `StrEncoding` instances (Encoding/String.hs:156, 162; FileTransfer/Description.hs:318-321, 358; Agent/Protocol.hs:2157, 2158; Transport/Client.hs:84, 85).
   - 35 consume bytes, with `buildBytes`: 17 error values (`SEInternal`, `NSErr`, `Left`: Agent/Store.hs:846, 847; Agent/Client.hs:2497, 2501, 2503; Agent/Store/AgentStore.hs:365, 1129, 1711, 1861, 2060, 2105, 2699, 3094, 3098; Notifications/Server.hs:625; FileTransfer/Server/StoreLog.hs:149, 150); 12 logs and text (Agent.hs:3396, 3679; Agent/Client.hs:964, 1132, 1149, 1860, 1938, 2197; Server.hs:792, 797, 798; FileTransfer/Server/StoreLog.hs:117); 4 session keys (Client.hs:477, 479, 480, 481); 1 hash input (Server/Web/Reports.hs:447); 1 body framing (Agent/Protocol.hs:2362).
 - A use that consumes bytes allocates one ByteString, as master's `B.pack`; a use that composes allocates none.
+- `showServer :: ProtocolServer p -> SizedBuilder` is defined once, in Protocol.hs, in place of the two `ByteString` copies in Agent/Client.hs and Client/Agent.hs; `logServer` and `logServer'` take builders, so the agent's log lines, including the `bshow` uses of Agent.hs and Agent/Client.hs, are built once, by the `buildBytes` of `logServer'`.
+- The `B.unpack . buildBytes $ strEncode x` sites, which give `String` error values, stay.
 
 ### Message bodies
 
@@ -545,19 +547,24 @@ Fixtures of master's bytes, in tests/CoreTests/EncodingTests.hs, added as the fi
 - Values with keys and nonces use fixed constants.
 - The fixture file is written by the test with an environment variable, as the sntrup761 fixtures (scripts/ci/README.md), from master's code, and compared in every later run.
 - Cost: hand-written values, one per constructor, about 1 day; generators are not written.
-- Written by master's code: 166 entries.
+- Written by master's code: 184 entries.
   - The first 143 are from b2a8e46fe.
-  - 23 more were added after the code review:
+  - 41 more were added after the code review:
     - `AgentInvitation`, `AgentContactRequest`, `AgentRatchetKey`, `OwnerAuth`;
     - `ContactLinkData` with an owner, a relay link and ratchet keys;
     - the four KEM types;
     - two `TransportError` and two `XFTPErrorType` values;
     - the string forms of an invitation and a contact `ConnectionRequestUri`, a `ConnShortLink`, an `E2ERatchetParamsUri`, two store log records and the two `Message` export forms;
-    - `RLPItem`: a string of 300 bytes and a list of 62 bytes.
-- Not yet in the fixtures:
-  - the SMP and XFTP handshakes (`SMPClientHandshake` is not exported by Transport.hs);
-  - the NTF and XFTP commands and responses;
-  - `QueueInfo`, the server stats and the notification store log.
+    - `RLPItem`: a string of 300 bytes and a list of 62 bytes;
+    - `ConnReqUriData`;
+    - NTF commands `TCRN` and `SCHK`, responses `NRTknId` and `NRErr`;
+    - XFTP commands `FADD` and `FGET`, responses `FRSndIds`, `FRFile` and `FRErr`, and `XFTPClientHandshake`;
+    - `QueueInfo`;
+    - the string forms of `ServerStatsData` and `FileServerStatsData` of new stats, and of `NLRv1`;
+    - `serializeCommand` of `ACK`, `LET` and `SWCH`.
+- Not in the fixtures:
+  - the SMP handshakes, as Transport.hs does not export their types, and `XFTPServerHandshake`, which needs a certificate chain; their decoders are unchanged, and the SMP, XFTP and notification server tests connect through them;
+  - `NtfServerStatsData`: Notifications/Server/Stats.hs is built only with `server_postgres`, and the fixtures run in the default build.
 
 Builder laws are QuickCheck properties on generated ByteStrings and every primitive: `buildBytes (a <> b) == buildBytes a <> buildBytes b`; `builderLength b == B.length (buildBytes b)`; `toLazyByteStringWith (untrimmedStrategy n n)` of each primitive and of their `<>` gives at most one chunk.
 The existing agent, server, XFTP and notification tests check interoperation.

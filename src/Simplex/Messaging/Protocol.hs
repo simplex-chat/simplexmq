@@ -208,6 +208,7 @@ module Simplex.Messaging.Protocol
     legacyEncodeServer,
     legacyServerP,
     legacyStrEncodeServer,
+    showServer,
     srvHostnamesSMPClientVersion,
     sndAuthKeySMPClientVersion,
     shortLinksSMPClientVersion,
@@ -1436,6 +1437,9 @@ strEncodeServer scheme host port keyHash auth_ =
   strEncode scheme <> "://" <> strEncode keyHash <> maybe "" ((":" <>) . strEncode) auth_ <> "@" <> host <> portStr
   where
     portStr = fromString $ if null port then "" else ':' : port
+
+showServer :: ProtocolServer p -> SizedBuilder
+showServer ProtocolServer {host, port} = strEncode host <> fromString (if null port then "" else ':' : port)
 
 serverStrP :: Parser (AProtocolServer, Maybe BasicAuth)
 serverStrP = do

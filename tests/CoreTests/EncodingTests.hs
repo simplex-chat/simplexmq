@@ -29,9 +29,12 @@ import qualified Data.Map.Strict as M
 import Data.String (fromString)
 import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
+import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Data.Time.Clock.System (SystemTime (..), getSystemTime, utcToSystemTime)
 import Data.Time.ISO8601 (parseISO8601)
 import Data.Word (Word16, Word32, Word8)
+import qualified Simplex.FileTransfer.Protocol as XP
+import Simplex.FileTransfer.Server.Stats (getFileServerStatsData, newFileServerStats)
 import qualified Simplex.FileTransfer.Transport as XT
 import qualified Simplex.Messaging.Agent.Protocol as AP
 import qualified Simplex.Messaging.Crypto as C
@@ -42,13 +45,19 @@ import Simplex.Messaging.Encoding.Builder hiding (int64)
 import qualified Simplex.Messaging.Encoding.Builder as EB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Eth.RLP (RLPItem (..))
+import qualified Simplex.Messaging.Notifications.Protocol as NP
+import qualified Simplex.Messaging.Notifications.Transport as NT
 import Simplex.Messaging.Parsers (parseAll)
 import Simplex.Messaging.Protocol (ProtocolServer (..), XFTPServer)
 import qualified Simplex.Messaging.Protocol as SMP
+import Simplex.Messaging.Server.NtfStore (MsgNtf (..), NtfLogRecord (..))
+import Simplex.Messaging.Server.QueueStore.QueueInfo (QSub (..), QSubThread (..), QueueInfo (..))
+import Simplex.Messaging.Server.Stats (getServerStatsData, newServerStats)
 import Simplex.Messaging.Server.StoreLog (StoreLogRecord (..))
 import Simplex.Messaging.ServiceScheme (ServiceScheme (..), SrvLoc (..))
 import Simplex.Messaging.Transport (HandshakeError (..), SMPVersion, THandleParams (..), TransportError (..), TransportPeer (..), currentClientSMPRelayVersion, smpBlockSize, supportedServerSMPRelayVRange)
 import Simplex.Messaging.Transport.Client (TransportHost (..))
+import Simplex.Messaging.Version (Version, maxVersion)
 import System.Environment (lookupEnv)
 import Test.Hspec hiding (fit, it)
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
@@ -235,6 +244,9 @@ encodingFixtures = do
   (ratchetPub2, _) <- atomically $ C.generateKeyPair @'C.X448 g
   (kemPub, kemSec) <- sntrup761Keypair g
   (kemCt, kemSs) <- sntrup761Enc g kemPub
+  let statsTime = posixSecondsToUTCTime 1641032645
+  smpStats <- getServerStatsData =<< newServerStats statsTime
+  xftpStats <- getFileServerStatsData =<< newFileServerStats statsTime
   let smpServer = either error id $ strDecode "smp://LcJUMfVhwD8yxjAiSaDzzGF3-kLG4Uh0Fl_ZIjrRwjI=@smp.simplex.im,o.onion:5223"
       queueInfo mkInfo v = mkInfo v AP.SMPQueueAddress {AP.smpServer, AP.senderId = SMP.EntityId . SB.toShort $ testBytes 24, AP.dhPublicKey = dhPub, AP.queueMode = Nothing}
       nonce = either error id . C.cbNonce $ testBytes 24
@@ -246,6 +258,9 @@ encodingFixtures = do
       bin = buildBytes . smpEncode
       str :: StrEncoding a => a -> ByteString
       str = buildBytes . strEncode
+      proto :: SMP.ProtocolEncoding v e c => Version v -> c -> ByteString
+      proto v = buildBytes . SMP.encodeProtocol v
+      ntfV = maxVersion NT.supportedServerNTFVRange
       entityId = SMP.EntityId . SB.toShort $ testBytes 24
       queueUri = AP.SMPQueueUri SMP.supportedSMPClientVRange AP.SMPQueueAddress {AP.smpServer, AP.senderId = entityId, AP.dhPublicKey = dhPub, AP.queueMode = Nothing}
       crData = AP.ConnReqUriData {AP.crScheme = SSSimplex, AP.crAgentVRange = AP.supportedSMPAgentVRange, AP.crSmpQueues = queueUri :| [], AP.crClientData = Just $ T.pack "client \233"}
@@ -375,7 +390,25 @@ encodingFixtures = do
       ("str Message", str message),
       ("str MessageQuota", str . SMP.MessageQuota msgId $ MkSystemTime 1641032645 0),
       ("RLPItem string 300", bin . RLPBytes $ testBytes 300),
-      ("RLPItem list 60", bin $ RLPList [RLPBytes $ testBytes 30, RLPBytes $ testBytes 30])
+      ("RLPItem list 60", bin $ RLPList [RLPBytes $ testBytes 30, RLPBytes $ testBytes 30]),
+      ("ConnReqUriData", bin crData),
+      ("NTF command TCRN", proto ntfV . NP.NtfCmd NP.SToken $ NP.TCRN 20),
+      ("NTF command SCHK", proto ntfV $ NP.NtfCmd NP.SSubscription NP.SCHK),
+      ("NTF response NRTknId", proto ntfV $ NP.NRTknId entityId dhPub),
+      ("NTF response NRErr", proto ntfV $ NP.NRErr SMP.AUTH),
+      ("XFTP command FADD", proto XT.fileStorageTimeXFTPVersion . XP.FileCmd XP.SFSender $ XP.FADD (authPub :| [])),
+      ("XFTP command FGET", proto XT.fileStorageTimeXFTPVersion . XP.FileCmd XP.SFRecipient $ XP.FGET dhPub),
+      ("XFTP response FRSndIds", proto XT.fileStorageTimeXFTPVersion $ XP.FRSndIds entityId (entityId :| []) Nothing),
+      ("XFTP response FRFile", proto XT.fileStorageTimeXFTPVersion $ XP.FRFile dhPub nonce),
+      ("XFTP response FRErr", proto XT.fileStorageTimeXFTPVersion $ XP.FRErr XT.AUTH),
+      ("XFTPClientHandshake", bin XT.XFTPClientHandshake {XT.xftpVersion = XT.fileStorageTimeXFTPVersion, XT.keyHash = C.KeyHash . SB.toShort $ testBytes 32, XT.entitlementProof = Nothing}),
+      ("QueueInfo", bin QueueInfo {qiSnd = True, qiNtf = False, qiSub = Just QSub {qSubThread = QSubThread, qDelivered = Just $ T.pack "msg"}, qiSize = 3, qiMsg = Nothing}),
+      ("str ServerStatsData", str smpStats),
+      ("str FileServerStatsData", str xftpStats),
+      ("str NLRv1", str . NLRv1 entityId $ MsgNtf msgId (MkSystemTime 1641032645 0) nonce (testBytes 100)),
+      ("serializeCommand ACK", AP.serializeCommand . AP.ACK 5 . Just $ testBytes 20),
+      ("serializeCommand LET", AP.serializeCommand . AP.LET (SB.toShort $ testBytes 12) $ testBytes 30),
+      ("serializeCommand SWCH", AP.serializeCommand AP.SWCH)
     ]
       <> [ ("SMPQueueInfo " <> name, bin $ queueInfo AP.SMPQueueInfo v)
          | (name, v) <- [("v1", SMP.initialSMPClientVersion), ("v2", SMP.srvHostnamesSMPClientVersion), ("v3", SMP.sndAuthKeySMPClientVersion), ("v4", SMP.shortLinksSMPClientVersion)]

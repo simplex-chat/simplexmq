@@ -12,6 +12,7 @@ module Simplex.Messaging.Encoding
     Tail (..),
     TailBuilder (..),
     Large (..),
+    LargeBuilder (..),
     EncList (..),
     _smpP,
     smpEncodeList,
@@ -165,6 +166,14 @@ instance Encoding Large where
   smpP = do
     len <- fromIntegral <$> smpP @Word16
     Large <$> A.take len
+  {-# INLINE smpP #-}
+
+newtype LargeBuilder = LargeBuilder SizedBuilder
+
+instance Encoding LargeBuilder where
+  smpEncode (LargeBuilder b) = largePrefixed b
+  {-# INLINE smpEncode #-}
+  smpP = LargeBuilder . bytes . unLarge <$> smpP
   {-# INLINE smpP #-}
 
 instance Encoding SystemTime where

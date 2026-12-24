@@ -1264,7 +1264,7 @@ instance Encoding ABinaryConnectionRequestUri where
 
 instance Encoding ConnReqUriData where
   smpEncode ConnReqUriData {crAgentVRange, crSmpQueues, crClientData} =
-    smpEncode (crAgentVRange, crSmpQueues, TailBuilder . largePrefixed . text <$> crClientData)
+    smpEncode (crAgentVRange, crSmpQueues, LargeBuilder . text <$> crClientData)
   smpP = do
     (crAgentVRange, smpQueues, clientData) <- smpP
     -- This patch to compensate for the fact that queueMode QMContact won't be included in queue encoding,
