@@ -579,6 +579,27 @@ Measured before and after the change:
 - The strict and lazy lengths are compared on the finished change (section "Strict lengths").
 - The pull request body states the results.
 
+### Measured
+
+Census of fork runs, GHC 9.14.2, -O2, the same harness before and after (fork branches `ep/encoders-census-before`, master 9a6f7a6d9, run [51478203291](https://github.com/evgeny-simplex/simplexmq/actions/runs/51478203291); `ep/encoders-census-after-strict`, run [51482347499](https://github.com/evgeny-simplex/simplexmq/actions/runs/51482347499); `ep/encoders-census-after-lazy`, run [51478202669](https://github.com/evgeny-simplex/simplexmq/actions/runs/51478202669)).
+The harness accepts confirmations and acknowledges messages by the asynchronous agent functions, as master removed the synchronous ones (#2161), so its numbers differ from run 50212543807.
+
+Per message, 150 B, before → after:
+
+| Window | PQ | Large pinned objects | Large pinned bytes | Small pinned bytes | Allocated bytes |
+|---|---|---|---|---|---|
+| send | off | 37 → 23 | 501,856 → 276,608 | 59,893 → 56,045 | 936,019 → 709,846 |
+| send | on | 41 → 27 | 545,560 → 324,760 | 121,395 → 97,498 | 1,075,687 → 833,221 |
+| receive (subscription) | off | 27.9 → 23.9 | 308,600 → 243,835 | 87,531 → 85,988 | 1,111,188 → 1,049,795 |
+| receive (subscription) | on | 31.9 → 27.9 | 359,031 → 294,266 | 120,172 → 118,701 | 1,229,682 → 1,168,289 |
+| receive with receipt | off | 65.2 → 47.2 | 814,988 → 523,890 | 141,607 → 135,502 | 1,969,018 → 1,679,934 |
+| receive by GET (NSE) | off | 47 → 40 | 547,768 → 433,456 | 105,129 → 102,216 | 1,517,932 → 1,406,998 |
+| receive by GET (NSE) | on | 51 → 44 | 598,136 → 483,824 | 137,688 → 134,811 | 1,636,585 → 1,525,586 |
+
+- At 12,000 B, send without PQ: 44 → 27 large pinned objects.
+- Strict and lazy lengths give the same pinned objects at the same simplexmq commit 1ad8accc9 (strict: run [51478202592](https://github.com/evgeny-simplex/simplexmq/actions/runs/51478202592)); the lazy variant allocates more bytes per message (send without PQ 715,832 against 714,563) and reaches a higher `max_live_bytes` at the end of the run (12,763,112 against 10,309,824): the strict length is kept.
+- Wall times of different runs are not compared: the runs ran on different runners.
+
 ## Out of this plan
 
 Code at 72406cfd.
