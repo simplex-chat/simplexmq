@@ -237,7 +237,7 @@ instance NtfEntityI e => ProtocolEncoding NTFVersion ErrorType (NtfCommand e) wh
     SDEL -> e SDEL_
     PING -> e PING_
     where
-      e :: Encoding a => a -> ByteString
+      e :: Encoding a => a -> SizedBuilder
       e = smpEncode
 
   protocolP _v tag = (\(NtfCmd _ c) -> checkEntity c) <$?> protocolP _v (NCT (sNtfEntity @e) tag)
@@ -340,7 +340,7 @@ instance ProtocolEncoding NTFVersion ErrorType NtfResponse where
     NRSub stat -> e (NRSub_, ' ', stat)
     NRPong -> e NRPong_
     where
-      e :: Encoding a => a -> ByteString
+      e :: Encoding a => a -> SizedBuilder
       e = smpEncode
 
   protocolP _v = \case
@@ -438,7 +438,7 @@ instance StrEncoding PushProvider where
 
 instance FromField PushProvider where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
-instance ToField PushProvider where toField = toField . decodeLatin1 . strEncode
+instance ToField PushProvider where toField = toField . decodeLatin1 . buildBytes . strEncode
 
 data DeviceToken = DeviceToken PushProvider ShortByteString
   deriving (Eq, Ord, Show)
@@ -448,7 +448,7 @@ instance Encoding DeviceToken where
   smpP = DeviceToken <$> smpP <*> smpP
 
 instance StrEncoding DeviceToken where
-  strEncode (DeviceToken p t) = strEncode p <> " " <> SB.fromShort t
+  strEncode (DeviceToken p t) = strEncode p <> " " <> shortBytes t
   strP = nullToken <|> hexToken
     where
       nullToken = "apns_null test_ntf_token" $> DeviceToken PPApnsNull "test_ntf_token"
@@ -458,8 +458,8 @@ instance StrEncoding DeviceToken where
           if even (B.length s) then pure $! SB.toShort s else fail "odd number of hex characters"
 
 instance ToJSON DeviceToken where
-  toEncoding (DeviceToken pp t) = J.pairs $ "pushProvider" .= decodeLatin1 (strEncode pp) <> "token" .= decodeLatin1 (SB.fromShort t)
-  toJSON (DeviceToken pp t) = J.object ["pushProvider" .= decodeLatin1 (strEncode pp), "token" .= decodeLatin1 (SB.fromShort t)]
+  toEncoding (DeviceToken pp t) = J.pairs $ "pushProvider" .= decodeLatin1 (buildBytes $ strEncode pp) <> "token" .= decodeLatin1 (SB.fromShort t)
+  toJSON (DeviceToken pp t) = J.object ["pushProvider" .= decodeLatin1 (buildBytes $ strEncode pp), "token" .= decodeLatin1 (SB.fromShort t)]
 
 instance FromJSON DeviceToken where
   parseJSON = J.withObject "DeviceToken" $ \o -> do
@@ -470,8 +470,8 @@ instance FromJSON DeviceToken where
 -- List of PNMessageData uses semicolon-separated encoding instead of strEncode,
 -- because strEncode of NonEmpty list uses comma for separator,
 -- and encoding of PNMessageData's smpQueue has comma in list of hosts
-encodePNMessages :: NonEmpty PNMessageData -> ByteString
-encodePNMessages = B.intercalate ";" . map strEncode . L.toList
+encodePNMessages :: NonEmpty PNMessageData -> SizedBuilder
+encodePNMessages = joinWith ";" . map strEncode . L.toList
 
 pnMessagesP :: A.Parser (NonEmpty PNMessageData)
 pnMessagesP = L.fromList <$> strP `A.sepBy1` A.char ';'
@@ -532,7 +532,7 @@ instance Encoding NtfSubStatus where
     NSDeleted -> "DELETED"
     NSAuth -> "AUTH"
     NSService -> "SERVICE"
-    NSErr err -> "ERR " <> err
+    NSErr err -> "ERR " <> bytes err
   smpP =
     A.takeTill (== ' ') >>= \case
       "NEW" -> pure NSNew
@@ -591,7 +591,7 @@ instance Encoding NtfTknStatus where
   smpEncode = \case
     NTNew -> "NEW"
     NTRegistered -> "REGISTERED"
-    NTInvalid r_ -> "INVALID" <> maybe "" (\r -> ',' `B.cons` strEncode r) r_
+    NTInvalid r_ -> "INVALID" <> maybe "" (\r -> "," <> strEncode r) r_
     NTConfirmed -> "CONFIRMED"
     NTActive -> "ACTIVE"
     NTExpired -> "EXPIRED"
@@ -632,11 +632,11 @@ instance StrEncoding NtfTknStatus where
 
 instance FromField NtfTknStatus where fromField = fromTextField_ $ either (const Nothing) Just . smpDecode . encodeUtf8
 
-instance ToField NtfTknStatus where toField = toField . decodeLatin1 . smpEncode
+instance ToField NtfTknStatus where toField = toField . decodeLatin1 . buildBytes . smpEncode
 
 instance ToJSON NtfTknStatus where
-  toEncoding = JE.text . decodeLatin1 . smpEncode
-  toJSON = J.String . decodeLatin1 . smpEncode
+  toEncoding = JE.text . decodeLatin1 . buildBytes . smpEncode
+  toJSON = J.String . decodeLatin1 . buildBytes . smpEncode
 
 instance FromJSON NtfTknStatus where
   parseJSON = J.withText "NtfTknStatus" $ either fail pure . smpDecode . encodeUtf8

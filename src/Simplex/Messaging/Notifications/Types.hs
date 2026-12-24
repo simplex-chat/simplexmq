@@ -53,7 +53,7 @@ instance Encoding NtfTknAction where
 
 instance FromField NtfTknAction where fromField = blobFieldDecoder smpDecode
 
-instance ToField NtfTknAction where toField = toField . Binary . smpEncode
+instance ToField NtfTknAction where toField = toField . Binary . buildBytes . smpEncode
 
 data NtfToken = NtfToken
   { deviceToken :: DeviceToken,
@@ -185,7 +185,7 @@ instance Encoding NtfAgentSubStatus where
 
 instance FromField NtfAgentSubStatus where fromField = fromTextField_ $ eitherToMaybe . smpDecode . encodeUtf8
 
-instance ToField NtfAgentSubStatus where toField = toField . decodeLatin1 . smpEncode
+instance ToField NtfAgentSubStatus where toField = toField . decodeLatin1 . buildBytes . smpEncode
 
 data NtfSubscription = NtfSubscription
   { userId :: UserId,

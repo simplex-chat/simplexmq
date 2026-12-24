@@ -10,30 +10,36 @@
 module Simplex.Messaging.Encoding
   ( Encoding (..),
     Tail (..),
+    TailBuilder (..),
     Large (..),
     EncList (..),
     _smpP,
     smpEncodeList,
     smpListP,
     lenEncode,
+    lenPrefixed,
+    largePrefixed,
+    module Simplex.Messaging.Encoding.Builder,
   )
 where
 
 import Data.Attoparsec.ByteString.Char8 (Parser)
 import qualified Data.Attoparsec.ByteString.Char8 as A
-import Data.Bits (shiftL, shiftR, (.|.))
+import Data.Bits (shiftL, (.|.))
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Internal (c2w, w2c)
 import Data.ByteString.Short (ShortByteString)
 import qualified Data.ByteString.Short as SB
 import Data.Text (Text)
-import Data.Text.Encoding (decodeUtf8', encodeUtf8)
+import Data.Text.Encoding (decodeUtf8')
 import Data.Int (Int64)
 import qualified Data.List.NonEmpty as L
+import Data.String (fromString)
 import Data.Time.Clock.System (SystemTime (..))
 import Data.Word (Word16, Word32)
-import Network.Transport.Internal (decodeWord16, decodeWord32, encodeWord16, encodeWord32)
+import Network.Transport.Internal (decodeWord16, decodeWord32)
+import Simplex.Messaging.Encoding.Builder
 import Simplex.Messaging.Parsers (parseAll)
 import Simplex.Messaging.Util ((<$?>))
 
@@ -42,7 +48,7 @@ class Encoding a where
   {-# MINIMAL smpEncode, (smpDecode | smpP) #-}
 
   -- | protocol encoding of type (default implementation uses protocol ByteString encoding)
-  smpEncode :: a -> ByteString
+  smpEncode :: a -> SizedBuilder
 
   -- | decoding of type (default implementation uses parser)
   smpDecode :: ByteString -> Either String a
@@ -55,7 +61,7 @@ class Encoding a where
   {-# INLINE smpP #-}
 
 instance Encoding Char where
-  smpEncode = B.singleton
+  smpEncode = char
   {-# INLINE smpEncode #-}
   smpP = A.anyChar
   {-# INLINE smpP #-}
@@ -73,19 +79,19 @@ instance Encoding Bool where
   {-# INLINE smpP #-}
 
 instance Encoding Word16 where
-  smpEncode = encodeWord16
+  smpEncode = word16
   {-# INLINE smpEncode #-}
   smpP = decodeWord16 <$> A.take 2
   {-# INLINE smpP #-}
 
 instance Encoding Word32 where
-  smpEncode = encodeWord32
+  smpEncode = word32
   {-# INLINE smpEncode #-}
   smpP = decodeWord32 <$> A.take 4
   {-# INLINE smpP #-}
 
 instance Encoding Int64 where
-  smpEncode i = w32 (i `shiftR` 32) <> w32 i
+  smpEncode = int64
   {-# INLINE smpEncode #-}
   smpP = do
     l <- w32P
@@ -93,23 +99,19 @@ instance Encoding Int64 where
     pure $ (l `shiftL` 32) .|. r
   {-# INLINE smpP #-}
 
-w32 :: Int64 -> ByteString
-w32 = smpEncode @Word32 . fromIntegral
-{-# INLINE w32 #-}
-
 w32P :: Parser Int64
 w32P = fromIntegral <$> smpP @Word32
 {-# INLINE w32P #-}
 
 -- ByteStrings are assumed no longer than 255 bytes
 instance Encoding ByteString where
-  smpEncode s = B.cons (lenEncode $ B.length s) s
+  smpEncode = lenPrefixed . bytes
   {-# INLINE smpEncode #-}
   smpP = A.take =<< lenP
   {-# INLINE smpP #-}
 
 instance Encoding ShortByteString where
-  smpEncode = smpEncode . SB.fromShort
+  smpEncode = lenPrefixed . shortBytes
   {-# INLINE smpEncode #-}
   smpP = smpP >>= \s -> pure $! SB.toShort s
   {-# INLINE smpP #-}
@@ -122,8 +124,16 @@ lenP :: Parser Int
 lenP = fromIntegral . c2w <$> A.anyChar
 {-# INLINE lenP #-}
 
+lenPrefixed :: SizedBuilder -> SizedBuilder
+lenPrefixed b = word8 (fromIntegral $ builderLength b) <> b
+{-# INLINE lenPrefixed #-}
+
+largePrefixed :: SizedBuilder -> SizedBuilder
+largePrefixed b = word16 (fromIntegral $ builderLength b) <> b
+{-# INLINE largePrefixed #-}
+
 instance Encoding a => Encoding (Maybe a) where
-  smpEncode = maybe "0" (('1' `B.cons`) . smpEncode)
+  smpEncode = maybe "0" (("1" <>) . smpEncode)
   {-# INLINE smpEncode #-}
   smpP =
     smpP >>= \case
@@ -135,16 +145,24 @@ instance Encoding a => Encoding (Maybe a) where
 newtype Tail = Tail {unTail :: ByteString}
 
 instance Encoding Tail where
-  smpEncode = unTail
+  smpEncode = bytes . unTail
   {-# INLINE smpEncode #-}
   smpP = Tail <$> A.takeByteString
+  {-# INLINE smpP #-}
+
+newtype TailBuilder = TailBuilder SizedBuilder
+
+instance Encoding TailBuilder where
+  smpEncode (TailBuilder b) = b
+  {-# INLINE smpEncode #-}
+  smpP = TailBuilder . bytes <$> A.takeByteString
   {-# INLINE smpP #-}
 
 -- newtype for encoding/decoding ByteStrings over 255 bytes with 2-bytes length prefix
 newtype Large = Large {unLarge :: ByteString}
 
 instance Encoding Large where
-  smpEncode (Large s) = smpEncode @Word16 (fromIntegral $ B.length s) <> s
+  smpEncode (Large s) = largePrefixed $ bytes s
   {-# INLINE smpEncode #-}
   smpP = do
     len <- fromIntegral <$> smpP @Word16
@@ -161,20 +179,20 @@ _smpP :: Encoding a => Parser a
 _smpP = A.space *> smpP
 
 -- lists encode/parse as a sequence of items prefixed with list length (as 1 byte)
-smpEncodeList :: Encoding a => [a] -> ByteString
-smpEncodeList xs = B.cons (lenEncode $ length xs) . B.concat $ map smpEncode xs
+smpEncodeList :: Encoding a => [a] -> SizedBuilder
+smpEncodeList xs = word8 (fromIntegral $ length xs) <> foldMap smpEncode xs
 
 smpListP :: Encoding a => Parser [a]
 smpListP = (`A.count` smpP) =<< lenP
 
 instance Encoding Text where
-  smpEncode = smpEncode . encodeUtf8
+  smpEncode = lenPrefixed . text
   {-# INLINE smpEncode #-}
   smpP = either (fail . show) pure . decodeUtf8' =<< smpP
   {-# INLINE smpP #-}
 
 instance Encoding String where
-  smpEncode = smpEncode . B.pack
+  smpEncode = lenPrefixed . fromString
   {-# INLINE smpEncode #-}
   smpP = B.unpack <$> smpP
   {-# INLINE smpP #-}
@@ -199,37 +217,37 @@ instance (Encoding a, Encoding b) => Encoding (a, b) where
   {-# INLINE smpP #-}
 
 instance (Encoding a, Encoding b, Encoding c) => Encoding (a, b, c) where
-  smpEncode (a, b, c) = B.concat [smpEncode a, smpEncode b, smpEncode c]
+  smpEncode (a, b, c) = smpEncode a <> smpEncode b <> smpEncode c
   {-# INLINE smpEncode #-}
   smpP = (,,) <$> smpP <*> smpP <*> smpP
   {-# INLINE smpP #-}
 
 instance (Encoding a, Encoding b, Encoding c, Encoding d) => Encoding (a, b, c, d) where
-  smpEncode (a, b, c, d) = B.concat [smpEncode a, smpEncode b, smpEncode c, smpEncode d]
+  smpEncode (a, b, c, d) = smpEncode a <> smpEncode b <> smpEncode c <> smpEncode d
   {-# INLINE smpEncode #-}
   smpP = (,,,) <$> smpP <*> smpP <*> smpP <*> smpP
   {-# INLINE smpP #-}
 
 instance (Encoding a, Encoding b, Encoding c, Encoding d, Encoding e) => Encoding (a, b, c, d, e) where
-  smpEncode (a, b, c, d, e) = B.concat [smpEncode a, smpEncode b, smpEncode c, smpEncode d, smpEncode e]
+  smpEncode (a, b, c, d, e) = smpEncode a <> smpEncode b <> smpEncode c <> smpEncode d <> smpEncode e
   {-# INLINE smpEncode #-}
   smpP = (,,,,) <$> smpP <*> smpP <*> smpP <*> smpP <*> smpP
   {-# INLINE smpP #-}
 
 instance (Encoding a, Encoding b, Encoding c, Encoding d, Encoding e, Encoding f) => Encoding (a, b, c, d, e, f) where
-  smpEncode (a, b, c, d, e, f) = B.concat [smpEncode a, smpEncode b, smpEncode c, smpEncode d, smpEncode e, smpEncode f]
+  smpEncode (a, b, c, d, e, f) = smpEncode a <> smpEncode b <> smpEncode c <> smpEncode d <> smpEncode e <> smpEncode f
   {-# INLINE smpEncode #-}
   smpP = (,,,,,) <$> smpP <*> smpP <*> smpP <*> smpP <*> smpP <*> smpP
   {-# INLINE smpP #-}
 
 instance (Encoding a, Encoding b, Encoding c, Encoding d, Encoding e, Encoding f, Encoding g) => Encoding (a, b, c, d, e, f, g) where
-  smpEncode (a, b, c, d, e, f, g) = B.concat [smpEncode a, smpEncode b, smpEncode c, smpEncode d, smpEncode e, smpEncode f, smpEncode g]
+  smpEncode (a, b, c, d, e, f, g) = smpEncode a <> smpEncode b <> smpEncode c <> smpEncode d <> smpEncode e <> smpEncode f <> smpEncode g
   {-# INLINE smpEncode #-}
   smpP = (,,,,,,) <$> smpP <*> smpP <*> smpP <*> smpP <*> smpP <*> smpP <*> smpP
   {-# INLINE smpP #-}
 
 instance (Encoding a, Encoding b, Encoding c, Encoding d, Encoding e, Encoding f, Encoding g, Encoding h) => Encoding (a, b, c, d, e, f, g, h) where
-  smpEncode (a, b, c, d, e, f, g, h) = B.concat [smpEncode a, smpEncode b, smpEncode c, smpEncode d, smpEncode e, smpEncode f, smpEncode g, smpEncode h]
+  smpEncode (a, b, c, d, e, f, g, h) = smpEncode a <> smpEncode b <> smpEncode c <> smpEncode d <> smpEncode e <> smpEncode f <> smpEncode g <> smpEncode h
   {-# INLINE smpEncode #-}
   smpP = (,,,,,,,) <$> smpP <*> smpP <*> smpP <*> smpP <*> smpP <*> smpP <*> smpP <*> smpP
   {-# INLINE smpP #-}

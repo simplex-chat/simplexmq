@@ -23,7 +23,7 @@ import Data.WideWord.Word256 (Word256 (..))
 import Data.Word (Word32, Word64, Word8)
 import Simplex.Messaging.Crypto (keccak256)
 import Simplex.Messaging.Crypto.Secp256k1 (RecoverableSignature (..), Secp256k1PrivateKey, signRecoverable)
-import Simplex.Messaging.Encoding (Encoding (..))
+import Simplex.Messaging.Encoding (Encoding (..), buildBytes, word8)
 import Simplex.Messaging.Eth.Address (Address, unAddress)
 import Simplex.Messaging.Eth.RLP
 import Simplex.Messaging.Util ((<$$>))
@@ -91,13 +91,13 @@ txFields Eip1559Tx {txChainId, txNonce, txMaxPriorityFeePerGas, txMaxFeePerGas, 
     RLPList []
   ]
   where
-    w64 = scalarItem . be64
-    w128 (Word128 hi lo) = scalarItem $ be64 hi <> be64 lo
-    w256 (Word256 a3 a2 a1 a0) = scalarItem $ be64 a3 <> be64 a2 <> be64 a1 <> be64 a0
+    w64 = scalarItem . buildBytes . be64
+    w128 (Word128 hi lo) = scalarItem . buildBytes $ be64 hi <> be64 lo
+    w256 (Word256 a3 a2 a1 a0) = scalarItem . buildBytes $ be64 a3 <> be64 a2 <> be64 a1 <> be64 a0
     be64 n = smpEncode (fromIntegral (n `shiftR` 32) :: Word32) <> smpEncode (fromIntegral n :: Word32)
 
 typed :: [RLPItem] -> ByteString
-typed items = B.cons eip1559Type $ smpEncode $ RLPList items
+typed items = buildBytes $ word8 eip1559Type <> smpEncode (RLPList items)
 
 eip1559Type :: Word8
 eip1559Type = 0x02

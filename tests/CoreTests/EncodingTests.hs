@@ -14,23 +14,28 @@ import Crypto.Random (drgNewSeed, seedFromInteger)
 import Data.Bits (shiftR)
 import qualified Data.ByteArray as BA
 import qualified Data.ByteArray.Encoding as BAE
+import Data.ByteString.Builder.Extra (toLazyByteStringWith, untrimmedStrategy)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Internal (w2c)
+import qualified Data.ByteString.Lazy.Char8 as LB
 import qualified Data.ByteString.Short as SB
 import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
 import qualified Data.Map.Strict as M
+import Data.String (fromString)
 import qualified Data.Text as T
+import Data.Text.Encoding (encodeUtf8)
 import Data.Time.Clock.System (SystemTime (..), getSystemTime, utcToSystemTime)
 import Data.Time.ISO8601 (parseISO8601)
 import Data.Word (Word16, Word32, Word8)
 import qualified Simplex.Messaging.Agent.Protocol as AP
 import qualified Simplex.Messaging.Crypto as C
 import qualified Simplex.Messaging.Crypto.Ratchet as CR
-import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.String
+import Simplex.Messaging.Encoding hiding (int64)
+import qualified Simplex.Messaging.Encoding.Builder as EB
+import Simplex.Messaging.Encoding.String hiding (int64)
 import Simplex.Messaging.Parsers (parseAll)
 import Simplex.Messaging.Protocol (ProtocolServer (..), XFTPServer)
 import qualified Simplex.Messaging.Protocol as SMP
@@ -49,15 +54,39 @@ int64 = 1234567890123456789
 s64 :: ByteString
 s64 = B.pack $ map (w2c . fromIntegral . (int64 `shiftR`)) [56, 48, 40, 32, 24, 16, 8, 0]
 
+primitives :: [Word8] -> String -> Word32 -> Int64 -> Int -> [(SizedBuilder, ByteString)]
+primitives ws s w i n =
+  [ (bytes bs, bs),
+    (lazyBytes $ LB.fromChunks [B.take 3 bs, B.drop 3 bs], bs),
+    (text t, encodeUtf8 t),
+    (byteArray bs, bs),
+    (shortBytes $ SB.toShort bs, bs),
+    (char c, B.singleton c),
+    (word8 $ fromIntegral w, B.singleton c),
+    (word16 $ fromIntegral w, bigEndian 2 w),
+    (word32 w, bigEndian 4 w),
+    (EB.int64 i, bigEndian 8 i),
+    (fill n' '#', B.replicate n' '#'),
+    (fromString s, B.pack s),
+    (mempty, "")
+  ]
+  where
+    bs = B.pack $ map w2c ws
+    t = T.pack s
+    c = w2c $ fromIntegral w
+    n' = n `mod` 20000 - 10
+    bigEndian :: Integral a => Int -> a -> ByteString
+    bigEndian k x = B.pack [w2c . fromIntegral $ toInteger x `shiftR` (8 * j) | j <- [k - 1, k - 2 .. 0]]
+
 encodingTests :: Spec
 encodingTests = modifyMaxSuccess (const 1000) $ do
   describe "Encoding Int64" $ do
     it "should encode and decode Int64 example" $ do
       s64 `shouldBe` "\17\34\16\244\125\233\129\21"
-      smpEncode int64 `shouldBe` s64
+      buildBytes (smpEncode int64) `shouldBe` s64
       parseAll smpP s64 `shouldBe` Right int64
     it "parse(encode(Int64) should equal the same Int64" . property $
-      \i -> parseAll smpP (smpEncode i) == Right (i :: Int64)
+      \i -> parseAll smpP (buildBytes $ smpEncode i) == Right (i :: Int64)
   describe "Encoding SystemTime" $ do
     it "should encode and decode SystemTime" $ do
       t <- getSystemTime
@@ -66,14 +95,27 @@ encodingTests = modifyMaxSuccess (const 1000) $ do
       systemSeconds t' `shouldBe` 1641032645
       testSystemTime t'
     it "parse(encode(SystemTime) should equal the same Int64" . property $
-      \i -> parseAll smpP (smpEncode i) == Right (i :: Int64)
+      \i -> parseAll smpP (buildBytes $ smpEncode i) == Right (i :: Int64)
   describe "Encoding ShortByteString" $ do
     it "should have the binary encoding of ByteString" . property $ \(ws :: [Word8]) ->
       let s = B.pack $ map w2c $ take 255 ws
-       in smpEncode (SB.toShort s) == smpEncode s && smpDecode (smpEncode s) == Right (SB.toShort s)
+       in smpEncode (SB.toShort s) == smpEncode s && smpDecode (buildBytes $ smpEncode s) == Right (SB.toShort s)
     it "should have the string encoding of ByteString" . property $ \(ws :: [Word8]) ->
       let s = B.pack $ map w2c ws
-       in strEncode (SB.toShort s) == strEncode s && strDecode (strEncode s) == Right (SB.toShort s)
+       in strEncode (SB.toShort s) == strEncode s && strDecode (buildBytes $ strEncode s) == Right (SB.toShort s)
+  describe "Sized builders" $ do
+    it "should build the bytes of each primitive" . property $ \ws s w i n ->
+      all (\(b, s') -> buildBytes b == s' && builderLength b == B.length s') $ primitives ws s w i n
+    it "should build a concatenation in one chunk of its length" . property $ \ws s w i n ->
+      let (bs, ss) = unzip $ primitives ws s w i n
+          b = mconcat bs
+          len = builderLength b
+       in buildBytes b == B.concat ss
+            && len == B.length (buildBytes b)
+            && length (LB.toChunks $ toLazyByteStringWith (untrimmedStrategy len len) LB.empty (toBuilder b)) <= 1
+    it "should parse TailBuilder as the bytes it encodes" . property $ \(ws :: [Word8]) ->
+      let s = B.pack $ map w2c ws
+       in ((\(TailBuilder b) -> buildBytes b) <$> smpDecode (buildBytes . smpEncode . TailBuilder $ bytes s)) == Right s
   describe "Encoding transport hosts" $ do
     describe "domain name hosts" $ do
       it "should encode / decode domain name" $ THDomainName "smp.simplex.im" #==# "smp.simplex.im"
@@ -97,7 +139,7 @@ encodingTests = modifyMaxSuccess (const 1000) $ do
         THIPv6 (0, 0, 0xffff, 0x7f000001) #==# "::ffff:127.0.0.1"
         THIPv6 (0, 0, 0, 0x7f000001) #==# "::127.0.0.1"
       it "should encode / decode any IPv6 address" . property $ \(a, b, c, d) ->
-        all (\w -> strDecode (strEncode $ THIPv6 w) == Right (THIPv6 w)) [(a, b, c, d), (0, 0, 0xffff, d), (0, 0, 0, d)]
+        all (\w -> strDecode (buildBytes . strEncode $ THIPv6 w) == Right (THIPv6 w)) [(a, b, c, d), (0, 0, 0xffff, d), (0, 0, 0, d)]
       it "should be valid" $ do
         THDomainName "192.168.1" #==# "192.168.1"
         THDomainName "192.256.0.1" #==# "192.256.0.1"
@@ -131,10 +173,10 @@ encodingTests = modifyMaxSuccess (const 1000) $ do
     testSystemTime :: SystemTime -> Expectation
     testSystemTime t = do
       smpEncode t `shouldBe` smpEncode (systemSeconds t)
-      smpDecode (smpEncode t) `shouldBe` Right t {systemNanoseconds = 0}
+      smpDecode (buildBytes $ smpEncode t) `shouldBe` Right t {systemNanoseconds = 0}
     (#==#) :: (StrEncoding s, Eq s, Show s) => s -> ByteString -> Expectation
     (#==#) x s = do
-      strEncode x `shouldBe` s
+      buildBytes (strEncode x) `shouldBe` s
       strDecode s `shouldBe` Right x
     shouldNotParse :: forall s. (StrEncoding s, Eq s, Show s) => ByteString -> String -> Expectation
     shouldNotParse s err = strDecode s `shouldBe` (Left err :: Either String s)
@@ -179,14 +221,18 @@ encodingFixtures = do
       dhSecret = C.dh' dhPub dhPriv
       msgId = either error id . SMP.mkMsgId . SB.toShort $ testBytes 24
       orError = either (const "error") id
-      padded n = orError $ C.pad (testBytes n) 100
+      bin :: Encoding a => a -> ByteString
+      bin = buildBytes . smpEncode
+      padded n = orError $ C.pad (bytes $ testBytes n) 100
       maxLenEncrypted n = C.cbEncryptMaxLenBS dhSecret nonce $ C.unsafeMaxLenBS @16 (testBytes n)
+      transmissionBuilder :: SMP.ProtocolEncoding SMPVersion e c => Bool -> c -> SizedBuilder
+      transmissionBuilder implySessId cmd = SMP.encodeTransmission (fixtureTHandleParams implySessId) (SMP.CorrId $ testBytes 24, SMP.EntityId . SB.toShort $ testBytes 24, cmd)
       transmission :: SMP.ProtocolEncoding SMPVersion e c => Bool -> c -> ByteString
-      transmission implySessId cmd = SMP.encodeTransmission (fixtureTHandleParams implySessId) (SMP.CorrId $ testBytes 24, SMP.EntityId . SB.toShort $ testBytes 24, cmd)
+      transmission implySessId = buildBytes . transmissionBuilder implySessId
       forAuth :: Bool -> SMP.Cmd -> [ByteString]
       forAuth implySessId cmd =
         let SMP.TransmissionForAuth {SMP.tForAuth, SMP.tToSend} = SMP.encodeTransmissionForAuth (fixtureTHandleParams implySessId) (SMP.CorrId $ testBytes 24, SMP.EntityId . SB.toShort $ testBytes 24, cmd)
-         in [tForAuth, tToSend]
+         in [tForAuth, buildBytes tToSend]
       sendCmd n = SMP.Cmd SMP.SSender $ SMP.SEND SMP.noMsgFlags (testBytes n)
       commands =
         [ ("SUB", SMP.Cmd SMP.SRecipient SMP.SUB),
@@ -210,74 +256,74 @@ encodingFixtures = do
           ("NMSG", SMP.NMSG nonce $ testBytes 128)
         ]
   pure $
-    [ ("Char", smpEncode 'x'),
-      ("Bool True", smpEncode True),
-      ("Bool False", smpEncode False),
-      ("Word16", smpEncode (0x1234 :: Word16)),
-      ("Word32", smpEncode (0x12345678 :: Word32)),
-      ("Int64", smpEncode int64),
-      ("Int64 negative", smpEncode (-2 :: Int64)),
-      ("ByteString empty", smpEncode ("" :: ByteString)),
-      ("ByteString 255", smpEncode $ testBytes 255),
-      ("ShortByteString", smpEncode . SB.toShort $ testBytes 100),
-      ("Maybe Nothing", smpEncode (Nothing :: Maybe ByteString)),
-      ("Maybe Just", smpEncode . Just $ testBytes 10),
-      ("Tail", smpEncode . Tail $ testBytes 300),
-      ("Large", smpEncode . Large $ testBytes 300),
-      ("SystemTime", smpEncode $ MkSystemTime 1641032645 123),
-      ("Text", smpEncode $ T.pack "text \233\8364"),
-      ("String", smpEncode ("string" :: String)),
-      ("NonEmpty", smpEncode ('a' :| "bc")),
-      ("EncList", smpEncode $ EncList [True, False]),
-      ("tuple 2", smpEncode ('a', True)),
-      ("tuple 3", smpEncode ('a', True, testBytes 3)),
-      ("tuple 4", smpEncode ('a', True, testBytes 3, int64)),
-      ("tuple 5", smpEncode ('a', True, testBytes 3, int64, Just 'b')),
-      ("tuple 6", smpEncode ('a', True, testBytes 3, int64, Just 'b', Large "large")),
-      ("tuple 7", smpEncode ('a', True, testBytes 3, int64, Just 'b', Large "large", 'c')),
-      ("tuple 8", smpEncode ('a', True, testBytes 3, int64, Just 'b', Large "large", 'c', Tail "tail")),
-      ("smpEncodeList", smpEncodeList ["a" :: ByteString, "bc"]),
+    [ ("Char", bin 'x'),
+      ("Bool True", bin True),
+      ("Bool False", bin False),
+      ("Word16", bin (0x1234 :: Word16)),
+      ("Word32", bin (0x12345678 :: Word32)),
+      ("Int64", bin int64),
+      ("Int64 negative", bin (-2 :: Int64)),
+      ("ByteString empty", bin ("" :: ByteString)),
+      ("ByteString 255", bin $ testBytes 255),
+      ("ShortByteString", bin . SB.toShort $ testBytes 100),
+      ("Maybe Nothing", bin (Nothing :: Maybe ByteString)),
+      ("Maybe Just", bin . Just $ testBytes 10),
+      ("Tail", bin . Tail $ testBytes 300),
+      ("Large", bin . Large $ testBytes 300),
+      ("SystemTime", bin $ MkSystemTime 1641032645 123),
+      ("Text", bin $ T.pack "text \233\8364"),
+      ("String", bin ("string" :: String)),
+      ("NonEmpty", bin ('a' :| "bc")),
+      ("EncList", bin $ EncList [True, False]),
+      ("tuple 2", bin ('a', True)),
+      ("tuple 3", bin ('a', True, testBytes 3)),
+      ("tuple 4", bin ('a', True, testBytes 3, int64)),
+      ("tuple 5", bin ('a', True, testBytes 3, int64, Just 'b')),
+      ("tuple 6", bin ('a', True, testBytes 3, int64, Just 'b', Large "large")),
+      ("tuple 7", bin ('a', True, testBytes 3, int64, Just 'b', Large "large", 'c')),
+      ("tuple 8", bin ('a', True, testBytes 3, int64, Just 'b', Large "large", 'c', Tail "tail")),
+      ("smpEncodeList", buildBytes $ smpEncodeList ["a" :: ByteString, "bc"]),
       ("pad 0", padded 0),
       ("pad 98", padded 98),
       ("pad 99", padded 99),
-      ("pad 65533", orError $ C.pad (testBytes 65533) 65535),
-      ("pad 65534", orError $ C.pad (testBytes 65534) 65536),
-      ("cbEncrypt", orError $ C.cbEncrypt dhSecret nonce (testBytes 50) 100),
+      ("pad 65533", orError $ C.pad (bytes $ testBytes 65533) 65535),
+      ("pad 65534", orError $ C.pad (bytes $ testBytes 65534) 65536),
+      ("cbEncrypt", orError $ C.cbEncrypt dhSecret nonce (bytes $ testBytes 50) 100),
       ("cbEncryptNoPad", C.cbEncryptNoPad dhSecret nonce $ testBytes 50),
-      ("sbEncrypt", orError $ C.sbEncrypt sbKey nonce (testBytes 50) 100),
+      ("sbEncrypt", orError $ C.sbEncrypt sbKey nonce (bytes $ testBytes 50) 100),
       ("cbEncryptMaxLenBS 0", maxLenEncrypted 0),
       ("cbEncryptMaxLenBS 16", maxLenEncrypted 16),
       ("cbEncryptMaxLenBS 17", maxLenEncrypted 17),
       ("cbAuthenticate", let C.CbAuthenticator s = C.cbAuthenticate dhPub dhPriv nonce (testBytes 50) in s),
-      ("ClientMessage PHEmpty", smpEncode . SMP.ClientMessage SMP.PHEmpty $ testBytes 50),
-      ("ClientMessage PHConfirmation", smpEncode . SMP.ClientMessage (SMP.PHConfirmation authPub) $ testBytes 50),
-      ("ClientMsgEnvelope", smpEncode . SMP.ClientMsgEnvelope (SMP.PubHeader SMP.currentSMPClientVersion $ Just dhPub) nonce $ testBytes 50),
-      ("tEncodeBatch1", SMP.tEncodeBatch1 True (Nothing, transmission True SMP.OK)),
-      ("IV", smpEncode . C.IV $ testBytes 16),
-      ("AuthTag", smpEncode . C.AuthTag . AES.AuthTag . BA.convert $ testBytes 16),
-      ("CbNonce", smpEncode nonce),
-      ("PublicKey X25519", smpEncode dhPub),
-      ("APublicAuthKey Ed25519", smpEncode authPub),
-      ("MsgHeader", smpEncode CR.MsgHeader {CR.msgMaxVersion = CR.currentE2EEncryptVersion, CR.msgDHRs = ratchetPub, CR.msgKEM = Nothing, CR.msgPN = 7, CR.msgNs = 8}),
+      ("ClientMessage PHEmpty", bin . SMP.ClientMessage SMP.PHEmpty . Tail $ testBytes 50),
+      ("ClientMessage PHConfirmation", bin . SMP.ClientMessage (SMP.PHConfirmation authPub) . TailBuilder . bytes $ testBytes 50),
+      ("ClientMsgEnvelope", bin . SMP.ClientMsgEnvelope (SMP.PubHeader SMP.currentSMPClientVersion $ Just dhPub) nonce $ testBytes 50),
+      ("tEncodeBatch1", buildBytes $ SMP.tEncodeBatch1 True (Nothing, transmissionBuilder True SMP.OK)),
+      ("IV", bin . C.IV $ testBytes 16),
+      ("AuthTag", bin . C.AuthTag . AES.AuthTag . BA.convert $ testBytes 16),
+      ("CbNonce", bin nonce),
+      ("PublicKey X25519", bin dhPub),
+      ("APublicAuthKey Ed25519", bin authPub),
+      ("MsgHeader", bin CR.MsgHeader {CR.msgMaxVersion = CR.currentE2EEncryptVersion, CR.msgDHRs = ratchetPub, CR.msgKEM = Nothing, CR.msgPN = 7, CR.msgNs = 8}),
       ("ERR STORE", transmission True . SMP.ERR . SMP.STORE $ T.pack "store \233"),
-      ("APrivHeader", smpEncode $ AP.APrivHeader 5 (testBytes 32)),
-      ("AgentMessage A_MSG 150", smpEncode . AP.AgentMessage (AP.APrivHeader 5 $ testBytes 32) . AP.A_MSG $ testBytes 150),
-      ("AgentMessage A_MSG 12000", smpEncode . AP.AgentMessage (AP.APrivHeader 5 $ testBytes 32) . AP.A_MSG $ testBytes 12000),
-      ("AgentMessage HELLO", smpEncode $ AP.AgentMessage (AP.APrivHeader 1 "") AP.HELLO),
-      ("AgentMessage A_RCVD", smpEncode . AP.AgentMessage (AP.APrivHeader 6 $ testBytes 32) . AP.A_RCVD $ AP.AMessageReceipt 5 (testBytes 32) "info" :| []),
-      ("AgentMessage EREADY", smpEncode . AP.AgentMessage (AP.APrivHeader 7 $ testBytes 32) $ AP.EREADY 4),
-      ("AgentConnInfo", smpEncode . AP.AgentConnInfo $ testBytes 100),
-      ("AgentConnInfoReply", smpEncode . AP.AgentConnInfoReply (queueInfo AP.SMPQueueInfo SMP.currentSMPClientVersion :| []) $ testBytes 100),
-      ("AgentRejection", smpEncode . AP.AgentRejection $ testBytes 20),
-      ("AgentServiceResponse", smpEncode . AP.AgentServiceResponse $ testBytes 20),
-      ("AgentMsgEnvelope", smpEncode . AP.AgentMsgEnvelope AP.currentSMPAgentVersion $ testBytes 15000),
-      ("AgentConfirmation", smpEncode . AP.AgentConfirmation AP.currentSMPAgentVersion Nothing $ testBytes 1000)
+      ("APrivHeader", bin $ AP.APrivHeader 5 (testBytes 32)),
+      ("AgentMessage A_MSG 150", bin . AP.AgentMessage (AP.APrivHeader 5 $ testBytes 32) . AP.A_MSG $ testBytes 150),
+      ("AgentMessage A_MSG 12000", bin . AP.AgentMessage (AP.APrivHeader 5 $ testBytes 32) . AP.A_MSG $ testBytes 12000),
+      ("AgentMessage HELLO", bin $ AP.AgentMessage (AP.APrivHeader 1 "") AP.HELLO),
+      ("AgentMessage A_RCVD", bin . AP.AgentMessage (AP.APrivHeader 6 $ testBytes 32) . AP.A_RCVD $ AP.AMessageReceipt 5 (testBytes 32) "info" :| []),
+      ("AgentMessage EREADY", bin . AP.AgentMessage (AP.APrivHeader 7 $ testBytes 32) $ AP.EREADY 4),
+      ("AgentConnInfo", bin . AP.AgentConnInfo $ testBytes 100),
+      ("AgentConnInfoReply", bin . AP.AgentConnInfoReply (queueInfo AP.SMPQueueInfo SMP.currentSMPClientVersion :| []) $ testBytes 100),
+      ("AgentRejection", bin . AP.AgentRejection $ testBytes 20),
+      ("AgentServiceResponse", bin . AP.AgentServiceResponse $ testBytes 20),
+      ("AgentMsgEnvelope", bin . AP.AgentMsgEnvelope AP.currentSMPAgentVersion . TailBuilder . bytes $ testBytes 15000),
+      ("AgentConfirmation", bin . AP.AgentConfirmation AP.currentSMPAgentVersion Nothing . Tail $ testBytes 1000)
     ]
-      <> [ ("SMPQueueInfo " <> name, smpEncode $ queueInfo AP.SMPQueueInfo v)
-           | (name, v) <- [("v1", SMP.initialSMPClientVersion), ("v2", SMP.srvHostnamesSMPClientVersion), ("v3", SMP.sndAuthKeySMPClientVersion), ("v4", SMP.shortLinksSMPClientVersion)]
+      <> [ ("SMPQueueInfo " <> name, bin $ queueInfo AP.SMPQueueInfo v)
+         | (name, v) <- [("v1", SMP.initialSMPClientVersion), ("v2", SMP.srvHostnamesSMPClientVersion), ("v3", SMP.sndAuthKeySMPClientVersion), ("v4", SMP.shortLinksSMPClientVersion)]
          ]
-      <> [ ("batchTransmissions' " <> B.pack (show n), B.concat [s | SMP.TBTransmissions s _ _ <- SMP.batchTransmissions' (fixtureTHandleParams True) $ L.fromList (replicate n (Right (Nothing, transmission True (SMP.Cmd SMP.SRecipient SMP.SUB)), ()))])
-           | n <- [1, 2, 255]
+      <> [ ("batchTransmissions' " <> B.pack (show n), B.concat [buildBytes s | SMP.TBTransmissions s _ _ <- SMP.batchTransmissions' (fixtureTHandleParams True) $ L.fromList (replicate n (Right (Nothing, transmissionBuilder True (SMP.Cmd SMP.SRecipient SMP.SUB)), ()))])
+         | n <- [1, 2, 255]
          ]
       <> [("transmission " <> name <> sessId, transmission implySessId cmd) | (name, cmd) <- commands, (sessId, implySessId) <- sessIds]
       <> [("transmission " <> name <> sessId, transmission implySessId msg) | (name, msg) <- brokerMsgs, (sessId, implySessId) <- sessIds]

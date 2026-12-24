@@ -161,6 +161,7 @@ import qualified Data.List.NonEmpty as L
 import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, fromMaybe, isNothing)
 import qualified Data.Set as S
+import Data.String (fromString)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Time.Clock (UTCTime (..), diffUTCTime, getCurrentTime)
@@ -211,7 +212,7 @@ data PClient v err msg = PClient
     timeoutErrorCount :: TVar Int,
     clientCorrId :: TVar ChaChaDRG,
     sentCommands :: TMap CorrId (Request err msg),
-    sndQ :: TBQueue (Maybe (Request err msg), ByteString),
+    sndQ :: TBQueue (Maybe (Request err msg), SizedBuilder),
     rcvQ :: TBQueue (NonEmpty (Transmission (Either err msg))),
     msgQ :: Maybe (TBQueue (ServerTransmissionBatch v err msg))
   }
@@ -263,7 +264,7 @@ smpClientStub g sessionId thVersion thAuth msgQ = do
             }
       }
 
-pClientSndQ :: ProtocolClient v err msg -> TBQueue (Maybe (Request err msg), ByteString)
+pClientSndQ :: ProtocolClient v err msg -> TBQueue (Maybe (Request err msg), SizedBuilder)
 pClientSndQ ProtocolClient {client_ = PClient {sndQ}} = sndQ
 
 type SMPClient = ProtocolClient SMPVersion ErrorType BrokerMsg
@@ -473,12 +474,12 @@ clientSocksCredentials NetworkConfig {socksProxy, sessionMode} proxySessTs (user
   Nothing -> Nothing
   where
     sessionUsername =
-      B64.encode $ C.sha256Hash $
+      B64.encode . C.sha256Hash . buildBytes $
         bshow userId <> case sessionMode of
           TSMUser -> ""
           TSMSession -> ":" <> bshow proxySessTs
           TSMServer -> ":" <> bshow proxySessTs <> "@" <> strEncode srv
-          TSMEntity -> ":" <> bshow proxySessTs <> "@" <> strEncode srv <> maybe "" (("/" <>) . SB.fromShort) entityId_
+          TSMEntity -> ":" <> bshow proxySessTs <> "@" <> strEncode srv <> maybe "" (("/" <>) . shortBytes) entityId_
 
 -- | protocol client configuration.
 data ProtocolClientConfig v = ProtocolClientConfig
@@ -555,7 +556,7 @@ chooseTransportHost NetworkConfig {socksProxy, hostMode, requiredHostMode} hosts
     publicHost = find (not . isOnionHost) hosts
 
 protocolClientServer :: ProtocolTypeI (ProtoType msg) => ProtocolClient v err msg -> String
-protocolClientServer = B.unpack . strEncode . protocolClientServer'
+protocolClientServer = B.unpack . buildBytes . strEncode . protocolClientServer'
 {-# INLINE protocolClientServer #-}
 
 protocolClientServer' :: ProtocolClient v err msg -> ProtoServer msg
@@ -829,7 +830,7 @@ smpClientServiceError = \case
 smpProxyError :: SMPClientError -> ErrorType
 smpProxyError = \case
   PCEProtocolError e -> PROXY $ PROTOCOL e
-  PCEResponseError e -> PROXY $ BROKER $ RESPONSE $ B.unpack $ strEncode e
+  PCEResponseError e -> PROXY $ BROKER $ RESPONSE $ B.unpack $ buildBytes $ strEncode e
   PCEUnexpectedResponse e -> PROXY $ BROKER $ UNEXPECTED $ B.unpack e
   PCEResponseTimeout -> PROXY $ BROKER TIMEOUT
   PCENetworkError e -> PROXY $ BROKER $ NETWORK e
@@ -1151,7 +1152,7 @@ connectSMPProxiedRelay c@ProtocolClient {client_ = PClient {tcpConnectTimeout, t
   where
     tOut = Just $ netTimeoutInt tcpConnectTimeout nm + netTimeoutInt tcpTimeout nm
     transportErr = PCEProtocolError . PROXY . BROKER . TRANSPORT
-    hostName = B.unpack $ strEncode $ transportHost' c
+    hostName = B.unpack . buildBytes . strEncode $ transportHost' c
     validateRelay :: X.CertificateChain -> X.SignedExact X.PubKey -> ExceptT String IO C.PublicKeyX25519
     validateRelay chain exact = case chainIdCaCerts chain of
       CCValid {leafCert, idCert}
@@ -1181,7 +1182,7 @@ data ProxyClientError
 instance StrEncoding ProxyClientError where
   strEncode = \case
     ProxyProtocolError e -> "PROTOCOL " <> strEncode e
-    ProxyUnexpectedResponse s -> "UNEXPECTED " <> B.pack s
+    ProxyUnexpectedResponse s -> "UNEXPECTED " <> fromString s
     ProxyResponseError e -> "SYNTAX " <> strEncode e
   strP =
     A.takeTill (== ' ') >>= \case
@@ -1289,7 +1290,7 @@ forwardSMPTransmission c@ProtocolClient {thParams, client_ = PClient {clientCorr
   nonce <- liftIO . atomically $ C.randomCbNonce g
   -- wrap
   let fwdT = FwdTransmission {fwdCorrId, fwdVersion, fwdKey, fwdTransmission}
-      eft = EncFwdTransmission $ C.cbEncryptNoPad sessSecret nonce (smpEncode fwdT)
+      eft = EncFwdTransmission . C.cbEncryptNoPad sessSecret nonce . buildBytes $ smpEncode fwdT
   -- send
   sendProtocolCommand_ c NRMBackground (Just nonce) Nothing Nothing NoEntity (Cmd SProxyService (RFWD eft)) >>= \case
     RRES nonce_ (EncFwdResponse efr) -> do
@@ -1376,12 +1377,12 @@ sendProtocolCommand_ c@ProtocolClient {thParams = THandleParams {blockSize, serv
     sendRecv t_ r = case t_ of
       Left e -> pure . Left $ PCETransportError e
       Right t
-        | B.length s > blockSize - 2 -> pure . Left $ PCETransportError TELargeMsg
+        | builderLength s > blockSize - 2 -> pure . Left $ PCETransportError TELargeMsg
         | otherwise -> response <$> sendBlock c [r] (Just r, s) (getResponse c nm tOut r)
         where
           s = tEncodeBatch1 serviceAuth t
 
-sendBlock :: ProtocolClient v err msg -> [Request err msg] -> (Maybe (Request err msg), ByteString) -> IO a -> IO a
+sendBlock :: ProtocolClient v err msg -> [Request err msg] -> (Maybe (Request err msg), SizedBuilder) -> IO a -> IO a
 sendBlock ProtocolClient {client_ = PClient {connected, sentCommands, sndQ, msgQ}} rs t getResponses =
   -- two separate "atomically" needed to avoid blocking
   case msgQ of

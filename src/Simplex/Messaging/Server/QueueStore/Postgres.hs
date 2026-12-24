@@ -904,26 +904,26 @@ handleDuplicate e = case constraintViolation e of
   Just (UniqueViolation _) -> pure AUTH
   _ -> E.throwIO e
 
-instance ToField BlockingReason where toField = toField . decodeLatin1 . strEncode
+instance ToField BlockingReason where toField = toField . decodeLatin1 . buildBytes . strEncode
 
 instance FromField BlockingReason where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
 -- The orphan instances below are copy-pasted, but here they are defined specifically for PostgreSQL
 
-instance ToField (NonEmpty C.APublicAuthKey) where toField = toField . Binary . smpEncode
+instance ToField (NonEmpty C.APublicAuthKey) where toField = toField . Binary . buildBytes . smpEncode
 
 instance FromField (NonEmpty C.APublicAuthKey) where fromField = blobFieldDecoder smpDecode
 
-instance ToField SMPServiceRole where toField = toField . decodeLatin1 . smpEncode
+instance ToField SMPServiceRole where toField = toField . decodeLatin1 . buildBytes . smpEncode
 
 instance FromField SMPServiceRole where fromField = fromTextField_ $ eitherToMaybe . smpDecode . encodeUtf8
 
 #if !defined(dbPostgres)
-instance ConnectionModeI c => ToField (ConnectionLink c) where toField = toField . Binary . strEncode
+instance ConnectionModeI c => ToField (ConnectionLink c) where toField = toField . Binary . buildBytes . strEncode
 
 instance (Typeable c, ConnectionModeI c) => FromField (ConnectionLink c) where fromField = blobFieldDecoder strDecode
 
-instance ConnectionModeI c => ToField (ConnShortLink c) where toField = toField . Binary . strEncode
+instance ConnectionModeI c => ToField (ConnShortLink c) where toField = toField . Binary . buildBytes . strEncode
 
 instance ToField EntityId where toField (EntityId s) = toField $ Binary s
 
@@ -931,7 +931,7 @@ deriving newtype instance FromField EntityId
 
 instance FromField QueueMode where fromField = fromTextField_ $ eitherToMaybe . smpDecode . encodeUtf8
 
-instance ToField QueueMode where toField = toField . decodeLatin1 . smpEncode
+instance ToField QueueMode where toField = toField . decodeLatin1 . buildBytes . smpEncode
 
 instance ToField (C.DhSecret 'C.X25519) where toField = toField . Binary . C.dhBytes'
 
@@ -957,7 +957,7 @@ deriving newtype instance ToField (RoundedSystemTime t)
 
 deriving newtype instance FromField (RoundedSystemTime t)
 
-instance ToField X.CertificateChain where toField = toField . Binary . smpEncode . C.encodeCertChain
+instance ToField X.CertificateChain where toField = toField . Binary . buildBytes . smpEncode . C.encodeCertChain
 
 instance FromField X.CertificateChain where fromField = blobFieldDecoder (parseAll C.certChainP)
 #endif

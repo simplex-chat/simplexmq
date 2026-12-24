@@ -38,7 +38,7 @@ newtype Address = Address ByteString
   deriving (ToJSON, FromJSON) via (StrJSON "Address" Address)
 
 instance StrEncoding Address where
-  strEncode = checksumAddress
+  strEncode = bytes . checksumAddress
   strP = do
     _ <- optional $ A.string "0x"
     body <- A.takeWhile isHexDigit
@@ -50,10 +50,10 @@ instance StrEncoding Address where
       mixedCase s = BC.any isUpper s && BC.any isLower s
 
 instance Encoding Address where
-  smpEncode (Address a) = a
+  smpEncode (Address a) = bytes a
   smpP = Address <$> A.take addressSize
 
-instance ToField Address where toField = toField . Binary . smpEncode
+instance ToField Address where toField = toField . Binary . buildBytes . smpEncode
 
 instance FromField Address where fromField = blobFieldDecoder smpDecode
 

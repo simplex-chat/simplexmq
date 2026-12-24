@@ -121,6 +121,7 @@ module Simplex.Messaging.Encoding.Builder
     word32,
     int64,
     fill,
+    joinWith,
   )
 
 data SizedBuilder = SizedBuilder Int Builder
@@ -181,7 +182,9 @@ buildBytes (SizedBuilder n b) = LB.toStrict $ toLazyByteStringWith (untrimmedStr
 - `byteArray` writes a value of a crypton or ram type in the instance of its own form or inside `lenPrefixed` and `largePrefixed`, as the auth tag, signatures and KEM fields, without `BA.convert` to a ByteString; it reads the value by `withByteArray`, the method used by `Headroom` (ram 0.22.1 Data/ByteArray/Types.hs:39-45).
 - `byteArray` and `fill` request their whole size at once (`ensureFree`, Builder/Internal.hs:820), where `byteStringCopy` copies across buffers (937-950): a driver of `toBuilder` other than `buildBytes` must give a buffer of that size, as `toLazyByteString` does (`max minSize bufSize`, 1191); the `toBuilder` sites of this plan take neither.
 - A string literal writes its characters by `string8`, without a ByteString; `string8` keeps the low 8 bits of each character, as `B.pack`. With `fromString` INLINE, bytestring's rule rewrites `string8` of a literal to `cstring`, which writes it from static memory (Builder.hs:435-441).
-- Simplex.Messaging.Encoding re-exports the module with its current exports, `lenPrefixed` and `largePrefixed` (section "Encoding class").
+- Simplex.Messaging.Encoding re-exports the module with its current exports, `lenPrefixed` and `largePrefixed` (section "Encoding class"); Simplex.Messaging.Encoding.String re-exports the module too.
+- `joinWith sep = mconcat . intersperse sep` joins the string forms of lists and tuples, in place of `B.intercalate` and `B.unwords`.
+- `Eq` and `Show` instances compare and show the built bytes: the tests compare encodings with literals, as `strEncode x \`shouldBe\` "literal"`; production code uses neither.
 - `lazyBytes` writes a lazy ByteString without `toStrict` (`lazyByteStringCopy`, bytestring Builder/Extra.hs:30, Builder/Internal.hs:997-999).
 - `text` writes the UTF-8 array of a `Text` without `encodeUtf8`: text 2.1.2 (simplexmq.cabal:460, `text ==2.1.*`) `encodeUtf8Builder` copies the array (Data/Text/Encoding.hs:404-416), and `lengthWord8` is its length in bytes, O(1) (Data/Text/Unsafe.hs:150-151, exported by Data/Text/Foreign.hs:29).
 - `bytes` copies its ByteString (`byteStringCopy`): bytestring's `byteString` inserts a ByteString over 8,160 B as its own chunk (Builder/Internal.hs:1017, 1037-1038), which would split the buffer.
@@ -256,9 +259,10 @@ Instances outside Encoding.hs edited by hand, as their encodings are ByteStrings
 |---|---|---|
 | `IV`, `CbNonce` | Crypto.hs:987, 1473 | `bytes` |
 | `AuthTag` | Crypto.hs:1008 | `byteArray . unAuthTag` |
-| public keys | Crypto.hs:595, 632, 1565-1566 | `lenPrefixed . lazyBytes` of `encodeASN1 DER`, without `toStrict` |
+| public keys | Crypto.hs:595, 632, 1565-1566 | `lenPrefixed . pubKeyBuilder`: `pubKeyBuilder` writes `encodeASN1 DER` of the key by `lazyBytes`, without `toStrict`; `encodePubKey` stays for database fields, signing input and `strEncode` |
 | signatures | Crypto.hs:833-835, 850-851, 876-878 | `CryptoSignature` gains `signatureBuilder :: s -> SizedBuilder`: `byteArray` of crypton's `Ed25519.Signature` and `Ed448.Signature`, both `ByteArrayAccess` (crypton 2.3.0 Crypto/PubKey/Ed25519.hs:64-65, Ed448.hs:68-69), `mempty` for `Nothing`; the instance is `lenPrefixed . signatureBuilder`; `signatureBytes` stays for library inputs: base64 in `strEncode` (838) and x509 signing (1228) |
-| KEM secret key, public key, ciphertext | Crypto/SNTRUP761/Bindings.hs:105, 113, 121 | `largePrefixed . byteArray`, in place of `smpEncode . Large . BA.convert` |
+| KEM secret key | Crypto/SNTRUP761/Bindings.hs:105 | `largePrefixed . byteArray` of its `ScrubbedBytes`, in place of `smpEncode . Large . BA.convert` |
+| KEM public key, ciphertext | Crypto/SNTRUP761/Bindings.hs:113, 121 | `largePrefixed . bytes`: their fields are ByteStrings (Bindings.hs:36, 42), and `BA.convert` copied them |
 | KEM shared key | Crypto/SNTRUP761/Bindings.hs:125 | `lenPrefixed . byteArray`, in place of `smpEncode . BA.convert` |
 | secp256k1 signature | Crypto/Secp256k1.hs:99 | `bytes rsR <> bytes rsS <> word8 (27 + rsRecId)` |
 | Ethereum `Address` | Eth/Address.hs:53 | `bytes` |
@@ -267,9 +271,9 @@ Instances outside Encoding.hs edited by hand, as their encodings are ByteStrings
 | name query domain | Protocol.hs:1669 | `text` in place of `encodeUtf8` |
 | SMP error types | Protocol.hs:1694, 1701, 2185, 2217 | `bshow` returns `SizedBuilder` (section "bshow"); `text` in place of `encodeUtf8` |
 | transport error types | Transport.hs:728; FileTransfer/Transport.hs:286 | as SMP error types |
-| `SignedObject` | Crypto.hs:1290 | `bytes` of `X.encodeSignedObject` |
+| `SignedObject` | Crypto.hs:1290 | unchanged: `smpEncode . Large` of `X.encodeSignedObject` is `largePrefixed . bytes` |
 | `Entitlement` | Crypto/Entitlement.hs:77 | `strEncode` returns `SizedBuilder` (section "StrEncoding"); `text` in place of `encodeUtf8` |
-| `crClientData` | Agent/Protocol.hs:1267 | `text` in place of `encodeUtf8` |
+| `crClientData` | Agent/Protocol.hs:1267 | `TailBuilder . largePrefixed . text`, in place of `Large . encodeUtf8`: the bytes of `Large`, written inside the `Maybe` instance |
 | `smpEncode` through `strEncode` | Protocol.hs:1810; SimplexName.hs:140; Transport/Client.hs:79; Agent/Protocol.hs:904; Crypto/Entitlement.hs:77 | composes: `strEncode` returns `SizedBuilder` |
 | `legacyEncodeServer`, used by `SMPQueueInfo` | Protocol.hs:1418-1435; Agent/Protocol.hs:1451 | returns `SizedBuilder` |
 | `RLPItem` | Eth/RLP.hs:21-33 | rewritten, below |
@@ -339,14 +343,16 @@ Record fields that hold an encoded message, ByteStrings on master:
 | the body of `ClientMessage` | Protocol.hs:1166, 1183-1185 | Agent/Client.hs:1956, 1963, 2122 | Agent.hs:3686 |
 | the body of `SEND` (`MsgBody`) | Protocol.hs:618, 1907, 2007 | Client.hs:1067, 1072 | Server.hs:1692, stored |
 
-- The part "message bodies" gives `AgentMsgEnvelope` and `ClientMessage` a type parameter for the body: `Tail` from the decoder, `TailBuilder` on send.
+- The part "message bodies" gives `AgentMsgEnvelope` and `ClientMessage` a type parameter for the body: `Tail` from the decoder and for stored ByteStrings, `TailBuilder` on send.
   - `newtype TailBuilder = TailBuilder SizedBuilder`, with `smpEncode (TailBuilder b) = b` and `smpP = TailBuilder . bytes <$> A.takeByteString`: the tail form of a builder, as `Tail` is of a ByteString (Encoding.hs:133-139).
   - One instance per type, `Encoding b => Encoding (AgentMsgEnvelope b)` and `Encoding b => Encoding (ClientMessage b)`, encodes the body by `smpEncode` of `b` and parses it by `smpP` of `b`.
+  - Every tail field of `AgentMsgEnvelope` has type `b`: `encConnInfo`, `encAgentMessage`, `connInfo`, `info`. A parameter on `encAgentMessage` alone leaves the other constructors' `b` ambiguous at each `smpEncode`.
   - The parser of `TailBuilder` parses: it reads the rest of the input, as `Tail`'s, and `smpEncode <$> smpP` returns the bytes it read; a round-trip property tests it. Production code parses only `Tail`.
-  - `rcEncryptMsg` returns the `EncRatchetMessage` builder; the sender composes it into `AgentMsgEnvelope`, then into `ClientMessage`, then into the padded buffer of `agentCbEncrypt`.
-  - The receiver's types are `AgentMsgEnvelope ByteString` and `ClientMessage ByteString`: hashing and decryption read the decoded bytes, as now.
+  - `rcEncryptMsg` and `agentRatchetEncrypt` return the `EncRatchetMessage` builder; the sender composes it into `AgentMsgEnvelope`, then into `ClientMessage`, then into the padded buffer of `agentCbEncrypt`. `sendAgentMessage` takes a `SizedBuilder`; a stored body is passed as `bytes`.
+  - Confirmations and contact requests compose the builder of `agentRatchetEncrypt` by `TailBuilder` before `buildBytes` of the stored body or the padded buffer of `agentCbEncryptOnce`; `sendInvitation` takes `AgentMsgEnvelope TailBuilder`.
+  - The receiver's types are `AgentMsgEnvelope Tail` and `ClientMessage Tail`: hashing and decryption read the decoded bytes, as now.
   - Removes the `EncRatchetMessage` and `AgentMsgEnvelope` buffers of master (S07, S09): 2 large objects per sent message; section "Buffers that stay" shows them as builders.
-  - Cost: the two types and their 12 and 5 mentions in src (Agent.hs, Agent/Client.hs, Agent/Protocol.hs, Protocol.hs).
+  - Cost: the two types and their mentions in src (Agent.hs, Agent/Client.hs, Agent/Protocol.hs, Protocol.hs).
 
 Alternatives for the body type, with costs:
 
@@ -557,7 +563,7 @@ flowchart LR
 | builders | fixtures; module Encoding.Builder: `SizedBuilder`, `lazyBytes`, `text`, `byteArray`, `fill`; `lenPrefixed`, `largePrefixed`; `smpEncode`, `strEncode`, `bshow` and `encodeProtocol` return it; every instance writes into the builder, `RLPItem` rewritten; `buildBytes` at the byte sites; `pad`, the padded encryptions, `rcEncryptMsg` and `agentCbEncrypt` take builders; delivery passes the `encodeAgentMsgStr` builder; `padMaxLenBS` in one buffer; the CODE.md rule | send: 5 at 150 B (S07 2, S10 1, S11 1, S17 1); 8 at 12,000 B (with S01 3); NSE: 4 (two command blocks) |
 | Headroom | `Headroom`; `cryptoBox` writes the tag into the output; the unit test of the headroom | send: 2 (S12, S18); NSE: 2 (two command blocks) |
 | transmissions | `encodeTransmissionForAuth`, `encodeTransmission`, batches (`largePrefixed` of each transmission), `sndQ` and `tPutBlock` on builders | send: 5 (S14 2, S16 3) |
-| received transmission | `RawTransmission.authorized` built only by the server's decoder (Protocol.hs:1836, 2475-2477); `tDecodeClient` reads no `authorized` (Protocol.hs:2489-2495) | NSE: 1; subscription receive: 1 |
+| received transmission | `RawTransmission.authorized :: ~ByteString`, a lazy field: the copy with the session ID (Protocol.hs:1836) is built only when the server reads it (Protocol.hs:2475-2477); `tDecodeClient` reads no `authorized` (Protocol.hs:2489-2495) | NSE: 1; subscription receive: 1 |
 | message bodies | `AgentMsgEnvelope` and `ClientMessage` with a body type parameter; `rcEncryptMsg` returns the `EncRatchetMessage` builder (section "Message bodies") | send: 2 (S07 1, S09 1) |
 
 After the change, per sent message: 37 → 23 large objects at 150 B, 44 → 27 at 12,000 B; encoders S01–S18: 22 → 8 (26 → 9); per NSE message: 46 → 39.

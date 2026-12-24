@@ -379,7 +379,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
             createServerPassword = \case
               ServerPassword s -> pure s
               SPRandom -> BasicAuth <$> randomBase64 32
-            randomBase64 n = strEncode <$> (atomically . C.randomBytes n =<< C.newRandom)
+            randomBase64 n = buildBytes . strEncode <$> (atomically . C.randomBytes n =<< C.newRandom)
     runServer startOptions ini = do
       setLogLevel $ logLevel startOptions
       hSetBuffering stdout LineBuffering
@@ -727,7 +727,7 @@ serverPublicInfo ini = serverInfo <$!> infoValue "source_code"
     countryValue field = (either error id . validCountryValue (T.unpack field) . T.unpack) <$!> infoValue field
     iniContacts simplexField emailField pgpKeyUriField pgpKeyFingerprintField =
       let addr :: Maybe (ConnectionLink 'CMContact) = either error id . parseAll linkP . encodeUtf8 <$!> eitherToMaybe (lookupValue "INFORMATION" simplexField ini)
-          simplex = safeDecodeUtf8 . strEncode <$> addr
+          simplex = safeDecodeUtf8 . buildBytes . strEncode <$> addr
           linkP = CLFull <$> connReqUriP' Nothing <|> CLShort <$> strP
           email = infoValue emailField
           pkURI_ = infoValue pgpKeyUriField

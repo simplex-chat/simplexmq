@@ -44,7 +44,7 @@ import qualified Network.Wai.Application.Static as S
 import qualified Network.Wai.Handler.Warp as W
 import qualified Network.Wai.Handler.Warp.Internal as WI
 import qualified Network.Wai.Handler.WarpTLS as WT
-import Simplex.Messaging.Encoding.String (strEncode)
+import Simplex.Messaging.Encoding.String (buildBytes, strEncode)
 import Simplex.Messaging.Server (AttachHTTP)
 import Simplex.Messaging.Server.CLI (simplexmqCommit)
 import Simplex.Messaging.Server.Information
@@ -315,7 +315,7 @@ serverInfoSubsts simplexmqSource information =
       ]
     server =
       [ ("serverCountry", encodeUtf8 <$> serverCountry spi),
-        ("hostingType", (\s -> maybe s (\(c, rest) -> toUpper c `B.cons` rest) $ B.uncons s) . strEncode <$> hostingType spi)
+        ("hostingType", (\s -> maybe s (\(c, rest) -> toUpper c `B.cons` rest) $ B.uncons s) . buildBytes . strEncode <$> hostingType spi)
       ]
 
 -- Copy-pasted from simplex-chat Simplex.Chat.Types.Preferences

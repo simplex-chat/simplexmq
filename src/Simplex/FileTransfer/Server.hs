@@ -734,7 +734,7 @@ saveServerStats =
   where
     saveStats f stats = do
       logNote $ "saving server stats to file " <> T.pack f
-      B.writeFile f $ strEncode stats
+      B.writeFile f . buildBytes $ strEncode stats
       logNote "server stats saved"
 
 restoreServerStats :: FileStoreClass s => M s ()

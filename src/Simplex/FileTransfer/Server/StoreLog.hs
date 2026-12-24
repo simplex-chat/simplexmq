@@ -54,7 +54,7 @@ data FileStoreLogRecord
 
 instance StrEncoding FileStoreLogRecord where
   strEncode = \case
-    AddFile sId file createdAt expiresAt status -> B.concat [strEncode (Str "FNEW", sId, file, createdAt), expE expiresAt, " ", strEncode status]
+    AddFile sId file createdAt expiresAt status -> mconcat [strEncode (Str "FNEW", sId, file, createdAt), expE expiresAt, " ", strEncode status]
     PutFile sId path -> strEncode (Str "FPUT", sId, path)
     AddRecipients sId rcps -> strEncode (Str "FADD", sId, rcps)
     DeleteFile sId -> strEncode (Str "FDEL", sId)
@@ -102,7 +102,7 @@ logAckFile :: StoreLog 'WriteMode -> RecipientId -> IO ()
 logAckFile s = logFileStoreRecord s . AckFile
 
 serverFileName :: SenderId -> FilePath
-serverFileName = B.unpack . strEncode
+serverFileName = B.unpack . buildBytes . strEncode
 
 readWriteFileStore :: FilePath -> STMFileStore -> IO (StoreLog 'WriteMode)
 readWriteFileStore = readWriteStoreLog readFileStore writeFileStore
@@ -114,7 +114,7 @@ readFileStore f st = mapM_ (addFileLogRecord . LB.toStrict) . LB.lines =<< LB.re
       Left e -> B.putStrLn $ "Log parsing error (" <> B.pack e <> "): " <> B.take 100 s
       Right lr ->
         addToStore lr >>= \case
-          Left e -> B.putStrLn $ "Log processing error (" <> bshow e <> "): " <> B.take 100 s
+          Left e -> B.putStrLn . buildBytes $ "Log processing error (" <> bshow e <> "): " <> bytes (B.take 100 s)
           _ -> pure ()
     addToStore = \case
       AddFile sId file createdAt expiresAt status
@@ -146,5 +146,5 @@ writeFileStore s STMFileStore {files, recipients} = do
         getRcp rId = case M.lookup rId allRcps of
           Just (sndId, rKey)
             | sndId == senderId -> Right $ FileRecipient rId rKey
-            | otherwise -> Left $ "sender ID for recipient ID " <> bshow rId <> " does not match FileRec"
-          Nothing -> Left $ "recipient ID " <> bshow rId <> " not found"
+            | otherwise -> Left . buildBytes $ "sender ID for recipient ID " <> bshow rId <> " does not match FileRec"
+          Nothing -> Left . buildBytes $ "recipient ID " <> bshow rId <> " not found"

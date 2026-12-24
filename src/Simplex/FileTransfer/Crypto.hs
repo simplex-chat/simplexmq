@@ -41,7 +41,7 @@ encryptFile srcFile fileHdr key nonce fileSize' encSize encFile = do
   sb <- liftEitherWith FTCECryptoError $ LC.sbInit key nonce
   CF.withFile srcFile ReadMode $ \r -> ExceptT . withFile encFile WriteMode $ \w -> runExceptT $ do
     let lenStr = smpEncode fileSize'
-        (hdr, !sb') = LC.sbEncryptChunk sb $ lenStr <> fileHdr
+        (hdr, !sb') = LC.sbEncryptChunk sb . buildBytes $ lenStr <> bytes fileHdr
         padLen = encSize - authTagSize - fileSize' - 8
     liftIO $ B.hPut w hdr
     sb2 <- encryptChunks r w (sb', fileSize' - fromIntegral (B.length fileHdr))

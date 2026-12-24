@@ -23,7 +23,7 @@ data QSPEscaping = QEscape | QNoEscaping
   deriving (Show)
 
 instance StrEncoding QueryStringParams where
-  strEncode (QSP esc q) = case esc of
+  strEncode (QSP esc q) = bytes $ case esc of
     QEscape -> Q.renderSimpleQuery False q
     QNoEscaping ->
       Q.renderQueryPartialEscape False $

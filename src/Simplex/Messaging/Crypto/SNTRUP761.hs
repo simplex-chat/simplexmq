@@ -16,6 +16,7 @@ import Data.ByteString (ByteString)
 import Simplex.Messaging.Crypto
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings
+import Simplex.Messaging.Encoding.Builder (SizedBuilder)
 
 -- Hybrid shared secret for crypto_box is defined as SHA256(DHSecret || KEMSharedKey),
 -- similar to https://datatracker.ietf.org/doc/draft-josefsson-ntruprime-hybrid/
@@ -27,7 +28,7 @@ kcbDecrypt :: KEMHybridSecret -> CbNonce -> ByteString -> Either CryptoError Byt
 kcbDecrypt (KEMHybridSecret k) = sbDecrypt_ k
 
 -- | NaCl @crypto_box@ encrypt with a shared hybrid DH + KEM secret and 192-bit nonce.
-kcbEncrypt :: KEMHybridSecret -> CbNonce -> ByteString -> Int -> Either CryptoError ByteString
+kcbEncrypt :: KEMHybridSecret -> CbNonce -> SizedBuilder -> Int -> Either CryptoError ByteString
 kcbEncrypt (KEMHybridSecret k) = sbEncrypt_ k
 
 kemHybridSecret :: PublicKeyX25519 -> PrivateKeyX25519 -> KEMSharedKey -> KEMHybridSecret

@@ -39,6 +39,7 @@ import qualified Data.List.NonEmpty as L
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust)
 import qualified Data.Set as S
+import Data.String (fromString)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
@@ -255,10 +256,10 @@ testRecordEncoding = do
           DeleteReports 5
         ]
   forM_ records $ \r -> do
-    let s = strEncode r
-    strEncode <$> (strDecode s :: Either String StoreLogRecord) `shouldBe` Right s
+    let s = buildBytes $ strEncode r
+    buildBytes . strEncode <$> (strDecode s :: Either String StoreLogRecord) `shouldBe` Right s
     s `shouldSatisfy` B.notElem '\n'
-  strEncode (SetReportedQueue rq) `shouldBe` B.unwords ["RQUEUE 5", strEncode rId, strEncode senderId, "", strEncode l, "new 1000 0 0 0"]
+  strEncode (SetReportedQueue rq) `shouldBe` joinWith " " ["RQUEUE 5", strEncode rId, strEncode senderId, "", strEncode l, "new 1000 0 0 0"]
   strEncode (SetReportStatus 5 (RSBlocked BRContent) (seconds 1006) 3 4 2) `shouldBe` "RSTATUS 5 blocked=content 1006 3 4 2"
   strEncode (AddReport 5 7 $ queueReport Nothing "a \"b\"" 1002) `shouldBe` "REPORT 5 7 other 1002 \"a \\\"b\\\"\""
   strEncode (DeleteReport 5 7) `shouldBe` "RREMOVE 5 7"
@@ -270,8 +271,8 @@ testAdminJSON = do
   (rId, qr) <- testNewQueueRecData g QMContact Nothing
   let l = testLink 1
       l' = fullLink [rId]
-      linkStr = safeDecodeUtf8 $ strEncode l
-      rIdStr = safeDecodeUtf8 $ strEncode rId
+      linkStr = safeDecodeUtf8 . buildBytes $ strEncode l
+      rIdStr = safeDecodeUtf8 . buildBytes $ strEncode rId
       tagged t = J.object ["type" .= (t :: Text)]
       command :: J.ToJSON a => Text -> a -> J.Value
       command t d = J.object ["type" .= t, "data" .= d]
@@ -315,7 +316,7 @@ testAdminJSON = do
           .= J.object
             [ "reportedQueueId" .= (5 :: Int),
               "queueRecipientId" .= rIdStr,
-              "queueSenderId" .= (\QueueRec {senderId} -> safeDecodeUtf8 $ strEncode senderId) qr,
+              "queueSenderId" .= (\QueueRec {senderId} -> safeDecodeUtf8 . buildBytes $ strEncode senderId) qr,
               "link" .= linkStr,
               "reportStatus" .= command "blocked" ("spam" :: Text),
               "statusAt" .= (1000 :: Int),
@@ -346,9 +347,9 @@ testAdminJSON = do
 testInvitationLinks :: HasTestEnv => IO ()
 testInvitationLinks = do
   let invitation = CSLInvitation SLSServer testSMPServer (EntityId "link id") (LinkKey $ C.sha256Hash "link key")
-  strDecode (strEncode invitation) `shouldBe` Right invitation
-  (strDecode (strEncode invitation) :: Either String ContactLink) `shouldSatisfy` isLeft
-  forM_ [testLink 1, fullLink [EntityId "sender id"]] $ \l -> strDecode (strEncode l) `shouldBe` Right l
+  strDecode (buildBytes $ strEncode invitation) `shouldBe` Right invitation
+  (strDecode (buildBytes $ strEncode invitation) :: Either String ContactLink) `shouldSatisfy` isLeft
+  forM_ [testLink 1, fullLink [EntityId "sender id"]] $ \l -> strDecode (buildBytes $ strEncode l) `shouldBe` Right l
 
 testLinkLength :: HasTestEnv => IO ()
 testLinkLength =
@@ -714,7 +715,7 @@ imageUri :: Text -> ByteString -> Text
 imageUri format image = "data:image/" <> format <> ";base64," <> safeDecodeUtf8 (B64.encode image)
 
 png :: Word32 -> Word32 -> ByteString
-png width height = "\137PNG\r\n\26\n" <> smpEncode (13 :: Word32) <> "IHDR" <> smpEncode (width, height)
+png width height = buildBytes $ "\137PNG\r\n\26\n" <> smpEncode (13 :: Word32) <> "IHDR" <> smpEncode (width, height)
 
 jpeg :: Word16 -> Word16 -> ByteString
 jpeg = jpegWithFrame '\192'
@@ -723,10 +724,10 @@ progressiveJpeg :: ByteString
 progressiveJpeg = jpegWithFrame '\194' 1 1
 
 jpegWithFrame :: Char -> Word16 -> Word16 -> ByteString
-jpegWithFrame marker width height = "\255\216" <> jpegSegment '\224' "JFIF" <> jpegSegment '\219' "table" <> jpegSegment marker ("\8" <> smpEncode (height, width))
+jpegWithFrame marker width height = "\255\216" <> jpegSegment '\224' "JFIF" <> jpegSegment '\219' "table" <> jpegSegment marker (buildBytes $ "\8" <> smpEncode (height, width))
 
 jpegSegment :: Char -> ByteString -> ByteString
-jpegSegment marker s = B.pack ['\255', marker] <> smpEncode (fromIntegral (B.length s + 2) :: Word16) <> s
+jpegSegment marker s = buildBytes $ fromString ['\255', marker] <> smpEncode (fromIntegral (B.length s + 2) :: Word16) <> bytes s
 
 longDescription :: Text
 longDescription = tshow [1 :: Int .. 200]
@@ -785,7 +786,7 @@ testUnverifiedLinkData = do
   keys <- atomically $ C.generateKeyPair @'C.Ed25519 g
   (_, otherKey) <- atomically $ C.generateKeyPair @'C.Ed25519 g
   forM_ [1, 100] $ \n -> do
-    owners <- forM [1 .. n] $ \i -> snd <$> newOwnerAuth g (bshow (i :: Int)) otherKey
+    owners <- forM [1 .. n] $ \i -> snd <$> newOwnerAuth g (buildBytes $ bshow (i :: Int)) otherKey
     let userData = UserContactLinkData UserContactData {direct = True, owners, relays = [], userData = UserLinkData contactData, ratchetKeys = Nothing}
         (linkKey, linkData) = encodeSignLinkData keys supportedSMPAgentVRange (CRContactUri connReqData Nothing) Nothing userData
         sbKey = snd $ contactShortLinkKdf linkKey
@@ -826,7 +827,7 @@ testReportedLinks msType = withReportsServer msType $ \env w -> withLinkAgent $ 
       simplexLink = CLShort $ CSLContact SLSSimplex ct srv k
       otherServerLink = serverFullLink otherServer [senderId]
       changedByEncoding = map (`serverFullLink` [senderId]) [SMPServer "[1:2:3:4:5:6:7:8]" "5223" testKeyHash, SMPServer "[::1]" "5223" testKeyHash, SMPServer "localhost" "-1" testKeyHash]
-  forM_ changedByEncoding $ \l -> strDecode (strEncode l) `shouldNotBe` Right l
+  forM_ changedByEncoding $ \l -> strDecode (buildBytes $ strEncode l) `shouldNotBe` Right l
   sendReports st Nothing changedByEncoding `shouldReturn` replicate 3 RRNotHosted
   recipientReportedQueue st contactId `shouldReturn` Nothing
   sendReports st Nothing [full] `shouldReturn` [RRAccepted]
@@ -999,7 +1000,7 @@ testBlockQuota msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
   RoundedSystemTime today <- getSystemDate
   let stats = serverStats env
       yesterday = RoundedSystemTime $ today - 86400
-      restart changeStats = getServerStatsData stats >>= either error (setServerStats stats) . strDecode . strEncode . changeStats
+      restart changeStats = getServerStatsData stats >>= either error (setServerStats stats) . strDecode . buildBytes . strEncode . changeStats
       block = cmd $ ACBlock contactId $ withoutNotice BRSpam
       useQuota = do
         forM_ [3, 2, 1] $ \n -> do
@@ -1147,7 +1148,7 @@ testReportsPerMinute msType = withReportsServer msType $ \env w -> withLinkAgent
   contact <- createContactLink a contactData
   contactId <- queueIdOf (msgStore env) contact
   withReportsApp env w $ \_ request -> do
-    let post reason = request "/report" [] $ H1.urlEncodedBody [("links", strEncode contact), ("reason", reason), ("comment", "kept comment")]
+    let post reason = request "/report" [] $ H1.urlEncodedBody [("links", buildBytes $ strEncode contact), ("reason", reason), ("comment", "kept comment")]
     sends maxAddressReports testAddr
     tooMany <- post "spam"
     H1.responseStatus tooMany `shouldBe` N.tooManyRequests429
@@ -1157,18 +1158,18 @@ testReportsPerMinute msType = withReportsServer msType $ \env w -> withLinkAgent
     recipientReportedQueue (msgStore env) contactId `shouldReturn` Nothing
     post "" >>= (`shouldBe` N.badRequest400) . H1.responseStatus
     request "/report" [] id >>= (`shouldBe` N.ok200) . H1.responseStatus
-    let checkMissing = request ("/report?link=" <> N.urlEncode True (strEncode $ testLink 1)) [] id
+    let checkMissing = request ("/report?link=" <> N.urlEncode True (buildBytes . strEncode $ testLink 1)) [] id
     checkMissing >>= (`shouldBe` N.notFound404) . H1.responseStatus
     replicateM_ (maxAddressReports - 1) $ allowRequest w (recentLinkChecks w) testAddr `shouldReturn` True
     unchecked <- checkMissing
     H1.responseStatus unchecked `shouldBe` N.ok200
     unchecked `bodyLacks` "This link does not exist on this server."
-    unchecked `bodyContains` (encodeUtf8 (escapeHtml $ safeDecodeUtf8 $ strEncode $ testLink 1) <> "</textarea>")
+    unchecked `bodyContains` (encodeUtf8 (escapeHtml $ safeDecodeUtf8 . buildBytes $ strEncode $ testLink 1) <> "</textarea>")
   limited testAddr
   atomically $ modifyTVar' (recentReports w) $ first $ secondsAgo 60
   sends 1 testAddr
   window <- getRoundedSystemTime
-  atomically $ writeTVar (recentReports w) (window, M.fromList [(bshow n, 1) | n <- [1 .. maxCountedClients]])
+  atomically $ writeTVar (recentReports w) (window, M.fromList [(buildBytes $ bshow n, 1) | n <- [1 .. maxCountedClients]])
   sends 1 testAddr
   M.size . snd <$> readTVarIO (recentReports w) >>= (`shouldSatisfy` (<= maxCountedClients))
 
@@ -1269,11 +1270,11 @@ testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
   (full, contact) <- createContactLinks a contactData
   group <- createContactLink a groupData
   let st = msgStore env
-      linkStr = strEncode contact
-      groupStr = strEncode group
-      fullStr = strEncode full
-      longStr = strEncode $ linkWithData $ T.replicate maxLinkLength "a"
-      missingStr = strEncode $ testLink 1
+      linkStr = buildBytes $ strEncode contact
+      groupStr = buildBytes $ strEncode group
+      fullStr = buildBytes $ strEncode full
+      longStr = buildBytes . strEncode . linkWithData $ T.replicate maxLinkLength "a"
+      missingStr = buildBytes . strEncode $ testLink 1
       html = encodeUtf8 . escapeHtml . safeDecodeUtf8
       linkQuery l = "/report?link=" <> N.urlEncode True l
       reportParams ls = [("links", B.intercalate "\r\n" ls), ("reason", "spam"), ("comment", "<script>alert(1)</script>")]
@@ -1333,7 +1334,7 @@ testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
     invalidLinks <- post $ reportParams [linkStr, "https://example.com", "<b>"]
     H1.responseStatus invalidLinks `shouldBe` N.badRequest400
     invalidLinks `bodyContains` "Only links of SimpleX addresses, groups and channels are accepted: https://example.com, &lt;b&gt;"
-    tooMany <- post $ reportParams $ map (strEncode . testLink) [1 .. maxReportLinks + 1]
+    tooMany <- post $ reportParams $ map (buildBytes . strEncode . testLink) [1 .. maxReportLinks + 1]
     H1.responseStatus tooMany `shouldBe` N.badRequest400
     tooMany `bodyContains` "Up to 10 links can be sent at once, there are 11."
     let shortLines = take 16000 $ B.pack <$> replicateM 3 ['a' .. 'z']
@@ -1379,7 +1380,7 @@ testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
     blocked `bodyContains` "#preventing-server-abuse-without-compromising-e2e-encryption\" target=\"_blank\">How it works</a>"
     blocked `bodyLacks` "value=\"spam\""
 
-    results <- post $ reportParams $ [linkStr, fullStr, groupStr, missingStr] <> map (strEncode . testLink) [2 .. 7]
+    results <- post $ reportParams $ [linkStr, fullStr, groupStr, missingStr] <> map (buildBytes . strEncode . testLink) [2 .. 7]
     H1.responseStatus results `shouldBe` N.ok200
     results `bodyContains` ">Report sent</h1>"
     results `bodyContains` (html fullStr <> "</span><span class=\"reports-meta\">Report sent</span>")
@@ -1434,7 +1435,7 @@ testAdminPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -
     post [] (ACSession $ ACGetList RLNew Nothing) `shouldReturn` ARError AESession
     post [] (ACLogin "wrong password") `shouldReturn` ARError AELogin
     ARLoggedIn token <- post [] $ ACLogin testAdminPassword
-    let authorization = [("Authorization", "Bearer " <> strEncode token)]
+    let authorization = [("Authorization", "Bearer " <> buildBytes (strEncode token))]
         cmd = post authorization . ACSession
     ARLinks counts [AdminLink {link}] (Just 3) <- cmd $ ACGetList RLNew Nothing
     (counts, link) `shouldBe` (noReportCounts {countNew = 1}, CLShort contact)

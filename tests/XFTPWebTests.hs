@@ -228,74 +228,74 @@ tsEncodingTests = describe "protocol/encoding" $ do
     it "encodeWord16" $ do
       let val = 42 :: Word16
       actual <- callNode $ impEnc <> jsOut ("E.encodeWord16(" <> show val <> ")")
-      actual `shouldBe` smpEncode val
+      actual `shouldBe` smpBytes val
 
     it "encodeWord16 max" $ do
       let val = 65535 :: Word16
       actual <- callNode $ impEnc <> jsOut ("E.encodeWord16(" <> show val <> ")")
-      actual `shouldBe` smpEncode val
+      actual `shouldBe` smpBytes val
 
     it "encodeWord32" $ do
       let val = 100000 :: Word32
       actual <- callNode $ impEnc <> jsOut ("E.encodeWord32(" <> show val <> ")")
-      actual `shouldBe` smpEncode val
+      actual `shouldBe` smpBytes val
 
     it "encodeInt64" $ do
       let val = 1234567890123456789 :: Int64
       actual <- callNode $ impEnc <> jsOut ("E.encodeInt64(" <> show val <> "n)")
-      actual `shouldBe` smpEncode val
+      actual `shouldBe` smpBytes val
 
     it "encodeInt64 negative" $ do
       let val = -42 :: Int64
       actual <- callNode $ impEnc <> jsOut ("E.encodeInt64(" <> show val <> "n)")
-      actual `shouldBe` smpEncode val
+      actual `shouldBe` smpBytes val
 
     it "encodeInt64 zero" $ do
       let val = 0 :: Int64
       actual <- callNode $ impEnc <> jsOut ("E.encodeInt64(" <> show val <> "n)")
-      actual `shouldBe` smpEncode val
+      actual `shouldBe` smpBytes val
 
     it "encodeBytes" $ do
       let val = "hello" :: B.ByteString
       actual <- callNode $ impEnc <> jsOut ("E.encodeBytes(" <> jsUint8 val <> ")")
-      actual `shouldBe` smpEncode val
+      actual `shouldBe` smpBytes val
 
     it "encodeBytes empty" $ do
       let val = "" :: B.ByteString
       actual <- callNode $ impEnc <> jsOut ("E.encodeBytes(" <> jsUint8 val <> ")")
-      actual `shouldBe` smpEncode val
+      actual `shouldBe` smpBytes val
 
     it "encodeLarge" $ do
       let val = "test data for large encoding" :: B.ByteString
       actual <- callNode $ impEnc <> jsOut ("E.encodeLarge(" <> jsUint8 val <> ")")
-      actual `shouldBe` smpEncode (Large val)
+      actual `shouldBe` smpBytes (Large val)
 
     it "encodeTail" $ do
       let val = "raw tail bytes" :: B.ByteString
       actual <- callNode $ impEnc <> jsOut ("E.encodeTail(" <> jsUint8 val <> ")")
-      actual `shouldBe` smpEncode (Tail val)
+      actual `shouldBe` smpBytes (Tail val)
 
     it "encodeBool True" $ do
       actual <- callNode $ impEnc <> jsOut "E.encodeBool(true)"
-      actual `shouldBe` smpEncode True
+      actual `shouldBe` smpBytes True
 
     it "encodeBool False" $ do
       actual <- callNode $ impEnc <> jsOut "E.encodeBool(false)"
-      actual `shouldBe` smpEncode False
+      actual `shouldBe` smpBytes False
 
     it "encodeString" $ do
       let val = "hello" :: String
       actual <- callNode $ impEnc <> jsOut "E.encodeString('hello')"
-      actual `shouldBe` smpEncode val
+      actual `shouldBe` smpBytes val
 
     it "encodeMaybe Nothing" $ do
       actual <- callNode $ impEnc <> jsOut "E.encodeMaybe(E.encodeBytes, null)"
-      actual `shouldBe` smpEncode (Nothing :: Maybe B.ByteString)
+      actual `shouldBe` smpBytes (Nothing :: Maybe B.ByteString)
 
     it "encodeMaybe Just" $ do
       let val = "hello" :: B.ByteString
       actual <- callNode $ impEnc <> jsOut ("E.encodeMaybe(E.encodeBytes, " <> jsUint8 val <> ")")
-      actual `shouldBe` smpEncode (Just val)
+      actual `shouldBe` smpBytes (Just val)
 
     it "encodeList" $ do
       let vals = ["ab", "cd", "ef"] :: [B.ByteString]
@@ -306,14 +306,14 @@ tsEncodingTests = describe "protocol/encoding" $ do
             <> intercalate "," (map jsUint8 vals)
             <> "];"
             <> jsOut "E.encodeList(E.encodeBytes, xs)"
-      actual `shouldBe` smpEncodeList vals
+      actual `shouldBe` smpBytesList vals
 
     it "encodeList empty" $ do
       let vals = [] :: [B.ByteString]
       actual <-
         callNode $
           impEnc <> jsOut "E.encodeList(E.encodeBytes, [])"
-      actual `shouldBe` smpEncodeList vals
+      actual `shouldBe` smpBytesList vals
 
     it "encodeNonEmpty" $ do
       let vals = ["ab", "cd"] :: [B.ByteString]
@@ -324,11 +324,11 @@ tsEncodingTests = describe "protocol/encoding" $ do
             <> intercalate "," (map jsUint8 vals)
             <> "];"
             <> jsOut "E.encodeNonEmpty(E.encodeBytes, xs)"
-      actual `shouldBe` smpEncode (NE.fromList vals)
+      actual `shouldBe` smpBytes (NE.fromList vals)
 
   describe "decode round-trips" $ do
     it "decodeWord16" $ do
-      let encoded = smpEncode (42 :: Word16)
+      let encoded = smpBytes (42 :: Word16)
       actual <-
         callNode $
           impEnc
@@ -339,7 +339,7 @@ tsEncodingTests = describe "protocol/encoding" $ do
       actual `shouldBe` encoded
 
     it "decodeWord32" $ do
-      let encoded = smpEncode (100000 :: Word32)
+      let encoded = smpBytes (100000 :: Word32)
       actual <-
         callNode $
           impEnc
@@ -350,7 +350,7 @@ tsEncodingTests = describe "protocol/encoding" $ do
       actual `shouldBe` encoded
 
     it "decodeInt64" $ do
-      let encoded = smpEncode (1234567890123456789 :: Int64)
+      let encoded = smpBytes (1234567890123456789 :: Int64)
       actual <-
         callNode $
           impEnc
@@ -361,7 +361,7 @@ tsEncodingTests = describe "protocol/encoding" $ do
       actual `shouldBe` encoded
 
     it "decodeInt64 negative" $ do
-      let encoded = smpEncode (-42 :: Int64)
+      let encoded = smpBytes (-42 :: Int64)
       actual <-
         callNode $
           impEnc
@@ -372,7 +372,7 @@ tsEncodingTests = describe "protocol/encoding" $ do
       actual `shouldBe` encoded
 
     it "decodeBytes" $ do
-      let encoded = smpEncode ("hello" :: B.ByteString)
+      let encoded = smpBytes ("hello" :: B.ByteString)
       actual <-
         callNode $
           impEnc
@@ -383,7 +383,7 @@ tsEncodingTests = describe "protocol/encoding" $ do
       actual `shouldBe` encoded
 
     it "decodeLarge" $ do
-      let encoded = smpEncode (Large "large data")
+      let encoded = smpBytes (Large "large data")
       actual <-
         callNode $
           impEnc
@@ -394,7 +394,7 @@ tsEncodingTests = describe "protocol/encoding" $ do
       actual `shouldBe` encoded
 
     it "decodeBool" $ do
-      let encoded = smpEncode True
+      let encoded = smpBytes True
       actual <-
         callNode $
           impEnc
@@ -405,7 +405,7 @@ tsEncodingTests = describe "protocol/encoding" $ do
       actual `shouldBe` encoded
 
     it "decodeString" $ do
-      let encoded = smpEncode ("hello" :: String)
+      let encoded = smpBytes ("hello" :: String)
       actual <-
         callNode $
           impEnc
@@ -416,7 +416,7 @@ tsEncodingTests = describe "protocol/encoding" $ do
       actual `shouldBe` encoded
 
     it "decodeMaybe Just" $ do
-      let encoded = smpEncode (Just ("hello" :: B.ByteString))
+      let encoded = smpBytes (Just ("hello" :: B.ByteString))
       actual <-
         callNode $
           impEnc
@@ -427,7 +427,7 @@ tsEncodingTests = describe "protocol/encoding" $ do
       actual `shouldBe` encoded
 
     it "decodeMaybe Nothing" $ do
-      let encoded = smpEncode (Nothing :: Maybe B.ByteString)
+      let encoded = smpBytes (Nothing :: Maybe B.ByteString)
       actual <-
         callNode $
           impEnc
@@ -438,7 +438,7 @@ tsEncodingTests = describe "protocol/encoding" $ do
       actual `shouldBe` encoded
 
     it "decodeList" $ do
-      let encoded = smpEncodeList (["ab", "cd", "ef"] :: [B.ByteString])
+      let encoded = smpBytesList (["ab", "cd", "ef"] :: [B.ByteString])
       actual <-
         callNode $
           impEnc
@@ -455,21 +455,21 @@ tsPaddingTests = describe "crypto/padding" $ do
   it "pad" $ do
     let msg = "hello" :: B.ByteString
         paddedLen = 256 :: Int
-        expected = either (error . show) id $ C.pad msg paddedLen
+        expected = either (error . show) id $ C.pad (bytes msg) paddedLen
     actual <- callNode $ impPad <> jsOut ("P.pad(" <> jsUint8 msg <> ", " <> show paddedLen <> ")")
     actual `shouldBe` expected
 
   it "pad minimal" $ do
     let msg = "ab" :: B.ByteString
         paddedLen = 16 :: Int
-        expected = either (error . show) id $ C.pad msg paddedLen
+        expected = either (error . show) id $ C.pad (bytes msg) paddedLen
     actual <- callNode $ impPad <> jsOut ("P.pad(" <> jsUint8 msg <> ", " <> show paddedLen <> ")")
     actual `shouldBe` expected
 
   it "Haskell pad -> TS unPad" $ do
     let msg = "cross-language test" :: B.ByteString
         paddedLen = 128 :: Int
-        padded = either (error . show) id $ C.pad msg paddedLen
+        padded = either (error . show) id $ C.pad (bytes msg) paddedLen
     actual <- callNode $ impPad <> jsOut ("P.unPad(" <> jsUint8 padded <> ")")
     actual `shouldBe` msg
 
@@ -523,7 +523,7 @@ tsPaddingTests = describe "crypto/padding" $ do
           <> "const len = E.encodeInt64(r.len);"
           <> jsOut "E.concatBytes(len, r.content)"
     let (expectedLen, expectedContent) = either (error . show) id $ LC.splitLen padded
-        expectedBytes = smpEncode expectedLen <> LB.toStrict expectedContent
+        expectedBytes = smpBytes expectedLen <> LB.toStrict expectedContent
     actual `shouldBe` expectedBytes
 
 -- ── crypto/digest ──────────────────────────────────────────────────
@@ -785,7 +785,7 @@ tsSecretboxTests = describe "crypto/secretbox" $ do
     it "cbEncrypt matches Haskell sbEncrypt_" $ do
       let msg = "hello NaCl secretbox" :: B.ByteString
           paddedLen = 256 :: Int
-          hsResult = either (error . show) id $ C.sbEncrypt_ key32 cbNonceVal msg paddedLen
+          hsResult = either (error . show) id $ C.sbEncrypt_ key32 cbNonceVal (bytes msg) paddedLen
       tsResult <-
         callNode $
           impSb <> jsOut ("S.cbEncrypt(" <> jsUint8 key32 <> "," <> jsUint8 nonce24 <> "," <> jsUint8 msg <> "," <> show paddedLen <> ")")
@@ -794,7 +794,7 @@ tsSecretboxTests = describe "crypto/secretbox" $ do
     it "Haskell sbEncrypt_ -> TS cbDecrypt" $ do
       let msg = "cross-language decrypt" :: B.ByteString
           paddedLen = 128 :: Int
-          cipher = either (error . show) id $ C.sbEncrypt_ key32 cbNonceVal msg paddedLen
+          cipher = either (error . show) id $ C.sbEncrypt_ key32 cbNonceVal (bytes msg) paddedLen
       tsResult <-
         callNode $
           impSb <> jsOut ("S.cbDecrypt(" <> jsUint8 key32 <> "," <> jsUint8 nonce24 <> "," <> jsUint8 cipher <> ")")
@@ -995,19 +995,19 @@ tsFileCryptoTests = describe "crypto/file" $ do
   describe "FileHeader encoding" $ do
     it "encodeFileHeader matches Haskell" $ do
       let hdr = FileHeader "test.txt" Nothing
-          hsEncoded = smpEncode hdr
+          hsEncoded = smpBytes hdr
       tsEncoded <- callNode $ impFile <> jsOut "F.encodeFileHeader({fileName: 'test.txt', fileExtra: null})"
       tsEncoded `shouldBe` hsEncoded
 
     it "encodeFileHeader with fileExtra" $ do
       let hdr = FileHeader "document.pdf" (Just "v2")
-          hsEncoded = smpEncode hdr
+          hsEncoded = smpBytes hdr
       tsEncoded <- callNode $ impFile <> jsOut "F.encodeFileHeader({fileName: 'document.pdf', fileExtra: 'v2'})"
       tsEncoded `shouldBe` hsEncoded
 
     it "Haskell encode -> TS parseFileHeader" $ do
       let hdr = FileHeader "photo.jpg" (Just "extra")
-          encoded = smpEncode hdr
+          encoded = smpBytes hdr
           trailing = B.pack [10, 20, 30, 40, 50]
           input = encoded <> trailing
       tsResult <-
@@ -1024,11 +1024,11 @@ tsFileCryptoTests = describe "crypto/file" $ do
     it "encryptFile matches Haskell" $ do
       let source = "Hello, this is test file content!" :: B.ByteString
           hdr = FileHeader "test.txt" Nothing
-          fileHdr = smpEncode hdr
+          fileHdr = smpBytes hdr
           fileSize' = fromIntegral (B.length fileHdr + B.length source) :: Int64
           encSize = 256 :: Int64
           sb = either (error . show) id $ LC.sbInit sbKeyVal cbNonceVal
-          lenStr = smpEncode fileSize'
+          lenStr = smpBytes fileSize'
           (hdrEnc, sb1) = LC.sbEncryptChunk sb (lenStr <> fileHdr)
           (srcEnc, sb2) = LC.sbEncryptChunk sb1 source
           padLen = encSize - 16 - fileSize' - 8
@@ -1059,11 +1059,11 @@ tsFileCryptoTests = describe "crypto/file" $ do
     it "Haskell encrypt -> TS decryptChunks" $ do
       let source = "cross-language file test data" :: B.ByteString
           hdr = FileHeader "data.bin" (Just "meta")
-          fileHdr = smpEncode hdr
+          fileHdr = smpBytes hdr
           fileSize' = fromIntegral (B.length fileHdr + B.length source) :: Int64
           encSize = 128 :: Int64
           sb = either (error . show) id $ LC.sbInit sbKeyVal cbNonceVal
-          lenStr = smpEncode fileSize'
+          lenStr = smpBytes fileSize'
           (hdrEnc, sb1) = LC.sbEncryptChunk sb (lenStr <> fileHdr)
           (srcEnc, sb2) = LC.sbEncryptChunk sb1 source
           padLen = encSize - 16 - fileSize' - 8
@@ -1090,7 +1090,7 @@ tsFileCryptoTests = describe "crypto/file" $ do
     it "TS encryptFile -> Haskell decrypt" $ do
       let source = "ts-to-haskell file" :: B.ByteString
           hdr = FileHeader "note.txt" Nothing
-          fileHdr = smpEncode hdr
+          fileHdr = smpBytes hdr
           fileSize' = fromIntegral (B.length fileHdr + B.length source) :: Int64
           encSize = 128 :: Int64
           paddedLen = encSize - 16
@@ -1121,11 +1121,11 @@ tsFileCryptoTests = describe "crypto/file" $ do
     it "multi-chunk decrypt" $ do
       let source = "multi-chunk file content" :: B.ByteString
           hdr = FileHeader "multi.bin" Nothing
-          fileHdr = smpEncode hdr
+          fileHdr = smpBytes hdr
           fileSize' = fromIntegral (B.length fileHdr + B.length source) :: Int64
           encSize = 128 :: Int64
           sb = either (error . show) id $ LC.sbInit sbKeyVal cbNonceVal
-          lenStr = smpEncode fileSize'
+          lenStr = smpBytes fileSize'
           (hdrEnc, sb1) = LC.sbEncryptChunk sb (lenStr <> fileHdr)
           (srcEnc, sb2) = LC.sbEncryptChunk sb1 source
           padLen = encSize - 16 - fileSize' - 8
@@ -1158,11 +1158,11 @@ tsFileCryptoTests = describe "crypto/file" $ do
     it "auth tag tampering detection" $ do
       let source = "tamper detection file" :: B.ByteString
           hdr = FileHeader "secret.dat" Nothing
-          fileHdr = smpEncode hdr
+          fileHdr = smpBytes hdr
           fileSize' = fromIntegral (B.length fileHdr + B.length source) :: Int64
           encSize = 128 :: Int64
           sb = either (error . show) id $ LC.sbInit sbKeyVal cbNonceVal
-          lenStr = smpEncode fileSize'
+          lenStr = smpBytes fileSize'
           (hdrEnc, sb1) = LC.sbEncryptChunk sb (lenStr <> fileHdr)
           (srcEnc, sb2) = LC.sbEncryptChunk sb1 source
           padLen = encSize - 16 - fileSize' - 8
@@ -1202,7 +1202,7 @@ tsCommandTests = describe "protocol/commands" $ do
 
   describe "encode" $ do
     it "encodeFileInfo" $ do
-      let expected = smpEncode sndKey <> smpEncode size32 <> smpEncode digest
+      let expected = smpBytes sndKey <> smpBytes size32 <> smpBytes digest
       tsResult <-
         callNode $
           impCmd
@@ -1217,9 +1217,9 @@ tsCommandTests = describe "protocol/commands" $ do
       tsResult `shouldBe` expected
 
     it "encodeFNEW with auth" $ do
-      let fileInfo = smpEncode sndKey <> smpEncode size32 <> smpEncode digest
-          rcvKeys = smpEncodeList [rcvKey1, rcvKey2]
-          auth = B.singleton 0x31 <> smpEncode authKey
+      let fileInfo = smpBytes sndKey <> smpBytes size32 <> smpBytes digest
+          rcvKeys = smpBytesList [rcvKey1, rcvKey2]
+          auth = B.singleton 0x31 <> smpBytes authKey
           expected = "FNEW " <> fileInfo <> rcvKeys <> auth
       tsResult <-
         callNode $
@@ -1240,8 +1240,8 @@ tsCommandTests = describe "protocol/commands" $ do
       tsResult `shouldBe` expected
 
     it "encodeFNEW without auth" $ do
-      let fileInfo = smpEncode sndKey <> smpEncode size32 <> smpEncode digest
-          rcvKeys = smpEncodeList [rcvKey1]
+      let fileInfo = smpBytes sndKey <> smpBytes size32 <> smpBytes digest
+          rcvKeys = smpBytesList [rcvKey1]
           expected = "FNEW " <> fileInfo <> rcvKeys <> "0"
       tsResult <-
         callNode $
@@ -1260,7 +1260,7 @@ tsCommandTests = describe "protocol/commands" $ do
       tsResult `shouldBe` expected
 
     it "encodeFADD" $ do
-      let expected = "FADD " <> smpEncodeList [rcvKey1, rcvKey2]
+      let expected = "FADD " <> smpBytesList [rcvKey1, rcvKey2]
       tsResult <-
         callNode $
           impCmd
@@ -1276,7 +1276,7 @@ tsCommandTests = describe "protocol/commands" $ do
       tsResult `shouldBe` "FDEL"
 
     it "encodeFGET" $ do
-      let expected = "FGET " <> smpEncode dhKey
+      let expected = "FGET " <> smpBytes dhKey
       tsResult <-
         callNode $
           impCmd <> jsOut ("Cmd.encodeFGET(" <> jsUint8 dhKey <> ")")
@@ -1331,7 +1331,7 @@ tsCommandTests = describe "protocol/commands" $ do
       let senderId = B.pack [1 .. 24]
           rId1 = B.pack [25 .. 48]
           rId2 = B.pack [49 .. 72]
-          sidsBytes = "SIDS " <> smpEncode senderId <> smpEncodeList [rId1, rId2]
+          sidsBytes = "SIDS " <> smpBytes senderId <> smpBytesList [rId1, rId2]
       tsResult <-
         callNode $
           impCmd
@@ -1345,7 +1345,7 @@ tsCommandTests = describe "protocol/commands" $ do
     it "decodeResponse RIDS" $ do
       let rId1 = B.pack [1 .. 16]
           rId2 = B.pack [17 .. 32]
-          ridsBytes = "RIDS " <> smpEncodeList [rId1, rId2]
+          ridsBytes = "RIDS " <> smpBytesList [rId1, rId2]
       tsResult <-
         callNode $
           impCmd
@@ -1361,7 +1361,7 @@ tsCommandTests = describe "protocol/commands" $ do
           x25519Der = B.pack [0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x03, 0x21, 0x00]
           derKey = x25519Der <> rawPub
           nonce = B.pack [201 .. 224]
-          fileBytes = "FILE " <> smpEncode derKey <> nonce
+          fileBytes = "FILE " <> smpBytes derKey <> nonce
       tsResult <-
         callNode $
           impCmd
@@ -1380,7 +1380,7 @@ tsTransmissionTests = describe "protocol/transmission" $ do
     it "blockPad matches C.pad" $ do
       let msg = "hello pad test" :: B.ByteString
           blockSize = 256 :: Int
-          hsPadded = either (error . show) id $ C.pad msg blockSize
+          hsPadded = either (error . show) id $ C.pad (bytes msg) blockSize
       tsPadded <-
         callNode $
           impTx <> jsOut ("Tx.blockPad(" <> jsUint8 msg <> ", " <> show blockSize <> ")")
@@ -1389,7 +1389,7 @@ tsTransmissionTests = describe "protocol/transmission" $ do
     it "Haskell C.pad -> TS blockUnpad" $ do
       let msg = "cross-language unpad" :: B.ByteString
           blockSize = 128 :: Int
-          hsPadded = either (error . show) id $ C.pad msg blockSize
+          hsPadded = either (error . show) id $ C.pad (bytes msg) blockSize
       tsResult <-
         callNode $
           impTx <> jsOut ("Tx.blockUnpad(" <> jsUint8 hsPadded <> ")")
@@ -1411,11 +1411,11 @@ tsTransmissionTests = describe "protocol/transmission" $ do
           entityId = "" :: B.ByteString
           cmdBytes = "PING" :: B.ByteString
           -- implySessId = False: sessionId on wire
-          tWire = smpEncode sessionId <> smpEncode corrId <> smpEncode entityId <> cmdBytes
-          authenticator = smpEncode ("" :: B.ByteString)
+          tWire = smpBytes sessionId <> smpBytes corrId <> smpBytes entityId <> cmdBytes
+          authenticator = smpBytes ("" :: B.ByteString)
           encoded = authenticator <> tWire
-          batch = B.singleton 1 <> smpEncode (Large encoded)
-          expected = either (error . show) id $ C.pad batch 16384
+          batch = B.singleton 1 <> smpBytes (Large encoded)
+          expected = either (error . show) id $ C.pad (bytes batch) 16384
       tsResult <-
         callNode $
           impTx
@@ -1440,15 +1440,15 @@ tsTransmissionTests = describe "protocol/transmission" $ do
           corrId = "xyz" :: B.ByteString
           entityId = B.pack [1 .. 24]
           cmdBytes = "FPUT" :: B.ByteString
-          tInner = smpEncode corrId <> smpEncode entityId <> cmdBytes
-          tForAuth = smpEncode sessionId <> tInner
+          tInner = smpBytes corrId <> smpBytes entityId <> cmdBytes
+          tForAuth = smpBytes sessionId <> tInner
           sig = Ed25519.sign sk pk tForAuth
           rawSig = BA.convert sig :: B.ByteString
-          authenticator = smpEncode rawSig
+          authenticator = smpBytes rawSig
           -- implySessId = False: tToSend = tForAuth (sessionId on wire)
           encoded = authenticator <> tForAuth
-          batch = B.singleton 1 <> smpEncode (Large encoded)
-          expected = either (error . show) id $ C.pad batch 16384
+          batch = B.singleton 1 <> smpBytes (Large encoded)
+          expected = either (error . show) id $ C.pad (bytes batch) 16384
       tsResult <-
         callNode $
           impTx
@@ -1474,11 +1474,11 @@ tsTransmissionTests = describe "protocol/transmission" $ do
           entityId = B.pack [1 .. 16]
           cmdBytes = "OK" :: B.ByteString
           -- implySessId = False: sessionId on wire
-          tWire = smpEncode sessionId <> smpEncode corrId <> smpEncode entityId <> cmdBytes
-          authenticator = smpEncode ("" :: B.ByteString)
+          tWire = smpBytes sessionId <> smpBytes corrId <> smpBytes entityId <> cmdBytes
+          authenticator = smpBytes ("" :: B.ByteString)
           encoded = authenticator <> tWire
-          batch = B.singleton 1 <> smpEncode (Large encoded)
-          block = either (error . show) id $ C.pad batch 256
+          batch = B.singleton 1 <> smpBytes (Large encoded)
+          block = either (error . show) id $ C.pad (bytes batch) 256
       tsResult <-
         callNode $
           impTx
@@ -1496,7 +1496,7 @@ tsHandshakeTests :: Spec
 tsHandshakeTests = describe "protocol/handshake" $ do
   describe "version range" $ do
     it "encodeVersionRange" $ do
-      let expected = smpEncode (1 :: Word16) <> smpEncode (3 :: Word16)
+      let expected = smpBytes (1 :: Word16) <> smpBytes (3 :: Word16)
       tsResult <-
         callNode $
           impHs
@@ -1504,7 +1504,7 @@ tsHandshakeTests = describe "protocol/handshake" $ do
       tsResult `shouldBe` expected
 
     it "decodeVersionRange" $ do
-      let vrBytes = smpEncode (2 :: Word16) <> smpEncode (5 :: Word16)
+      let vrBytes = smpBytes (2 :: Word16) <> smpBytes (5 :: Word16)
       tsResult <-
         callNode $
           impHs
@@ -1517,7 +1517,7 @@ tsHandshakeTests = describe "protocol/handshake" $ do
 
     it "compatibleVRange (compatible)" $ do
       -- intersection of [1,3] and [2,5] = [2,3]
-      let expected = smpEncode (2 :: Word16) <> smpEncode (3 :: Word16)
+      let expected = smpBytes (2 :: Word16) <> smpBytes (3 :: Word16)
       tsResult <-
         callNode $
           impHs
@@ -1537,8 +1537,8 @@ tsHandshakeTests = describe "protocol/handshake" $ do
   describe "client handshake" $ do
     it "encodeClientHandshake" $ do
       let kh = B.pack [1 .. 32]
-          body = smpEncode (3 :: Word16) <> smpEncode kh
-          expected = either (error . show) id $ C.pad body 16384
+          body = smpBytes (3 :: Word16) <> smpBytes kh
+          expected = either (error . show) id $ C.pad (bytes body) 16384
       tsResult <-
         callNode $
           impHs
@@ -1547,7 +1547,7 @@ tsHandshakeTests = describe "protocol/handshake" $ do
 
   describe "client hello" $ do
     it "encodeClientHello (Nothing)" $ do
-      let expected = smpEncode (XFTPClientHello {webChallenge = Nothing})
+      let expected = smpBytes (XFTPClientHello {webChallenge = Nothing})
       tsResult <-
         callNode $
           impHs
@@ -1570,15 +1570,15 @@ tsHandshakeTests = describe "protocol/handshake" $ do
           cert2 = B.pack [201 .. 232] -- 32 bytes
           signedKeyBytes = B.pack [1 .. 120]
           -- Encode server handshake body matching Haskell wire format:
-          -- smpEncode (versionRange, sessionId, certChainPubKey)
+          -- smpBytes (versionRange, sessionId, certChainPubKey)
           -- where certChainPubKey = (NonEmpty Large certChain, Large signedKey)
           body =
-            smpEncode (1 :: Word16)
-              <> smpEncode (3 :: Word16)
-              <> smpEncode sessId
-              <> smpEncode (NE.fromList [Large cert1, Large cert2])
-              <> smpEncode (Large signedKeyBytes)
-          serverBlock = either (error . show) id $ C.pad body 16384
+            smpBytes (1 :: Word16)
+              <> smpBytes (3 :: Word16)
+              <> smpBytes sessId
+              <> smpBytes (NE.fromList [Large cert1, Large cert2])
+              <> smpBytes (Large signedKeyBytes)
+          serverBlock = either (error . show) id $ C.pad (bytes body) 16384
       tsResult <-
         callNode $
           impHs
@@ -1595,8 +1595,8 @@ tsHandshakeTests = describe "protocol/handshake" $ do
               )
       -- Expected: vmin(2) + vmax(2) + sessId(32) + cert1(100) + cert2(32) + signedKey(120) = 288 bytes
       tsResult
-        `shouldBe` ( smpEncode (1 :: Word16)
-                      <> smpEncode (3 :: Word16)
+        `shouldBe` ( smpBytes (1 :: Word16)
+                      <> smpBytes (3 :: Word16)
                       <> sessId
                       <> cert1
                       <> cert2
@@ -1610,13 +1610,13 @@ tsHandshakeTests = describe "protocol/handshake" $ do
           signedKeyBytes = B.pack [1 .. 120]
           sigBytes = B.pack [1 .. 64]
           body =
-            smpEncode (1 :: Word16)
-              <> smpEncode (3 :: Word16)
-              <> smpEncode sessId
-              <> smpEncode (NE.fromList [Large cert1, Large cert2])
-              <> smpEncode (Large signedKeyBytes)
-              <> smpEncode sigBytes
-          serverBlock = either (error . show) id $ C.pad body 16384
+            smpBytes (1 :: Word16)
+              <> smpBytes (3 :: Word16)
+              <> smpBytes sessId
+              <> smpBytes (NE.fromList [Large cert1, Large cert2])
+              <> smpBytes (Large signedKeyBytes)
+              <> smpBytes sigBytes
+          serverBlock = either (error . show) id $ C.pad (bytes body) 16384
       tsResult <-
         callNode $
           impHs
@@ -1632,13 +1632,13 @@ tsHandshakeTests = describe "protocol/handshake" $ do
           cert2 = B.pack [201 .. 232]
           signedKeyBytes = B.pack [1 .. 120]
           body =
-            smpEncode (1 :: Word16)
-              <> smpEncode (3 :: Word16)
-              <> smpEncode sessId
-              <> smpEncode (NE.fromList [Large cert1, Large cert2])
-              <> smpEncode (Large signedKeyBytes)
-              <> smpEncode ("" :: B.ByteString)
-          serverBlock = either (error . show) id $ C.pad body 16384
+            smpBytes (1 :: Word16)
+              <> smpBytes (3 :: Word16)
+              <> smpBytes sessId
+              <> smpBytes (NE.fromList [Large cert1, Large cert2])
+              <> smpBytes (Large signedKeyBytes)
+              <> smpBytes ("" :: B.ByteString)
+          serverBlock = either (error . show) id $ C.pad (bytes body) 16384
       tsResult <-
         callNode $
           impHs
@@ -2069,11 +2069,11 @@ tsDescriptionTests = describe "protocol/description" $ do
         callNode $
           impDesc
             <> jsOut ("new TextEncoder().encode(Desc.base64urlEncode(" <> jsUint8 bs <> "))")
-      tsResult `shouldBe` strEncode bs
+      tsResult `shouldBe` buildBytes (strEncode bs)
 
     it "decode recovers original" $ do
       let bs = B.pack [0 .. 31]
-          encoded = strEncode bs
+          encoded = buildBytes $ strEncode bs
       tsResult <-
         callNode $
           impDesc
@@ -2098,7 +2098,7 @@ tsDescriptionTests = describe "protocol/description" $ do
   describe "FileSize" $ do
     it "encodeFileSize" $ do
       let sizes = [500, 1024, 2048, 1048576, 8388608, 1073741824, 27262976 :: Int64]
-          expected = B.intercalate "," $ map (strEncode . FileSize) sizes
+          expected = B.intercalate "," $ map (buildBytes . strEncode . FileSize) sizes
       tsResult <-
         callNode $
           impDesc
@@ -2299,7 +2299,7 @@ tsChunkTests = describe "protocol/chunks" $ do
     it "matches Haskell for various sizes" $ do
       let sizes = [100, 65536, 130000, 200000, 500000, 800000, 5000000, 27262976 :: Int64]
           hsResults = map (NE.toList . prepareChunkSizes) sizes
-          expected = B.intercalate "|" $ map (\cs -> B.intercalate "," $ map (strEncode . FileSize) cs) hsResults
+          expected = B.intercalate "|" $ map (\cs -> B.intercalate "," $ map (buildBytes . strEncode . FileSize) cs) hsResults
       tsResult <-
         callNode $
           impChk
@@ -2692,11 +2692,11 @@ tsDownloadTests = describe "download" $ do
       -- Step 1: file-level encryption (matches Haskell encryptFile)
       let source = "Integration test: full download pipeline!" :: B.ByteString
           hdr = FileHeader "pipeline.txt" Nothing
-          fileHdr = smpEncode hdr
+          fileHdr = smpBytes hdr
           fileSize' = fromIntegral (B.length fileHdr + B.length source) :: Int64
           encSize = 256 :: Int64
           sb = either (error . show) id $ LC.sbInit fileSbKey fileCbNonce
-          lenStr = smpEncode fileSize'
+          lenStr = smpBytes fileSize'
           (hdrEnc, sb1) = LC.sbEncryptChunk sb (lenStr <> fileHdr)
           (srcEnc, sb2) = LC.sbEncryptChunk sb1 source
           padLen = encSize - 16 - fileSize' - 8
@@ -2737,11 +2737,11 @@ tsDownloadTests = describe "download" $ do
       -- File content that spans two chunks when file-encrypted
       let source = B.pack (take 200 $ cycle [0 .. 255])
           hdr = FileHeader "multi.bin" Nothing
-          fileHdr = smpEncode hdr
+          fileHdr = smpBytes hdr
           fileSize' = fromIntegral (B.length fileHdr + B.length source) :: Int64
           encSize = 512 :: Int64
           sb = either (error . show) id $ LC.sbInit fileSbKey fileCbNonce
-          lenStr = smpEncode fileSize'
+          lenStr = smpBytes fileSize'
           (hdrEnc, sb1) = LC.sbEncryptChunk sb (lenStr <> fileHdr)
           (srcEnc, sb2) = LC.sbEncryptChunk sb1 source
           padLen = encSize - 16 - fileSize' - 8
@@ -2810,7 +2810,7 @@ tsDownloadTests = describe "download" $ do
           -- Simulate server response: FILE <serverPubKey> <nonce>
           -- Server sends pubA (client has privB to do DH)
           serverPubDer = C.encodePubKey (C.PublicKeyX25519 pubA)
-          fileResponseBytes = "FILE " <> smpEncode serverPubDer <> nonce24
+          fileResponseBytes = "FILE " <> smpBytes serverPubDer <> nonce24
       -- TS: parse FRFile response, derive DH secret, decrypt transport chunk
       tsResult <-
         callNode $
@@ -2833,11 +2833,11 @@ tsDownloadTests = describe "download" $ do
     it "decrypts file from transport-decrypted chunks" $ do
       let source = "processDownloadedFile test" :: B.ByteString
           hdr = FileHeader "download.txt" (Just "v1")
-          fileHdr = smpEncode hdr
+          fileHdr = smpBytes hdr
           fileSize' = fromIntegral (B.length fileHdr + B.length source) :: Int64
           encSize = 256 :: Int64
           sb = either (error . show) id $ LC.sbInit fileSbKey fileCbNonce
-          lenStr = smpEncode fileSize'
+          lenStr = smpBytes fileSize'
           (hdrEnc, sb1) = LC.sbEncryptChunk sb (lenStr <> fileHdr)
           (srcEnc, sb2) = LC.sbEncryptChunk sb1 source
           padLen = encSize - 16 - fileSize' - 8
@@ -2936,7 +2936,7 @@ webHandshakeTest :: HasTestEnv => XFTPServerConfig STMFileStore -> FilePath -> E
 webHandshakeTest cfg caFile = do
   withXFTPServerCfg cfg $ \_ -> do
     fp <- loadFileFingerprint caFile
-    let fpStr = map (toEnum . fromIntegral) $ B.unpack $ strEncode fp
+    let fpStr = map (toEnum . fromIntegral) $ B.unpack . buildBytes $ strEncode fp
         addr = "xftp://" <> fpStr <> "@localhost:" <> xftpTestPort
     result <-
       callNode $
@@ -2978,7 +2978,7 @@ pingTest :: HasTestEnv => XFTPServerConfig STMFileStore -> FilePath -> Expectati
 pingTest cfg caFile = do
   withXFTPServerCfg cfg $ \_ -> do
     fp <- loadFileFingerprint caFile
-    let fpStr = map (toEnum . fromIntegral) $ B.unpack $ strEncode fp
+    let fpStr = map (toEnum . fromIntegral) $ B.unpack . buildBytes $ strEncode fp
         addr = "xftp://" <> fpStr <> "@localhost:" <> xftpTestPort
     result <-
       callNode $
@@ -3000,7 +3000,7 @@ fullRoundTripTest :: HasTestEnv => XFTPServerConfig STMFileStore -> FilePath -> 
 fullRoundTripTest cfg caFile = do
   withXFTPServerCfg cfg $ \_ -> do
     fp <- loadFileFingerprint caFile
-    let fpStr = map (toEnum . fromIntegral) $ B.unpack $ strEncode fp
+    let fpStr = map (toEnum . fromIntegral) $ B.unpack . buildBytes $ strEncode fp
         addr = "xftp://" <> fpStr <> "@localhost:" <> xftpTestPort
     result <-
       callNode $
@@ -3080,7 +3080,7 @@ agentUploadDownloadTest :: HasTestEnv => XFTPServerConfig STMFileStore -> FilePa
 agentUploadDownloadTest cfg caFile = do
   withXFTPServerCfg cfg $ \_ -> do
     fp <- loadFileFingerprint caFile
-    let fpStr = map (toEnum . fromIntegral) $ B.unpack $ strEncode fp
+    let fpStr = map (toEnum . fromIntegral) $ B.unpack . buildBytes $ strEncode fp
         addr = "xftp://" <> fpStr <> "@localhost:" <> xftpTestPort
     result <-
       callNode $
@@ -3112,7 +3112,7 @@ agentDeleteTest :: HasTestEnv => XFTPServerConfig STMFileStore -> FilePath -> Ex
 agentDeleteTest cfg caFile = do
   withXFTPServerCfg cfg $ \_ -> do
     fp <- loadFileFingerprint caFile
-    let fpStr = map (toEnum . fromIntegral) $ B.unpack $ strEncode fp
+    let fpStr = map (toEnum . fromIntegral) $ B.unpack . buildBytes $ strEncode fp
         addr = "xftp://" <> fpStr <> "@localhost:" <> xftpTestPort
     result <-
       callNode $
@@ -3143,7 +3143,7 @@ agentRedirectTest :: HasTestEnv => XFTPServerConfig STMFileStore -> FilePath -> 
 agentRedirectTest cfg caFile = do
   withXFTPServerCfg cfg $ \_ -> do
     fp <- loadFileFingerprint caFile
-    let fpStr = map (toEnum . fromIntegral) $ B.unpack $ strEncode fp
+    let fpStr = map (toEnum . fromIntegral) $ B.unpack . buildBytes $ strEncode fp
         addr = "xftp://" <> fpStr <> "@localhost:" <> xftpTestPort
     result <-
       callNode $
@@ -3176,7 +3176,7 @@ agentChunkSizeTest :: HasTestEnv => String -> String -> XFTPServerConfig STMFile
 agentChunkSizeTest replicaServer redirect cfg caFile = do
   withXFTPServerCfg cfg $ \_ -> do
     fp <- loadFileFingerprint caFile
-    let fpStr = map (toEnum . fromIntegral) $ B.unpack $ strEncode fp
+    let fpStr = map (toEnum . fromIntegral) $ B.unpack . buildBytes $ strEncode fp
         addr = "xftp://" <> fpStr <> "@localhost:" <> xftpTestPort
     result <-
       callNode $
@@ -3230,7 +3230,7 @@ tsUploadHaskellDownloadTest cfg caFile = do
   createDirectoryIfMissing False recipientFiles
   withXFTPServerCfg cfg $ \_ -> do
     fp <- loadFileFingerprint caFile
-    let fpStr = map (toEnum . fromIntegral) $ B.unpack $ strEncode fp
+    let fpStr = map (toEnum . fromIntegral) $ B.unpack . buildBytes $ strEncode fp
         addr = "xftp://" <> fpStr <> "@localhost:" <> xftpTestPort
     (yamlDesc, originalData) <-
       callNode2 $
@@ -3264,7 +3264,7 @@ tsUploadRedirectHaskellDownloadTest cfg caFile = do
   createDirectoryIfMissing False recipientFiles
   withXFTPServerCfg cfg $ \_ -> do
     fp <- loadFileFingerprint caFile
-    let fpStr = map (toEnum . fromIntegral) $ B.unpack $ strEncode fp
+    let fpStr = map (toEnum . fromIntegral) $ B.unpack . buildBytes $ strEncode fp
         addr = "xftp://" <> fpStr <> "@localhost:" <> xftpTestPort
     (yamlDesc, originalData) <-
       callNode2 $
@@ -3306,7 +3306,7 @@ haskellUploadTsDownloadTest cfg = do
       sfProgress sndr 50000
       (_, _, SFDONE _ [rfd] _) <- sfGet sndr
       pure rfd
-    let yamlDesc = strEncode vfd
+    let yamlDesc = buildBytes $ strEncode vfd
         tmpYaml = testPath "hs-to-ts-desc.yaml"
         tmpData = testPath "hs-to-ts-data.bin"
     B.writeFile tmpYaml yamlDesc
@@ -3375,3 +3375,9 @@ callNode2 script = do
 
 jsOut2 :: String -> String -> String
 jsOut2 a b = "const __a = " <> a <> "; const __b = " <> b <> "; const __buf = Buffer.alloc(8 + __a.length + __b.length); __buf.writeUInt32LE(__a.length, 0); __a.copy(__buf, 4); __buf.writeUInt32LE(__b.length, 4 + __a.length); __b.copy(__buf, 8 + __a.length); process.stdout.write(__buf);"
+
+smpBytes :: Encoding a => a -> B.ByteString
+smpBytes = buildBytes . smpEncode
+
+smpBytesList :: Encoding a => [a] -> B.ByteString
+smpBytesList = buildBytes . smpEncodeList

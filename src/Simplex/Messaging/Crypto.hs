@@ -153,6 +153,7 @@ module Simplex.Messaging.Crypto
     sbEncrypt_,
     sbEncryptNoPad,
     sbDecryptNoPad,
+    Headroom (..),
     cbNonce,
     unsafeCbNonce,
     corrCbNonce,
@@ -240,7 +241,7 @@ import Data.ASN1.Encoding
 import Data.ASN1.Types
 import Data.Aeson (FromJSON (..), ToJSON (..))
 import qualified Data.Attoparsec.ByteString.Char8 as A
-import Data.Bifunctor (bimap, first)
+import Data.Bifunctor (bimap, first, second)
 import Data.Bits (xor)
 import Data.ByteArray (ByteArray, ByteArrayAccess)
 import qualified Data.ByteArray as BA
@@ -261,6 +262,7 @@ import Data.Typeable (Proxy (Proxy), Typeable)
 import Data.Word (Word32)
 import qualified Data.X509 as X
 import Data.X509.Validation (Fingerprint (..), getFingerprint)
+import Foreign.Ptr (plusPtr)
 import GHC.TypeLits (ErrorMessage (..), KnownNat, Nat, TypeError, natVal, type (+))
 import Network.Transport.Internal (decodeWord16, encodeWord16)
 import Simplex.Messaging.Agent.Store.DB (Binary (..), FromField (..), ToField (..), blobFieldDecoder)
@@ -268,6 +270,7 @@ import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (parseAll, parseString)
 import Simplex.Messaging.Util (stateTVar', (<$?>))
+import System.IO.Unsafe (unsafeDupablePerformIO)
 
 -- | Cryptographic algorithms.
 data Algorithm = Ed25519 | Ed448 | X25519 | X448
@@ -332,7 +335,7 @@ data APublicKey
     APublicKey (SAlgorithm a) (PublicKey a)
 
 instance Encoding APublicKey where
-  smpEncode = smpEncode . encodePubKey
+  smpEncode = lenPrefixed . pubKeyBuilder
   {-# INLINE smpEncode #-}
   smpDecode = decodePubKey
   {-# INLINE smpDecode #-}
@@ -574,25 +577,25 @@ instance AlgorithmI a => CryptoPublicKey (PublicKey a) where
   pubKey (APublicKey _ k) = checkAlgorithm k
 
 instance Encoding APublicVerifyKey where
-  smpEncode = smpEncode . encodePubKey
+  smpEncode = lenPrefixed . pubKeyBuilder
   {-# INLINE smpEncode #-}
   smpDecode = decodePubKey
   {-# INLINE smpDecode #-}
 
 instance Encoding APublicAuthKey where
-  smpEncode = smpEncode . encodePubKey
+  smpEncode = lenPrefixed . pubKeyBuilder
   {-# INLINE smpEncode #-}
   smpDecode = decodePubKey
   {-# INLINE smpDecode #-}
 
 instance Encoding APublicDhKey where
-  smpEncode = smpEncode . encodePubKey
+  smpEncode = lenPrefixed . pubKeyBuilder
   {-# INLINE smpEncode #-}
   smpDecode = decodePubKey
   {-# INLINE smpDecode #-}
 
 instance AlgorithmI a => Encoding (PublicKey a) where
-  smpEncode = smpEncode . encodePubKey
+  smpEncode = lenPrefixed . pubKeyBuilder
   {-# INLINE smpEncode #-}
   smpDecode = decodePubKey
   {-# INLINE smpDecode #-}
@@ -631,6 +634,10 @@ instance AlgorithmI a => FromJSON (PublicKey a) where
 encodePubKey :: CryptoPublicKey k => k -> ByteString
 encodePubKey = toPubKey $ encodeASNObj . publicToX509
 {-# INLINE encodePubKey #-}
+
+pubKeyBuilder :: CryptoPublicKey k => k -> SizedBuilder
+pubKeyBuilder = toPubKey $ \k -> lazyBytes . encodeASN1 DER $ toASN1 (publicToX509 k) []
+{-# INLINE pubKeyBuilder #-}
 
 pubKeyBytes :: PublicKey a -> ByteString
 pubKeyBytes = \case
@@ -714,8 +721,8 @@ instance AlgorithmI a => IsString (PublicKey a) where
   fromString = parseString $ decode >=> decodePubKey
 
 instance AlgorithmI a => ToJSON (PrivateKey a) where
-  toJSON = strToJSON . strEncode . encodePrivKey
-  toEncoding = strToJEncoding . strEncode . encodePrivKey
+  toJSON = strToJSON . buildBytes . strEncode . encodePrivKey
+  toEncoding = strToJEncoding . buildBytes . strEncode . encodePrivKey
 
 instance AlgorithmI a => FromJSON (PrivateKey a) where
   parseJSON v = (decodePrivKey <=< U.decode) <$?> strParseJSON "PrivateKey" v
@@ -832,6 +839,7 @@ deriving instance Show ASignature
 
 class CryptoSignature s where
   signatureBytes :: s -> ByteString
+  signatureBuilder :: s -> SizedBuilder
   decodeSignature :: ByteString -> Either String s
 
 instance CryptoSignature (Signature s) => StrEncoding (Signature s) where
@@ -848,7 +856,7 @@ instance CryptoSignature (Signature s) => FromJSON (Signature s) where
   parseJSON = strParseJSON "Signature"
 
 instance CryptoSignature (Signature s) => Encoding (Signature s) where
-  smpEncode = smpEncode . signatureBytes
+  smpEncode = lenPrefixed . signatureBuilder
   {-# INLINE smpEncode #-}
   smpP = decodeSignature <$?> smpP
   {-# INLINE smpP #-}
@@ -856,6 +864,8 @@ instance CryptoSignature (Signature s) => Encoding (Signature s) where
 instance CryptoSignature ASignature where
   signatureBytes (ASignature _ sig) = signatureBytes sig
   {-# INLINE signatureBytes #-}
+  signatureBuilder (ASignature _ sig) = signatureBuilder sig
+  {-# INLINE signatureBuilder #-}
   decodeSignature s
     | B.length s == Ed25519.signatureSize =
         ASignature SEd25519 . SignatureEd25519 <$> ed Ed25519.signature s
@@ -868,6 +878,8 @@ instance CryptoSignature ASignature where
 instance CryptoSignature (Maybe ASignature) where
   signatureBytes = maybe "" signatureBytes
   {-# INLINE signatureBytes #-}
+  signatureBuilder = maybe mempty signatureBuilder
+  {-# INLINE signatureBuilder #-}
   decodeSignature s
     | B.null s = Right Nothing
     | otherwise = Just <$> decodeSignature s
@@ -877,6 +889,10 @@ instance AlgorithmI a => CryptoSignature (Signature a) where
     SignatureEd25519 s -> BA.convert s
     SignatureEd448 s -> BA.convert s
   {-# INLINE signatureBytes #-}
+  signatureBuilder = \case
+    SignatureEd25519 s -> byteArray s
+    SignatureEd448 s -> byteArray s
+  {-# INLINE signatureBuilder #-}
   decodeSignature s = do
     ASignature _ sig <- decodeSignature s
     checkAlgorithm sig
@@ -984,7 +1000,7 @@ newtype IV = IV {unIV :: ByteString}
   deriving (Eq, Show)
 
 instance Encoding IV where
-  smpEncode = unIV
+  smpEncode = bytes . unIV
   smpP = IV <$> A.take (ivSize @AES256)
 
 instance ToJSON IV where
@@ -1005,7 +1021,7 @@ gcmIV s
 newtype AuthTag = AuthTag {unAuthTag :: AES.AuthTag}
 
 instance Encoding AuthTag where
-  smpEncode = BA.convert . unAuthTag
+  smpEncode = byteArray . unAuthTag
   smpP = AuthTag . AES.AuthTag . BA.convert <$> A.take authTagSize
 
 -- | Certificate fingerpint newtype.
@@ -1031,7 +1047,7 @@ instance FromJSON KeyHash where
 instance IsString KeyHash where
   fromString = parseString $ parseAll strP
 
-instance ToField KeyHash where toField = toField . Binary . strEncode
+instance ToField KeyHash where toField = toField . Binary . buildBytes . strEncode
 
 instance FromField KeyHash where fromField = blobFieldDecoder $ parseAll strP
 
@@ -1066,7 +1082,7 @@ md5Hash = BA.convert . (hash :: ByteString -> Digest MD5)
 -- | AEAD-GCM encryption with associated data.
 --
 -- Used as part of double ratchet encryption, with a 16-byte IV (see @initAEAD@).
-encryptAEAD :: Key -> IV -> Int -> ByteString -> ByteString -> ExceptT CryptoError IO (AuthTag, ByteString)
+encryptAEAD :: Key -> IV -> Int -> ByteString -> SizedBuilder -> ExceptT CryptoError IO (AuthTag, ByteString)
 encryptAEAD aesKey ivBytes paddedLen ad msg = do
   aead <- initAEAD @AES256 aesKey ivBytes
   msg' <- liftEither $ pad msg paddedLen
@@ -1110,12 +1126,12 @@ canPad msgLen paddedLen = msgLen <= maxMsgLen && padLen >= 0
   where
     padLen = paddedLen - msgLen - 2
 
-pad :: ByteString -> Int -> Either CryptoError ByteString
+pad :: SizedBuilder -> Int -> Either CryptoError ByteString
 pad msg paddedLen
-  | len <= maxMsgLen && padLen >= 0 = Right $ encodeWord16 (fromIntegral len) <> msg <> B.replicate padLen '#'
+  | len <= maxMsgLen && padLen >= 0 = Right . buildBytes $ word16 (fromIntegral len) <> msg <> fill padLen '#'
   | otherwise = Left CryptoLargeMsgError
   where
-    len = B.length msg
+    len = builderLength msg
     padLen = paddedLen - len - 2
 
 unPad :: ByteString -> Either CryptoError ByteString
@@ -1151,7 +1167,7 @@ unsafeMaxLenBS = MLBS
 {-# INLINE unsafeMaxLenBS #-}
 
 padMaxLenBS :: forall i. KnownNat i => MaxLenBS i -> MaxLenBS (i + 2)
-padMaxLenBS (MLBS msg) = MLBS $ encodeWord16 (fromIntegral len) <> msg <> B.replicate padLen '#'
+padMaxLenBS (MLBS msg) = MLBS . buildBytes $ word16 (fromIntegral len) <> bytes msg <> fill padLen '#'
   where
     len = B.length msg
     padLen = maxLength @i - len
@@ -1319,7 +1335,7 @@ dh' (PublicKeyX448 k) (PrivateKeyX448 pk) = DhSecretX448 $ X448.dh k pk
 {-# INLINE dh' #-}
 
 -- | NaCl @crypto_box@ encrypt with padding with a shared DH secret and 192-bit nonce.
-cbEncrypt :: DhSecret X25519 -> CbNonce -> ByteString -> Int -> Either CryptoError ByteString
+cbEncrypt :: DhSecret X25519 -> CbNonce -> SizedBuilder -> Int -> Either CryptoError ByteString
 cbEncrypt (DhSecretX25519 secret) = sbEncrypt_ secret
 {-# INLINE cbEncrypt #-}
 
@@ -1329,11 +1345,11 @@ cbEncryptNoPad (DhSecretX25519 secret) (CbNonce nonce) = cryptoBox secret nonce
 {-# INLINE cbEncryptNoPad #-}
 
 -- | NaCl @secret_box@ encrypt with a symmetric 256-bit key and 192-bit nonce.
-sbEncrypt :: SbKey -> CbNonce -> ByteString -> Int -> Either CryptoError ByteString
+sbEncrypt :: SbKey -> CbNonce -> SizedBuilder -> Int -> Either CryptoError ByteString
 sbEncrypt (SbKey key) = sbEncrypt_ key
 {-# INLINE sbEncrypt #-}
 
-sbEncrypt_ :: ByteArrayAccess key => key -> CbNonce -> ByteString -> Int -> Either CryptoError ByteString
+sbEncrypt_ :: ByteArrayAccess key => key -> CbNonce -> SizedBuilder -> Int -> Either CryptoError ByteString
 sbEncrypt_ secret (CbNonce nonce) msg paddedLen = cryptoBox secret nonce <$> pad msg paddedLen
 {-# INLINE sbEncrypt_ #-}
 
@@ -1347,10 +1363,36 @@ cbEncryptMaxLenBS (DhSecretX25519 secret) nonce = cryptoBox secret (unCbNonce no
 {-# INLINE cbEncryptMaxLenBS #-}
 
 cryptoBox :: ByteArrayAccess key => key -> ByteString -> ByteString -> ByteString
-cryptoBox secret nonce s = BA.convert tag <> c
+cryptoBox secret nonce s = case c of
+  Headroom 16 buf -> unsafeDupablePerformIO $ buf <$ BA.withByteArray buf (BA.copyByteArrayToPtr tag)
+  _ -> BA.convert tag <> headroomData c
   where
-    (rs, c) = xSalsa20 secret nonce s
-    tag = Poly1305.auth rs c
+    (rs, c) = xSalsa20 secret nonce $ Headroom 0 s
+    tag = Poly1305.auth rs $ headroomData c
+
+data Headroom = Headroom Int ByteString
+
+headroomData :: Headroom -> ByteString
+headroomData (Headroom h s) = B.drop h s
+
+instance Eq Headroom where
+  a == b = headroomData a == headroomData b
+
+instance Ord Headroom where
+  compare a b = compare (headroomData a) (headroomData b)
+
+instance Semigroup Headroom where
+  a <> b = Headroom 0 $ headroomData a <> headroomData b
+
+instance Monoid Headroom where
+  mempty = Headroom 0 B.empty
+
+instance ByteArrayAccess Headroom where
+  length = B.length . headroomData
+  withByteArray = BA.withByteArray . headroomData
+
+instance ByteArray Headroom where
+  allocRet n f = second (Headroom 16) <$> BA.allocRet (n + 16) (\p -> f (p `plusPtr` 16))
 
 -- | NaCl @crypto_box@ decrypt with a shared DH secret and 192-bit nonce.
 cbDecrypt :: CbNonceI n => DhSecret X25519 -> n -> ByteString -> Either CryptoError ByteString
@@ -1470,7 +1512,7 @@ toCbNonce :: CbNonceI n => n -> CbNonce
 toCbNonce = CryptoBoxNonce . unCbNonce
 
 instance Encoding CbNonce where
-  smpEncode = unCbNonce
+  smpEncode = bytes . unCbNonce
   smpP = CryptoBoxNonce <$> A.take 24
 
 newtype CorrCbNonce = CorrCbNonce ByteString
@@ -1538,7 +1580,7 @@ hkdf salt ikm info n =
    in H.expand prk info n
 {-# INLINE hkdf #-}
 
-xSalsa20 :: ByteArrayAccess key => key -> ByteString -> ByteString -> (Poly1305.Key, ByteString)
+xSalsa20 :: (ByteArrayAccess key, ByteArray ba) => key -> ByteString -> ba -> (Poly1305.Key, ba)
 xSalsa20 secret nonce msg = (CE.throwCryptoError $ Poly1305.key rs, msg')
   where
     zero = B.replicate 16 $ toEnum 0

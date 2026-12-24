@@ -16,7 +16,7 @@ import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
 import Network.HTTP.Types (status200, status400, status404, status500, status502)
 import NamesResolverServer (resolveResp, testNamesConfig, withResolverServer, withResolverServerDelayed)
-import Simplex.Messaging.Encoding (smpDecode, smpEncode)
+import Simplex.Messaging.Encoding (buildBytes, smpDecode, smpEncode)
 import Simplex.Messaging.Encoding.String (strDecode)
 import Simplex.Messaging.Protocol (Command (..), ErrorType (..), NameErrorType (..), NamePricing (..), NameQuery (..), NameRecord (..), NameRegistration (..), NameResponse (..), NameReservedReason (..), ProtocolEncoding (..), USDCents (..))
 import Simplex.Messaging.Server.Main (validateUrl)
@@ -128,10 +128,10 @@ nameRecordEncodingSpec = do
 errorWireSpec :: Spec
 errorWireSpec =
   it "ErrorType NAME family round-trips smpEncode / smpDecode" $ do
-    smpDecode (smpEncode (NAME NO_RESOLVER)) `shouldBe` Right (NAME NO_RESOLVER)
-    smpDecode (smpEncode (NAME NOT_FOUND)) `shouldBe` Right (NAME NOT_FOUND)
+    smpDecode (buildBytes $ smpEncode (NAME NO_RESOLVER)) `shouldBe` Right (NAME NO_RESOLVER)
+    smpDecode (buildBytes $ smpEncode (NAME NOT_FOUND)) `shouldBe` Right (NAME NOT_FOUND)
     -- RESOLVER detail may contain spaces - must survive the round-trip
-    smpDecode (smpEncode (NAME (RESOLVER "HTTP 502"))) `shouldBe` Right (NAME (RESOLVER "HTTP 502"))
+    smpDecode (buildBytes $ smpEncode (NAME (RESOLVER "HTTP 502"))) `shouldBe` Right (NAME (RESOLVER "HTTP 502"))
 
 -- the query format changed at v22, so an older session must still get the name
 rslvWireSpec :: Spec
@@ -210,7 +210,7 @@ parseNameSpec = do
     parseN ("[" <> T.replicate 64 "b" <> "].simplex") `shouldSatisfy` isLeft
   it "a query survives the wire" $
     mapM_
-      (\q -> smpDecode (smpEncode q) `shouldBe` Right q)
+      (\q -> smpDecode (buildBytes $ smpEncode q) `shouldBe` Right q)
       [ NQDomain d,
         NQHash (labelHash "alice") TLDSimplex
       ]

@@ -15,7 +15,7 @@ import Data.Maybe (isJust)
 import Data.String (fromString)
 import Web.Embedded (embeddedContent)
 import Simplex.FileTransfer.Server.Env (XFTPServerConfig (..))
-import Simplex.Messaging.Encoding.String (strEncode)
+import Simplex.Messaging.Encoding.String (buildBytes, strEncode)
 import Simplex.Messaging.Server.Expiration (ExpirationConfig (..))
 import Simplex.Messaging.Server.Information (ServerPublicInfo)
 import Simplex.Messaging.Server.Main (simplexmqSource)
@@ -55,7 +55,7 @@ xftpServerInformation cfg info onionHost = render (Web.indexHtml embeddedContent
 
 xftpSubsts :: XFTPServerConfig s -> Maybe ServerPublicInfo -> Maybe TransportHost -> [(ByteString, Maybe ByteString)]
 xftpSubsts XFTPServerConfig {fileExpiration, logStatsInterval, allowNewFiles, newFileBasicAuth} information onionHost =
-  [("smpConfig", Nothing), ("xftpConfig", Just "y")] <> substConfig <> serverInfoSubsts simplexmqSource information <> [("onionHost", strEncode <$> onionHost), ("iniFileName", Just "file-server.ini")]
+  [("smpConfig", Nothing), ("xftpConfig", Just "y")] <> substConfig <> serverInfoSubsts simplexmqSource information <> [("onionHost", buildBytes . strEncode <$> onionHost), ("iniFileName", Just "file-server.ini")]
   where
     substConfig =
       [ ("fileExpiration", Just . fromString . timedTTLText . ttl $ fileExpiration),

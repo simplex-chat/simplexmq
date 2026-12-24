@@ -113,7 +113,7 @@ data SLRTag
 
 instance StrEncoding QueueRec where
   strEncode QueueRec {recipientKeys, rcvDhSecret, rcvServiceId, senderId, senderKey, queueMode, queueData, notifier, status, updatedAt} =
-    B.concat
+    mconcat
       [ p "rk=" recipientKeys,
         p " rdh=" rcvDhSecret,
         p " sid=" senderId,
@@ -127,9 +127,9 @@ instance StrEncoding QueueRec where
         opt " rsrv=" rcvServiceId
       ]
     where
-      p :: StrEncoding a => ByteString -> a -> ByteString
+      p :: StrEncoding a => SizedBuilder -> a -> SizedBuilder
       p param = (param <>) . strEncode
-      opt :: StrEncoding a => ByteString -> Maybe a -> ByteString
+      opt :: StrEncoding a => SizedBuilder -> Maybe a -> SizedBuilder
       opt = maybe "" . p
       statusStr = case status of
         EntityActive -> ""
@@ -212,7 +212,7 @@ instance StrEncoding SLRTag where
 
 instance StrEncoding StoreLogRecord where
   strEncode = \case
-    CreateQueue rId q -> B.unwords [strEncode CreateQueue_, "rid=" <> strEncode rId, strEncode q]
+    CreateQueue rId q -> joinWith " " [strEncode CreateQueue_, "rid=" <> strEncode rId, strEncode q]
     CreateLink rId lnkId d -> strEncode (CreateLink_, rId, lnkId, d)
     DeleteLink rId -> strEncode (DeleteLink_, rId)
     SecureQueue rId sKey -> strEncode (SecureQueue_, rId, sKey)
@@ -279,7 +279,7 @@ closeStoreLog = \case
 
 writeStoreLogRecord :: StrEncoding r => StoreLog 'WriteMode -> r -> IO ()
 writeStoreLogRecord (WriteStoreLog _ h) r = E.uninterruptibleMask_ $ do
-  B.hPut h $ strEncode r `B.snoc` '\n' -- hPutStrLn makes write non-atomic for length > 1024
+  B.hPut h . buildBytes $ strEncode r <> "\n" -- hPutStrLn makes write non-atomic for length > 1024
   hFlush h
 
 logCreateQueue :: StoreLog 'WriteMode -> RecipientId -> QueueRec -> IO ()

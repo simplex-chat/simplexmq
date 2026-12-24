@@ -728,7 +728,7 @@ instance Encoding TransportError where
     TEHandshake e -> "HANDSHAKE " <> bshow e
 
 -- | Pad and send block to SMP transport.
-tPutBlock :: Transport c => THandle v c p -> ByteString -> IO (Either TransportError ())
+tPutBlock :: Transport c => THandle v c p -> SizedBuilder -> IO (Either TransportError ())
 tPutBlock THandle {connection = c, params = THandleParams {blockSize, encryptBlock}} block = do
   block_ <- case encryptBlock of
     Just TSbChainKeys {sndKey} -> do

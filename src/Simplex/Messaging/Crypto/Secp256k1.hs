@@ -44,7 +44,7 @@ import Foreign hiding (void)
 import Foreign.C
 import Simplex.Messaging.Agent.Store.DB (Binary (..), FromField (..), ToField (..), blobFieldDecoder)
 import qualified Simplex.Messaging.Crypto as C
-import Simplex.Messaging.Encoding (Encoding (..))
+import Simplex.Messaging.Encoding (Encoding (..), buildBytes, bytes, word8)
 import Simplex.Messaging.Encoding.String (StrEncoding (..), StrJSON (..))
 import System.IO.Unsafe (unsafePerformIO)
 
@@ -96,7 +96,7 @@ data RecoverableSignature = RecoverableSignature
   deriving (J.ToJSON, J.FromJSON) via (StrJSON "RecoverableSignature" RecoverableSignature)
 
 instance Encoding RecoverableSignature where
-  smpEncode RecoverableSignature {rsR, rsS, rsRecId} = rsR <> rsS <> B.singleton (27 + rsRecId)
+  smpEncode RecoverableSignature {rsR, rsS, rsRecId} = bytes rsR <> bytes rsS <> word8 (27 + rsRecId)
   smpP = do
     rsR <- A.take scalarSize
     rsS <- A.take scalarSize
@@ -113,7 +113,7 @@ lowS :: RecoverableSignature -> Bool
 lowS RecoverableSignature {rsS} = os2ip rsS <= ECT.ecc_n (ECT.common_curve $ ECT.getCurveByName ECT.SEC_p256k1) `div` 2
 
 instance StrEncoding RecoverableSignature where
-  strEncode = ("0x" <>) . BAE.convertToBase BAE.Base16 . smpEncode
+  strEncode = ("0x" <>) . bytes . BAE.convertToBase BAE.Base16 . buildBytes . smpEncode
   strP = do
     digits <- A.string "0x" *> A.takeWhile1 isAlphaNum
     unless (B.length digits == 2 * (compactSigSize + 1) && BC.all lowerHexDigit digits) $ fail "signature: expected 0x and 130 lowercase hex digits"
@@ -123,7 +123,7 @@ instance StrEncoding RecoverableSignature where
     where
       lowerHexDigit c = isDigit c || (c >= 'a' && c <= 'f')
 
-instance ToField RecoverableSignature where toField = toField . Binary . smpEncode
+instance ToField RecoverableSignature where toField = toField . Binary . buildBytes . smpEncode
 
 instance FromField RecoverableSignature where fromField = blobFieldDecoder smpDecode
 

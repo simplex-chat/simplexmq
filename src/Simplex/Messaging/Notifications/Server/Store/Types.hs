@@ -57,7 +57,8 @@ mkTknRec NtfTknData {ntfTknId, token, tknStatus = status, tknVerifyKey, tknDhKey
 
 instance StrEncoding NtfTknRec where
   strEncode NtfTknRec {ntfTknId, token, tknStatus, tknVerifyKey, tknDhPrivKey = pk, tknDhSecret, tknRegCode, tknCronInterval, tknUpdatedAt} =
-    B.unwords
+    joinWith
+      " "
       [ "tknId=" <> strEncode ntfTknId,
         "token=" <> strEncode token,
         "tokenStatus=" <> strEncode tknStatus,
@@ -110,7 +111,8 @@ mkSubRec NtfSubData {ntfSubId, smpQueue, notifierKey, tokenId, subStatus = statu
 
 instance StrEncoding NtfSubRec where
   strEncode NtfSubRec {ntfSubId, smpQueue, notifierKey, tokenId, subStatus, ntfServiceAssoc} =
-    B.unwords
+    joinWith
+      " "
       [ "subId=" <> strEncode ntfSubId,
         "smpQueue=" <> strEncode smpQueue,
         "notifierKey=" <> strEncode notifierKey,

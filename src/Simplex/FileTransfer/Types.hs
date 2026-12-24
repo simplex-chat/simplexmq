@@ -35,7 +35,6 @@ import Data.ByteString.Short (ShortByteString)
 import Data.Int (Int64)
 import Data.Text (Text)
 import qualified Data.Text as T
-import Data.Text.Encoding (encodeUtf8)
 import Data.Word (Word32)
 import Simplex.FileTransfer.Client (XFTPChunkSpec (..))
 import Simplex.FileTransfer.Description
@@ -317,8 +316,8 @@ instance StrEncoding FileErrorType where
   strEncode = \case
     NOT_APPROVED -> "NOT_APPROVED"
     SIZE -> "SIZE"
-    REDIRECT e -> "REDIRECT " <> encodeUtf8 (T.pack e)
-    FILE_IO e -> "FILE_IO " <> encodeUtf8 (T.pack e)
+    REDIRECT e -> "REDIRECT " <> text (T.pack e)
+    FILE_IO e -> "FILE_IO " <> text (T.pack e)
     NO_FILE -> "NO_FILE"
 
 $(J.deriveJSON (sumTypeJSON id) ''FileErrorType)

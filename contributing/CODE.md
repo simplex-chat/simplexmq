@@ -50,6 +50,7 @@ Some files that use CPP language extension cannot be formatted as a whole, so in
 - You MUST use the `Encoding` instance of a type for its binary form and its `StrEncoding` instance for its human-readable form. You MUST NOT add ad hoc encoding, parsing or decoding functions for these forms.
 - You MUST call `smpDecode` and `strDecode`, not `parseAll smpP` or `A.parseOnly (strP <* A.endOfInput)`.
 - You MUST build a form on another form through that form's instance: in `strP` of a hex signature, decode the hex, then call `smpDecode`.
+- An `Encoding` instance MUST compose forms with `<>` and MUST NOT call `buildBytes`; `buildBytes` is called only where bytes are consumed.
 - Mind the different defaults of decoders and parsers:
   - `smpDecode = parseAll smpP` and `strDecode = parseAll strP`: defining only the parser gives a decoder of the same form.
   - `smpP = smpDecode <$?> smpP` and `strP = strDecode <$?> base64urlP`: defining only the decoder gives a parser that first reads a string with a one-byte length prefix or a base64url string, as the keys in Crypto.hs use.

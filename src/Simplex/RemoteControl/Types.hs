@@ -39,7 +39,6 @@ import Data.ByteString (ByteString)
 import Data.ByteString.Short (ShortByteString)
 import Data.Text (Text)
 import qualified Data.Text as T
-import Data.Text.Encoding (encodeUtf8)
 import Data.Word (Word16)
 import qualified Data.X509 as X
 import qualified Network.TLS as TLS
@@ -82,24 +81,24 @@ instance AnyError RCErrorType where
 
 instance StrEncoding RCErrorType where
   strEncode = \case
-    RCEInternal err -> "INTERNAL" <> text err
+    RCEInternal err -> "INTERNAL" <> errText err
     RCEIdentity -> "IDENTITY"
     RCENoLocalAddress -> "NO_LOCAL_ADDR"
     RCENewController -> "NEW_CONTROLLER"
     RCENotDiscovered -> "NOT_DISCOVERED"
     RCETLSStartFailed -> "CTRL_TLS_START"
-    RCEException err -> "EXCEPTION" <> text err
+    RCEException err -> "EXCEPTION" <> errText err
     RCECtrlAuth -> "CTRL_AUTH"
     RCECtrlNotFound -> "CTRL_NOT_FOUND"
-    RCECtrlError err -> "CTRL_ERROR" <> text err
+    RCECtrlError err -> "CTRL_ERROR" <> errText err
     RCEInvitation -> "INVITATION"
     RCEVersion -> "VERSION"
     RCEEncrypt -> "ENCRYPT"
     RCEDecrypt -> "DECRYPT"
     RCEBlockSize -> "BLOCK_SIZE"
-    RCESyntax err -> "SYNTAX" <> text err
+    RCESyntax err -> "SYNTAX" <> errText err
     where
-      text = (" " <>) . encodeUtf8 . T.pack
+      errText = (" " <>) . text . T.pack
   strP =
     A.takeTill (== ' ') >>= \case
       "INTERNAL" -> RCEInternal <$> textP

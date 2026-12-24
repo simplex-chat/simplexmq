@@ -74,7 +74,7 @@ data EntitlementVerification = EVValid | EVInvalid | EVUnknownIssuer
 
 instance Encoding Entitlement where
   smpEncode Entitlement {expiresAt, entitlementName, extraInfo} =
-    smpEncode (strEncode expiresAt, entitlementName, Large $ encodeUtf8 extraInfo)
+    lenPrefixed (strEncode expiresAt) <> smpEncode entitlementName <> largePrefixed (text extraInfo)
   smpP = do
     (expBs, entitlementName, Large extraBs) <- smpP
     expiresAt <- either fail pure $ strDecode (expBs :: ByteString)
@@ -102,7 +102,7 @@ entitlementMessages (MasterKey mk) ent = mk : disclosedMessages ent
 
 disclosedMessages :: Entitlement -> [ByteString]
 disclosedMessages Entitlement {expiresAt, entitlementName, extraInfo} =
-  [strEncode expiresAt, encodeUtf8 entitlementName, encodeUtf8 extraInfo]
+  [buildBytes $ strEncode expiresAt, encodeUtf8 entitlementName, encodeUtf8 extraInfo]
 
 randomMasterKey :: TVar ChaChaDRG -> STM MasterKey
 randomMasterKey g = MasterKey <$> C.randomBytes 32 g

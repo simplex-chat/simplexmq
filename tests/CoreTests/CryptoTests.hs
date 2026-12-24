@@ -14,6 +14,7 @@ import Control.Monad (forM, forM_, zipWithM)
 import Control.Monad.Except
 import Crypto.Cipher.AES (AES256)
 import qualified Crypto.Cipher.Types as AES
+import qualified Crypto.Cipher.XSalsa as XSalsa
 import Crypto.Error (throwCryptoError)
 import qualified Crypto.Number.Serialize as BE
 import Crypto.Number.Serialize.LE (i2ospOf_)
@@ -57,7 +58,7 @@ import Simplex.Messaging.Crypto.Entitlement
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.Defines
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI (c_sntrup761_enc, c_sntrup761_keypair)
-import Simplex.Messaging.Encoding (Encoding, Large (..), smpDecode, smpEncode)
+import Simplex.Messaging.Encoding (Encoding, Large (..), buildBytes, bytes, smpDecode, smpEncode)
 import Simplex.Messaging.Encoding.String (strDecode, strEncode)
 import Simplex.Messaging.Transport.Client
 import Simplex.Messaging.Transport.Credentials (genCredentials)
@@ -74,7 +75,7 @@ cryptoTests = do
     it "should pad / unpad string" . property $ \(s, paddedLen) ->
       let b = encodeUtf8 $ T.pack s
           len = B.length b
-          padded = C.pad b paddedLen
+          padded = C.pad (bytes b) paddedLen
        in if len < 2 ^ (16 :: Int) - 3 && len <= paddedLen - 2
             then (padded >>= C.unPad) == Right b
             else padded == Left C.CryptoLargeMsgError
@@ -82,9 +83,9 @@ cryptoTests = do
       C.pad "abc" 5 `shouldBe` Right "\000\003abc"
       C.pad "abc" 4 `shouldBe` Left C.CryptoLargeMsgError
       let s = B.replicate 65533 'a'
-      (C.pad s 65535 >>= C.unPad) `shouldBe` Right s
-      C.pad (B.replicate 65534 'a') 65536 `shouldBe` Left C.CryptoLargeMsgError
-      C.pad (B.replicate 65535 'a') 65537 `shouldBe` Left C.CryptoLargeMsgError
+      (C.pad (bytes s) 65535 >>= C.unPad) `shouldBe` Right s
+      C.pad (bytes $ B.replicate 65534 'a') 65536 `shouldBe` Left C.CryptoLargeMsgError
+      C.pad (bytes $ B.replicate 65535 'a') 65537 `shouldBe` Left C.CryptoLargeMsgError
     it "unpad should fail on invalid string" $ do
       C.unPad "\000\000" `shouldBe` Right ""
       C.unPad "\000" `shouldBe` Left C.CryptoInvalidMsgError
@@ -126,6 +127,7 @@ cryptoTests = do
     testDHCryptoBox
     it "should not decrypt with zero DH secret" testDHCryptoBoxZeroSecret
   describe "secretbox" testSecretBox
+  it "XSalsa20 output should have the headroom for the tag" testXSalsa20Headroom
   describe "lazy secretbox" $ do
     testLazySecretBox
     testLazySecretBoxFile
@@ -203,7 +205,7 @@ testDHCryptoBox = it "should encrypt / decrypt string with asymmetric DH keys" .
   pure $ \(s, pad) ->
     let b = encodeUtf8 $ T.pack s
         paddedLen = B.length b + abs pad + 2
-        cipher = C.cbEncrypt (C.dh' rk spk) nonce b paddedLen
+        cipher = C.cbEncrypt (C.dh' rk spk) nonce (bytes b) paddedLen
         plain = C.cbDecrypt (C.dh' sk rpk) nonce =<< cipher
      in isRight cipher && cipher /= plain && Right b == plain
 
@@ -231,9 +233,15 @@ testSecretBox = it "should encrypt / decrypt string with a random symmetric key"
     let b = encodeUtf8 $ T.pack s
         pad' = min (abs pad) 100000
         paddedLen = B.length b + pad' + 2
-        cipher = C.sbEncrypt k nonce b paddedLen
+        cipher = C.sbEncrypt k nonce (bytes b) paddedLen
         plain = C.sbDecrypt k nonce =<< cipher
      in isRight cipher && cipher /= plain && Right b == plain
+
+testXSalsa20Headroom :: IO ()
+testXSalsa20Headroom = do
+  let st = XSalsa.initialize 20 (B.replicate 32 'k') (B.replicate 24 'n')
+      (C.Headroom h s, _) = XSalsa.combine st $ C.Headroom 0 "message"
+  (h, B.length s) `shouldBe` (16, 23)
 
 testLazySecretBox :: Spec
 testLazySecretBox = it "should lazily encrypt / decrypt string with a random symmetric key" . ioProperty $ do
@@ -396,16 +404,16 @@ testSNTRUP761KeypairDegenerateRNG = do
 
 testSNTRUP761RejectsMalformedEncodings :: IO ()
 testSNTRUP761RejectsMalformedEncodings = do
-  smpDecode @KEMPublicKey (smpEncode $ Large shortPublicKey) `shouldSatisfy` isLeft
-  strDecode @KEMPublicKey (strEncode shortPublicKey) `shouldSatisfy` isLeft
-  smpDecode @KEMPublicKey (smpEncode $ Large validPublicKey) `shouldSatisfy` isRight
-  strDecode @KEMPublicKey (strEncode validPublicKey) `shouldSatisfy` isRight
-  smpDecode @KEMCiphertext (smpEncode $ Large shortCiphertext) `shouldSatisfy` isLeft
-  strDecode @KEMCiphertext (strEncode shortCiphertext) `shouldSatisfy` isLeft
-  smpDecode @KEMCiphertext (smpEncode $ Large validCiphertext) `shouldSatisfy` isRight
-  strDecode @KEMCiphertext (strEncode validCiphertext) `shouldSatisfy` isRight
-  smpDecode @KEMSecretKey (smpEncode $ Large shortSecretKey) `shouldSatisfy` isLeft
-  strDecode @KEMSecretKey (strEncode shortSecretKey) `shouldSatisfy` isLeft
+  smpDecode @KEMPublicKey (buildBytes . smpEncode $ Large shortPublicKey) `shouldSatisfy` isLeft
+  strDecode @KEMPublicKey (buildBytes $ strEncode shortPublicKey) `shouldSatisfy` isLeft
+  smpDecode @KEMPublicKey (buildBytes . smpEncode $ Large validPublicKey) `shouldSatisfy` isRight
+  strDecode @KEMPublicKey (buildBytes $ strEncode validPublicKey) `shouldSatisfy` isRight
+  smpDecode @KEMCiphertext (buildBytes . smpEncode $ Large shortCiphertext) `shouldSatisfy` isLeft
+  strDecode @KEMCiphertext (buildBytes $ strEncode shortCiphertext) `shouldSatisfy` isLeft
+  smpDecode @KEMCiphertext (buildBytes . smpEncode $ Large validCiphertext) `shouldSatisfy` isRight
+  strDecode @KEMCiphertext (buildBytes $ strEncode validCiphertext) `shouldSatisfy` isRight
+  smpDecode @KEMSecretKey (buildBytes . smpEncode $ Large shortSecretKey) `shouldSatisfy` isLeft
+  strDecode @KEMSecretKey (buildBytes $ strEncode shortSecretKey) `shouldSatisfy` isLeft
 
 shortPublicKey :: B.ByteString
 shortPublicKey = B.replicate (c_SNTRUP761_PUBLICKEY_SIZE - 1) 'p'
@@ -585,12 +593,12 @@ decBytes ct sk = do
 
 kemBytes :: Encoding k => k -> IO B.ByteString
 kemBytes k = do
-  Right (Large bytes) <- pure $ smpDecode $ smpEncode k
-  pure bytes
+  Right (Large s) <- pure . smpDecode . buildBytes $ smpEncode k
+  pure s
 
 kemFromBytes :: Encoding k => B.ByteString -> IO k
-kemFromBytes bytes = do
-  Right k <- pure $ smpDecode $ smpEncode $ Large bytes
+kemFromBytes s = do
+  Right k <- pure . smpDecode . buildBytes . smpEncode $ Large s
   pure k
 
 testSNTRUP761ModifiedCiphertext :: Property
@@ -791,7 +799,7 @@ testEntitlementRoundtrip = do
   -- an unknown issuer key index is distinguished from an invalid proof
   verifyEntitlement (M.singleton 2 pk) ph proof `shouldReturn` EVUnknownIssuer
   -- the protocol encoding of the proof roundtrips
-  smpDecode (smpEncode proof) `shouldBe` Right proof
+  smpDecode (buildBytes $ smpEncode proof) `shouldBe` Right proof
 
 testEntitlementIssuerKeys :: IO ()
 testEntitlementIssuerKeys = do

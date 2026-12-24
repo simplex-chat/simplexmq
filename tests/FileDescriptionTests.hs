@@ -23,7 +23,7 @@ import Simplex.FileTransfer.Types (FileHeader (..), authTagSize)
 import qualified Simplex.Messaging.Crypto as C
 import qualified Simplex.Messaging.Crypto.File as CF
 import qualified Simplex.Messaging.Crypto.Lazy as LC
-import Simplex.Messaging.Encoding (smpEncode)
+import Simplex.Messaging.Encoding (buildBytes, smpEncode)
 import Simplex.Messaging.Encoding.String (StrEncoding (..))
 import Simplex.Messaging.Protocol (EntityId (..))
 import Simplex.Messaging.ServiceScheme (ServiceScheme (..))
@@ -236,7 +236,7 @@ testFileDescriptionLimits = do
 
 testSerializeFileDescription :: HasTestEnv => IO ()
 testSerializeFileDescription = withRemoveTmpFile $ do
-  B.writeFile tmpFileDescPath $ strEncode fileDesc
+  B.writeFile tmpFileDescPath . buildBytes $ strEncode fileDesc
   fdSer <- B.readFile tmpFileDescPath
   fdExp <- B.readFile fileDescPath
   fdSer `shouldBe` fdExp
@@ -245,19 +245,19 @@ testFileDescriptionURI :: IO ()
 testFileDescriptionURI = do
   vfd <- either fail pure $ validateFileDescription fileDesc
   let descr = FileDescriptionURI SSSimplex vfd mempty
-  strDecode (strEncode descr) `shouldBe` Right descr
+  strDecode (buildBytes $ strEncode descr) `shouldBe` Right descr
 
 testFileDescriptionURIExtras :: IO ()
 testFileDescriptionURIExtras = do
   vfd <- either fail pure $ validateFileDescription fileDesc
   let descr = FileDescriptionURI SSSimplex vfd $ Just "{\"something\":\"extra\",\"more\":true}"
-  strDecode (strEncode descr) `shouldBe` Right descr
+  strDecode (buildBytes $ strEncode descr) `shouldBe` Right descr
 
 testFileDescriptionURIWithoutSlash :: IO ()
 testFileDescriptionURIWithoutSlash = do
   vfd <- either fail pure $ validateFileDescription fileDesc
   let descr = FileDescriptionURI SSSimplex vfd mempty
-      (prefix, rest) = B.splitAt 9 $ strEncode descr
+      (prefix, rest) = B.splitAt 9 . buildBytes $ strEncode descr
   prefix `shouldBe` "simplex:/"
   strDecode ("simplex:" <> rest) `shouldBe` Right descr
 
@@ -273,7 +273,7 @@ testHashChunks = do
 testDecryptChunks :: HasTestEnv => IO ()
 testDecryptChunks =
   forM_ ([kb 128 .. kb 128 + 16] <> [mb 2 + 1, mb 2 + kb 512 + 15]) $ \payloadSize -> do
-    let fileHdr = smpEncode FileHeader {fileName = "testfile", fileExtra = Nothing}
+    let fileHdr = buildBytes $ smpEncode FileHeader {fileName = "testfile", fileExtra = Nothing}
         fileSize' = payloadSize - fileSizeLen - authTagSize
         content = B.replicate (fromIntegral fileSize' - B.length fileHdr) 'a'
         chunkSizes = L.toList $ prepareChunkSizes payloadSize

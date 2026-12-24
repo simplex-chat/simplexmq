@@ -102,18 +102,18 @@ testMessageHeader :: forall a. AlgorithmI a => VersionE2E -> C.SAlgorithm a -> E
 testMessageHeader v _ = do
   (k, _) <- atomically . C.generateKeyPair @a =<< C.newRandom
   let hdr = MsgHeader {msgMaxVersion = v, msgDHRs = k, msgKEM = Nothing, msgPN = 0, msgNs = 0}
-  smpDecode (smpEncode hdr) `shouldBe` Right hdr
+  smpDecode (buildBytes $ smpEncode hdr) `shouldBe` Right hdr
 
 testKEMParams :: Expectation
 testKEMParams = do
   g <- C.newRandom
   (kem, _) <- sntrup761Keypair g
   let kemParams = ARKP SRKSProposed $ RKParamsProposed kem
-  parseAll (smpP @ARKEMParams) (smpEncode kemParams) `shouldBe` Right kemParams
+  parseAll (smpP @ARKEMParams) (buildBytes $ smpEncode kemParams) `shouldBe` Right kemParams
   (kem', _) <- sntrup761Keypair g
   (ct, _) <- sntrup761Enc g kem
   let kemParams' = ARKP SRKSAccepted $ RKParamsAccepted ct kem'
-  parseAll (smpP @ARKEMParams) (smpEncode kemParams') `shouldBe` Right kemParams'
+  parseAll (smpP @ARKEMParams) (buildBytes $ smpEncode kemParams') `shouldBe` Right kemParams'
 
 testMessageHeaderKEM :: forall a. AlgorithmI a => C.SAlgorithm a -> Expectation
 testMessageHeaderKEM _ = do
@@ -123,12 +123,12 @@ testMessageHeaderKEM _ = do
   let msgMaxVersion = currentE2EEncryptVersion
       msgKEM = Just . ARKP SRKSProposed $ RKParamsProposed kem
       hdr = MsgHeader {msgMaxVersion, msgDHRs = k, msgKEM, msgPN = 0, msgNs = 0}
-  smpDecode (smpEncode hdr) `shouldBe` Right hdr
+  smpDecode (buildBytes $ smpEncode hdr) `shouldBe` Right hdr
   (kem', _) <- sntrup761Keypair g
   (ct, _) <- sntrup761Enc g kem
   let msgKEM' = Just . ARKP SRKSAccepted $ RKParamsAccepted ct kem'
       hdr' = MsgHeader {msgMaxVersion, msgDHRs = k, msgKEM = msgKEM', msgPN = 0, msgNs = 0}
-  smpDecode (smpEncode hdr') `shouldBe` Right hdr'
+  smpDecode (buildBytes $ smpEncode hdr') `shouldBe` Right hdr'
 
 pattern Decrypted :: ByteString -> Either CryptoError (Either CryptoError ByteString)
 pattern Decrypted msg <- Right (Right msg)
@@ -613,8 +613,8 @@ encrypt_ pqEnc_ (_, rc, _) msg =
   where
     encrypt = do
       (mek, rc') <- rcEncryptHeader rc pqEnc_ currentE2EEncryptVersion
-      msg' <- rcEncryptMsg mek paddedMsgLen msg
-      pure (msg', rc')
+      msg' <- rcEncryptMsg mek paddedMsgLen $ bytes msg
+      pure (buildBytes msg', rc')
     checkLength (msg', rc') = do
       B.length msg' `shouldBe` fullMsgLen rc'
       pure $ Right (msg', rc', SMDNoChange)
@@ -633,14 +633,14 @@ encryptV70 (_, rc@Ratchet {rcVersion = RatchetVersions {current}, rcDHRs, rcPN, 
   (mek@MsgEncryptKey {msgRcAD, msgEncHeader}, rc'@Ratchet {rcVersion = RatchetVersions {maxSupported}}) <- rcEncryptHeader rc Nothing currentE2EEncryptVersion
   msg' <-
     if current >= VersionE2E 3
-      then rcEncryptMsg mek paddedMsgLen msg
+      then buildBytes <$> rcEncryptMsg mek paddedMsgLen (bytes msg)
       else do
         Just SndRatchet {rcHKs} <- pure rcSnd
         Right (_ :: VersionE2E, iv, _ :: C.AuthTag, Large _) <- pure $ smpDecode msgEncHeader
         (tag, hdr) <- C.encryptAEAD rcHKs iv 88 msgRcAD $ smpEncode (maxSupported, C.publicKey rcDHRs, rcPN, rcNs)
-        let emHeader = smpEncode (current, iv, tag) <> smpEncode hdr
-        Right (Large _, emAuthTag :: C.AuthTag, Tail emBody) <- smpDecode <$> rcEncryptMsg (mek {msgEncHeader = emHeader} :: MsgEncryptKey a) paddedMsgLen msg
-        pure $ smpEncode (emHeader, emAuthTag, Tail emBody)
+        let emHeader = buildBytes $ smpEncode (current, iv, tag) <> smpEncode hdr
+        Right (Large _, emAuthTag :: C.AuthTag, Tail emBody) <- smpDecode . buildBytes <$> rcEncryptMsg (mek {msgEncHeader = emHeader} :: MsgEncryptKey a) paddedMsgLen (bytes msg)
+        pure . buildBytes $ smpEncode (emHeader, emAuthTag, Tail emBody)
   pure (msg', rc', SMDNoChange)
 
 decryptV70 :: forall a. (AlgorithmI a, DhAlgorithm a) => (TVar ChaChaDRG, Ratchet a, SkippedMsgKeys) -> ByteString -> IO (Either CryptoError (Either CryptoError ByteString, Ratchet a, SkippedMsgDiff))
@@ -661,8 +661,8 @@ msgHeaderV70 v hdr
 encryptV710 :: forall a. AlgorithmI a => (TVar ChaChaDRG, Ratchet a, SkippedMsgKeys) -> ByteString -> IO (Either CryptoError (ByteString, Ratchet a, SkippedMsgDiff))
 encryptV710 (_, rc@Ratchet {rcVersion = RatchetVersions {current}}, _) msg = runExceptT $ do
   (mek@MsgEncryptKey {msgEncHeader}, rc') <- rcEncryptHeader rc Nothing currentE2EEncryptVersion
-  msg' <- rcEncryptMsg (mek {msgEncHeader = smpEncode current <> B.drop 2 msgEncHeader} :: MsgEncryptKey a) paddedMsgLen msg
-  pure (msg', rc', SMDNoChange)
+  msg' <- rcEncryptMsg (mek {msgEncHeader = buildBytes $ smpEncode current <> bytes (B.drop 2 msgEncHeader)} :: MsgEncryptKey a) paddedMsgLen (bytes msg)
+  pure (buildBytes msg', rc', SMDNoChange)
 
 noSndKEM :: Ratchet a -> ()
 noSndKEM Ratchet {rcSndKEM = PQEncOn} = error "snd ratchet has KEM"

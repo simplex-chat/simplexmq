@@ -63,12 +63,12 @@ encodeSignLinkData keys@(_, pk) agentVRange connReq linkEntityId userData =
 
 encodeSignFixedData :: ConnectionModeI c => C.KeyPairEd25519 -> VersionRangeSMPA -> ConnectionRequestUri c -> Maybe ByteString -> (LinkKey, ByteString)
 encodeSignFixedData (rootKey, pk) agentVRange connReq linkEntityId =
-  let fd = smpEncode FixedLinkData {agentVRange, rootKey, linkConnReq = binaryConnReq connReq, linkEntityId}
+  let fd = buildBytes $ smpEncode FixedLinkData {agentVRange, rootKey, linkConnReq = binaryConnReq connReq, linkEntityId}
    in (LinkKey (C.sha3_256 fd), encodeSign pk fd)
 
 encodeSignUserData :: ConnectionModeI c => SConnectionMode c -> C.PrivateKeyEd25519 -> VersionRangeSMPA -> UserConnLinkData c -> ByteString
 encodeSignUserData _ pk agentVRange userLinkData =
-  encodeSign pk $ smpEncode $ connLinkData agentVRange userLinkData
+  encodeSign pk . buildBytes . smpEncode $ connLinkData agentVRange userLinkData
 
 connLinkData :: VersionRangeSMPA -> UserConnLinkData c -> ConnLinkData c
 connLinkData vr = \case
@@ -76,7 +76,7 @@ connLinkData vr = \case
   UserContactLinkData d -> ContactLinkData vr d
 
 encodeSign :: C.PrivateKeyEd25519 -> ByteString -> ByteString
-encodeSign pk s = smpEncode (C.sign' pk s) <> s
+encodeSign pk s = buildBytes $ smpEncode (C.sign' pk s) <> bytes s
 
 -- | Generate a new owner key pair and create OwnerAuth signed by the authorizing key.
 -- ownerId is application-specific (e.g., MemberId in chat).
@@ -98,8 +98,8 @@ encryptUserData g k s = encryptData g k userDataPaddedLength s
 encryptData :: TVar ChaChaDRG -> C.SbKey -> Int -> ByteString -> ExceptT AgentErrorType IO EncDataBytes
 encryptData g k len s = do
   nonce <- liftIO $ atomically $ C.randomCbNonce g
-  ct <- liftEitherWith cryptoError $ C.sbEncrypt k nonce s len
-  pure $ EncDataBytes $ smpEncode nonce <> ct
+  ct <- liftEitherWith cryptoError $ C.sbEncrypt k nonce (bytes s) len
+  pure . EncDataBytes . buildBytes $ smpEncode nonce <> bytes ct
 
 decryptLinkData :: forall c. ConnectionModeI c => LinkKey -> C.SbKey -> QueueLinkData -> Either AgentErrorType (FixedLinkData c, ConnLinkData c)
 decryptLinkData linkKey k (encFD, encMD) = do

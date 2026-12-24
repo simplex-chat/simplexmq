@@ -574,7 +574,8 @@ setServerStats s d = do
 
 instance StrEncoding ServerStatsData where
   strEncode d =
-    B.unlines
+    foldMap
+      (<> "\n")
       [ "fromTime=" <> strEncode (_fromTime d),
         "qCreated=" <> strEncode (_qCreated d),
         "qSecured=" <> strEncode (_qSecured d),

@@ -15,7 +15,6 @@ module Simplex.Messaging.Server.QueueStore.QueueInfo
 import qualified Data.Aeson as J
 import qualified Data.Aeson.TH as JQ
 import qualified Data.Attoparsec.ByteString.Char8 as A
-import qualified Data.ByteString.Lazy.Char8 as LB
 import Data.Text (Text)
 import Data.Text.Encoding (decodeLatin1, encodeUtf8)
 import Data.Time.Clock (UTCTime)
@@ -66,7 +65,7 @@ instance Encoding QueueMode where
 
 instance FromField QueueMode where fromField = fromTextField_ $ eitherToMaybe . smpDecode . encodeUtf8
 
-instance ToField QueueMode where toField = toField . decodeLatin1 . smpEncode
+instance ToField QueueMode where toField = toField . decodeLatin1 . buildBytes . smpEncode
 
 $(JQ.deriveJSON (enumJSON $ dropPrefix "QM") ''QueueMode)
 
@@ -81,5 +80,5 @@ $(JQ.deriveJSON defaultJSON ''MsgInfo)
 $(JQ.deriveJSON defaultJSON ''QueueInfo)
 
 instance Encoding QueueInfo where
-  smpEncode = LB.toStrict . J.encode
+  smpEncode = lazyBytes . J.encode
   smpP = J.eitherDecodeStrict <$?> A.takeByteString

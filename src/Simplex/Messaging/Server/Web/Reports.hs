@@ -285,7 +285,7 @@ reportRoute w env req = case routeMethod req of
       | otherwise = page w N.ok200 "Report not sent" results
       where
         results = el "ul" "reports-list" $ T.concat $ map result $ L.toList responses
-        result (l, r) = el "li" "" $ el "span" "reports-link" (escapeHtml $ safeDecodeUtf8 $ strEncode l) <> el "span" "reports-meta" (escapeHtml $ resultText r)
+        result (l, r) = el "li" "" $ el "span" "reports-link" (escapeHtml . safeDecodeUtf8 . buildBytes $ strEncode l) <> el "span" "reports-meta" (escapeHtml $ resultText r)
     resultText = \case
       RRAccepted -> reportSent
       RRBlocked reason -> blockedText reason
@@ -444,7 +444,7 @@ clientKeys ReportsWeb {reportsSalt} addr = (key address, key network)
   where
     address@(network, _) = clientAddress addr
     key :: Show a => a -> ByteString
-    key = C.sha3_256 . (reportsSalt <>) . bshow
+    key = C.sha3_256 . (reportsSalt <>) . buildBytes . bshow
 
 startLogin :: ReportsWeb -> ByteString -> IO Bool
 startLogin w network = countRequest (failedLogins w) [(network, maxFailedLogins)]

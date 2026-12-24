@@ -239,7 +239,8 @@ instance StrEncoding NtfServerStatsData where
         _activeTokens,
         _activeSubs
       } =
-    B.unlines
+    foldMap
+      (<> "\n")
       [ "fromTime=" <> strEncode _fromTime,
         "tknCreated=" <> strEncode _tknCreated,
         "tknVerified=" <> strEncode _tknVerified,

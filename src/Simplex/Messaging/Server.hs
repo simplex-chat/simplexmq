@@ -452,7 +452,7 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
           CAServiceSubError {} -> logError "CAServiceSubError"
           CAServiceUnavailable {} -> logError "CAServiceUnavailable"
       where
-        showServer' = decodeLatin1 . strEncode . host
+        showServer' = decodeLatin1 . buildBytes . strEncode . host
 
     expireMessagesThread_ :: ServerConfig s -> [M s ()]
     expireMessagesThread_ ServerConfig {messageExpiration = Just msgExp} = [expireMessagesThread msgExp]
@@ -795,7 +795,7 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
                   now <- liftIO getSystemTime
                   let age = systemSeconds now - systemSeconds createdAt
                   subscriptions' <- bshow . M.size <$> readTVarIO subscriptions
-                  hPutStrLn h . B.unpack $ B.intercalate "," [bshow cid, encode sessionId, connected', strEncode createdAt, rcvActiveAt', sndActiveAt', bshow age, subscriptions']
+                  hPutStrLn h . B.unpack . buildBytes $ joinWith "," [bshow cid, bytes $ encode sessionId, connected', strEncode createdAt, rcvActiveAt', sndActiveAt', bshow age, subscriptions']
               CPStats -> withUserRole $ do
                 ss <- unliftIO u $ asks serverStats
                 st <- unliftIO u $ asks msgStore
@@ -1587,7 +1587,7 @@ client
                 let own = isOwnServer a srv
                 inc own pRequests
                 inc own $ if temporaryClientError e then pErrorsConnect else pErrorsOther
-                logWarn $ "Error connecting: " <> decodeLatin1 (strEncode $ host srv) <> " " <> tshow e
+                logWarn $ "Error connecting: " <> decodeLatin1 (buildBytes . strEncode $ host srv) <> " " <> tshow e
                 pure . ERR $ smpProxyError e
             where
               proxyResp smp =
@@ -2240,7 +2240,7 @@ client
                     else pure Nothing
                 r2 <- liftEitherWith (const BLOCK) $ EncResponse <$> C.cbEncrypt clientSecret (fromMaybe (C.reverseNonce clientNonce) nonce_) r' paddedProxiedTLength
                 let fr = FwdResponse {fwdCorrId, fwdResponse = r2}
-                pure $ RRES nonce_ $ EncFwdResponse $ C.cbEncryptNoPad sessSecret (C.reverseNonce proxyNonce) (smpEncode fr)
+                pure $ RRES nonce_ $ EncFwdResponse $ C.cbEncryptNoPad sessSecret (C.reverseNonce proxyNonce) (buildBytes $ smpEncode fr)
           -- the inner response, or Nothing if forked (RSLV) or queued to a worker.
           r_ <- case t' of
             Left (corrId', entId', e) -> pure $ Just (corrId', entId', ERR e)
@@ -2413,7 +2413,7 @@ exportMessages ms f drainMsgs = do
       msgs <- atomically $ getQueueMessages_ drainMsgs =<< getMsgQueue q
       unless (null msgs) $ BLD.hPutBuilder h $ encodeMessages (recipientId q) msgs
       pure $ Sum $ length msgs
-    encodeMessages rId = mconcat . map (\msg -> BLD.byteString (strEncode $ MLRv3 rId msg) <> BLD.char8 '\n')
+    encodeMessages rId = mconcat . map (\msg -> toBuilder (strEncode $ MLRv3 rId msg) <> BLD.char8 '\n')
 
 processServerMessages :: forall s'. StartOptions -> M s' (Maybe MessageStats)
 processServerMessages StartOptions {skipWarnings} = do
@@ -2483,7 +2483,7 @@ importMessages ms f old_ skipWarnings  = do
                   writeMsg ms q False msg >>= \case
                     Just _ -> pure (stored + 1, expired, overQuota)
                     Nothing -> liftIO $ do
-                      logError $ decodeLatin1 $ "message queue " <> strEncode rId <> " is full, message not restored: " <> strEncode (messageId msg)
+                      logError . decodeLatin1 . buildBytes $ "message queue " <> strEncode rId <> " is full, message not restored: " <> strEncode (messageId msg)
                       pure counts
               | otherwise -> pure (stored, expired + 1, overQuota)
             MessageQuota {} ->
@@ -2520,7 +2520,7 @@ saveServerNtfs = asks (storeNtfsFile . config) >>= mapM_ saveNtfs
       where
         -- reverse on save, to save notifications in order, will become reversed again when restoring.
         saveQueueNtfs h (nId, v) = BLD.hPutBuilder h . encodeNtfs nId . reverse =<< readTVarIO v
-        encodeNtfs nId = mconcat . map (\ntf -> BLD.byteString (strEncode $ NLRv1 nId ntf) <> BLD.char8 '\n')
+        encodeNtfs nId = mconcat . map (\ntf -> toBuilder (strEncode $ NLRv1 nId ntf) <> BLD.char8 '\n')
 
 restoreServerNtfs :: M s MessageStats
 restoreServerNtfs =
@@ -2563,7 +2563,7 @@ saveServerStats =
   where
     saveStats f stats = do
       logNote $ "saving server stats to file " <> T.pack f
-      B.writeFile f $ strEncode stats
+      B.writeFile f . buildBytes $ strEncode stats
       logNote "server stats saved"
 
 restoreServerStats :: forall s. MsgStoreClass s => Maybe MessageStats -> MessageStats -> M s ()

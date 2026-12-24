@@ -199,7 +199,7 @@ closeXFTPClient :: XFTPClient -> IO ()
 closeXFTPClient XFTPClient {http2Client} = closeHTTP2Client http2Client
 
 xftpClientServer :: XFTPClient -> String
-xftpClientServer = B.unpack . strEncode . snd3 . transportSession
+xftpClientServer = B.unpack . buildBytes . strEncode . snd3 . transportSession
   where
     snd3 (_, s, _) = s
 

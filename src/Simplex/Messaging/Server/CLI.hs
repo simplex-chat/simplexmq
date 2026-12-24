@@ -193,7 +193,7 @@ createServerX509_ createCA cfgPath x509cfg = do
 
     saveFingerprint = do
       fp <- loadFileFingerprint $ c caCrtFile
-      withFile (c fingerprintFile) WriteMode (`B.hPutStrLn` strEncode fp)
+      withFile (c fingerprintFile) WriteMode (`B.hPutStrLn` buildBytes (strEncode fp))
       pure fp
 
 data CertOptions = CertOptions
@@ -404,7 +404,7 @@ checkSavedFingerprint :: FilePath -> X509Config -> IO C.KeyHash
 checkSavedFingerprint cfgPath x509cfg = do
   savedFingerprint <- withFile (c fingerprintFile) ReadMode hGetLine
   fp <- loadFileFingerprint (c caCrtFile)
-  when (B.pack savedFingerprint /= strEncode fp) $
+  when (B.pack savedFingerprint /= buildBytes (strEncode fp)) $
     exitError "Stored fingerprint is invalid."
   pure fp
   where
@@ -467,8 +467,8 @@ deleteDirIfExists path = whenM (doesDirectoryExist path) $ removeDirectoryRecurs
 printServiceInfo :: ProtocolTypeI p => String -> ProtoServerWithAuth p -> IO ()
 printServiceInfo serverVersion srv@(ProtoServerWithAuth ProtocolServer {keyHash} _) = do
   putStrLn serverVersion
-  B.putStrLn $ "Fingerprint: " <> strEncode keyHash
-  B.putStrLn $ "Server address: " <> strEncode srv
+  B.putStrLn . buildBytes $ "Fingerprint: " <> strEncode keyHash
+  B.putStrLn . buildBytes $ "Server address: " <> strEncode srv
 
 clearDirIfExists :: FilePath -> IO ()
 clearDirIfExists path = whenM (doesDirectoryExist path) $ listDirectory path >>= mapM_ (removePathForcibly . combine path)

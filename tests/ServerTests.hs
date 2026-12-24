@@ -499,13 +499,13 @@ testDuplex =
       -- aSnd ID is passed to Bob out-of-band
 
       (bsPub, bsKey) <- atomically $ C.generateAuthKeyPair C.SEd448 g
-      Resp "bcda" _ OK <- sendRecv bob ("", "bcda", aSnd, _SEND $ "key " <> strEncode bsPub)
+      Resp "bcda" _ OK <- sendRecv bob ("", "bcda", aSnd, _SEND . buildBytes $ "key " <> strEncode bsPub)
       -- "key ..." is ad-hoc, not a part of SMP protocol
 
       Resp "" _ (Msg mId1 msg1) <- tGet1 alice
       Resp "cdab" _ OK <- signSendRecv alice arKey ("cdab", aRcv, ACK mId1)
       Right ["key", bobKey] <- pure $ B.words <$> aDec mId1 msg1
-      (bobKey, strEncode bsPub) #== "key received from Bob"
+      (bobKey, buildBytes $ strEncode bsPub) #== "key received from Bob"
       Resp "dabc" _ OK <- signSendRecv alice arKey ("dabc", aRcv, KEY bsPub)
 
       (brPub, brKey) <- atomically $ C.generateAuthKeyPair C.SEd448 g
@@ -521,13 +521,13 @@ testDuplex =
       (bId, B64.encode (SB.fromShort $ unEntityId bSnd)) #== "reply queue ID received from Bob"
 
       (asPub, asKey) <- atomically $ C.generateAuthKeyPair C.SEd448 g
-      Resp "dabc" _ OK <- sendRecv alice ("", "dabc", bSnd, _SEND $ "key " <> strEncode asPub)
+      Resp "dabc" _ OK <- sendRecv alice ("", "dabc", bSnd, _SEND . buildBytes $ "key " <> strEncode asPub)
       -- "key ..." is ad-hoc, not a part of  SMP protocol
 
       Resp "" _ (Msg mId3 msg3) <- tGet1 bob
       Resp "abcd" _ OK <- signSendRecv bob brKey ("abcd", bRcv, ACK mId3)
       Right ["key", aliceKey] <- pure $ B.words <$> bDec mId3 msg3
-      (aliceKey, strEncode asPub) #== "key received from Alice"
+      (aliceKey, buildBytes $ strEncode asPub) #== "key received from Alice"
       Resp "bcda" _ OK <- signSendRecv bob brKey ("bcda", bRcv, KEY asPub)
 
       Resp "cdab" _ OK <- signSendRecv bob bsKey ("cdab", aSnd, _SEND "hi alice")
@@ -838,7 +838,7 @@ testSubBlockedQueue =
       (rPub, rKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
       (dhPub, _ :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
       Resp "1" NoEntity (Ids rId sId _) <- signSendRecv rh1 rKey ("1", NoEntity, New rPub dhPub)
-      [_, blocked] <- controlPortCommands cpPort ["auth admin", "block " <> B.unpack (strEncode sId) <> " " <> B.unpack (strEncode info)]
+      [_, blocked] <- controlPortCommands cpPort ["auth admin", "block " <> B.unpack (buildBytes $ strEncode sId) <> " " <> B.unpack (buildBytes $ strEncode info)]
       blocked `shouldStartWith` "ok, queue blocked"
       Resp "" rId' (ERR (BLOCKED info')) <- tGet1 rh1
       (rId', info') `shouldBe` (rId, info)
@@ -1195,7 +1195,7 @@ testServiceSubsTotalCountOperatorDeleted =
       Resp "1" NoEntity (Ids_ rId1 _ _ serviceId) <- serviceSignSendRecv sh rKey servicePK ("1", NoEntity, New rPub dhPub)
       Resp "2" NoEntity (Ids_ rId2 sId2 _ _) <- serviceSignSendRecv sh rKey servicePK ("2", NoEntity, New rPub dhPub)
       serviceSubsMetric 2
-      [_, deleted] <- controlPortCommands cpPort ["auth admin", "delete " <> B.unpack (strEncode sId2)]
+      [_, deleted] <- controlPortCommands cpPort ["auth admin", "delete " <> B.unpack (buildBytes $ strEncode sId2)]
       deleted `shouldBe` "ok, 0 messages deleted"
       signSend_ sh aServicePK Nothing ("3", serviceId, SUBS 2 (queueIdsHash [rId1, rId2]))
       void $
@@ -1265,7 +1265,7 @@ testServiceQueuesCount =
           serviceQueuesMetrics 2 1
         Resp "5" _ OK <- signSendRecv rh rKey ("5", rId1, DEL)
         serviceQueuesMetrics 1 1
-        [_, deleted] <- controlPortCommands cpPort ["auth admin", "delete " <> B.unpack (strEncode sId2)]
+        [_, deleted] <- controlPortCommands cpPort ["auth admin", "delete " <> B.unpack (buildBytes $ strEncode sId2)]
         deleted `shouldBe` "ok, 0 messages deleted"
         serviceQueuesMetrics 0 1
         Resp "6" _ OK <- signSendRecv rh rKey3 ("6", rId3, NDEL)
@@ -2284,7 +2284,7 @@ testBlockMessageQueue =
       (dhPub, _dhPriv :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
       Resp "abcd" rId1 (Ids _rId sId _srvDh) <- signSendRecv h rKey ("abcd", NoEntity, New rPub dhPub)
       (rId1, NoEntity) #== "creates queue"
-      [_, blocked] <- controlPortCommands cpPort ["auth admin", "block " <> B.unpack (strEncode sId) <> " " <> B.unpack (strEncode $ BlockingInfo BRContent Nothing)]
+      [_, blocked] <- controlPortCommands cpPort ["auth admin", "block " <> B.unpack (buildBytes $ strEncode sId) <> " " <> B.unpack (buildBytes $ strEncode $ BlockingInfo BRContent Nothing)]
       blocked `shouldStartWith` "ok, queue blocked"
       pure sId
 

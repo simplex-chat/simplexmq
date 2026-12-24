@@ -31,7 +31,7 @@ import qualified Simplex.Messaging.Crypto.BIP39 as B39
 import Simplex.Messaging.Crypto.BIP39.English (englishWordList)
 import Simplex.Messaging.Crypto.BIP44
 import qualified Simplex.Messaging.Crypto.Secp256k1 as S
-import Simplex.Messaging.Encoding (Encoding (..))
+import Simplex.Messaging.Encoding (Encoding (..), buildBytes)
 import Simplex.Messaging.Encoding.String (strDecode, strEncode)
 import Simplex.Messaging.Eth.Address
 import Simplex.Messaging.Eth.EIP712
@@ -280,7 +280,7 @@ eip55Tests = do
   describe "spec vectors round-trip" $
     forM_ specAddresses $ \a ->
       it (BC.unpack a) $
-        strEncode (right $ strDecode @Address a) `shouldBe` a
+        buildBytes (strEncode (right $ strDecode @Address a)) `shouldBe` a
   it "accepts an all-lowercase address" $
     strDecode @Address "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed" `shouldSatisfy` isRight
   it "accepts an all-uppercase address" $
@@ -296,10 +296,10 @@ eip55Tests = do
       `shouldBe` Left "Failed reading: address: expected 40 hex digits, got 0"
   it "round-trips every byte value through the checksummed form" $
     forM_ everyByteAddresses $ \a ->
-      strDecode (strEncode a) `shouldBe` Right a
+      strDecode (buildBytes $ strEncode a) `shouldBe` Right a
   it "round-trips every byte value through the lowercase form" $
     forM_ everyByteAddresses $ \a ->
-      strDecode (BC.map toLower (strEncode a)) `shouldBe` Right a
+      strDecode (BC.map toLower (buildBytes $ strEncode a)) `shouldBe` Right a
   where
     -- 13 x 20 = 260 bytes, so every value 0x00..0xff appears at least once
     everyByteAddresses =
@@ -321,11 +321,11 @@ eip55Tests = do
 rlpTests :: Spec
 rlpTests = do
   forM_ rlpVectors $ \(name, item, expected) ->
-    it ("encodes " <> name) $ toHex (smpEncode item) `shouldBe` expected
+    it ("encodes " <> name) $ toHex (buildBytes $ smpEncode item) `shouldBe` expected
   it "encodes scalars without leading zeros" $ do
-    toHex (smpEncode $ scalarItem $ B.replicate 32 0) `shouldBe` "80"
-    toHex (smpEncode $ scalarItem $ hx "000f") `shouldBe` "0f"
-    toHex (smpEncode $ scalarItem $ hx "000400") `shouldBe` "820400"
+    toHex (buildBytes . smpEncode $ scalarItem $ B.replicate 32 0) `shouldBe` "80"
+    toHex (buildBytes . smpEncode $ scalarItem $ hx "000f") `shouldBe` "0f"
+    toHex (buildBytes . smpEncode $ scalarItem $ hx "000400") `shouldBe` "820400"
   it "decodes each encoding, and refuses one the encoder does not produce" $ do
     forM_ rlpVectors $ \(_, item, expected) -> (smpEncode <$> smpDecode @RLPItem (hx expected)) `shouldBe` Right (smpEncode item)
     forM_ ["8100", "817f", "b801ff", "b90038" <> B.concat (replicate 56 "61"), "c1", "83646f"] $ \encoded ->
@@ -356,16 +356,16 @@ signingTests g = do
   it "refuses a digest that is not 32 bytes" $
     (isLeft <$> S.signRecoverable g txKey "digest") `shouldReturn` True
   it "serializes a signature as r, s and v, as viem does, refusing v other than 27 or 28" $ do
-    smpEncode viemSig `shouldBe` hx "8d5aa94d4288fb8297dd9ff2c9cc5026b09b5305ace1f0b48a864ab116f2d3b03eb3b2c117d918736df192c69cef499294f2a070aff74c2bf69776a179b7cdb11c"
-    smpDecode (smpEncode viemSig) `shouldBe` Right viemSig
-    smpDecode @S.RecoverableSignature (B.take 64 (smpEncode viemSig) <> "\x1d") `shouldBe` Left "Failed reading: signature: v is not 27 or 28"
+    buildBytes (smpEncode viemSig) `shouldBe` hx "8d5aa94d4288fb8297dd9ff2c9cc5026b09b5305ace1f0b48a864ab116f2d3b03eb3b2c117d918736df192c69cef499294f2a070aff74c2bf69776a179b7cdb11c"
+    smpDecode (buildBytes $ smpEncode viemSig) `shouldBe` Right viemSig
+    smpDecode @S.RecoverableSignature (B.take 64 (buildBytes $ smpEncode viemSig) <> "\x1d") `shouldBe` Left "Failed reading: signature: v is not 27 or 28"
   it "reads and writes a signature as 0x and 130 lowercase hex digits, refusing another form or v and a high s" $ do
-    strEncode viemSig `shouldBe` viemSigHex
+    buildBytes (strEncode viemSig) `shouldBe` viemSigHex
     strDecode viemSigHex `shouldBe` Right viemSig
     forM_ [B.drop 2 viemSigHex, "0x" <> BC.map toUpper (B.drop 2 viemSigHex), B.take 130 viemSigHex, viemSigHex <> "00", B.take 130 viemSigHex <> "1d"] $ \s ->
       (s, isLeft (strDecode s :: Either String S.RecoverableSignature)) `shouldBe` (s, True)
     let highS = viemSig {S.rsS = i2osp $ ECT.ecc_n (ECT.common_curve $ ECT.getCurveByName ECT.SEC_p256k1) - os2ip (S.rsS viemSig), S.rsRecId = 0}
-    (strDecode (strEncode highS) :: Either String S.RecoverableSignature) `shouldBe` Left "Failed reading: signature: s is not in the lower half of the group order"
+    (strDecode (buildBytes $ strEncode highS) :: Either String S.RecoverableSignature) `shouldBe` Left "Failed reading: signature: s is not in the lower half of the group order"
   it "recovers the address that signed a digest" $
     (strEncode <$$> recoverAddress viemSig digest) `shouldReturn` Right "0x9d8A62f656a8d1615C1294fd71e9CFb3E4855A4F"
   it "refuses a recovery id above 3" $

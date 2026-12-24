@@ -20,6 +20,7 @@ module Simplex.Messaging.Encoding.String
     base64urlP,
     strEncodeList,
     strListP,
+    module Simplex.Messaging.Encoding.Builder,
   )
 where
 
@@ -44,6 +45,7 @@ import qualified Data.List.NonEmpty as L
 import Data.Proxy (Proxy (..))
 import Data.Set (Set)
 import qualified Data.Set as S
+import Data.String (fromString)
 import Data.Text (Text)
 import Data.Text.Encoding (decodeLatin1, encodeUtf8)
 import Data.Time.Clock (UTCTime)
@@ -54,6 +56,7 @@ import qualified Data.X509 as X
 import qualified Data.X509.Validation as XV
 import GHC.TypeLits (KnownSymbol, Symbol, symbolVal)
 import Simplex.Messaging.Encoding
+import Simplex.Messaging.Encoding.Builder
 import Simplex.Messaging.Parsers (parseAll)
 import Simplex.Messaging.Util (bshow, safeDecodeUtf8, (<$?>))
 
@@ -64,7 +67,7 @@ class TextEncoding a where
 -- | Serializing human-readable and (where possible) URI-friendly strings for SMP and SMP agent protocols
 class StrEncoding a where
   {-# MINIMAL strEncode, (strDecode | strP) #-}
-  strEncode :: a -> ByteString
+  strEncode :: a -> SizedBuilder
 
   -- Please note - if you only specify strDecode, it will use base64urlP as default parser before decoding the string
   strDecode :: ByteString -> Either String a
@@ -77,7 +80,7 @@ class StrEncoding a where
 
 -- base64url encoding/decoding of ByteStrings - the parser only allows non-empty strings
 instance StrEncoding ByteString where
-  strEncode = U.encode
+  strEncode = bytes . U.encode
   {-# INLINE strEncode #-}
   strDecode = U.decode
   {-# INLINE strDecode #-}
@@ -102,7 +105,7 @@ newtype Str = Str {unStr :: ByteString}
   deriving (Eq, Show)
 
 instance StrEncoding Str where
-  strEncode = unStr
+  strEncode = bytes . unStr
   strP = Str <$> A.takeTill (== ' ') <* optional A.space
 
 -- inherited from ByteString, the parser only allows non-empty strings
@@ -112,7 +115,7 @@ instance StrEncoding String where
   strP = B.unpack <$> strP
 
 instance StrEncoding Text where
-  strEncode = encodeUtf8
+  strEncode = text
   strP = safeDecodeUtf8 <$> A.takeTill (\c -> c == ' ' || c == '\n')
 
 instance ToJSON Str where
@@ -129,13 +132,13 @@ instance StrEncoding a => StrEncoding (Maybe a) where
   {-# INLINE strP #-}
 
 instance StrEncoding Word16 where
-  strEncode = B.pack . show
+  strEncode = bshow
   {-# INLINE strEncode #-}
   strP = A.decimal
   {-# INLINE strP #-}
 
 instance StrEncoding Word32 where
-  strEncode = B.pack . show
+  strEncode = bshow
   {-# INLINE strEncode #-}
   strP = A.decimal
   {-# INLINE strP #-}
@@ -169,7 +172,7 @@ instance StrEncoding SystemTime where
   strP = (`MkSystemTime` 0) <$> strP
 
 instance StrEncoding UTCTime where
-  strEncode = B.pack . iso8601Show
+  strEncode = fromString . iso8601Show
   strP = maybe (Left "bad UTCTime") Right . iso8601ParseM . B.unpack <$?> A.takeTill (\c -> c == ' ' || c == '\n' || c == ',' || c == ';')
 
 instance StrEncoding X.CertificateChain where
@@ -185,8 +188,8 @@ instance StrEncoding XV.Fingerprint where
   {-# INLINE strP #-}
 
 -- lists encode/parse as comma-separated strings
-strEncodeList :: StrEncoding a => [a] -> ByteString
-strEncodeList = B.intercalate "," . map strEncode
+strEncodeList :: StrEncoding a => [a] -> SizedBuilder
+strEncodeList = joinWith "," . map strEncode
 
 strListP :: StrEncoding a => Parser [a]
 strListP = listItem `A.sepBy'` A.char ','
@@ -208,37 +211,37 @@ listItem :: StrEncoding a => Parser a
 listItem = parseAll strP <$?> A.takeTill (\c -> c == ',' || c == ' ' || c == '\n')
 
 instance (StrEncoding a, StrEncoding b) => StrEncoding (a, b) where
-  strEncode (a, b) = B.unwords [strEncode a, strEncode b]
+  strEncode (a, b) = joinWith " " [strEncode a, strEncode b]
   {-# INLINE strEncode #-}
   strP = (,) <$> strP_ <*> strP
   {-# INLINE strP #-}
 
 instance (StrEncoding a, StrEncoding b, StrEncoding c) => StrEncoding (a, b, c) where
-  strEncode (a, b, c) = B.unwords [strEncode a, strEncode b, strEncode c]
+  strEncode (a, b, c) = joinWith " " [strEncode a, strEncode b, strEncode c]
   {-# INLINE strEncode #-}
   strP = (,,) <$> strP_ <*> strP_ <*> strP
   {-# INLINE strP #-}
 
 instance (StrEncoding a, StrEncoding b, StrEncoding c, StrEncoding d) => StrEncoding (a, b, c, d) where
-  strEncode (a, b, c, d) = B.unwords [strEncode a, strEncode b, strEncode c, strEncode d]
+  strEncode (a, b, c, d) = joinWith " " [strEncode a, strEncode b, strEncode c, strEncode d]
   {-# INLINE strEncode #-}
   strP = (,,,) <$> strP_ <*> strP_ <*> strP_ <*> strP
   {-# INLINE strP #-}
 
 instance (StrEncoding a, StrEncoding b, StrEncoding c, StrEncoding d, StrEncoding e) => StrEncoding (a, b, c, d, e) where
-  strEncode (a, b, c, d, e) = B.unwords [strEncode a, strEncode b, strEncode c, strEncode d, strEncode e]
+  strEncode (a, b, c, d, e) = joinWith " " [strEncode a, strEncode b, strEncode c, strEncode d, strEncode e]
   {-# INLINE strEncode #-}
   strP = (,,,,) <$> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP
   {-# INLINE strP #-}
 
 instance (StrEncoding a, StrEncoding b, StrEncoding c, StrEncoding d, StrEncoding e, StrEncoding f) => StrEncoding (a, b, c, d, e, f) where
-  strEncode (a, b, c, d, e, f) = B.unwords [strEncode a, strEncode b, strEncode c, strEncode d, strEncode e, strEncode f]
+  strEncode (a, b, c, d, e, f) = joinWith " " [strEncode a, strEncode b, strEncode c, strEncode d, strEncode e, strEncode f]
   {-# INLINE strEncode #-}
   strP = (,,,,,) <$> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP
   {-# INLINE strP #-}
 
 instance (StrEncoding a, StrEncoding b, StrEncoding c, StrEncoding d, StrEncoding e, StrEncoding f, StrEncoding g) => StrEncoding (a, b, c, d, e, f, g) where
-  strEncode (a, b, c, d, e, f, g) = B.unwords [strEncode a, strEncode b, strEncode c, strEncode d, strEncode e, strEncode f, strEncode g]
+  strEncode (a, b, c, d, e, f, g) = joinWith " " [strEncode a, strEncode b, strEncode c, strEncode d, strEncode e, strEncode f, strEncode g]
   {-# INLINE strEncode #-}
   strP = (,,,,,,) <$> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP
   {-# INLINE strP #-}
@@ -250,11 +253,11 @@ _strP :: StrEncoding a => Parser a
 _strP = A.space *> strP
 
 strToJSON :: StrEncoding a => a -> J.Value
-strToJSON = J.String . decodeLatin1 . strEncode
+strToJSON = J.String . decodeLatin1 . buildBytes . strEncode
 {-# INLINE strToJSON #-}
 
 strToJEncoding :: StrEncoding a => a -> J.Encoding
-strToJEncoding = JE.text . decodeLatin1 . strEncode
+strToJEncoding = JE.text . decodeLatin1 . buildBytes . strEncode
 {-# INLINE strToJEncoding #-}
 
 strParseJSON :: StrEncoding a => String -> J.Value -> JT.Parser a

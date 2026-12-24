@@ -89,12 +89,14 @@ import qualified Data.List.NonEmpty as L
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
 import Data.Maybe (listToMaybe)
+import Data.String (fromString)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeUtf8With, encodeUtf8)
 import qualified Data.Text.IO as T
 import Data.Time (NominalDiffTime)
 import GHC.Conc (labelThread, myThreadId, threadDelay)
+import Simplex.Messaging.Encoding.Builder (SizedBuilder)
 import System.Directory (renameFile)
 import UnliftIO hiding (atomicModifyIORef')
 import qualified UnliftIO.Exception as UE
@@ -119,8 +121,8 @@ infixl 4 <$$>, <$$, <$?>
 f <$?> m = either fail pure . f =<< m
 {-# INLINE (<$?>) #-}
 
-bshow :: Show a => a -> ByteString
-bshow = B.pack . show
+bshow :: Show a => a -> SizedBuilder
+bshow = fromString . show
 {-# INLINE bshow #-}
 
 tshow :: Show a => a -> Text
