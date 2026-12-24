@@ -17,7 +17,6 @@ module Simplex.Messaging.Notifications.Server.Store.Types
 
 import Control.Applicative (optional)
 import Control.Concurrent.STM
-import qualified Data.ByteString.Char8 as B
 import Data.Maybe (fromMaybe)
 import Data.Word (Word16)
 import qualified Simplex.Messaging.Crypto as C

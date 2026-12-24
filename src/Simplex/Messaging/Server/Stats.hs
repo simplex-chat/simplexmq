@@ -51,7 +51,6 @@ module Simplex.Messaging.Server.Stats
 import Control.Applicative (optional, (<|>))
 import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.ByteString.Char8 (ByteString)
-import qualified Data.ByteString.Char8 as B
 import Data.Hashable (hash)
 import Data.IORef
 import Data.Int (Int64)

@@ -12,7 +12,6 @@ module Simplex.FileTransfer.Server.Stats
 
 import Control.Applicative ((<|>))
 import qualified Data.Attoparsec.ByteString.Char8 as A
-import qualified Data.ByteString.Char8 as B
 import Data.IORef
 import Data.Int (Int64)
 import Data.Time.Clock (UTCTime)

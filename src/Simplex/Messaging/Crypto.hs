@@ -264,7 +264,7 @@ import qualified Data.X509 as X
 import Data.X509.Validation (Fingerprint (..), getFingerprint)
 import Foreign.Ptr (plusPtr)
 import GHC.TypeLits (ErrorMessage (..), KnownNat, Nat, TypeError, natVal, type (+))
-import Network.Transport.Internal (decodeWord16, encodeWord16)
+import Network.Transport.Internal (decodeWord16)
 import Simplex.Messaging.Agent.Store.DB (Binary (..), FromField (..), ToField (..), blobFieldDecoder)
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.Builder (byteArray, bytes, fill, lazyBytes, word16)
@@ -1365,7 +1365,7 @@ cbEncryptMaxLenBS (DhSecretX25519 secret) nonce = cryptoBox secret (unCbNonce no
 
 cryptoBox :: ByteArrayAccess key => key -> ByteString -> ByteString -> ByteString
 cryptoBox secret nonce s = case c of
-  Headroom 16 buf -> unsafeDupablePerformIO $ buf <$ BA.withByteArray buf (BA.copyByteArrayToPtr tag)
+  Headroom 16 buf | not (B.null s) -> unsafeDupablePerformIO $ buf <$ BA.withByteArray buf (BA.copyByteArrayToPtr tag)
   _ -> BA.convert tag <> headroomData c
   where
     (rs, c) = xSalsa20 secret nonce $ Headroom 0 s

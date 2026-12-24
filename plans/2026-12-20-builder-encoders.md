@@ -420,6 +420,7 @@ instance ByteArray Headroom where
 - The reserved bytes are not initialised (`mallocByteString`, ram Types.hs:51-55): the tag is written in the same IO action that returns the buffer.
 - `allocRet` is the only method of `ByteArray` (ram Types.hs:39-45), and every allocation of ram goes through it (Methods.hs:60-63, 85-86, 220-231, 316-317), so every `Headroom` that crypton allocates has 16 bytes of headroom.
 - Risk: crypton returns its input in place of a new output; that output has no headroom, and the tag is then concatenated, as now, with the same bytes.
+- For an empty input, `combine` returns ram's `empty` (crypton Salsa.hs:69; ram Methods.hs:85-86), a value that GHC may share between calls: `cryptoBox` writes into the buffer only for a non-empty input, and concatenates the tag otherwise.
 - A unit test checks that `XSalsa.combine` on `Headroom 0 s` returns 16 bytes of headroom, so a change of crypton within 2.3.* (simplexmq.cabal:428) that loses the saving fails the test.
 - `Eq`, `Ord` and `Monoid` instances, superclasses of `ByteArray`, compare and join the data without headroom.
 

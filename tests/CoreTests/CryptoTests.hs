@@ -129,6 +129,7 @@ cryptoTests = do
     it "should not decrypt with zero DH secret" testDHCryptoBoxZeroSecret
   describe "secretbox" testSecretBox
   it "XSalsa20 output should have the headroom for the tag" testXSalsa20Headroom
+  it "should encrypt / decrypt empty string without padding" testSecretBoxEmpty
   describe "lazy secretbox" $ do
     testLazySecretBox
     testLazySecretBoxFile
@@ -243,6 +244,19 @@ testXSalsa20Headroom = do
   let st = XSalsa.initialize 20 (B.replicate 32 'k') (B.replicate 24 'n')
       (C.Headroom h s, _) = XSalsa.combine st $ C.Headroom 0 "message"
   (h, B.length s) `shouldBe` (16, 23)
+
+testSecretBoxEmpty :: IO ()
+testSecretBoxEmpty = do
+  g <- C.newRandom
+  k1 <- atomically $ C.randomSbKey g
+  k2 <- atomically $ C.randomSbKey g
+  nonce <- atomically $ C.randomCbNonce g
+  let c1 = C.sbEncryptNoPad k1 nonce ""
+      c2 = C.sbEncryptNoPad k2 nonce ""
+  (B.length c1, B.length c2) `shouldBe` (16, 16)
+  c1 `shouldNotBe` c2
+  C.sbDecryptNoPad k1 nonce c1 `shouldBe` Right ""
+  C.sbDecryptNoPad k2 nonce c2 `shouldBe` Right ""
 
 testLazySecretBox :: Spec
 testLazySecretBox = it "should lazily encrypt / decrypt string with a random symmetric key" . ioProperty $ do

@@ -152,7 +152,6 @@ import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Base64 as B64
 import Data.ByteString.Short (ShortByteString)
-import qualified Data.ByteString.Short as SB
 import Data.Functor (($>))
 import Data.Int (Int64)
 import Data.List (find, isSuffixOf)
