@@ -14,6 +14,8 @@ import Crypto.Random (drgNewSeed, seedFromInteger)
 import Data.Bits (shiftR)
 import qualified Data.ByteArray as BA
 import qualified Data.ByteArray.Encoding as BAE
+import qualified Data.ByteString.Base64.URL as U
+import Data.ByteString.Builder (toLazyByteString)
 import Data.ByteString.Builder.Extra (toLazyByteStringWith, untrimmedStrategy)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
@@ -68,6 +70,7 @@ primitives ws s w i n =
     (word32 w, bigEndian 4 w),
     (EB.int64 i, bigEndian 8 i),
     (fill n' '#', B.replicate n' '#'),
+    (base64Url bs, U.encode bs),
     (fromString s, B.pack s),
     (mempty, "")
   ]
@@ -114,6 +117,15 @@ encodingTests = modifyMaxSuccess (const 1000) $ do
        in buildBytes b == B.concat ss
             && len == B.length (buildBytes b)
             && length (LB.toChunks $ toLazyByteStringWith (untrimmedStrategy len len) LB.empty (toBuilder b)) <= 1
+    it "should write base64url as base64-bytestring" . property $ \(ws :: [Word8]) ->
+      let s = B.pack $ map w2c ws
+       in buildBytes (base64Url s) == U.encode s && builderLength (base64Url s) == B.length (U.encode s)
+    it "should write large primitives across the buffers of a lazy ByteString" $ do
+      let s = B.pack $ map (w2c . fromIntegral) [0 .. 20000 :: Int]
+          b = bytes "prefix" <> base64Url s <> byteArray s <> fill 20000 '#'
+          expected = "prefix" <> U.encode s <> s <> B.replicate 20000 '#'
+      buildBytes b `shouldBe` expected
+      LB.toStrict (toLazyByteString $ toBuilder b) `shouldBe` expected
     it "should parse TailBuilder as the bytes it encodes" . property $ \(ws :: [Word8]) ->
       let s = B.pack $ map w2c ws
        in ((\(TailBuilder b) -> buildBytes b) <$> smpDecode (buildBytes . smpEncode . TailBuilder $ bytes s)) == Right s

@@ -121,6 +121,7 @@ module Simplex.Messaging.Encoding.Builder
     word32,
     int64,
     fill,
+    base64Url,
     joinWith,
   )
 
@@ -321,7 +322,8 @@ Each remaining ByteString inside an encoding is a library boundary or a stored v
 - The change makes `strEncode :: a -> SizedBuilder` together with `smpEncode`: every instance of both classes writes into the builder, and a form defined through the other class composes (`strEncode = smpEncode` at 13 lines, `smpEncode` through `strEncode` at 5 lines, section "Uses").
 - It removes the concatenations of composite string forms: links, server addresses, store log lines (Server/StoreLog.hs:282), statistics (Notifications/Server/Stats.hs:243-267), and the JSON of links and keys in simplex-chat's API responses (`strToJSON`).
 - On the message path, `strEncode` encodes only an invitation's link (Agent/Protocol.hs:904), once per connection: no large object per message.
-- `strEncode` of a ByteString is `bytes . U.encode`: base64-bytestring returns a ByteString; where it is consumed alone, as in `strToJSON` of a key, `buildBytes` copies it once more than master (a small object per key in JSON, off the message path).
+- `strEncode` of a ByteString is `base64Url`, a `BoundedPrim` of the builder module that writes the base64url form, with padding, into the buffer, as base64-bytestring's `U.encode` does; a property test compares the two.
+- The first version wrote `bytes . U.encode`. The census showed its cost: the ratchet state's JSON, encoded at each sent and received message (S05, R10), copied each key's base64 form once more than master, +1 KB of small pinned memory per message without PQ and +8 KB with PQ; `base64Url` removes that copy.
 - The pull request lists the `strEncode` lines that produce bytes by file and line, after reading each; section "Uses" gives their counts by the text of each line.
 
 ### bshow

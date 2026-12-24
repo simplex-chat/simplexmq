@@ -14,10 +14,12 @@ module Simplex.Messaging.Encoding.Builder
     word32,
     int64,
     fill,
+    base64Url,
     joinWith,
   )
 where
 
+import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import Data.ByteArray (ByteArrayAccess)
 import qualified Data.ByteArray as BA
 import Data.ByteString (ByteString)
@@ -27,10 +29,12 @@ import qualified Data.ByteString.Builder as BB
 import Data.ByteString.Builder.Extra (byteStringCopy, lazyByteStringCopy, toLazyByteStringWith, untrimmedStrategy)
 import Data.ByteString.Builder.Prim (primBounded)
 import Data.ByteString.Builder.Prim.Internal (boundedPrim)
+import qualified Data.ByteString.Char8 as B8
 import Data.ByteString.Internal (c2w)
 import qualified Data.ByteString.Lazy as LB
 import Data.ByteString.Short (ShortByteString)
 import qualified Data.ByteString.Short as SB
+import qualified Data.ByteString.Unsafe as BU
 import Data.Functor (($>))
 import Data.Int (Int64)
 import Data.List (intersperse)
@@ -41,6 +45,7 @@ import Data.Text.Foreign (lengthWord8)
 import Data.Word (Word16, Word32, Word8)
 import Foreign.Marshal.Utils (copyBytes, fillBytes)
 import Foreign.Ptr (plusPtr)
+import Foreign.Storable (pokeByteOff)
 
 data SizedBuilder = SizedBuilder Int Builder
 
@@ -121,6 +126,32 @@ fill n c = SizedBuilder n' $ primBounded (boundedPrim n' set) (c2w c)
   where
     n' = max 0 n
     set w p = fillBytes p w n' $> p `plusPtr` n'
+
+base64Url :: ByteString -> SizedBuilder
+base64Url s = SizedBuilder n $ primBounded (boundedPrim n encode) s
+  where
+    len = B.length s
+    n = 4 * ((len + 2) `div` 3)
+    encode x = go 0
+      where
+        go i p
+          | i >= len = pure p
+          | otherwise = do
+              let b0 = byte i
+                  b1 = byte (i + 1)
+                  b2 = byte (i + 2)
+              pokeByteOff p 0 $ digit (b0 `shiftR` 2)
+              pokeByteOff p 1 $ digit ((b0 .&. 3) `shiftL` 4 .|. b1 `shiftR` 4)
+              pokeByteOff p 2 $ if i + 1 < len then digit ((b1 .&. 15) `shiftL` 2 .|. b2 `shiftR` 6) else padding
+              pokeByteOff p 3 $ if i + 2 < len then digit (b2 .&. 63) else padding
+              go (i + 3) (p `plusPtr` 4)
+        byte j = if j < len then BU.unsafeIndex x j else 0
+    digit w = BU.unsafeIndex base64UrlDigits (fromIntegral w)
+    padding = c2w '='
+
+base64UrlDigits :: ByteString
+base64UrlDigits = B8.pack "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+{-# NOINLINE base64UrlDigits #-}
 
 joinWith :: SizedBuilder -> [SizedBuilder] -> SizedBuilder
 joinWith sep = mconcat . intersperse sep

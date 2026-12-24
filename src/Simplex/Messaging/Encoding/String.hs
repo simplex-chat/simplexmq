@@ -83,7 +83,7 @@ class StrEncoding a where
 
 -- base64url encoding/decoding of ByteStrings - the parser only allows non-empty strings
 instance StrEncoding ByteString where
-  strEncode = bytes . U.encode
+  strEncode = base64Url
   {-# INLINE strEncode #-}
   strDecode = U.decode
   {-# INLINE strDecode #-}
