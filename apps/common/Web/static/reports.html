@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+
+<head>
+  <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>SimpleX Chat - ${title}</title>
+  <link rel="icon" type="image/png" sizes="96x96" href="/media/favicon.ico">
+  <link rel="stylesheet" href="/media/tailwind.css">
+  <link rel="stylesheet" href="/media/style.css">
+  <link rel="stylesheet" href="/media/reports.css">
+  <script src="/media/theme.js"></script>
+</head>
+
+<body class="bg-white dark:bg-[#0C0B13]">
+  <section class="w-full bg-transparent sticky top-0 z-50">
+    <header class="bg-primary-bg-light dark:bg-primary-bg-dark">
+      <div class="flex items-center flex-row justify-end m-auto px-4 lg:px-7 h-[66px]"><a href="/"
+          class="h-full hidden dark:hidden lg:flex items-center ltr:mr-auto rtl:ml-auto"><img
+            class="w-auto max-h-[50px] pr-10" src="/media/logo-light.png" alt="logo"></a><a href="/"
+          class="h-full hidden dark:lg:flex items-center ltr:mr-auto rtl:ml-auto"><img class="w-auto max-h-[50px] pr-10"
+            src="/media/logo-dark.png" alt="logo"></a><a href="/"
+          class="dark:hidden lg:hidden ltr:mr-auto rtl:ml-auto"><img class="h-[32px]" src="/media/logo-symbol-light.svg"
+            alt=""></a><a href="/"
+          class="hidden dark:inline-block dark:lg:hidden lg:hidden ltr:mr-auto rtl:ml-auto"><img class="h-[32px]"
+            src="/media/logo-symbol-dark.svg" alt=""></a>
+        <nav
+          class="bg-[#F0F1F2] dark:bg-gradient-radial-mobile dark:lg:bg-none lg:bg-transparent fixed top-[66px] left-0 right-0 bottom-0 lg:top-0 lg:relative"
+          id="menu">
+          <div class="flex flex-col lg:flex-row justify-between lg:items-center gap-5 xl:gap-10 px-4 lg:px-0 h-full">
+            <ul class="flex flex-col lg:flex-row lg:items-center gap-3 py-4 lg:py-0 lg:gap-5 xl:gap-8">
+              <li class="nav-link relative"><a href="/"
+                  class="flex items-center justify-between gap-2 lg:py-5 whitespace-nowrap"><span
+                    class="text-[16px] leading-[26px] tracking-[0.01em] nav-link-text text-black dark:text-white before:bg-black dark:before:bg-white">Server
+                    information</span></a>
+              </li>
+            </ul>
+          </div>
+        </nav><button type="button" aria-label="Switch theme"
+          class="flex items-center justify-center h-[36px] w-[36px] ltr:ml-8 ltr:lg:ml-4 ltr:xl:ml-8 rtl:mr-8 rtl:lg:mr-4 rtl:xl:mr-8 theme-switch-btn"><img
+            src="/media/sun.svg" alt="" class="sun"> <img src="/media/moon.svg" alt="" class="moon"></button>
+      </div>
+    </header>
+  </section>
+
+  <section class="py-[90px] block bg-secondary-bg-light dark:bg-secondary-bg-dark">
+    <div class="container m-auto px-5">
+      <h1 class="text-[42px] mb-[32px] leading-[43px] font-bold max-w-[500px] primary-header-contact reports-title">${title}</h1>
+      <div class="reports">${content}</div>
+    </div>
+  </section>
+</body>
+
+</html>

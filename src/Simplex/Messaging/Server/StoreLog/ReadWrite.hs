@@ -10,17 +10,20 @@
 module Simplex.Messaging.Server.StoreLog.ReadWrite
   ( writeQueueStore,
     readQueueStore,
+    writeQueueReports,
   ) where
 
 import Control.Concurrent.STM
 import Control.Logger.Simple
+import Control.Monad (void)
 import qualified Data.ByteString.Char8 as B
+import qualified Data.Map.Strict as M
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeLatin1)
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Protocol (ASubscriberParty (..), ErrorType, RecipientId, SParty (..))
-import Simplex.Messaging.Server.QueueStore (QueueRec, ServiceRec (..))
-import Simplex.Messaging.Server.QueueStore.STM (STMQueueStore (..), STMService (..), withLoadedQueues)
+import Simplex.Messaging.Server.QueueStore (QueueRec, QueueReport, QueueReportId, ReportedQueue (..), ServiceRec (..))
+import Simplex.Messaging.Server.QueueStore.STM (STMQueueStore (..), STMService (..), removeReport, removeReports, restoreReport, restoreReportStatus, restoreReportedQueue, withLoadedQueues)
 import Simplex.Messaging.Server.QueueStore.Types
 import Simplex.Messaging.Server.StoreLog
 import Simplex.Messaging.Util (tshow, ($>>=))
@@ -30,9 +33,16 @@ writeQueueStore :: forall q. StoreQueueClass q => StoreLog 'WriteMode -> STMQueu
 writeQueueStore s st = do
   readTVarIO (services st) >>= mapM_ (logNewService s . serviceRec)
   withLoadedQueues st $ writeQueue
+  readTVarIO (reports st) >>= mapM_ (writeQueueReports s) . M.elems
   where
     writeQueue :: q -> IO ()
     writeQueue q = readTVarIO (queueRec q) >>= mapM_ (logCreateQueue s $ recipientId q)
+
+writeQueueReports :: StoreLog 'WriteMode -> (ReportedQueue, [(QueueReportId, QueueReport)]) -> IO ()
+writeQueueReports s (rq@ReportedQueue {reportedQueueId = rqId, reportStatus, statusAt, statusReportId, reportCount, newReportCount}, rs) = do
+  logReportedQueue s rq {reportCount = 0, newReportCount = 0}
+  mapM_ (uncurry $ logAddReport s rqId) $ reverse rs
+  logReportStatus s rqId reportStatus statusAt statusReportId reportCount newReportCount
 
 readQueueStore :: forall q. StoreQueueClass q => Bool -> (RecipientId -> QueueRec -> IO q) -> FilePath -> STMQueueStore q -> IO ()
 readQueueStore tty mkQ f st = readLogLines tty f $ \_ -> processLine
@@ -62,6 +72,11 @@ readQueueStore tty mkQ f st = readLogLines tty f $ \_ -> processLine
             where
               errPfx = "STORE: getCreateService, stored service " <> decodeLatin1 (strEncode serviceId) <> ", "
           QueueService qId (ASP party) serviceId -> withQueue qId "QueueService" $ \q -> setQueueService st q party serviceId
+          SetReportedQueue rq -> atomically $ restoreReportedQueue st rq
+          AddReport rqId rId r -> atomically $ restoreReport st rqId rId r
+          SetReportStatus rqId status ts rId n n' -> atomically $ restoreReportStatus st rqId status ts rId n n'
+          DeleteReport rqId rId -> void $ atomically $ removeReport st rqId rId
+          DeleteReports rqId -> void $ atomically $ removeReports st rqId
         printError :: String -> IO ()
         printError e = B.putStrLn $ "Error parsing log: " <> B.pack e <> " - " <> s
         withQueue :: forall a. RecipientId -> T.Text -> (q -> IO (Either ErrorType a)) -> IO ()

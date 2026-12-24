@@ -20,6 +20,7 @@ import Network.WebSockets.Stream (Stream)
 import qualified Network.WebSockets.Stream as S
 import Simplex.Messaging.Transport
   ( ALPN,
+    SessionId,
     Transport (..),
     TransportConfig (..),
     TransportError (..),
@@ -34,7 +35,7 @@ import Simplex.Messaging.Transport.Buffer (trimCR)
 import System.IO.Error (isEOFError)
 
 data WS (p :: TransportPeer) = WS
-  { tlsUniq :: ByteString,
+  { tlsUniq :: SessionId,
     wsALPN :: Maybe ALPN,
     wsStream :: Stream,
     wsConnection :: Connection,

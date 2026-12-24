@@ -120,7 +120,7 @@ iniFileContent cfgPath logPath opts host basicAuth controlPortPwds =
     <> "\n\n"
     <> (optDisabled controlPortPwds <> "control_port_admin_password = " <> maybe "" fst controlPortPwds <> "\n")
     <> (optDisabled controlPortPwds <> "control_port_user_password = " <> maybe "" snd controlPortPwds <> "\n\n")
-    <> "# The limit for queues that can be blocked via control port per day, resets at 0:00 UTC.\n\
+    <> "# The limit for queues that can be blocked via control port and admin page per day, resets at 0:00 UTC.\n\
         \# Set to 0 to disable limit, to -1 to prohibit blocking. Default is 20.\n\
         \# daily_block_queue_quota = 20\n\
         \\n\
@@ -194,7 +194,13 @@ iniFileContent cfgPath logPath opts host basicAuth controlPortPwds =
         \# Not required for running relay on onion address.\n"
     <> (webDisabled <> "https = 443\n")
     <> (webDisabled <> "cert = " <> T.pack httpsCertFile <> "\n")
-    <> (webDisabled <> "key = " <> T.pack httpsKeyFile <> "\n")
+    <> (webDisabled <> "key = " <> T.pack httpsKeyFile <> "\n\n")
+    <> "# Password of the page /admin to review reports about links (16 characters or more).\n\
+        \# Reports are accepted on the page /report also without it.\n\
+        \# admin_password =\n\
+        \# Token in the address of this page, /admin?token=... (16 characters or more: letters, digits, - and _).\n\
+        \# With it, /admin without the token is answered as a page that does not exist.\n\
+        \# admin_page_token =\n"
   where
     InitOptions {enableStoreLog, dbOptions, socksProxy, ownDomains, controlPort, webStaticPath, disableWeb, logStats} = opts
     defaultServerPorts = "5223,443"

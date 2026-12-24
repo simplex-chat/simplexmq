@@ -22,6 +22,7 @@ import CoreTests.VersionRangeTests
 import FileDescriptionTests (fileDescriptionTests)
 import RSLVTests (rslvTests)
 import RemoteControl (remoteControlTests)
+import ReportsTests (reportsTests)
 import SMPNamesTests (smpNamesTests)
 import SMPProxyTests (smpProxyCapabilityTests, smpProxyTests)
 import ServerTests
@@ -147,6 +148,7 @@ main = do
           describe "XFTP Web Client" xftpWebTests
           describe "XRCP" remoteControlTests
           describe "Web" webTests
+          describe "Abuse reports" reportsTests
         sequential $ do
           describe "Core tests" $ do
             describe "Retry interval tests" retryIntervalTests

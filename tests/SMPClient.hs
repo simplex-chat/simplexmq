@@ -19,12 +19,14 @@ import Control.Monad
 import Control.Monad.Except (runExceptT)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.X509 as X
 import qualified Data.X509.File as XF
 import qualified Data.X509.Validation as XV
 import Network.Socket
-import Network.Socket.ByteString (recv)
+import Network.Socket.ByteString (recv, sendAll)
 import qualified Network.TLS as TLS
 import Simplex.Messaging.Agent.Store.Postgres.Options (DBOpts (..))
 import Simplex.Messaging.Agent.Store.Shared (MigrationConfirmation (..))
@@ -45,6 +47,7 @@ import Simplex.Messaging.Version
 import Simplex.Messaging.Version.Internal
 import System.Directory (copyFile, removeFile)
 import Test.Hspec hiding (fit, it)
+import UnliftIO.Async (race_)
 import UnliftIO.Concurrent
 import qualified UnliftIO.Exception as E
 import UnliftIO.STM (TMVar, atomically, checkSTM, newEmptyTMVarIO, orElse, putTMVar, readTMVar, readTVar, registerDelay, takeTMVar, tryPutTMVar)
@@ -86,6 +89,9 @@ ntfTestPort = testServerPort 3
 
 ntfTestPort2 :: HasTestEnv => ServiceName
 ntfTestPort2 = testServerPort 4
+
+testPort3 :: HasTestEnv => ServiceName
+testPort3 = testServerPort 8
 
 testKeyHash :: C.KeyHash
 testKeyHash = "LcJUMfVhwD8yxjAiSaDzzGF3-kLG4Uh0Fl_ZIjrRwjI="
@@ -181,9 +187,9 @@ runSMPServiceClient _ serviceCreds test' = testSMPServiceClient serviceCreds tes
 testNtfServiceClient :: (HasTestEnv, Transport c) => TProxy c 'TServer -> C.KeyPairEd25519 -> (THandleSMP c 'TClient -> IO a) -> IO a
 testNtfServiceClient _ keys client = do
   tlsNtfServerCreds <- loadServerCredential ntfTestServerCredentials
-  serviceCertHash <- loadFingerprint ntfTestServerCredentials
+  C.KeyHash kh <- loadFingerprint ntfTestServerCredentials
   Right serviceSignKey <- pure $ C.x509ToPrivate' $ snd tlsNtfServerCreds
-  let service = ServiceCredentials {serviceRole = SRNotifier, serviceCreds = tlsNtfServerCreds, serviceCertHash, serviceSignKey}
+  let service = ServiceCredentials {serviceRole = SRNotifier, serviceCreds = tlsNtfServerCreds, serviceCertHash = XV.Fingerprint $ SB.fromShort kh, serviceSignKey}
       tcConfig =
         defaultTransportClientConfig
           { clientCredentials = Just tlsNtfServerCreds,
@@ -445,8 +451,8 @@ credentialReloadWait = 10 * testCredentialCheckInterval
 servedCertificateShouldBe :: HasCallStack => ServiceName -> String -> IO ()
 servedCertificateShouldBe port name = do
   chain <- X.CertificateChain <$> XF.readSignedObject (fixtureFile name ".crt")
-  XV.Fingerprint caFingerprint <- loadFileFingerprint $ fixtureFile "web_ca" ".crt"
-  runTLSTransportClient defaultSupportedParamsHTTPS Nothing defaultTransportClientConfig Nothing "localhost" port (Just $ C.KeyHash caFingerprint) $ \(tls :: TLS 'TClient) ->
+  caFingerprint <- loadFileFingerprint $ fixtureFile "web_ca" ".crt"
+  runTLSTransportClient defaultSupportedParamsHTTPS Nothing defaultTransportClientConfig Nothing "localhost" port (Just caFingerprint) $ \(tls :: TLS 'TClient) ->
     tlsPeerCert tls `shouldBe` chain
 
 withSmpServerThreadOn :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> ServiceName -> (HasCallStack => ThreadId -> IO a) -> IO a
@@ -494,6 +500,25 @@ withStallingServerOn' port action = do
     (pure ())
     (const $ action accepted closed)
 
+withPausedProxyOn :: HasCallStack => ServiceName -> ServiceName -> (TMVar () -> TMVar () -> IO a) -> IO a
+withPausedProxyOn port srvPort action = do
+  accepted <- newEmptyTMVarIO
+  resume <- newEmptyTMVarIO
+  let forward from to = recv from 4096 >>= \s -> unless (B.null s) $ sendAll to s >> forward from to
+  serverBracket
+    (\started -> runLocalTCPServer started port $ \sock -> do
+        void $ atomically $ tryPutTMVar accepted ()
+        atomically $ readTMVar resume
+        addr : _ <- getAddrInfo (Just defaultHints {addrSocketType = Stream}) (Just "127.0.0.1") (Just srvPort)
+        E.bracket (socket (addrFamily addr) (addrSocketType addr) (addrProtocol addr)) close $ \srvSock -> do
+          connect srvSock $ addrAddress addr
+          race_ (forward sock srvSock) (forward srvSock sock))
+    (pure ())
+    (const $ action accepted resume)
+
+withProxyOn :: HasCallStack => ServiceName -> ServiceName -> IO a -> IO a
+withProxyOn port srvPort action = withPausedProxyOn port srvPort $ \_ resume -> atomically (putTMVar resume ()) >> action
+
 withSmpServerOn :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> ServiceName -> IO a -> IO a
 withSmpServerOn ps port' = withSmpServerThreadOn ps port' . const
 
@@ -526,11 +551,11 @@ smpServerTest ::
   forall c smp.
   (HasTestEnv, Transport c, Encoding smp) =>
   TProxy c 'TServer ->
-  (Maybe TAuthorizations, ByteString, ByteString, smp) ->
-  IO (Maybe TAuthorizations, ByteString, ByteString, BrokerMsg)
+  (Maybe TAuthorizations, ByteString, ShortByteString, smp) ->
+  IO (Maybe TAuthorizations, ByteString, ShortByteString, BrokerMsg)
 smpServerTest _ t = runSmpTest (ASType SQSMemory SMSMemory) $ \h -> tPut' h t >> tGet' h
   where
-    tPut' :: THandleSMP c 'TClient -> (Maybe TAuthorizations, ByteString, ByteString, smp) -> IO ()
+    tPut' :: THandleSMP c 'TClient -> (Maybe TAuthorizations, ByteString, ShortByteString, smp) -> IO ()
     tPut' h@THandle {params = THandleParams {sessionId, implySessId}} (sig, corrId, queueId, smp) = do
       let t' = if implySessId then smpEncode (corrId, queueId, smp) else smpEncode (sessionId, corrId, queueId, smp)
       [Right ()] <- tPut h [Right (sig, t')]
