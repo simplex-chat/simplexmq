@@ -31,6 +31,7 @@ import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.Defines
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI
 import Simplex.Messaging.Encoding
+import Simplex.Messaging.Encoding.Builder (byteArray)
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Util ((<$?>))
 
@@ -110,7 +111,7 @@ instance StrEncoding KEMSecretKey where
   strP = parseKey KEMSecretKey "SNTRUP761 secret key" c_SNTRUP761_SECRETKEY_SIZE . BA.convert <$?> strP @ByteString
 
 instance Encoding KEMPublicKey where
-  smpEncode (KEMPublicKey pk) = largePrefixed $ bytes pk
+  smpEncode (KEMPublicKey pk) = smpEncode $ Large pk
   smpP = parseKey KEMPublicKey_ "SNTRUP761 public key" c_SNTRUP761_PUBLICKEY_SIZE . unLarge <$?> smpP
 
 instance StrEncoding KEMPublicKey where
@@ -118,7 +119,7 @@ instance StrEncoding KEMPublicKey where
   strP = parseKey KEMPublicKey_ "SNTRUP761 public key" c_SNTRUP761_PUBLICKEY_SIZE <$?> strP @ByteString
 
 instance Encoding KEMCiphertext where
-  smpEncode (KEMCiphertext c) = largePrefixed $ bytes c
+  smpEncode (KEMCiphertext c) = smpEncode $ Large c
   smpP = parseKey KEMCiphertext "SNTRUP761 ciphertext" c_SNTRUP761_CIPHERTEXT_SIZE . unLarge <$?> smpP
 
 instance Encoding KEMSharedKey where

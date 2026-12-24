@@ -182,7 +182,7 @@ buildBytes (SizedBuilder n b) = LB.toStrict $ toLazyByteStringWith (untrimmedStr
 - `byteArray` writes a value of a crypton or ram type in the instance of its own form or inside `lenPrefixed` and `largePrefixed`, as the auth tag, signatures and KEM fields, without `BA.convert` to a ByteString; it reads the value by `withByteArray`, the method used by `Headroom` (ram 0.22.1 Data/ByteArray/Types.hs:39-45).
 - `byteArray` and `fill` request their whole size at once (`ensureFree`, Builder/Internal.hs:820), where `byteStringCopy` copies across buffers (937-950): a driver of `toBuilder` other than `buildBytes` must give a buffer of that size, as `toLazyByteString` does (`max minSize bufSize`, 1191); the `toBuilder` sites of this plan take neither.
 - A string literal writes its characters by `string8`, without a ByteString; `string8` keeps the low 8 bits of each character, as `B.pack`. With `fromString` INLINE, bytestring's rule rewrites `string8` of a literal to `cstring`, which writes it from static memory (Builder.hs:435-441).
-- Simplex.Messaging.Encoding re-exports the module with its current exports, `lenPrefixed` and `largePrefixed` (section "Encoding class"); Simplex.Messaging.Encoding.String re-exports the module too.
+- Simplex.Messaging.Encoding exports `lenPrefixed` and `largePrefixed` (section "Encoding class"); it and Simplex.Messaging.Encoding.String re-export `SizedBuilder`, `builderLength`, `buildBytes` and `toBuilder`. A module that writes primitives imports them from Simplex.Messaging.Encoding.Builder: simplex-chat compiles with `-Werror=name-shadowing` (simplex-chat.cabal:377), and its record puns bind `text`, so a re-export of `text` fails each such module.
 - `joinWith sep = mconcat . intersperse sep` joins the string forms of lists and tuples, in place of `B.intercalate` and `B.unwords`.
 - `Eq` and `Show` instances compare and show the built bytes: the tests compare encodings with literals, as `strEncode x \`shouldBe\` "literal"`; production code uses neither.
 - `lazyBytes` writes a lazy ByteString without `toStrict` (`lazyByteStringCopy`, bytestring Builder/Extra.hs:30, Builder/Internal.hs:997-999).
@@ -191,7 +191,7 @@ buildBytes (SizedBuilder n b) = LB.toStrict $ toLazyByteStringWith (untrimmedStr
 - `buildBytes` allocates one buffer of `n` bytes, the first buffer of `untrimmedStrategy n n` (Builder/Internal.hs:1091-1095; `sanitize`, at least 8 bytes, 1076-1079), and returns its one chunk: `untrimmedStrategy` never trims the last buffer (Builder/Internal.hs:204-209, 239-243), and `LB.toStrict` of a single chunk does not copy (Lazy/Internal.hs:335-336).
 - `buildBytes` of an empty builder allocates nothing; `sanitize 0` would allocate 8 bytes.
 - `toBuilder` is used where bytestring's `Builder` takes an `smpEncode`: simplex-chat Remote/Protocol.hs:274 and Remote/Transport.hs:33; Server.hs:2416, 2523 and Server/MsgStore/Postgres.hs:289, which take `strEncode`.
-- tests/CoreTests/EncodingTests.hs defines its own `int64` (lines 29-30) and imports Simplex.Messaging.Encoding without a list (line 18): the change imports it `hiding (int64)` there. No other exported name clashes in simplexmq src, tests and apps or in simplex-chat src and tests (independent review of 74f4555fd).
+- tests/CoreTests/EncodingTests.hs defines its own `int64` (lines 29-30): it imports Simplex.Messaging.Encoding.Builder `hiding (int64)`.
 
 The length is carried because 4 kinds of site need it before the content or need an exact buffer:
 
@@ -262,7 +262,7 @@ Instances outside Encoding.hs edited by hand, as their encodings are ByteStrings
 | public keys | Crypto.hs:595, 632, 1565-1566 | `lenPrefixed . pubKeyBuilder`: `pubKeyBuilder` writes `encodeASN1 DER` of the key by `lazyBytes`, without `toStrict`; `encodePubKey` stays for database fields, signing input and `strEncode` |
 | signatures | Crypto.hs:833-835, 850-851, 876-878 | `CryptoSignature` gains `signatureBuilder :: s -> SizedBuilder`: `byteArray` of crypton's `Ed25519.Signature` and `Ed448.Signature`, both `ByteArrayAccess` (crypton 2.3.0 Crypto/PubKey/Ed25519.hs:64-65, Ed448.hs:68-69), `mempty` for `Nothing`; the instance is `lenPrefixed . signatureBuilder`; `signatureBytes` stays for library inputs: base64 in `strEncode` (838) and x509 signing (1228) |
 | KEM secret key | Crypto/SNTRUP761/Bindings.hs:105 | `largePrefixed . byteArray` of its `ScrubbedBytes`, in place of `smpEncode . Large . BA.convert` |
-| KEM public key, ciphertext | Crypto/SNTRUP761/Bindings.hs:113, 121 | `largePrefixed . bytes`: their fields are ByteStrings (Bindings.hs:36, 42), and `BA.convert` copied them |
+| KEM public key, ciphertext | Crypto/SNTRUP761/Bindings.hs:113, 121 | `smpEncode . Large` of the field, without `BA.convert`: their fields are ByteStrings (Bindings.hs:36, 42), which `BA.convert` copied |
 | KEM shared key | Crypto/SNTRUP761/Bindings.hs:125 | `lenPrefixed . byteArray`, in place of `smpEncode . BA.convert` |
 | secp256k1 signature | Crypto/Secp256k1.hs:99 | `bytes rsR <> bytes rsS <> word8 (27 + rsRecId)` |
 | Ethereum `Address` | Eth/Address.hs:53 | `bytes` |

@@ -19,7 +19,10 @@ module Simplex.Messaging.Encoding
     lenEncode,
     lenPrefixed,
     largePrefixed,
-    module Simplex.Messaging.Encoding.Builder,
+    SizedBuilder,
+    builderLength,
+    buildBytes,
+    toBuilder,
   )
 where
 

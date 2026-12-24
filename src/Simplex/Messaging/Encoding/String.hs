@@ -20,7 +20,10 @@ module Simplex.Messaging.Encoding.String
     base64urlP,
     strEncodeList,
     strListP,
-    module Simplex.Messaging.Encoding.Builder,
+    SizedBuilder,
+    builderLength,
+    buildBytes,
+    toBuilder,
   )
 where
 

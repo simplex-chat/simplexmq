@@ -13,7 +13,8 @@ import Data.Bits (shiftR)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import Data.Word (Word32, Word8)
-import Simplex.Messaging.Encoding (Encoding (..), builderLength, bytes, word8)
+import Simplex.Messaging.Encoding (Encoding (..), builderLength)
+import Simplex.Messaging.Encoding.Builder (bytes, word8)
 import Simplex.Messaging.Parsers (parseAll)
 import Simplex.Messaging.Util ((<$?>))
 

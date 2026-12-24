@@ -282,6 +282,7 @@ import qualified Network.TLS as TLS
 import Simplex.Messaging.Agent.Store.DB (Binary (..), FromField (..), ToField (..), blobFieldDecoder)
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding
+import Simplex.Messaging.Encoding.Builder (bytes, joinWith, lazyBytes, text, word8)
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Names.Record
 import Simplex.Messaging.Parsers

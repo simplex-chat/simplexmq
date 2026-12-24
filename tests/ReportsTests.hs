@@ -61,6 +61,7 @@ import qualified Simplex.Messaging.Crypto as C
 import qualified Simplex.Messaging.Crypto.Ratchet as CR
 import Simplex.Messaging.Crypto.ShortLink (contactShortLinkKdf, decryptLinkData, encodeSignLinkData, encryptLinkData, newOwnerAuth)
 import Simplex.Messaging.Encoding
+import Simplex.Messaging.Encoding.Builder (bytes, joinWith)
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Protocol (BlockingInfo (..), BlockingReason (..), BrokerMsg (..), EncDataBytes (..), EntityId (..), ErrorType (..), QueueMode (..), RecipientId, SMPServer, SParty (..), SenderId, SubscriptionMode (..), supportedSMPClientVRange, data NoCorrId, data NoEntity, data SMPServer)
 import Simplex.Messaging.Protocol.Types (ClientNotice (..))

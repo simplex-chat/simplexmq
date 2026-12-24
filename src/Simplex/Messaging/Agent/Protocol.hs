@@ -253,6 +253,7 @@ import Simplex.Messaging.Crypto.Ratchet
     data PQSupportOn,
   )
 import Simplex.Messaging.Encoding
+import Simplex.Messaging.Encoding.Builder (bytes, char, joinWith, lazyBytes, shortBytes, text)
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.SimplexName (SimplexDomain (..), SimplexNameInfo (..), SimplexNameType (..), SimplexTLD (..), fullDomainName, shortNameInfoStr)
 import Simplex.Messaging.Parsers

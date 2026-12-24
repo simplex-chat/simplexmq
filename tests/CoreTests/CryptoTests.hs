@@ -58,7 +58,8 @@ import Simplex.Messaging.Crypto.Entitlement
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.Defines
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI (c_sntrup761_enc, c_sntrup761_keypair)
-import Simplex.Messaging.Encoding (Encoding, Large (..), buildBytes, bytes, smpDecode, smpEncode)
+import Simplex.Messaging.Encoding (Encoding, Large (..), buildBytes, smpDecode, smpEncode)
+import Simplex.Messaging.Encoding.Builder (bytes)
 import Simplex.Messaging.Encoding.String (strDecode, strEncode)
 import Simplex.Messaging.Transport.Client
 import Simplex.Messaging.Transport.Credentials (genCredentials)

@@ -33,9 +33,10 @@ import Data.Word (Word16, Word32, Word8)
 import qualified Simplex.Messaging.Agent.Protocol as AP
 import qualified Simplex.Messaging.Crypto as C
 import qualified Simplex.Messaging.Crypto.Ratchet as CR
-import Simplex.Messaging.Encoding hiding (int64)
+import Simplex.Messaging.Encoding
+import Simplex.Messaging.Encoding.Builder hiding (int64)
 import qualified Simplex.Messaging.Encoding.Builder as EB
-import Simplex.Messaging.Encoding.String hiding (int64)
+import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (parseAll)
 import Simplex.Messaging.Protocol (ProtocolServer (..), XFTPServer)
 import qualified Simplex.Messaging.Protocol as SMP

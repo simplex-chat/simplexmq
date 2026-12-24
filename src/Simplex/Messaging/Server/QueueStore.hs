@@ -63,6 +63,7 @@ import Simplex.Messaging.Agent.Protocol (ConnReqUriData (..), ConnShortLink (..)
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.ShortLink (contactShortLinkKdf)
 import Simplex.Messaging.Encoding
+import Simplex.Messaging.Encoding.Builder (joinWith, lazyBytes)
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (defaultJSON, dropPrefix, enumJSON, taggedObjectJSON)
 import Simplex.Messaging.Protocol

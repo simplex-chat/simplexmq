@@ -31,6 +31,7 @@ import Simplex.Messaging.Crypto (keccak256)
 import Simplex.Messaging.Crypto.BIP32 (ExtendedKey, derivePath_, xkKey)
 import qualified Simplex.Messaging.Crypto.Secp256k1 as S
 import Simplex.Messaging.Encoding (Encoding (..))
+import Simplex.Messaging.Encoding.Builder (bytes)
 import Simplex.Messaging.Encoding.String
 
 newtype Address = Address ByteString

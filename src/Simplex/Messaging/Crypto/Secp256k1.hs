@@ -44,7 +44,8 @@ import Foreign hiding (void)
 import Foreign.C
 import Simplex.Messaging.Agent.Store.DB (Binary (..), FromField (..), ToField (..), blobFieldDecoder)
 import qualified Simplex.Messaging.Crypto as C
-import Simplex.Messaging.Encoding (Encoding (..), buildBytes, bytes, word8)
+import Simplex.Messaging.Encoding (Encoding (..), buildBytes)
+import Simplex.Messaging.Encoding.Builder (bytes, word8)
 import Simplex.Messaging.Encoding.String (StrEncoding (..), StrJSON (..))
 import System.IO.Unsafe (unsafePerformIO)
 

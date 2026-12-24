@@ -267,6 +267,7 @@ import GHC.TypeLits (ErrorMessage (..), KnownNat, Nat, TypeError, natVal, type (
 import Network.Transport.Internal (decodeWord16, encodeWord16)
 import Simplex.Messaging.Agent.Store.DB (Binary (..), FromField (..), ToField (..), blobFieldDecoder)
 import Simplex.Messaging.Encoding
+import Simplex.Messaging.Encoding.Builder (byteArray, bytes, fill, lazyBytes, word16)
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (parseAll, parseString)
 import Simplex.Messaging.Util (stateTVar', (<$?>))
@@ -1240,8 +1241,8 @@ signCertificate = signX509
 signX509 :: (ASN1Object o, Eq o, Show o) => APrivateSignKey -> o -> X.SignedExact o
 signX509 key = fst . X.objectToSignedExact f
   where
-    f bytes =
-      ( signatureBytes $ sign key bytes,
+    f s =
+      ( signatureBytes $ sign key s,
         signatureAlgorithmX509 key,
         ()
       )
