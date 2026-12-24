@@ -186,7 +186,7 @@ buildBytes (SizedBuilder n b) = LB.toStrict $ toLazyByteStringWith (untrimmedStr
 - A string literal writes its characters by `string8`, without a ByteString; `string8` keeps the low 8 bits of each character, as `B.pack`. With `fromString` INLINE, bytestring's rule rewrites `string8` of a literal to `cstring`, which writes it from static memory (Builder.hs:435-441).
 - Simplex.Messaging.Encoding exports `lenPrefixed` and `largePrefixed` (section "Encoding class"); it and Simplex.Messaging.Encoding.String re-export `SizedBuilder`, `builderLength`, `buildBytes` and `toBuilder`. A module that writes primitives imports them from Simplex.Messaging.Encoding.Builder: simplex-chat compiles with `-Werror=name-shadowing` (simplex-chat.cabal:377), and its record puns bind `text`, so a re-export of `text` fails each such module.
 - `joinWith sep = mconcat . intersperse sep` joins the string forms of lists and tuples, in place of `B.intercalate` and `B.unwords`.
-- `Eq` and `Show` instances compare and show the built bytes: the tests compare encodings with literals, as `strEncode x \`shouldBe\` "literal"`; production code uses neither.
+- The library defines no `Eq` and `Show` of `SizedBuilder`: each would build the bytes, an allocation hidden from the reader. The tests define them as orphan instances in tests/Util.hs, to compare encodings with literals, as `strEncode x \`shouldBe\` "literal"`.
 - `lazyBytes` writes a lazy ByteString without `toStrict` (`lazyByteStringCopy`, bytestring Builder/Extra.hs:30, Builder/Internal.hs:997-999).
 - `text` writes the UTF-8 array of a `Text` without `encodeUtf8`: text 2.1.2 (simplexmq.cabal:460, `text ==2.1.*`) `encodeUtf8Builder` copies the array (Data/Text/Encoding.hs:404-416), and `lengthWord8` is its length in bytes, O(1) (Data/Text/Unsafe.hs:150-151, exported by Data/Text/Foreign.hs:29).
 - `bytes` copies its ByteString (`byteStringCopy`): bytestring's `byteString` inserts a ByteString over 8,160 B as its own chunk (Builder/Internal.hs:1017, 1037-1038), which would split the buffer.
@@ -253,7 +253,7 @@ largePrefixed b = word16 (fromIntegral $ builderLength b) <> b
 - Changed instances in Encoding.hs: `Char` (`char`), `Word16`, `Word32`, `Int64` (`int64`, the bytes of `w32` of the high word and the low word), `ByteString` (`lenPrefixed . bytes`), `ShortByteString` (`lenPrefixed . shortBytes`, the length prefix of master's `smpEncode . SB.fromShort`), `Maybe` (`"1" <> smpEncode a`), `Tail` (`bytes`), `Large` (`largePrefixed . bytes`), `Text` (`lenPrefixed . text`), `String` (`lenPrefixed . fromString`), `smpEncodeList` and the tuple instances (`mconcat` in place of `B.cons` and `B.concat`).
 - `fromIntegral` truncates the length as master's `lenEncode` and `fromIntegral` do (Encoding.hs:116-118, 143).
 - A ByteString is produced by `buildBytes` only where bytes are consumed; the compiler finds every such site, listed in section "Uses".
-- The change adds a rule to contributing/CODE.md, section "Encodings": an `Encoding` instance composes forms with `<>` and calls no `buildBytes`; `buildBytes` is called only where bytes are consumed.
+- The change adds a rule to contributing/CODE.md, section "Encodings": an `Encoding` or `StrEncoding` instance composes forms with `<>` and calls `buildBytes` only for the input of a function that transforms bytes (query-string escaping, hex, base64); elsewhere `buildBytes` is called only where bytes are consumed. The string forms of links call `buildBytes` for each query value, as http-types' `renderSimpleQuery` takes ByteStrings, and the secp256k1 signature for its hex form.
 
 Instances outside Encoding.hs edited by hand, as their encodings are ByteStrings or ByteString functions (paths under src/Simplex/Messaging):
 
@@ -280,11 +280,11 @@ Instances outside Encoding.hs edited by hand, as their encodings are ByteStrings
 | `legacyEncodeServer`, used by `SMPQueueInfo` | Protocol.hs:1418-1435; Agent/Protocol.hs:1451 | returns `SizedBuilder` |
 | `RLPItem` | Eth/RLP.hs:21-33 | rewritten, below |
 
-`RLPItem` is rewritten without bytes inside the instance:
+`RLPItem` is rewritten to write the payload into the builder:
 
 - `lengthPrefixed offset payload` takes the payload as a `SizedBuilder` and reads `len = builderLength payload`.
 - A short form writes `word8 (offset + fromIntegral len) <> payload`.
-- A long form writes the prefix byte `offset + 55 + k`, then the `k` big-endian bytes of `fromIntegral len :: Word32` without leading zeros, as `word8`s, then the payload: master's bytes (Eth/RLP.hs:31-33), the truncation to `Word32` included, in place of `B.dropWhile (== 0) $ smpEncode (fromIntegral len :: Word32)`.
+- A long form writes the prefix byte `offset + 55 + k`, then the `k` bytes of `B.dropWhile (== 0) . buildBytes $ smpEncode (fromIntegral len :: Word32)`, then the payload: master's length bytes (Eth/RLP.hs:31-33) through the `Word32` instance, at the cost of a 4-byte buffer per item of 56 bytes or more.
 - `RLPBytes b` of one byte below 0x80 writes `bytes b`.
 - The vectors of tests/CoreTests/EthCryptoTests.hs:324-361 check it.
 
@@ -420,7 +420,7 @@ instance ByteArray Headroom where
 ```
 
 - `xSalsa20` is generalised to `ByteArray ba`; `cryptoBox` passes `Headroom 0 s`, computes the Poly1305 tag over the ciphertext, writes it into the 16 reserved bytes and returns the whole buffer.
-- The reserved bytes are not initialised (`mallocByteString`, ram Types.hs:51-55): the tag is written in the same IO action that returns the buffer.
+- The reserved bytes are not initialised (`mallocByteString`, ram Types.hs:51-55): `cryptoBox` writes the tag in `unsafeDupablePerformIO` before it returns the buffer, after `combine` returned it; only `cryptoBox` holds the buffer until then, and two threads that evaluate the same result write the same tag.
 - `allocRet` is the only method of `ByteArray` (ram Types.hs:39-45), and every allocation of ram goes through it (Methods.hs:60-63, 85-86, 220-231, 316-317), so every `Headroom` that crypton allocates has 16 bytes of headroom.
 - Risk: crypton returns its input in place of a new output; that output has no headroom, and the tag is then concatenated, as now, with the same bytes.
 - For an empty input, `combine` returns ram's `empty` (crypton Salsa.hs:69; ram Methods.hs:85-86), a value that GHC may share between calls: `cryptoBox` writes into the buffer only for a non-empty input, and concatenates the tag otherwise.
