@@ -32,18 +32,22 @@ import Data.Text.Encoding (encodeUtf8)
 import Data.Time.Clock.System (SystemTime (..), getSystemTime, utcToSystemTime)
 import Data.Time.ISO8601 (parseISO8601)
 import Data.Word (Word16, Word32, Word8)
+import qualified Simplex.FileTransfer.Transport as XT
 import qualified Simplex.Messaging.Agent.Protocol as AP
 import qualified Simplex.Messaging.Crypto as C
 import qualified Simplex.Messaging.Crypto.Ratchet as CR
+import Simplex.Messaging.Crypto.SNTRUP761.Bindings (sntrup761Enc, sntrup761Keypair)
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.Builder hiding (int64)
 import qualified Simplex.Messaging.Encoding.Builder as EB
 import Simplex.Messaging.Encoding.String
+import Simplex.Messaging.Eth.RLP (RLPItem (..))
 import Simplex.Messaging.Parsers (parseAll)
 import Simplex.Messaging.Protocol (ProtocolServer (..), XFTPServer)
 import qualified Simplex.Messaging.Protocol as SMP
+import Simplex.Messaging.Server.StoreLog (StoreLogRecord (..))
 import Simplex.Messaging.ServiceScheme (ServiceScheme (..), SrvLoc (..))
-import Simplex.Messaging.Transport (SMPVersion, THandleParams (..), TransportPeer (..), currentClientSMPRelayVersion, smpBlockSize, supportedServerSMPRelayVRange)
+import Simplex.Messaging.Transport (HandshakeError (..), SMPVersion, THandleParams (..), TransportError (..), TransportPeer (..), currentClientSMPRelayVersion, smpBlockSize, supportedServerSMPRelayVRange)
 import Simplex.Messaging.Transport.Client (TransportHost (..))
 import System.Environment (lookupEnv)
 import Test.Hspec hiding (fit, it)
@@ -227,6 +231,10 @@ encodingFixtures = do
   (dhPub, dhPriv) <- atomically $ C.generateKeyPair @'C.X25519 g
   (authPub, _) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   (ratchetPub, _) <- atomically $ C.generateKeyPair @'C.X448 g
+  (ownerPub, ownerPriv) <- atomically $ C.generateKeyPair @'C.Ed25519 g
+  (ratchetPub2, _) <- atomically $ C.generateKeyPair @'C.X448 g
+  (kemPub, kemSec) <- sntrup761Keypair g
+  (kemCt, kemSs) <- sntrup761Enc g kemPub
   let smpServer = either error id $ strDecode "smp://LcJUMfVhwD8yxjAiSaDzzGF3-kLG4Uh0Fl_ZIjrRwjI=@smp.simplex.im,o.onion:5223"
       queueInfo mkInfo v = mkInfo v AP.SMPQueueAddress {AP.smpServer, AP.senderId = SMP.EntityId . SB.toShort $ testBytes 24, AP.dhPublicKey = dhPub, AP.queueMode = Nothing}
       nonce = either error id . C.cbNonce $ testBytes 24
@@ -236,6 +244,20 @@ encodingFixtures = do
       orError = either (const "error") id
       bin :: Encoding a => a -> ByteString
       bin = buildBytes . smpEncode
+      str :: StrEncoding a => a -> ByteString
+      str = buildBytes . strEncode
+      entityId = SMP.EntityId . SB.toShort $ testBytes 24
+      queueUri = AP.SMPQueueUri SMP.supportedSMPClientVRange AP.SMPQueueAddress {AP.smpServer, AP.senderId = entityId, AP.dhPublicKey = dhPub, AP.queueMode = Nothing}
+      crData = AP.ConnReqUriData {AP.crScheme = SSSimplex, AP.crAgentVRange = AP.supportedSMPAgentVRange, AP.crSmpQueues = queueUri :| [], AP.crClientData = Just $ T.pack "client \233"}
+      e2eParams = CR.E2ERatchetParams CR.currentE2EEncryptVersion ratchetPub ratchetPub2 (Just $ CR.RKParamsProposed kemPub)
+      e2eParamsUri = CR.E2ERatchetParamsUri CR.supportedE2EEncryptVRange ratchetPub ratchetPub2 (Just $ CR.RKParamsProposed kemPub)
+      ratchetKeyId = AP.RatchetKeyId . SB.toShort $ testBytes 16
+      invReq = AP.CRInvitationUri crData e2eParamsUri
+      contactReq = AP.CRContactUri crData $ Just (ratchetKeyId, e2eParamsUri)
+      shortLink = AP.CSLContact AP.SLSServer AP.CCTGroup smpServer . AP.LinkKey $ testBytes 32
+      ownerAuth = AP.OwnerAuth {AP.ownerId = testBytes 12, AP.ownerKey = ownerPub, AP.authOwnerSig = C.sign' ownerPriv $ testBytes 44}
+      contactData = AP.UserContactData {AP.direct = True, AP.owners = [ownerAuth], AP.relays = [shortLink], AP.userData = AP.UserLinkData $ testBytes 50, AP.ratchetKeys = Just (ratchetKeyId, e2eParamsUri)}
+      message = SMP.Message msgId (MkSystemTime 1641032645 0) SMP.noMsgFlags . C.unsafeMaxLenBS $ testBytes 100
       padded n = orError $ C.pad (bytes $ testBytes n) 100
       maxLenEncrypted n = C.cbEncryptMaxLenBS dhSecret nonce $ C.unsafeMaxLenBS @16 (testBytes n)
       transmissionBuilder :: SMP.ProtocolEncoding SMPVersion e c => Bool -> c -> SizedBuilder
@@ -330,7 +352,30 @@ encodingFixtures = do
       ("AgentRejection", bin . AP.AgentRejection $ testBytes 20),
       ("AgentServiceResponse", bin . AP.AgentServiceResponse $ testBytes 20),
       ("AgentMsgEnvelope", bin . AP.AgentMsgEnvelope AP.currentSMPAgentVersion . TailBuilder . bytes $ testBytes 15000),
-      ("AgentConfirmation", bin . AP.AgentConfirmation AP.currentSMPAgentVersion Nothing . Tail $ testBytes 1000)
+      ("AgentConfirmation", bin . AP.AgentConfirmation AP.currentSMPAgentVersion Nothing . Tail $ testBytes 1000),
+      ("AgentInvitation", bin . AP.AgentInvitation AP.currentSMPAgentVersion invReq . Tail $ testBytes 100),
+      ("AgentContactRequest", bin . AP.AgentContactRequest AP.currentSMPAgentVersion (CR.AE2ERatchetParams CR.SRKSProposed e2eParams) ratchetKeyId . Tail $ testBytes 100),
+      ("AgentRatchetKey", bin . AP.AgentRatchetKey AP.currentSMPAgentVersion e2eParams . Tail $ testBytes 100),
+      ("OwnerAuth", bin ownerAuth),
+      ("ContactLinkData", bin $ AP.ContactLinkData AP.supportedSMPAgentVRange contactData),
+      ("KEMPublicKey", bin kemPub),
+      ("KEMSecretKey", bin kemSec),
+      ("KEMCiphertext", bin kemCt),
+      ("KEMSharedKey", bin kemSs),
+      ("TransportError BLOCK", bin TEBadBlock),
+      ("TransportError HANDSHAKE IDENTITY", bin $ TEHandshake IDENTITY),
+      ("XFTPErrorType CMD", bin . XT.CMD $ SMP.SYNTAX),
+      ("XFTPErrorType BLOCKED", bin . XT.BLOCKED $ SMP.BlockingInfo SMP.BRContent Nothing),
+      ("str ConnectionRequestUri invitation", str invReq),
+      ("str ConnectionRequestUri contact", str contactReq),
+      ("str ConnShortLink", str shortLink),
+      ("str E2ERatchetParamsUri", str e2eParamsUri),
+      ("str StoreLogRecord SecureQueue", str $ SecureQueue entityId authPub),
+      ("str StoreLogRecord DeleteQueue", str $ DeleteQueue entityId),
+      ("str Message", str message),
+      ("str MessageQuota", str . SMP.MessageQuota msgId $ MkSystemTime 1641032645 0),
+      ("RLPItem string 300", bin . RLPBytes $ testBytes 300),
+      ("RLPItem list 60", bin $ RLPList [RLPBytes $ testBytes 30, RLPBytes $ testBytes 30])
     ]
       <> [ ("SMPQueueInfo " <> name, bin $ queueInfo AP.SMPQueueInfo v)
          | (name, v) <- [("v1", SMP.initialSMPClientVersion), ("v2", SMP.srvHostnamesSMPClientVersion), ("v3", SMP.sndAuthKeySMPClientVersion), ("v4", SMP.shortLinksSMPClientVersion)]
