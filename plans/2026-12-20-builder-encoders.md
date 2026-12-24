@@ -599,7 +599,51 @@ Per message, 150 B, before → after:
 
 - At 12,000 B, send without PQ: 44 → 27 large pinned objects.
 - Strict and lazy lengths give the same pinned objects at the same simplexmq commit 1ad8accc9 (strict: run [51478202592](https://github.com/evgeny-simplex/simplexmq/actions/runs/51478202592)); the lazy variant allocates more bytes per message (send without PQ 715,832 against 714,563) and reaches a higher `max_live_bytes` at the end of the run (12,763,112 against 10,309,824): the strict length is kept.
-- Wall times of different runs are not compared: the runs ran on different runners.
+- Wall times of different fork runs are not compared: the runs ran on different runners.
+
+Time per message on one machine: box 2 (c6i.2xlarge, 8 vCPUs), GHC 9.14.2, both harnesses built in one session with the optimization of simplexmq.cabal.
+Before: branch `ep/encoders-census-before` at 183563a0e (master 9a6f7a6d9); after: `ep/encoders-census-after-strict` at d1eb409e5 (f367f657d, the code of 82e4f3f27).
+Each was run 5 times, before and after alternating, with `+RTS -N1 -A2G -I0` and 100 messages per window.
+The harness writes the CPU time of the agent process per message (`cpu_ns` of `getRTSStats`); the server and the peer run in other processes.
+Values: median (min–max) of 5 runs.
+
+| Window | PQ | Size, B | Wall ms, before | Wall ms, after | CPU ms, before | CPU ms, after |
+|---|---|---|---|---|---|---|
+| send | off | 150 | 26.4 (26.2–26.7) | 26.0 (25.8–26.3) | 2.56 (2.52–2.59) | 2.36 (2.34–2.50) |
+| receive (subscription) | off | 150 | 36.3 (36.2–36.4) | 36.0 (35.7–36.2) | 3.37 (3.30–3.39) | 3.34 (3.32–3.37) |
+| receive with receipt | off | 150 | 85.1 (84.9–85.5) | 84.7 (84.3–84.7) | 5.68 (5.66–5.70) | 5.58 (5.48–5.64) |
+| send | off | 12,000 | 27.2 (27.1–27.9) | 27.6 (27.4–27.8) | 2.64 (2.58–2.84) | 2.54 (2.50–2.61) |
+| receive (subscription) | off | 12,000 | 37.0 (36.7–37.2) | 37.4 (37.2–37.7) | 3.38 (3.33–3.42) | 3.37 (3.29–3.45) |
+| receive with receipt | off | 12,000 | 85.0 (84.6–85.4) | 85.3 (84.5–85.6) | 5.82 (5.74–5.84) | 5.64 (5.62–5.72) |
+| send | on | 150 | 27.1 (26.8–27.4) | 27.2 (26.9–27.4) | 2.79 (2.77–2.88) | 2.65 (2.63–2.77) |
+| receive (subscription) | on | 150 | 36.7 (36.4–37.1) | 36.9 (36.7–37.0) | 3.55 (3.52–3.60) | 3.51 (3.49–3.53) |
+| receive with receipt | on | 150 | 85.7 (84.9–85.9) | 85.6 (85.3–85.9) | 6.17 (6.13–6.22) | 6.03 (5.97–6.12) |
+| send | on | 12,000 | 27.2 (27.1–27.4) | 27.2 (27.0–27.8) | 3.02 (2.95–3.05) | 2.88 (2.85–2.91) |
+| receive (subscription) | on | 12,000 | 36.8 (36.5–37.2) | 37.3 (37.2–37.7) | 3.74 (3.70–3.76) | 3.69 (3.67–3.81) |
+| receive with receipt | on | 12,000 | 85.1 (85.0–85.3) | 85.7 (85.3–86.6) | 6.48 (6.39–6.53) | 6.25 (6.18–6.39) |
+| receive by GET (NSE) | off | 150 | 29.9 (29.6–30.1) | 29.7 (29.6–29.9) | 4.14 (4.06–4.16) | 4.03 (3.96–4.08) |
+| receive by GET (NSE) | off | 12,000 | 30.3 (30.2–30.5) | 30.2 (29.2–30.3) | 4.18 (4.16–4.24) | 4.12 (4.10–4.15) |
+| receive by GET (NSE) | on | 150 | 30.1 (30.0–30.2) | 30.0 (29.9–30.1) | 4.37 (4.32–4.39) | 4.33 (4.29–4.42) |
+| receive by GET (NSE) | on | 12,000 | 30.3 (30.3–30.5) | 30.3 (30.1–30.5) | 4.47 (4.46–4.49) | 4.44 (4.37–4.53) |
+
+- These runs give the large pinned objects per message of the fork runs above (send without PQ at 150 B: 37 → 23), and allocated bytes within 0.1% of them.
+- Wall time per message changes by −1.6% to +1.4%, within the spread: the agent's CPU time is 6–15% of it, and the rest is spent waiting for the server and the peer.
+- CPU time per message, by medians: send 3.8–7.5% lower; receive with receipt 1.8–3.6% lower, the ranges apart; receive and GET 0.3–2.6% lower, the ranges overlapping except GET at 12,000 B without PQ.
+- The micro census of the same builds (5 runs each, 1,000 iterations per entry), at 150 B without PQ: `rcEncryptMsg` 39.6 → 17.4 µs, `cbEncrypt` of the client message 59.0 → 46.6 µs, `sbEncrypt` of the block 66.2 → 49.9 µs; Ratchet JSON with PQ keys 45.7 → 52.7 µs (base64url below).
+
+base64url, a micro benchmark of the after build on box 2 (role `base64` of the census harness, 10 runs of each):
+
+| Input | `base64Url` into the buffer | `U.encode` copied into the buffer: master inside an encoding | `U.encode` alone |
+|---|---|---|---|
+| 32 B | 117 ns (115–213); 1 small object | 188 ns (185–279); 2 small objects | 106 ns (104–107); 1 small object |
+| 1 KB | 2.25 µs (2.24–2.26); 1 small object | 2.59 µs (2.57–2.60); 2 small objects | 1.72 µs (1.71–1.72); 1 small object |
+| 16 KB | 31.1 µs (31.1–31.4); 1 large object | 33.1 µs (33.0–33.2); 2 large objects | 22.6 µs (22.6–22.8); 1 large object |
+
+- Against master's path inside an encoding, `base64Url` is faster: by 38% at 32 B, 13% at 1 KB and 6% at 16 KB, with one buffer in place of two.
+- Against `U.encode` alone, which also writes one buffer, it is slower by 10% at 32 B, 31% at 1 KB and 38% at 16 KB: base64-bytestring 1.2.1.0 writes two output bytes per lookup in a table of 4,096 `Word16` and handles the last bytes outside the loop (`encodeWith`, Data/ByteString/Base64/Internal.hs:51-110), while `base64Url` looks up each output byte and checks for padding in each step.
+- Where master passed the result of `U.encode` to `decodeLatin1` (`strToJSON`), the change adds this difference, 0.52 ns per input byte at 1 KB and 16 KB.
+- Ratchet JSON with PQ keys (7,814 B) takes 2.3–7.0 µs more per encoding in the micro census (S05, R10); the loop explains at most 3.1 µs of it, as 7,814 B of base64url hold at most 5,860 input bytes; 7.0 µs is 0.26% of the CPU time of a sent message with PQ.
+- A table-driven `base64Url` would remove the loop difference, at about 25 lines and a table of 8 KB built once; it is not written, as the gain is below 0.3% of the CPU time per message.
 
 ## Out of this plan
 
