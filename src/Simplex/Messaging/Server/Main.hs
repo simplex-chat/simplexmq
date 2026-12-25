@@ -651,9 +651,10 @@ importStoreLogToDatabase storeLogFile dbOpts = do
   ps :: PostgresQueueStore PostgresQueue <- newQueueStore @PostgresQueue storeCfg
   sCnt <- batchInsertServices services' ps
   qCnt <- batchInsertQueues True qs ps
+  lastId <- readTVarIO $ lastQueueReportId st
   rs <- M.assocs . fmap fst <$> readTVarIO (storedReports st)
   rqs <- M.elems <$> readTVarIO (reports st)
-  batchInsertReports rs rqs ps
+  batchInsertReports lastId rs rqs ps
   closeQueueStore @PostgresQueue ps
   renameFile storeLogFile $ storeLogFile <> ".bak"
   pure (sCnt, qCnt)
@@ -680,7 +681,8 @@ exportDatabaseToStoreLog dbOpts storeLogFilePath = do
   sl <- openWriteStoreLog False storeLogFilePath
   Sum sCnt <- foldServiceRecs ps $ \sr -> logNewService sl sr $> Sum (1 :: Int)
   Sum qCnt <- foldQueueRecs True True ps $ \(rId, qr) -> logCreateQueue sl rId qr $> Sum (1 :: Int)
-  uncurry (writeReports sl) =<< getAllQueueReports ps
+  (lastId, rs, rqs) <- getAllQueueReports ps
+  writeReports sl lastId rs rqs
   closeStoreLog sl
   closeQueueStore @PostgresQueue ps
   pure (sCnt, qCnt)

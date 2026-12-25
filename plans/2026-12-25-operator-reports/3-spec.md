@@ -125,6 +125,7 @@ flowchart LR
   RS --> U
   RD[RDROP] --> D[report and its links deleted]
   RU[RUNLINK] --> X[queue removed from its reports]
+  RT[RLAST] --> N[next report ID above it]
   OR[old REPORT] --> S
   OR --> F
   OR --> A
@@ -157,9 +158,10 @@ RNEW <rId> <reason> <reportedAt> [admin] <comment JSON>
 RLINK <rqId> <rId>
 RDROP <rId>
 RUNLINK <rqId>
+RLAST <rId>
 ```
 
-A `RNEW` record without `admin` is a report of a person. `REPORT`, `RREMOVE` and `RDELETE` are read from old store logs only, with the meaning they had on the old server.
+A `RNEW` record without `admin` is a report of a person. Compaction writes `RLAST` with the last report ID of the server when that ID is above all written report and status IDs; restore raises the next report ID above it. The export from PostgreSQL writes the last value of the sequence the same way, and the import sets the sequence above it. `REPORT`, `RREMOVE` and `RDELETE` are read from old store logs only, with the meaning they had on the old server.
 
 ## 5. Database
 
@@ -210,7 +212,7 @@ The import from a store log sets the identity of `queue_reports` above every rep
 | `QueueStore/STM.hs` | reports and links, deletion rules, restore of pending queues, next report number |
 | `QueueStore/Postgres.hs` | `queue_report_queues`, `from_admin`, `last_report_id`, deletion rules, import and export |
 | `QueueStore/Postgres/Migrations.hs`, `server_schema.sql` | migration above |
-| `StoreLog.hs` | `RNEW`, `RLINK`, `RDROP` and `RUNLINK` records |
+| `StoreLog.hs` | `RNEW`, `RLINK`, `RDROP`, `RUNLINK` and `RLAST` records |
 | `StoreLog/ReadWrite.hs` | reports and links, pending queues during restore |
 | `Server/Main.hs` | import and export of reports and links |
 | `Web/Reports.hs` | one report for each form, `getReport`, `addLink` and `block` with comment and report ID, `deleteReport` with a report ID, `removeFromReports`, `reportReason`, comment length, limit of 20 links |

@@ -674,13 +674,12 @@ setReportCounts db ReportedQueue {reportedQueueId, reportCount, newReportCount} 
 
 setReportStatusQuery :: Query
 setReportStatusQuery =
-  [sql|
-    UPDATE reported_queues
-    SET report_status = ?, status_at = ?, new_report_count = 0,
-      status_report_id = (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM queue_reports_queue_report_id_seq)
-    WHERE reported_queue_id = ?
-    RETURNING status_report_id, report_count
-  |]
+  "UPDATE reported_queues SET report_status = ?, status_at = ?, new_report_count = 0, status_report_id = ("
+    <> lastReportIdQuery
+    <> ") WHERE reported_queue_id = ? RETURNING status_report_id, report_count"
+
+lastReportIdQuery :: Query
+lastReportIdQuery = "SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM queue_reports_queue_report_id_seq"
 
 reportedQueueColumns :: Query
 reportedQueueColumns = "reported_queue_id, recipient_id, sender_id, link_id, link, report_status, status_at, status_report_id, report_count, new_report_count"
@@ -715,8 +714,8 @@ batchInsertServices services' toStore =
   withTransaction (dbStore toStore) $ \db ->
     DB.executeMany db insertServiceQuery $ map (serviceRecToRow . serviceRec) services'
 
-batchInsertReports :: [(QueueReportId, QueueReport)] -> [(ReportedQueue, NonEmpty QueueReportId)] -> PostgresQueueStore q -> IO ()
-batchInsertReports rs rqs toStore = do
+batchInsertReports :: QueueReportId -> [(QueueReportId, QueueReport)] -> [(ReportedQueue, NonEmpty QueueReportId)] -> PostgresQueueStore q -> IO ()
+batchInsertReports lastId rs rqs toStore = do
   putStrLn $ "Importing " <> show (length rs) <> " reports of " <> show (length rqs) <> " reported queues..."
   withTransaction (dbStore toStore) $ \db -> do
     void $ DB.executeMany db "INSERT INTO queue_reports (queue_report_id, reason, comment, reported_at, from_admin) OVERRIDING SYSTEM VALUE VALUES (?, ?, ?, ?, ?)" $ map reportToRow rs
@@ -724,14 +723,15 @@ batchInsertReports rs rqs toStore = do
       [Only (rqId :: ReportedQueueId)] <- DB.query db (insertReportedQueueQuery <> " RETURNING reported_queue_id") $ reportedQueueToRow rq
       DB.executeMany db "INSERT INTO queue_report_queues (reported_queue_id, queue_report_id) VALUES (?, ?)" $ map (rqId,) $ toList rIds
     void $ DB.execute_ db "UPDATE reported_queues r SET last_report_id = (SELECT MAX(l.queue_report_id) FROM queue_report_queues l WHERE l.reported_queue_id = r.reported_queue_id)"
-    void (DB.query_ db "SELECT setval(pg_get_serial_sequence('queue_reports', 'queue_report_id'), GREATEST((SELECT COALESCE(MAX(queue_report_id), 0) FROM queue_reports), (SELECT COALESCE(MAX(status_report_id), 0) FROM reported_queues)) + 1, false)" :: IO [Only Int64])
+    void (DB.query db "SELECT setval(pg_get_serial_sequence('queue_reports', 'queue_report_id'), ?, false)" (Only $ lastId + 1) :: IO [Only Int64])
   where
     reportToRow :: (QueueReportId, QueueReport) -> (QueueReportId, Maybe BlockingReason, Text, SystemSeconds, Bool)
     reportToRow (rId, QueueReport {reason, comment, reportedAt, fromAdmin}) = (rId, reason, comment, reportedAt, fromAdmin)
 
-getAllQueueReports :: PostgresQueueStore q -> IO ([(QueueReportId, QueueReport)], [(ReportedQueue, NonEmpty QueueReportId)])
+getAllQueueReports :: PostgresQueueStore q -> IO (QueueReportId, [(QueueReportId, QueueReport)], [(ReportedQueue, NonEmpty QueueReportId)])
 getAllQueueReports st =
   withTransaction (dbStore st) $ \db -> do
+    [Only lastId] <- DB.query_ db lastReportIdQuery
     rqs <-
       DB.query_
         db
@@ -744,7 +744,7 @@ getAllQueueReports st =
     rs <- map (\(Only rId :. r) -> (rId, r)) <$> DB.query_ db "SELECT queue_report_id, reason, comment, reported_at, from_admin FROM queue_reports ORDER BY queue_report_id"
     ls <- DB.query_ db "SELECT reported_queue_id, queue_report_id FROM queue_report_queues ORDER BY queue_report_id DESC"
     let linked = M.fromListWith (flip (<>)) $ map (\(rqId, rId) -> (rqId, rId :| [])) ls
-    pure (rs, mapMaybe (\rq@ReportedQueue {reportedQueueId} -> (rq,) <$> M.lookup reportedQueueId linked) rqs)
+    pure (lastId, rs, mapMaybe (\rq@ReportedQueue {reportedQueueId} -> (rq,) <$> M.lookup reportedQueueId linked) rqs)
 
 batchInsertQueues :: StoreQueueClass q => Bool -> M.Map RecipientId q -> PostgresQueueStore q' -> IO Int64
 batchInsertQueues tty queues toStore = do

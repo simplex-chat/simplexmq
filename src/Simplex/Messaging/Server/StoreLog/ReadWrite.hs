@@ -39,14 +39,16 @@ writeQueueStore :: forall q. StoreQueueClass q => StoreLog 'WriteMode -> STMQueu
 writeQueueStore s st = do
   readTVarIO (services st) >>= mapM_ (logNewService s . serviceRec)
   withLoadedQueues st $ writeQueue
+  lastId <- readTVarIO $ lastQueueReportId st
   rs <- map (second fst) . M.assocs <$> readTVarIO (storedReports st)
-  writeReports s rs . M.elems =<< readTVarIO (reports st)
+  writeReports s lastId rs . M.elems =<< readTVarIO (reports st)
   where
     writeQueue :: q -> IO ()
     writeQueue q = readTVarIO (queueRec q) >>= mapM_ (logCreateQueue s $ recipientId q)
 
-writeReports :: StoreLog 'WriteMode -> [(QueueReportId, QueueReport)] -> [(ReportedQueue, NonEmpty QueueReportId)] -> IO ()
-writeReports s rs rqs = do
+writeReports :: StoreLog 'WriteMode -> QueueReportId -> [(QueueReportId, QueueReport)] -> [(ReportedQueue, NonEmpty QueueReportId)] -> IO ()
+writeReports s lastId rs rqs = do
+  when (lastId > maximum (0 : map fst rs <> map (\(ReportedQueue {statusReportId}, _) -> statusReportId) rqs)) $ logLastReportId s lastId
   mapM_ (uncurry $ logCreateReport s) rs
   mapM_ writeQueueReports rqs
   where
@@ -106,6 +108,7 @@ readQueueStore tty mkQ f st = do
           LinkReport rqId rId -> atomically $ linkReport rqId rId
           RemoveReport rId -> void $ atomically $ removeReport st rId
           RemoveFromReports rqId -> atomically $ TM.delete rqId pending >> void (unlinkReportedQueue st rqId)
+          LastReportId rId -> atomically $ modifyTVar' (lastQueueReportId st) (max rId)
         linkReport :: ReportedQueueId -> QueueReportId -> STM ()
         linkReport rqId rId =
           TM.lookup rqId pending >>= \case

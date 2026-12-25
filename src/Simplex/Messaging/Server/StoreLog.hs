@@ -38,6 +38,7 @@ module Simplex.Messaging.Server.StoreLog
     logAddedReport,
     logRemoveReport,
     logRemoveFromReports,
+    logLastReportId,
     readWriteStoreLog,
     readLogLines,
     foldLogLines,
@@ -94,6 +95,7 @@ data StoreLogRecord
   | LinkReport ReportedQueueId QueueReportId
   | RemoveReport QueueReportId
   | RemoveFromReports ReportedQueueId
+  | LastReportId QueueReportId
   deriving (Show)
 
 data SLRTag
@@ -120,6 +122,7 @@ data SLRTag
   | LinkReport_
   | RemoveReport_
   | RemoveFromReports_
+  | LastReportId_
 
 instance StrEncoding QueueRec where
   strEncode QueueRec {recipientKeys, rcvDhSecret, rcvServiceId, senderId, senderKey, queueMode, queueData, notifier, status, updatedAt} =
@@ -200,6 +203,7 @@ instance StrEncoding SLRTag where
     LinkReport_ -> "RLINK"
     RemoveReport_ -> "RDROP"
     RemoveFromReports_ -> "RUNLINK"
+    LastReportId_ -> "RLAST"
 
   strP =
     A.choice
@@ -225,7 +229,8 @@ instance StrEncoding SLRTag where
         "RNEW" $> CreateReport_,
         "RLINK" $> LinkReport_,
         "RDROP" $> RemoveReport_,
-        "RUNLINK" $> RemoveFromReports_
+        "RUNLINK" $> RemoveFromReports_,
+        "RLAST" $> LastReportId_
       ]
 
 instance StrEncoding StoreLogRecord where
@@ -253,6 +258,7 @@ instance StrEncoding StoreLogRecord where
     LinkReport rqId rId -> strEncode (LinkReport_, rqId, rId)
     RemoveReport rId -> strEncode (RemoveReport_, rId)
     RemoveFromReports rqId -> strEncode (RemoveFromReports_, rqId)
+    LastReportId rId -> strEncode (LastReportId_, rId)
 
   strP =
     strP_ >>= \case
@@ -279,6 +285,7 @@ instance StrEncoding StoreLogRecord where
       LinkReport_ -> LinkReport <$> strP_ <*> strP
       RemoveReport_ -> RemoveReport <$> strP
       RemoveFromReports_ -> RemoveFromReports <$> strP
+      LastReportId_ -> LastReportId <$> strP
 
 openWriteStoreLog :: Bool -> FilePath -> IO (StoreLog 'WriteMode)
 openWriteStoreLog append f = do
@@ -373,6 +380,9 @@ logRemoveReport s = writeStoreLogRecord s . RemoveReport
 
 logRemoveFromReports :: StoreLog 'WriteMode -> ReportedQueueId -> IO ()
 logRemoveFromReports s = writeStoreLogRecord s . RemoveFromReports
+
+logLastReportId :: StoreLog 'WriteMode -> QueueReportId -> IO ()
+logLastReportId s = writeStoreLogRecord s . LastReportId
 
 readWriteStoreLog :: (FilePath -> s -> IO ()) -> (StoreLog 'WriteMode -> s -> IO ()) -> FilePath -> s -> IO (StoreLog 'WriteMode)
 readWriteStoreLog readStore writeStore f st =

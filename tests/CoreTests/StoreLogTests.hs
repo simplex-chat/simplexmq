@@ -158,13 +158,13 @@ storeLogTests =
         SLTC
           { name = "delete one report",
             saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, AddReport 1 2 r2, DeleteReport 1 2],
-            compacted = [CreateQueue rId qr, CreateReport 1 r1, SetReportedQueue rq, LinkReport 1 1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
+            compacted = [CreateQueue rId qr, LastReportId 2, CreateReport 1 r1, SetReportedQueue rq, LinkReport 1 1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
             state = M.fromList [(rId, qr)]
           },
         SLTC
           { name = "delete reports",
             saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, DeleteReports 1],
-            compacted = [CreateQueue rId qr],
+            compacted = [CreateQueue rId qr, LastReportId 1],
             state = M.fromList [(rId, qr)]
           },
         SLTC
