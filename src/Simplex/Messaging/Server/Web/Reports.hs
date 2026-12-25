@@ -219,7 +219,7 @@ maxShownQueues :: Int
 maxShownQueues = 100
 
 maxReportLinks :: Int
-maxReportLinks = 10
+maxReportLinks = 20
 
 maxCommentLength :: Int
 maxCommentLength = 1000

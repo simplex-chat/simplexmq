@@ -1538,7 +1538,7 @@ testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
     H1.responseStatus form `shouldBe` N.ok200
     form `bodyContains` ">Report a link</h1>"
     form `bodyContains` "One link per line"
-    form `bodyContains` "data-max-links=\"10\""
+    form `bodyContains` "data-max-links=\"20\""
     form `bodyContains` "<h2 class=\"reports-heading\">Contact the operator</h2>"
     form `bodyContains` "SimpleX: <a href=\"https://simplex.chat/contact#/?v=1&amp;smp=address\" target=\"_blank\">open address</a>"
     form `bodyContains` "Email: <a href=\"mailto:abuse@example.org\">abuse@example.org</a>"
@@ -1581,13 +1581,13 @@ testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
     invalidLinks `bodyContains` "Only links of SimpleX addresses, groups and channels are accepted: https://example.com, &lt;b&gt;"
     tooMany <- post $ reportParams $ map (strEncode . testLink) [1 .. maxReportLinks + 1]
     H1.responseStatus tooMany `shouldBe` N.badRequest400
-    tooMany `bodyContains` "Up to 10 links can be sent at once, there are 11."
+    tooMany `bodyContains` "Up to 20 links can be sent at once, there are 21."
     let shortLines = take 16000 $ B.pack <$> replicateM 3 ['a' .. 'z']
         largeForm links = timeout 500000 $ request "/report" [("Content-Type", "application/x-www-form-urlencoded")] $ \req ->
           req {H1.method = "POST", H1.requestBody = H1.RequestBodyBS $ "links=" <> links}
     manyLines <- largeForm $ B.unlines shortLines
     (H1.responseStatus <$> manyLines) `shouldBe` Just N.badRequest400
-    forM_ manyLines (`bodyContains` "Up to 10 links can be sent at once, there are 16000.")
+    forM_ manyLines (`bodyContains` "Up to 20 links can be sent at once, there are 16000.")
     notText <- largeForm $ B.replicate 65000 '\255'
     (H1.responseStatus <$> notText) `shouldBe` Just N.badRequest400
     forM_ notText (`bodyContains` "The report is not valid UTF-8 text.")

@@ -16,6 +16,7 @@ Reports:
 - D13. `queue_reports` holds the reports, one record for each submission: `queue_report_id`, `reason`, `comment`, `reported_at`, `from_admin`. The table `queue_report_queues` has only `queue_report_id` and `reported_queue_id` and links reports and reported queues, many to many. Existing data is migrated. 2026-12-25, ep, conversation, messages 54499 and 54508.
 - D14 (Q33). Every block on the admin page, also Block in the lists and Block selected, adds a report of the operator, with a reason, a comment and `from_admin`. 2026-12-25, ep, conversation, message 54512.
 - D15. After a restore, the next report number is greater than every restored report ID and every restored status report ID. 2026-12-25, ep, conversation, message 54515.
+- D16. A report has up to 20 links; this replaces the limit of 10 of D25 and D29 of the plan of 2026-12-19. 2026-12-25, ep, conversation, message 54563.
 
 Delivery:
 
