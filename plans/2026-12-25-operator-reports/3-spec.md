@@ -147,7 +147,7 @@ Admin JSON:
 | `deleteReport` | report ID | `ok` |
 | `removeFromReports` | reported queue ID | `ok` |
 
-A comment longer than 1000 characters is refused with the error `comment`. Reports have `fromAdmin: true|false`. A link has `reportReason` when a report of its queue has Spam or Content.
+The comment of `addLink` and `block` is cleaned as the comment of `/report`: NUL characters are removed, CRLF becomes LF, and spaces at both ends are removed. A cleaned comment longer than 1000 characters is refused with the error `comment`. Reports have `fromAdmin: true|false`. A link has `reportReason` when a report of its queue has Spam or Content.
 
 Admin page addresses: `#reports=<queue ID>` shows a queue and its reports; `#report=<report ID>` shows a report and its queues.
 

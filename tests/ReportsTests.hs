@@ -1161,10 +1161,10 @@ testAdminCommands msType = withReportsServer msType $ \env w -> withLinkAgent $ 
   cmd (ACReview contactRq) `shouldReturn` ARError (AEList RLReview)
   cmd (ACBlock (CLShort contact) (withWeekNotice BRContent) (T.replicate (maxCommentLength + 1) "a") Nothing) `shouldReturn` ARError (AEComment maxCommentLength)
   queueStatusOf st contact `shouldReturn` EntityActive
-  ARReportAdded blockId <- cmd (ACBlock (CLShort contact) (withWeekNotice BRContent) "operator comment" Nothing)
+  ARReportAdded blockId <- cmd (ACBlock (CLShort contact) (withWeekNotice BRContent) "  operator\r\ncom\0ment \n" Nothing)
   queueStatusOf st contact `shouldReturn` EntityBlocked (withWeekNotice BRContent)
   map (\(rId, QueueReport {reason, comment, fromAdmin}) -> (rId == blockId, reason, comment, fromAdmin)) <$> queueReports st contactRq
-    `shouldReturn` [(True, Just BRContent, "operator comment", True), (False, Nothing, "comment", False), (False, Just BRSpam, "comment", False)]
+    `shouldReturn` [(True, Just BRContent, "operator\ncomment", True), (False, Nothing, "comment", False), (False, Just BRSpam, "comment", False)]
   reportCounts st contactRq `shouldReturn` Just (RLBlocked, 3, 0)
   sendReport contact (Just BRSpam) `shouldReturn` [RRBlocked BRContent]
   cmd (ACBlock (CLShort contact) (withoutNotice BRSpam) "" Nothing) `shouldReturn` ARError (AEList RLBlocked)
@@ -1177,7 +1177,7 @@ testAdminCommands msType = withReportsServer msType $ \env w -> withLinkAgent $ 
   recipientReportedQueue st contactId `shouldReturn` Nothing
   queueStatusOf st contact `shouldReturn` EntityBlocked (withWeekNotice BRContent)
   ARReport (blockId', QueueReport {comment = blockComment}) [] (Just 2) <- cmd (ACGetReport blockId)
-  (blockId', blockComment) `shouldBe` (blockId, "operator comment")
+  (blockId', blockComment) `shouldBe` (blockId, "operator\ncomment")
   cmd (ACUnblock contactId) `shouldReturn` AROk
   queueStatusOf st contact `shouldReturn` EntityActive
   recipientReportedQueue st contactId `shouldReturn` Nothing
@@ -1390,15 +1390,15 @@ testAddLinks msType = withReportsServer msType $ \env w -> withLinkAgent $ \a ->
   cmd (ACAddLink (testLink 1) (Just BRSpam) "" Nothing) `shouldReturn` ARError AENotFound
   cmd (ACAddLink full (Just BRSpam) (T.replicate (maxCommentLength + 1) "a") Nothing) `shouldReturn` ARError (AEComment maxCommentLength)
   recipientReportedQueue st contactId `shouldReturn` Nothing
-  cmd (ACAddLink full (Just BRSpam) "added" Nothing) >>= (`shouldSatisfy` reportAdded)
+  cmd (ACAddLink full (Just BRSpam) " add\0ed\r\nlink\r\n" Nothing) >>= (`shouldSatisfy` reportAdded)
   reportedOf contactId `shouldReturn` Just (full, RLReview, 1, 0)
-  reportsOf contactId `shouldReturn` [(Just BRSpam, "added", True)]
+  reportsOf contactId `shouldReturn` [(Just BRSpam, "added\nlink", True)]
   cmd (ACAddLink (CLShort contact) Nothing "" Nothing) `shouldReturn` ARError (AEList RLReview)
   contactRq <- reportedQueueIdOf st contactId
   cmd (ACDismiss contactRq) `shouldReturn` AROk
   ARReportAdded newestId <- cmd (ACAddLink (CLShort contact) Nothing "" Nothing)
   reportedOf contactId `shouldReturn` Just (CLShort contact, RLReview, 2, 0)
-  reportsOf contactId `shouldReturn` [(Nothing, "", True), (Just BRSpam, "added", True)]
+  reportsOf contactId `shouldReturn` [(Nothing, "", True), (Just BRSpam, "added\nlink", True)]
   map fst <$> queueReports st contactRq >>= (`shouldSatisfy` \ids -> take 1 ids == [newestId])
   fmap (\ReportedQueue {statusReportId} -> statusReportId) <$> reportedQueue st contactRq `shouldReturn` Just newestId
   map (\AdminLink {reportReason} -> reportReason) <$> adminLinks cmd [CLShort contact] `shouldReturn` [Just BRSpam]
@@ -1418,7 +1418,7 @@ testAddLinks msType = withReportsServer msType $ \env w -> withLinkAgent $ \a ->
   cmd (ACBlock (CLShort contact) (withWeekNotice BRContent) "" $ Just blockId) `shouldReturn` ARReportAdded blockId
   queueStatusOf st contact `shouldReturn` EntityBlocked (withWeekNotice BRContent)
   reportedOf contactId `shouldReturn` Just (CLShort contact, RLBlocked, 3, 0)
-  reportsOf contactId `shouldReturn` [(Just BRContent, "blocked", True), (Nothing, "", True), (Just BRSpam, "added", True)]
+  reportsOf contactId `shouldReturn` [(Just BRContent, "blocked", True), (Nothing, "", True), (Just BRSpam, "added\nlink", True)]
   groupRq <- reportedQueueIdOf st groupId
   ARReport (blockId', _) blockedLinks _ <- cmd (ACGetReport blockId)
   blockId' `shouldBe` blockId

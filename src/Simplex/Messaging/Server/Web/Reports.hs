@@ -363,13 +363,13 @@ processAdminCommand w env addr token_ = \case
           Just (r, rqs) -> ARReport (reportId, r) <$> mapM (storeResult . reportedLink st) rqs <*> blocksLeft
           Nothing -> throwE AENotFound
       ACGetLinks ls -> linksResponse =<< mapM adminLink ls
-      ACAddLink link reason comment reportId_ -> ARReportAdded <$> addLinkReport link reason comment reportId_ RSReview checkReviewed
+      ACAddLink link reason comment reportId_ -> ARReportAdded <$> addLinkReport link reason (cleanComment comment) reportId_ RSReview checkReviewed
       ACReview rqId -> do
         rq <- reportedQueue rqId
         checkQueueExists rq
         transition rq [RLNew] RSReview
       ACDismiss rqId -> reportedQueue rqId >>= \rq -> transition rq [RLNew, RLReview, RLReported] RSDismissed
-      ACBlock link info@BlockingInfo {reason} comment reportId_ -> ARReportAdded <$> addLinkReport link (Just reason) comment reportId_ (RSBlocked reason) (blockQueueRec info)
+      ACBlock link info@BlockingInfo {reason} comment reportId_ -> ARReportAdded <$> addLinkReport link (Just reason) (cleanComment comment) reportId_ (RSBlocked reason) (blockQueueRec info)
       ACUnblock rId -> do
         qr@(_, QueueRec {status}) <- storeResult $ getQueueRec st SRecipient rId
         rq_ <- recipientReportedQueue rId
@@ -609,10 +609,13 @@ reportRequest form = do
       | otherwise = case partitionEithers $ map (\l -> first (const l) $ decodeContactLink $ encodeUtf8 l) $ L.toList ls of
           ([], l : ls') -> Right $ l :| ls'
           (invalid, _) -> Left $ contactLinksOnlyText <> ": " <> T.intercalate ", " invalid
-    comment = T.copy $ T.strip $ T.replace "\r\n" "\n" $ T.filter (/= '\0') $ formField "comment" form
+    comment = cleanComment $ formField "comment" form
     reasonP = \case
       "other" -> Right Nothing
       s -> first (const "Choose a reason.") $ Just <$> strDecode s
+
+cleanComment :: Text -> Text
+cleanComment = T.copy . T.strip . T.replace "\r\n" "\n" . T.filter (/= '\0')
 
 decodeContactLink :: ByteString -> Either String ContactLink
 decodeContactLink s
