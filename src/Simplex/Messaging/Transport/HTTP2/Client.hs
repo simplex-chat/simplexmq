@@ -220,4 +220,4 @@ runHTTP2ClientWith :: forall a p. BufferSize -> TransportHost -> ((TLS p -> IO a
 runHTTP2ClientWith bufferSize host setup client = setup $ \tls -> withHTTP2 bufferSize (run tls) (pure ()) tls
   where
     run :: TLS p -> H.Config -> IO a
-    run tls cfg = H.run (ClientConfig "https" (strEncode host) 20) cfg $ client tls
+    run tls cfg = H.run (ClientConfig "https" (buildBytes $ strEncode host) 20) cfg $ client tls

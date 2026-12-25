@@ -56,6 +56,7 @@ import Network.Socks5
 import qualified Network.TLS as T
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (parseAll, parseString)
 import Simplex.Messaging.Transport
@@ -76,15 +77,15 @@ data TransportHost
   deriving (Eq, Ord, Show)
 
 instance Encoding TransportHost where
-  smpEncode = smpEncode . strEncode
+  smpEncode = lenPrefixed . strEncode
   smpP = parseAll strP <$?> smpP
 
 instance StrEncoding TransportHost where
   strEncode = \case
-    THIPv4 (a1, a2, a3, a4) -> B.intercalate "." $ map bshow [a1, a2, a3, a4]
+    THIPv4 (a1, a2, a3, a4) -> BB.joinWith "." $ map bshow [a1, a2, a3, a4]
     THIPv6 addr -> bshow $ toIPv6w addr
-    THOnionHost host -> SB.fromShort host
-    THDomainName host -> B.pack host
+    THOnionHost host -> BB.shortBytes host
+    THDomainName host -> fromString host
   strP =
     A.choice
       [ THIPv4 <$> ((,,,) <$> ipNum <*> ipNum <*> ipNum <*> A.decimal),
@@ -168,7 +169,7 @@ runTLSTransportClient :: Transport c => T.Supported -> Maybe XS.CertificateStore
 runTLSTransportClient tlsParams caStore_ cfg@TransportClientConfig {socksProxy, tcpKeepAlive, clientCredentials, clientALPN, useSNI} socksCreds host port keyHash client = do
   serverCert <- newEmptyTMVarIO
   clientCredsSent <- newIORef False
-  let hostName = B.unpack $ strEncode host
+  let hostName = B.unpack . buildBytes $ strEncode host
       clientParams = mkTLSClientParams tlsParams caStore_ hostName port keyHash clientCredentials clientCredsSent clientALPN useSNI serverCert
       connectTCP = case socksProxy of
         Just proxy -> connectSocksClient proxy socksCreds (hostAddr host)
@@ -253,7 +254,7 @@ data SocksAuth
 instance Show SocksProxy where show (SocksProxy addr) = show addr
 
 instance StrEncoding SocksProxy where
-  strEncode = B.pack . show
+  strEncode = bshow
   strP = do
     host <- fromMaybe (THIPv4 defaultSocksHost) <$> optional strP
     port <- fromMaybe 9050 <$> optional (A.char ':' *> (fromInteger <$> A.decimal))
@@ -277,7 +278,7 @@ instance FromJSON SocksProxyWithAuth where
 
 instance StrEncoding SocksAuth where
   strEncode = \case
-    SocksAuthUsername {username, password} -> username <> ":" <> password <> "@"
+    SocksAuthUsername {username, password} -> BB.bytes username <> ":" <> BB.bytes password <> "@"
     SocksAuthNull -> "@"
     SocksIsolateByAuth -> ""
   strP = usernameP <|> (SocksAuthNull <$ A.char '@') <|> pure SocksIsolateByAuth

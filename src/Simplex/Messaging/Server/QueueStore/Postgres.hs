@@ -45,7 +45,7 @@ import Control.Monad.Except
 import Control.Monad.IO.Class
 import Control.Monad.Trans.Except
 import Data.ByteString.Builder (Builder)
-import qualified Data.ByteString.Builder as BB
+import qualified Data.ByteString.Builder as BLD
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy as LB
@@ -786,9 +786,9 @@ queueRecToRow (rId, QueueRec {recipientKeys, rcvDhSecret, senderId, senderKey, q
 
 queueRecToText :: (RecipientId, QueueRec) -> ByteString
 queueRecToText (rId, QueueRec {recipientKeys, rcvDhSecret, senderId, senderKey, queueMode, queueData, notifier = n, status, updatedAt, rcvServiceId}) =
-  LB.toStrict $ BB.toLazyByteString $ mconcat tabFields <> BB.char7 '\n'
+  LB.toStrict $ BLD.toLazyByteString $ mconcat tabFields <> BLD.char7 '\n'
   where
-    tabFields = BB.char7 ',' `intersperse` fields
+    tabFields = BLD.char7 ',' `intersperse` fields
     fields =
       [ renderField (toField rId),
         renderField (toField recipientKeys),
@@ -814,17 +814,17 @@ queueRecToText (rId, QueueRec {recipientKeys, rcvDhSecret, senderId, senderKey, 
 renderField :: Action -> Builder
 renderField = \case
   Plain bld -> bld
-  Escape s -> BB.byteString s
-  EscapeByteA s -> BB.string7 "\\x" <> BB.byteStringHex s
-  EscapeIdentifier s -> BB.byteString s -- Not used in COPY data
+  Escape s -> BLD.byteString s
+  EscapeByteA s -> BLD.string7 "\\x" <> BLD.byteStringHex s
+  EscapeIdentifier s -> BLD.byteString s -- Not used in COPY data
   Many as -> mconcat (map renderField as)
 
 quotedField :: Action -> Builder
-quotedField a = BB.char7 '"' <> escapeQuotes (renderField a) <> BB.char7 '"'
+quotedField a = BLD.char7 '"' <> escapeQuotes (renderField a) <> BLD.char7 '"'
   where
     escapeQuotes bld =
-      let bs = LB.toStrict $ BB.toLazyByteString bld
-       in BB.byteString $ B.concatMap (\c -> if c == '"' then "\"\"" else B.singleton c) bs
+      let bs = LB.toStrict $ BLD.toLazyByteString bld
+       in BLD.byteString $ B.concatMap (\c -> if c == '"' then "\"\"" else B.singleton c) bs
 
 queueDataColumns :: Maybe (LinkId, QueueLinkData) -> (Maybe LinkId, Maybe QueueLinkData)
 queueDataColumns = \case
@@ -904,26 +904,26 @@ handleDuplicate e = case constraintViolation e of
   Just (UniqueViolation _) -> pure AUTH
   _ -> E.throwIO e
 
-instance ToField BlockingReason where toField = toField . decodeLatin1 . strEncode
+instance ToField BlockingReason where toField = toField . decodeLatin1 . buildBytes . strEncode
 
 instance FromField BlockingReason where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
 -- The orphan instances below are copy-pasted, but here they are defined specifically for PostgreSQL
 
-instance ToField (NonEmpty C.APublicAuthKey) where toField = toField . Binary . smpEncode
+instance ToField (NonEmpty C.APublicAuthKey) where toField = toField . Binary . buildBytes . smpEncode
 
 instance FromField (NonEmpty C.APublicAuthKey) where fromField = blobFieldDecoder smpDecode
 
-instance ToField SMPServiceRole where toField = toField . decodeLatin1 . smpEncode
+instance ToField SMPServiceRole where toField = toField . decodeLatin1 . buildBytes . smpEncode
 
 instance FromField SMPServiceRole where fromField = fromTextField_ $ eitherToMaybe . smpDecode . encodeUtf8
 
 #if !defined(dbPostgres)
-instance ConnectionModeI c => ToField (ConnectionLink c) where toField = toField . Binary . strEncode
+instance ConnectionModeI c => ToField (ConnectionLink c) where toField = toField . Binary . buildBytes . strEncode
 
 instance (Typeable c, ConnectionModeI c) => FromField (ConnectionLink c) where fromField = blobFieldDecoder strDecode
 
-instance ConnectionModeI c => ToField (ConnShortLink c) where toField = toField . Binary . strEncode
+instance ConnectionModeI c => ToField (ConnShortLink c) where toField = toField . Binary . buildBytes . strEncode
 
 instance ToField EntityId where toField (EntityId s) = toField $ Binary s
 
@@ -931,7 +931,7 @@ deriving newtype instance FromField EntityId
 
 instance FromField QueueMode where fromField = fromTextField_ $ eitherToMaybe . smpDecode . encodeUtf8
 
-instance ToField QueueMode where toField = toField . decodeLatin1 . smpEncode
+instance ToField QueueMode where toField = toField . decodeLatin1 . buildBytes . smpEncode
 
 instance ToField (C.DhSecret 'C.X25519) where toField = toField . Binary . C.dhBytes'
 
@@ -957,7 +957,7 @@ deriving newtype instance ToField (RoundedSystemTime t)
 
 deriving newtype instance FromField (RoundedSystemTime t)
 
-instance ToField X.CertificateChain where toField = toField . Binary . smpEncode . C.encodeCertChain
+instance ToField X.CertificateChain where toField = toField . Binary . buildBytes . smpEncode . C.encodeCertChain
 
 instance FromField X.CertificateChain where fromField = blobFieldDecoder (parseAll C.certChainP)
 #endif

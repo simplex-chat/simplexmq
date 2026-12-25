@@ -24,6 +24,7 @@ import Network.HTTP.Types (parseSimpleQuery)
 import Network.HTTP.Types.URI (SimpleQuery, renderSimpleQuery, urlDecode)
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (parseAll)
 import Simplex.Messaging.Transport.Client (TransportHost)
@@ -65,16 +66,16 @@ instance StrEncoding RCInvitation where
         ":",
         strEncode port,
         "#/?",
-        renderSimpleQuery False query
+        BB.bytes $ renderSimpleQuery False query
       ]
     where
       query =
-        [ ("v", strEncode v),
+        [ ("v", buildBytes $ strEncode v),
           ("app", LB.toStrict $ J.encode app),
-          ("ts", strEncode ts),
-          ("skey", strEncode skey),
-          ("idkey", strEncode idkey),
-          ("dh", strEncode dh)
+          ("ts", buildBytes $ strEncode ts),
+          ("skey", buildBytes $ strEncode skey),
+          ("idkey", buildBytes $ strEncode idkey),
+          ("dh", buildBytes $ strEncode dh)
         ]
 
   strP = do
@@ -128,10 +129,10 @@ signInvitation sKey idKey invitation = RCSignedInvitation {invitation, ssig, ids
   where
     uri = strEncode invitation
     ssig =
-      case C.sign (C.APrivateSignKey C.SEd25519 sKey) uri of
+      case C.sign (C.APrivateSignKey C.SEd25519 sKey) (buildBytes uri) of
         C.ASignature C.SEd25519 s -> s
         _ -> error "signing with ed25519"
-    inviteUrlSigned = mconcat [uri, "&ssig=", strEncode ssig]
+    inviteUrlSigned = buildBytes $ mconcat [uri, "&ssig=", strEncode ssig]
     idsig =
       case C.sign (C.APrivateSignKey C.SEd25519 idKey) inviteUrlSigned of
         C.ASignature C.SEd25519 s -> s
@@ -142,13 +143,13 @@ newtype RCVerifiedInvitation = RCVerifiedInvitation RCInvitation
 
 verifySignedInvitation :: RCSignedInvitation -> Maybe RCVerifiedInvitation
 verifySignedInvitation RCSignedInvitation {invitation, ssig, idsig} =
-  if C.verify' skey ssig inviteURL && C.verify' idkey idsig inviteURLS
+  if C.verify' skey ssig (buildBytes inviteURL) && C.verify' idkey idsig inviteURLS
     then Just $ RCVerifiedInvitation invitation
     else Nothing
   where
     RCInvitation {skey, idkey} = invitation
     inviteURL = strEncode invitation
-    inviteURLS = mconcat [inviteURL, "&ssig=", strEncode ssig]
+    inviteURLS = buildBytes $ mconcat [inviteURL, "&ssig=", strEncode ssig]
 
 data RCEncInvitation = RCEncInvitation
   { dhPubKey :: C.PublicKeyX25519,

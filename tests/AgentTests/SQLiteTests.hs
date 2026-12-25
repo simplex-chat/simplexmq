@@ -54,7 +54,7 @@ import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.File (CryptoFile (..))
 import Simplex.Messaging.Crypto.Ratchet (data IKPQOn)
 import qualified Simplex.Messaging.Crypto.Ratchet as CR
-import Simplex.Messaging.Encoding (Encoding (..))
+import Simplex.Messaging.Encoding (Encoding (..), buildBytes)
 import Simplex.Messaging.Encoding.String (StrEncoding (..))
 import Simplex.Messaging.Protocol (EntityId (..), QueueMode (..), SubscriptionMode (..), data VersionSMPC)
 import qualified Simplex.Messaging.Protocol as SMP
@@ -726,7 +726,7 @@ testGetSkippedMsgKeys st = do
     createSkippedKeys db connId = do
       DB.execute db "INSERT INTO ratchets (conn_id) VALUES (?)" (Only connId)
       forM_ ([10, 9 .. 1] :: [Int]) $ \msgN ->
-        DB.execute db "INSERT INTO skipped_messages (conn_id, header_key, msg_n, msg_key) VALUES (?, ?, ?, ?)" (connId, "header_key" :: ByteString, msgN, smpEncode ("key" :: ByteString, "iv" :: ByteString))
+        DB.execute db "INSERT INTO skipped_messages (conn_id, header_key, msg_n, msg_key) VALUES (?, ?, ?, ?)" (connId, "header_key" :: ByteString, msgN, buildBytes $ smpEncode ("key" :: ByteString, "iv" :: ByteString))
     getMsgNs :: DB.Connection -> ConnId -> IO [Int]
     getMsgNs db connId = map fromOnly <$> DB.query db "SELECT msg_n FROM skipped_messages WHERE conn_id = ? ORDER BY msg_n" (Only connId)
 

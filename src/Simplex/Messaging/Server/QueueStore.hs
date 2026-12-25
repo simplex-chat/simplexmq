@@ -49,7 +49,6 @@ import qualified Data.Aeson.TH as JQ
 import qualified Data.Aeson.Types as JT
 import qualified Data.Attoparsec.ByteString.Char8 as A
 import qualified Data.ByteString.Char8 as B
-import qualified Data.ByteString.Lazy.Char8 as LB
 import Data.Functor (($>))
 import Data.Int (Int64)
 import Data.List (find)
@@ -63,6 +62,7 @@ import Simplex.Messaging.Agent.Protocol (ConnReqUriData (..), ConnShortLink (..)
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.ShortLink (contactShortLinkKdf)
 import Simplex.Messaging.Encoding
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (defaultJSON, dropPrefix, enumJSON, taggedObjectJSON)
 import Simplex.Messaging.Protocol
@@ -127,7 +127,8 @@ type CertFingerprint = B.ByteString
 
 instance StrEncoding ServiceRec where
   strEncode ServiceRec {serviceId, serviceRole, serviceCert, serviceCertHash, serviceCreatedAt} =
-    B.unwords
+    BB.joinWith
+      " "
       [ "service_id=" <> strEncode serviceId,
         "role=" <> smpEncode serviceRole,
         "cert=" <> strEncode serviceCert,
@@ -267,7 +268,7 @@ isServerLink serverIdentity link =
     CLShort _ -> True
     CLFull (CRContactUri ConnReqUriData {crSmpQueues = q :| _} _) -> keyHash (qServer q) == serverIdentity
   where
-    s = strEncode link
+    s = buildBytes $ strEncode link
 
 maxLinkLength :: Int
 maxLinkLength = 4096
@@ -280,7 +281,8 @@ oldReportAge = 72 * 3600
 
 instance StrEncoding ReportedQueue where
   strEncode ReportedQueue {reportedQueueId, queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, statusReportId, reportCount, newReportCount} =
-    B.unwords
+    BB.joinWith
+      " "
       [ strEncode reportedQueueId,
         strEncode queueRecipientId,
         strEncode queueSenderId,
@@ -307,7 +309,7 @@ instance StrEncoding ReportedQueue where
 
 instance StrEncoding QueueReport where
   strEncode QueueReport {reason, comment, reportedAt} =
-    B.unwords [maybe "other" strEncode reason, strEncode reportedAt, LB.toStrict $ J.encode comment]
+    BB.joinWith " " [maybe "other" strEncode reason, strEncode reportedAt, BB.lazyBytes $ J.encode comment]
   strP = do
     reason <- ("other" $> Nothing <|> Just <$> strP) <* A.space
     reportedAt <- strP <* A.space
@@ -353,9 +355,9 @@ deriving newtype instance ToField QueueReportId
 
 instance FromField ReportStatus where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
-instance ToField ReportStatus where toField = toField . decodeLatin1 . strEncode
+instance ToField ReportStatus where toField = toField . decodeLatin1 . buildBytes . strEncode
 
 instance FromField ServerEntityStatus where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
-instance ToField ServerEntityStatus where toField = toField . decodeLatin1 . strEncode
+instance ToField ServerEntityStatus where toField = toField . decodeLatin1 . buildBytes . strEncode
 #endif

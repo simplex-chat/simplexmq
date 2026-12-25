@@ -842,7 +842,7 @@ data StoreError
   deriving (Eq, Show, Exception)
 
 instance AnyError StoreError where
-  fromSomeException e = SEInternal $ case fromException e of
+  fromSomeException e = SEInternal . buildBytes $ case fromException e of
     Just (e' :: SQLError) -> bshow e'
     Nothing -> bshow e
 

@@ -38,6 +38,7 @@ import Data.Word (Word16)
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.BBS
 import Simplex.Messaging.Encoding
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (defaultJSON)
 import Simplex.Messaging.Util ((<$$>))
@@ -74,7 +75,7 @@ data EntitlementVerification = EVValid | EVInvalid | EVUnknownIssuer
 
 instance Encoding Entitlement where
   smpEncode Entitlement {expiresAt, entitlementName, extraInfo} =
-    smpEncode (strEncode expiresAt, entitlementName, Large $ encodeUtf8 extraInfo)
+    lenPrefixed (strEncode expiresAt) <> smpEncode entitlementName <> largePrefixed (BB.text extraInfo)
   smpP = do
     (expBs, entitlementName, Large extraBs) <- smpP
     expiresAt <- either fail pure $ strDecode (expBs :: ByteString)
@@ -102,7 +103,7 @@ entitlementMessages (MasterKey mk) ent = mk : disclosedMessages ent
 
 disclosedMessages :: Entitlement -> [ByteString]
 disclosedMessages Entitlement {expiresAt, entitlementName, extraInfo} =
-  [strEncode expiresAt, encodeUtf8 entitlementName, encodeUtf8 extraInfo]
+  [buildBytes $ strEncode expiresAt, encodeUtf8 entitlementName, encodeUtf8 extraInfo]
 
 randomMasterKey :: TVar ChaChaDRG -> STM MasterKey
 randomMasterKey g = MasterKey <$> C.randomBytes 32 g

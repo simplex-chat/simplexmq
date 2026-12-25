@@ -362,7 +362,7 @@ handleSQLError :: StoreError -> SQLError -> StoreError
 #if defined(dbPostgres)
 handleSQLError err e = case constraintViolation e of
   Just _ -> err
-  Nothing -> SEInternal $ bshow e
+  Nothing -> SEInternal . buildBytes $ bshow e
 #else
 handleSQLError err e
   | SQL.sqlError e == SQL.ErrorConstraint = err
@@ -1126,7 +1126,7 @@ getPendingQueueMsg db connId SndQueue {dbQueueId} =
               WHERE m.conn_id = ? AND m.internal_id = ?
             |]
             (connId, msgId)
-        err = SEInternal $ "msg delivery " <> bshow msgId <> " returned []"
+        err = SEInternal . buildBytes $ "msg delivery " <> bshow msgId <> " returned []"
         pendingMsgData :: (AgentMessageType, Maybe MsgFlags, MsgBody, PQEncryption, InternalTs, InternalSndId, PrevSndMsgHash, Maybe Int64, Maybe Int64, Maybe CR.MsgEncryptKeyX448, Maybe Int, Maybe AMessage) -> Either StoreError PendingMsgData
         pendingMsgData (msgType, msgFlags_, msgBody, pqEncryption, internalTs, internalSndId, prevMsgHash, riSlow_, riFast_, encryptKey_, paddedLen_, sndMsgBody_) = do
           let msgFlags = fromMaybe SMP.noMsgFlags msgFlags_
@@ -1708,7 +1708,7 @@ getPendingServerCommand db connId srv_ = getWorkItem "command" getCmdId getComma
           |]
           (Only cmdId)
       where
-        err = SEInternal $ "command  " <> bshow cmdId <> " returned []"
+        err = SEInternal . buildBytes $ "command  " <> bshow cmdId <> " returned []"
         pendingCommand (corrId, userId, command, createdAt) = PendingCommand {cmdId, corrId, userId, connId, command, createdAt}
     markCommandFailed cmdId = DB.execute db "UPDATE commands SET failed = 1 WHERE command_id = ?" (Only cmdId)
 
@@ -1858,7 +1858,7 @@ getNextNtfTokenToDelete db (NtfServer ntfHost ntfPort _) =
           |]
           (Only tknDbId)
       where
-        err = SEInternal $ "ntf token to delete " <> bshow tknDbId <> " returned []"
+        err = SEInternal . buildBytes $ "ntf token to delete " <> bshow tknDbId <> " returned []"
         ntfTokenToDelete (tknPrivKey, tknId) = (tknDbId, tknPrivKey, tknId)
 
 markNtfTokenToDeleteFailed_ :: DB.Connection -> Int64 -> IO ()
@@ -2057,7 +2057,7 @@ getNextNtfSubNTFActions db ntfServer@(NtfServer ntfHost ntfPort _) ntfBatchSize 
           |]
           (Only connId)
       where
-        err = SEInternal $ "ntf subscription " <> bshow connId <> " returned []"
+        err = SEInternal . buildBytes $ "ntf subscription " <> bshow connId <> " returned []"
         ntfSubAction (userId, smpHost, smpPort, smpKeyHash, ntfQueueId, ntfSubId, ntfSubStatus, actionTs, action) =
           let smpServer = SMPServer smpHost smpPort smpKeyHash
               ntfSubscription = NtfSubscription {userId, connId, smpServer, ntfQueueId, ntfServer, ntfSubId, ntfSubStatus}
@@ -2102,7 +2102,7 @@ getNextNtfSubSMPActions db smpServer@(SMPServer smpHost smpPort _) ntfBatchSize 
           |]
           (Only connId)
       where
-        err = SEInternal $ "ntf subscription " <> bshow connId <> " returned []"
+        err = SEInternal . buildBytes $ "ntf subscription " <> bshow connId <> " returned []"
         ntfSubAction (userId, ntfHost, ntfPort, ntfKeyHash, ntfQueueId, ntfSubId, ntfSubStatus, action) =
           let ntfServer = NtfServer ntfHost ntfPort ntfKeyHash
               ntfSubscription = NtfSubscription {userId, connId, smpServer, ntfQueueId, ntfServer, ntfSubId, ntfSubStatus}
@@ -2174,23 +2174,23 @@ instance ToField InternalId where toField (InternalId x) = toField x
 
 deriving newtype instance FromField InternalId
 
-instance ToField AgentMessageType where toField = toField . Binary . smpEncode
+instance ToField AgentMessageType where toField = toField . Binary . buildBytes . smpEncode
 
 instance FromField AgentMessageType where fromField = blobFieldDecoder smpDecode
 
-instance ToField MsgIntegrity where toField = toField . Binary . strEncode
+instance ToField MsgIntegrity where toField = toField . Binary . buildBytes . strEncode
 
 instance FromField MsgIntegrity where fromField = blobFieldDecoder strDecode
 
-instance ToField SMPQueueUri where toField = toField . Binary . strEncode
+instance ToField SMPQueueUri where toField = toField . Binary . buildBytes . strEncode
 
 instance FromField SMPQueueUri where fromField = blobFieldDecoder strDecode
 
-instance ToField AConnectionRequestUri where toField = toField . Binary . strEncode
+instance ToField AConnectionRequestUri where toField = toField . Binary . buildBytes . strEncode
 
 instance FromField AConnectionRequestUri where fromField = blobFieldDecoder strDecode
 
-instance ConnectionModeI c => ToField (ConnectionRequestUri c) where toField = toField . Binary . strEncode
+instance ConnectionModeI c => ToField (ConnectionRequestUri c) where toField = toField . Binary . buildBytes . strEncode
 
 instance (E.Typeable c, ConnectionModeI c) => FromField (ConnectionRequestUri c) where fromField = blobFieldDecoder strDecode
 
@@ -2200,7 +2200,7 @@ deriving newtype instance FromField RatchetKeyId
 
 instance ToField ContactRequest where
   toField = toField . Binary . \case
-    CRInvitation cr -> strEncode cr
+    CRInvitation cr -> buildBytes $ strEncode cr
     CRInvitationDR dr -> LB.toStrict $ J.encode dr
 
 instance FromField ContactRequest where
@@ -2209,7 +2209,7 @@ instance FromField ContactRequest where
       then CRInvitationDR <$> J.eitherDecodeStrict' bs
       else CRInvitation <$> strDecode bs
 
-instance ToField ConnectionMode where toField = toField . decodeLatin1 . strEncode
+instance ToField ConnectionMode where toField = toField . decodeLatin1 . buildBytes . strEncode
 
 instance FromField ConnectionMode where fromField = fromTextField_ connModeT
 
@@ -2217,27 +2217,27 @@ instance ToField (SConnectionMode c) where toField = toField . connMode
 
 instance FromField AConnectionMode where fromField = fromTextField_ $ fmap connMode' . connModeT
 
-instance ToField MsgFlags where toField = toField . decodeLatin1 . smpEncode
+instance ToField MsgFlags where toField = toField . decodeLatin1 . buildBytes . smpEncode
 
 instance FromField MsgFlags where fromField = fromTextField_ $ eitherToMaybe . smpDecode . encodeUtf8
 
-instance ToField [SMPQueueInfo] where toField = toField . Binary . smpEncodeList
+instance ToField [SMPQueueInfo] where toField = toField . Binary . buildBytes . smpEncodeList
 
 instance FromField [SMPQueueInfo] where fromField = blobFieldDecoder $ parseAll smpListP
 
-instance ToField (NonEmpty TransportHost) where toField = toField . decodeLatin1 . strEncode
+instance ToField (NonEmpty TransportHost) where toField = toField . decodeLatin1 . buildBytes . strEncode
 
 instance FromField (NonEmpty TransportHost) where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
-instance ToField AgentCommand where toField = toField . Binary . strEncode
+instance ToField AgentCommand where toField = toField . Binary . buildBytes . strEncode
 
 instance FromField AgentCommand where fromField = blobFieldDecoder strDecode
 
-instance ToField AgentCommandTag where toField = toField . Binary . strEncode
+instance ToField AgentCommandTag where toField = toField . Binary . buildBytes . strEncode
 
 instance FromField AgentCommandTag where fromField = blobFieldDecoder strDecode
 
-instance ToField MsgReceiptStatus where toField = toField . decodeLatin1 . strEncode
+instance ToField MsgReceiptStatus where toField = toField . decodeLatin1 . buildBytes . strEncode
 
 instance FromField MsgReceiptStatus where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
@@ -2253,7 +2253,7 @@ deriving newtype instance ToField ChunkReplicaId
 
 deriving newtype instance FromField ChunkReplicaId
 
-instance ToField X.CertificateChain where toField = toField . Binary . smpEncode . C.encodeCertChain
+instance ToField X.CertificateChain where toField = toField . Binary . buildBytes . smpEncode . C.encodeCertChain
 
 instance FromField X.CertificateChain where fromField = blobFieldDecoder (parseAll C.certChainP)
 
@@ -2696,7 +2696,7 @@ getConnsData :: DB.Connection -> [ConnId] -> IO [Either StoreError (Maybe (ConnD
 getConnsData db connIds = forM connIds $ E.handle handleDBError . fmap Right . getConnData False False db
 
 handleDBError :: E.SomeException -> IO (Either StoreError a)
-handleDBError = pure . Left . SEInternal . bshow
+handleDBError = pure . Left . SEInternal . buildBytes . bshow
 #endif
 
 getConnData :: Bool -> Bool -> DB.Connection -> ConnId -> IO (Maybe (ConnData, ConnectionMode))
@@ -3091,11 +3091,11 @@ createWithRandomId' db gVar create = tryCreate 3
 #if defined(dbPostgres)
     handleErr n e = case constraintViolation e of
       Just _ -> tryCreate (n - 1)
-      Nothing -> pure . Left . SEInternal $ bshow e
+      Nothing -> pure . Left . SEInternal . buildBytes $ bshow e
 #else
     handleErr n e
       | SQL.sqlError e == SQL.ErrorConstraint = tryCreate (n - 1)
-      | otherwise = pure . Left . SEInternal $ bshow e
+      | otherwise = pure . Left . SEInternal . buildBytes $ bshow e
 #endif
 
 randomId :: TVar ChaChaDRG -> Int -> IO ShortByteString

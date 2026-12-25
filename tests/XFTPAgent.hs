@@ -53,7 +53,7 @@ import Simplex.Messaging.Crypto.BBS (bbsKeyGen)
 import Simplex.Messaging.Crypto.Entitlement (Entitlement (..), MasterKey (..), signEntitlement)
 import Simplex.Messaging.Crypto.File (CryptoFile (..), CryptoFileArgs)
 import qualified Simplex.Messaging.Crypto.File as CF
-import Simplex.Messaging.Encoding.String (StrEncoding (..))
+import Simplex.Messaging.Encoding.String (StrEncoding (..), buildBytes)
 import Simplex.Messaging.Protocol (BasicAuth, NetworkError (..), ProtocolServer (..), XFTPServer, XFTPServerWithAuth)
 import Simplex.Messaging.Server.Expiration (ExpirationConfig (..))
 import Simplex.Messaging.Server.Information (ServerPublicInfo)
@@ -134,13 +134,13 @@ xftpAgentTests =
         let srv1 :: HasTestEnv => XFTPServer
             srv1 = testXFTPServer2 {keyHash = "1234"}
         it "should fail with incorrect fingerprint" $ \_ -> do
-          testXFTPServerTest Nothing (noAuthSrv srv1) `shouldReturn` Left (ProtocolTestFailure TSConnect $ BROKER (B.unpack $ strEncode srv1) $ NETWORK NEUnknownCAError)
+          testXFTPServerTest Nothing (noAuthSrv srv1) `shouldReturn` Left (ProtocolTestFailure TSConnect $ BROKER (B.unpack . buildBytes $ strEncode srv1) $ NETWORK NEUnknownCAError)
         describe "server with password" $ do
           let auth = Just "abcd"
               srv :: HasTestEnv => Maybe BasicAuth -> XFTPServerWithAuth
               srv = ProtoServerWithAuth testXFTPServer2
               authErr :: HasTestEnv => ProtocolTestFailure
-              authErr = ProtocolTestFailure TSCreateFile $ XFTP (B.unpack $ strEncode testXFTPServer2) AUTH
+              authErr = ProtocolTestFailure TSCreateFile $ XFTP (B.unpack . buildBytes $ strEncode testXFTPServer2) AUTH
           it "should pass with correct password" $ \_ -> testXFTPServerTest auth (srv auth) `shouldReturn` Right (Just (Right testServerInformation))
           it "should fail without password" $ \_ -> testXFTPServerTest auth (srv Nothing) `shouldReturn` Left authErr
           it "should fail with incorrect password" $ \_ -> testXFTPServerTest auth (srv $ Just "wrong") `shouldReturn` Left authErr
@@ -250,7 +250,7 @@ testXFTPAgentSendReceiveRedirect = withXFTPServer $ do
     case fdRedirect of
       FileDescription {redirect = Just _} -> pure ()
       _ -> error "missing RedirectFileInfo"
-    let uri = strEncode $ fileDescriptionURI vfdRedirect
+    let uri = buildBytes . strEncode $ fileDescriptionURI vfdRedirect
     case strDecode uri of
       Left err -> fail err
       Right ok -> ok `shouldBe` fileDescriptionURI vfdRedirect
@@ -293,7 +293,7 @@ testXFTPAgentSendReceiveNoRedirect = withXFTPServer $ do
 
     testNoRedundancy vfdDirect
 
-    let uri = strEncode $ fileDescriptionURI vfdDirect
+    let uri = buildBytes . strEncode $ fileDescriptionURI vfdDirect
     B.length uri `shouldSatisfy` (< qrSizeLimit)
     case strDecode uri of
       Left err -> fail err

@@ -67,10 +67,10 @@ readQueueStore tty mkQ f st = readLogLines tty f $ \_ -> processLine
           NewService sr@ServiceRec {serviceId} -> getCreateService @q st sr >>= \case
             Right serviceId'
               | serviceId == serviceId' -> pure ()
-              | otherwise -> logError $ errPfx <> "created with the wrong ID " <> decodeLatin1 (strEncode serviceId')
+              | otherwise -> logError $ errPfx <> "created with the wrong ID " <> decodeLatin1 (buildBytes $ strEncode serviceId')
             Left e -> logError $ errPfx <> tshow e
             where
-              errPfx = "STORE: getCreateService, stored service " <> decodeLatin1 (strEncode serviceId) <> ", "
+              errPfx = "STORE: getCreateService, stored service " <> decodeLatin1 (buildBytes $ strEncode serviceId) <> ", "
           QueueService qId (ASP party) serviceId -> withQueue qId "QueueService" $ \q -> setQueueService st q party serviceId
           SetReportedQueue rq -> atomically $ restoreReportedQueue st rq
           AddReport rqId rId r -> atomically $ restoreReport st rqId rId r
@@ -84,4 +84,4 @@ readQueueStore tty mkQ f st = readLogLines tty f $ \_ -> processLine
         qError qId op = \case
           Left e -> logError $ logPfx qId op <> tshow e
           Right _ -> pure ()
-        logPfx qId op = "STORE: " <> op <> ", stored queue " <> decodeLatin1 (strEncode qId) <> ", "
+        logPfx qId op = "STORE: " <> op <> ", stored queue " <> decodeLatin1 (buildBytes $ strEncode qId) <> ", "

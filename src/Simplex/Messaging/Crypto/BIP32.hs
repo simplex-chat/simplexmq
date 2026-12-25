@@ -30,7 +30,7 @@ import qualified Data.ByteString.Char8 as BC
 import Data.List (intercalate)
 import Data.Word (Word32)
 import qualified Simplex.Messaging.Crypto.Secp256k1 as S
-import Simplex.Messaging.Encoding (smpEncode)
+import Simplex.Messaging.Encoding (buildBytes, smpEncode)
 
 data ExtendedKey = ExtendedKey
   { xkKey :: S.Secp256k1PrivateKey,
@@ -73,7 +73,7 @@ deriveChild ctx ExtendedKey {xkKey, xkChainCode} i = do
     go :: Int -> ScrubbedBytes -> IO (Either String ExtendedKey)
     go 0 _ = pure $ Left derivationFailed
     go n dat = do
-      let (il, ir) = BA.splitAt 32 $ hmacSHA512 xkChainCode (dat <> BA.convert (smpEncode i))
+      let (il, ir) = BA.splitAt 32 $ hmacSHA512 xkChainCode (dat <> BA.convert (buildBytes $ smpEncode i))
       S.privateKeyTweakAdd xkKey il >>= \case
         Just k -> pure $ Right ExtendedKey {xkKey = k, xkChainCode = ir}
         Nothing -> go (n - 1) $ BA.cons 1 ir

@@ -12,7 +12,6 @@ module Simplex.FileTransfer.Server.Stats
 
 import Control.Applicative ((<|>))
 import qualified Data.Attoparsec.ByteString.Char8 as A
-import qualified Data.ByteString.Char8 as B
 import Data.IORef
 import Data.Int (Int64)
 import Data.Time.Clock (UTCTime)
@@ -100,7 +99,8 @@ setFileServerStats s d = do
 
 instance StrEncoding FileServerStatsData where
   strEncode FileServerStatsData {_fromTime, _filesCreated, _fileRecipients, _filesUploaded, _filesExpired, _filesDeleted, _filesBlocked, _filesDownloaded, _fileDownloads, _fileDownloadAcks, _filesCount, _filesSize} =
-    B.unlines
+    foldMap
+      (<> "\n")
       [ "fromTime=" <> strEncode _fromTime,
         "filesCreated=" <> strEncode _filesCreated,
         "fileRecipients=" <> strEncode _fileRecipients,

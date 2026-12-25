@@ -17,10 +17,10 @@ module Simplex.Messaging.Notifications.Server.Store.Types
 
 import Control.Applicative (optional)
 import Control.Concurrent.STM
-import qualified Data.ByteString.Char8 as B
 import Data.Maybe (fromMaybe)
 import Data.Word (Word16)
 import qualified Simplex.Messaging.Crypto as C
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Notifications.Protocol (DeviceToken, NtfRegCode, NtfSubStatus, NtfSubscriptionId, NtfTokenId, NtfTknStatus, SMPQueueNtf)
 import Simplex.Messaging.Notifications.Server.Store (NtfSubData (..), NtfTknData (..))
@@ -57,7 +57,8 @@ mkTknRec NtfTknData {ntfTknId, token, tknStatus = status, tknVerifyKey, tknDhKey
 
 instance StrEncoding NtfTknRec where
   strEncode NtfTknRec {ntfTknId, token, tknStatus, tknVerifyKey, tknDhPrivKey = pk, tknDhSecret, tknRegCode, tknCronInterval, tknUpdatedAt} =
-    B.unwords
+    BB.joinWith
+      " "
       [ "tknId=" <> strEncode ntfTknId,
         "token=" <> strEncode token,
         "tokenStatus=" <> strEncode tknStatus,
@@ -110,7 +111,8 @@ mkSubRec NtfSubData {ntfSubId, smpQueue, notifierKey, tokenId, subStatus = statu
 
 instance StrEncoding NtfSubRec where
   strEncode NtfSubRec {ntfSubId, smpQueue, notifierKey, tokenId, subStatus, ntfServiceAssoc} =
-    B.unwords
+    BB.joinWith
+      " "
       [ "subId=" <> strEncode ntfSubId,
         "smpQueue=" <> strEncode smpQueue,
         "notifierKey=" <> strEncode notifierKey,

@@ -196,7 +196,7 @@ xftpServerCLI_ generateSite serveStaticFiles cfgPath logPath = do
                \\n\
                \[FILES]\n"
             <> ("path = " <> T.pack filesPath <> "\n")
-            <> ("storage_quota = " <> safeDecodeUtf8 (strEncode fileSizeQuota) <> "\n")
+            <> ("storage_quota = " <> safeDecodeUtf8 (buildBytes $ strEncode fileSizeQuota) <> "\n")
             <> "\n\
                \[INACTIVE_CLIENTS]\n\
                \# TTL and interval to check inactive clients\n\

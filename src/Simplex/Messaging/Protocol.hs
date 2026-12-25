@@ -208,6 +208,7 @@ module Simplex.Messaging.Protocol
     legacyEncodeServer,
     legacyServerP,
     legacyStrEncodeServer,
+    showServer,
     srvHostnamesSMPClientVersion,
     sndAuthKeySMPClientVersion,
     shortLinksSMPClientVersion,
@@ -270,7 +271,7 @@ import Data.Maybe (isJust, isNothing)
 import Data.String
 import Data.Text (Text)
 import qualified Data.Text as T
-import Data.Text.Encoding (decodeLatin1, encodeUtf8)
+import Data.Text.Encoding (decodeLatin1)
 import Data.Time.Clock.System (SystemTime (..), systemToUTCTime)
 import Data.Type.Equality
 import Data.Word (Word8, Word16)
@@ -282,6 +283,7 @@ import qualified Network.TLS as TLS
 import Simplex.Messaging.Agent.Store.DB (Binary (..), FromField (..), ToField (..), blobFieldDecoder)
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Names.Record
 import Simplex.Messaging.Parsers
@@ -538,7 +540,7 @@ type Signed = ByteString
 data RawTransmission = RawTransmission
   { authenticator :: ByteString, -- signature or encrypted transmission hash
     serviceSig :: Maybe (C.Signature 'C.Ed25519), -- optional second signature with the key of the client service
-    authorized :: ByteString, -- authorized transmission
+    authorized :: ~ByteString, -- authorized transmission
     sessId :: SessionId,
     corrId :: CorrId,
     entityId :: EntityId,
@@ -554,16 +556,16 @@ data TransmissionAuth
   deriving (Show)
 
 -- this encoding is backwards compatible with v6 that used Maybe C.ASignature instead of TransmissionAuth
-tEncodeAuth :: Bool -> Maybe TAuthorizations -> ByteString
+tEncodeAuth :: Bool -> Maybe TAuthorizations -> SizedBuilder
 tEncodeAuth serviceAuth = \case
   Nothing -> smpEncode B.empty
   Just (auth, sig)
-    | serviceAuth -> smpEncode (authBytes auth, sig)
-    | otherwise -> smpEncode (authBytes auth)
+    | serviceAuth -> lenPrefixed (authBuilder auth) <> smpEncode sig
+    | otherwise -> lenPrefixed (authBuilder auth)
   where
-    authBytes = \case
-      TASignature s -> C.signatureBytes s
-      TAAuthenticator (C.CbAuthenticator s) -> s
+    authBuilder = \case
+      TASignature s -> C.signatureBuilder s
+      TAAuthenticator (C.CbAuthenticator s) -> BB.bytes s
 
 decodeTAuthBytes :: ByteString -> Maybe (C.Signature 'C.Ed25519) -> Either String (Maybe TAuthorizations)
 decodeTAuthBytes s serviceSig
@@ -572,7 +574,7 @@ decodeTAuthBytes s serviceSig
   | otherwise = (\sig -> Just (TASignature sig, serviceSig)) <$> C.decodeSignature s
 
 -- | unparsed sent SMP transmission with signature.
-type SentRawTransmission = (Maybe TAuthorizations, ByteString)
+type SentRawTransmission = (Maybe TAuthorizations, SizedBuilder)
 
 -- | SMP queue ID for the recipient.
 type RecipientId = QueueId
@@ -730,7 +732,7 @@ newtype EncTransmission = EncTransmission ByteString
 
 encTransmissionNonce :: C.CbNonceI n => VersionSMP -> n -> C.CbNonce
 encTransmissionNonce v nonce
-  | v >= fwdNoncesSMPVersion = C.xorNonce (smpEncode v) nonce
+  | v >= fwdNoncesSMPVersion = C.xorNonce (buildBytes $ smpEncode v) nonce
   | otherwise = C.toCbNonce nonce
 
 data FwdTransmission = FwdTransmission
@@ -856,10 +858,10 @@ msgQuotaTag = "QUOTA"
 encodeRcvMsgBody :: RcvMsgBody -> C.MaxLenBS MaxRcvMessageLen
 encodeRcvMsgBody = \case
   RcvMsgBody {msgTs, msgFlags, msgBody} ->
-    let rcvMeta :: C.MaxLenBS 16 = C.unsafeMaxLenBS $ smpEncode (msgTs, msgFlags, ' ')
+    let rcvMeta :: C.MaxLenBS 16 = C.unsafeMaxLenBS . buildBytes $ smpEncode (msgTs, msgFlags, ' ')
      in C.appendMaxLenBS rcvMeta msgBody
   RcvMsgQuota {msgTs} ->
-    C.unsafeMaxLenBS $ msgQuotaTag <> " " <> smpEncode msgTs
+    C.unsafeMaxLenBS . buildBytes $ BB.bytes msgQuotaTag <> " " <> smpEncode msgTs
 
 data ClientRcvMsgBody
   = ClientRcvMsgBody
@@ -884,14 +886,16 @@ clientRcvMsgBodyP = msgQuotaP <|> msgBodyP
 instance StrEncoding Message where
   strEncode = \case
     Message {msgId, msgTs, msgFlags, msgBody} ->
-      B.unwords
+      BB.joinWith
+        " "
         [ strEncode msgId,
           strEncode msgTs,
           "flags=" <> strEncode msgFlags,
           strEncode msgBody
         ]
     MessageQuota {msgId, msgTs} ->
-      B.unwords
+      BB.joinWith
+        " "
         [ strEncode msgId,
           strEncode msgTs,
           "quota"
@@ -1163,7 +1167,7 @@ instance Encoding ClientMsgEnvelope where
     (cmHeader, cmNonce, Tail cmEncBody) <- smpP
     pure ClientMsgEnvelope {cmHeader, cmNonce, cmEncBody}
 
-data ClientMessage = ClientMessage PrivHeader ByteString
+data ClientMessage b = ClientMessage PrivHeader b
 
 data PrivHeader
   = PHConfirmation C.APublicAuthKey
@@ -1180,9 +1184,9 @@ instance Encoding PrivHeader where
       '_' -> pure PHEmpty
       _ -> fail "invalid PrivHeader"
 
-instance Encoding ClientMessage where
-  smpEncode (ClientMessage h msg) = smpEncode h <> msg
-  smpP = ClientMessage <$> smpP <*> A.takeByteString
+instance Encoding b => Encoding (ClientMessage b) where
+  smpEncode (ClientMessage h msg) = smpEncode h <> smpEncode msg
+  smpP = ClientMessage <$> smpP <*> smpP
 
 type SMPServer = ProtocolServer 'PSMP
 
@@ -1367,7 +1371,7 @@ instance Encoding BasicAuth where
   smpP = basicAuth <$?> smpP
 
 instance StrEncoding BasicAuth where
-  strEncode (BasicAuth s) = s
+  strEncode (BasicAuth s) = BB.bytes s
   strP = basicAuth <$?> A.takeWhile1 (/= '@')
 
 basicAuth :: ByteString -> Either String BasicAuth
@@ -1415,7 +1419,7 @@ instance FromJSON AProtoServerWithAuth where
 noAuthSrv :: ProtocolServer p -> ProtoServerWithAuth p
 noAuthSrv srv = ProtoServerWithAuth srv Nothing
 
-legacyEncodeServer :: ProtocolServer p -> ByteString
+legacyEncodeServer :: ProtocolServer p -> SizedBuilder
 legacyEncodeServer ProtocolServer {host, port, keyHash} =
   smpEncode (L.head host, port, keyHash)
 
@@ -1424,15 +1428,18 @@ legacyServerP = do
   (h, port, keyHash) <- smpP
   pure ProtocolServer {scheme = protocolTypeI @p, host = [h], port, keyHash}
 
-legacyStrEncodeServer :: ProtocolTypeI p => ProtocolServer p -> ByteString
+legacyStrEncodeServer :: ProtocolTypeI p => ProtocolServer p -> SizedBuilder
 legacyStrEncodeServer ProtocolServer {scheme, host, port, keyHash} =
   strEncodeServer scheme (strEncode $ L.head host) port keyHash Nothing
 
-strEncodeServer :: ProtocolTypeI p => SProtocolType p -> ByteString -> ServiceName -> C.KeyHash -> Maybe BasicAuth -> ByteString
+strEncodeServer :: ProtocolTypeI p => SProtocolType p -> SizedBuilder -> ServiceName -> C.KeyHash -> Maybe BasicAuth -> SizedBuilder
 strEncodeServer scheme host port keyHash auth_ =
   strEncode scheme <> "://" <> strEncode keyHash <> maybe "" ((":" <>) . strEncode) auth_ <> "@" <> host <> portStr
   where
-    portStr = B.pack $ if null port then "" else ':' : port
+    portStr = fromString $ if null port then "" else ':' : port
+
+showServer :: ProtocolServer p -> SizedBuilder
+showServer ProtocolServer {host, port} = strEncode host <> fromString (if null port then "" else ':' : port)
 
 serverStrP :: Parser (AProtocolServer, Maybe BasicAuth)
 serverStrP = do
@@ -1666,7 +1673,7 @@ data NameQuery = NQDomain SimplexDomain | NQHash LabelHash SimplexTLD
 
 instance Encoding NameQuery where
   smpEncode = \case
-    NQDomain d -> encodeUtf8 $ fullDomainName d
+    NQDomain d -> BB.text $ fullDomainName d
     NQHash h tld -> strEncode h <> strEncode tld
   smpP = NQHash <$> strP <*> strP <|> NQDomain <$> strP
 
@@ -1698,7 +1705,7 @@ instance StrEncoding ErrorType where
     SERVICE -> "SERVICE"
     CRYPTO -> "CRYPTO"
     QUOTA -> "QUOTA"
-    STORE e -> "STORE " <> encodeUtf8 e
+    STORE e -> "STORE " <> BB.text e
     NO_MSG -> "NO_MSG"
     LARGE_MSG -> "LARGE_MSG"
     EXPIRED -> "EXPIRED"
@@ -1800,7 +1807,7 @@ data BlockingReason = BRSpam | BRContent
 
 instance StrEncoding BlockingInfo where
   strEncode BlockingInfo {reason, notice} =
-    "reason=" <> strEncode reason <> maybe "" ((",notice=" <>) . LB.toStrict . J.encode) notice
+    "reason=" <> strEncode reason <> maybe "" ((",notice=" <>) . BB.lazyBytes . J.encode) notice
   strP = do
     reason <- "reason=" *> strP
     notice <- optional $ ",notice=" *> (JT.parseEither parseJSON <$?> J.json')
@@ -1833,7 +1840,7 @@ transmissionP THandleParams {sessionId, implySessId, serviceAuth} = do
   where
     trn authenticator serviceSig authorized = do
       sessId <- if implySessId then pure "" else smpP
-      let authorized' = if implySessId then smpEncode sessionId <> authorized else authorized
+      let authorized' = if implySessId then buildBytes (smpEncode sessionId <> BB.bytes authorized) else authorized
       corrId <- smpP
       entityId <- smpP
       command <- A.takeByteString
@@ -1875,7 +1882,7 @@ instance Protocol SMPVersion ErrorType BrokerMsg where
 
 class ProtocolMsgTag (Tag msg) => ProtocolEncoding v err msg | msg -> err, msg -> v where
   type Tag msg
-  encodeProtocol :: Version v -> msg -> ByteString
+  encodeProtocol :: Version v -> msg -> SizedBuilder
   protocolP :: Version v -> Tag msg -> Parser msg
   fromProtocolError :: ProtocolErrorType -> err
   checkCredentials :: Maybe TAuthorizations -> EntityId -> msg -> Either err msg
@@ -1917,7 +1924,7 @@ instance PartyI p => ProtocolEncoding SMPVersion ErrorType (Command p) where
     RFWD (EncFwdTransmission s) -> e (RFWD_, ' ', Tail s)
     RSLV q -> e (RSLV_, ' ', if v >= nameAvailSMPVersion then hashedQuery q else q)
     where
-      e :: Encoding a => a -> ByteString
+      e :: Encoding a => a -> SizedBuilder
       e = smpEncode
 
   protocolP v tag = (\(Cmd _ c) -> checkParty c) <$?> protocolP v (CT (sParty @p) tag)
@@ -2068,7 +2075,7 @@ instance ProtocolEncoding SMPVersion ErrorType BrokerMsg where
           NRRegistered {nameRecord} -> e (RNAME_, ' ', Tail $ LB.toStrict $ J.encode nameRecord)
           _ -> e (ERR_, ' ', NAME NOT_FOUND)
     where
-      e :: Encoding a => a -> ByteString
+      e :: Encoding a => a -> SizedBuilder
       e = smpEncode
       serviceResp tag n idsHash
         | v >= rcvServiceSMPVersion = e (tag, ' ', n, idsHash)
@@ -2182,7 +2189,7 @@ instance Encoding ErrorType where
     SERVICE -> "SERVICE"
     CRYPTO -> "CRYPTO"
     QUOTA -> "QUOTA"
-    STORE err -> "STORE " <> encodeUtf8 err
+    STORE err -> "STORE " <> BB.text err
     EXPIRED -> "EXPIRED"
     NO_MSG -> "NO_MSG"
     LARGE_MSG -> "LARGE_MSG"
@@ -2214,7 +2221,7 @@ instance Encoding NameErrorType where
   smpEncode = \case
     NO_RESOLVER -> "NO_RESOLVER"
     NOT_FOUND -> "NOT_FOUND"
-    RESOLVER e -> "RESOLVER " <> encodeUtf8 e
+    RESOLVER e -> "RESOLVER " <> BB.text e
   smpP =
     A.takeTill (== ' ') >>= \case
       "NO_RESOLVER" -> pure NO_RESOLVER
@@ -2295,8 +2302,8 @@ instance Encoding BrokerErrorType where
 
 instance StrEncoding BrokerErrorType where
   strEncode = \case
-    RESPONSE e -> "RESPONSE " <> encodeUtf8 (T.pack e)
-    UNEXPECTED e -> "UNEXPECTED " <> encodeUtf8 (T.pack e)
+    RESPONSE e -> "RESPONSE " <> BB.text (T.pack e)
+    UNEXPECTED e -> "UNEXPECTED " <> BB.text (T.pack e)
     TRANSPORT e -> "TRANSPORT " <> smpEncode e
     NETWORK _e -> "NETWORK" -- TODO once all upgrade: "NETWORK " <> strEncode e
     TIMEOUT -> "TIMEOUT"
@@ -2333,12 +2340,12 @@ instance Encoding NetworkError where
 
 instance StrEncoding NetworkError where
   strEncode = \case
-    NEConnectError e -> "CONNECT " <> encodeUtf8 (T.pack e)
-    NETLSError e -> "TLS " <> encodeUtf8 (T.pack e)
+    NEConnectError e -> "CONNECT " <> BB.text (T.pack e)
+    NETLSError e -> "TLS " <> BB.text (T.pack e)
     NEUnknownCAError -> "UNKNOWNCA"
     NEFailedError -> "FAILED"
     NETimeoutError -> "TIMEOUT"
-    NESubscribeError e -> "SUBSCRIBE " <> encodeUtf8 (T.pack e)
+    NESubscribeError e -> "SUBSCRIBE " <> BB.text (T.pack e)
   strP =
     A.takeTill (== ' ') >>= \case
       "CONNECT" -> NEConnectError <$> _textP
@@ -2362,7 +2369,7 @@ tPut th@THandle {params} = fmap concat . mapM tPutBatch . batchTransmissions par
       TBTransmissions s n _ -> replicate n <$> tPutLog th s
       TBTransmission s _ -> (: []) <$> tPutLog th s
 
-tPutLog :: Transport c => THandle v c p -> ByteString -> IO (Either TransportError ())
+tPutLog :: Transport c => THandle v c p -> SizedBuilder -> IO (Either TransportError ())
 tPutLog th s = do
   r <- tPutBlock th s
   case r of
@@ -2370,8 +2377,8 @@ tPutLog th s = do
     _ -> pure ()
   pure r
 
--- ByteString in TBTransmissions includes byte with transmissions count
-data TransportBatch r = TBTransmissions ByteString Int [r] | TBTransmission ByteString r | TBError TransportError r
+-- the builder in TBTransmissions includes byte with transmissions count
+data TransportBatch r = TBTransmissions SizedBuilder Int [r] | TBTransmission SizedBuilder r | TBError TransportError r
 
 batchTransmissions :: THandleParams v p -> NonEmpty (Either TransportError SentRawTransmission) -> [TransportBatch ()]
 batchTransmissions params = batchTransmissions' params . L.map (,())
@@ -2382,12 +2389,12 @@ batchTransmissions' THandleParams {blockSize, serviceAuth} ts =
   batchTransmissions_ blockSize $ L.map (first $ fmap $ tEncodeForBatch serviceAuth) ts
 
 -- | Pack encoded transmissions into batches
-batchTransmissions_ :: Int -> NonEmpty (Either TransportError ByteString, r) -> [TransportBatch r]
+batchTransmissions_ :: Int -> NonEmpty (Either TransportError SizedBuilder, r) -> [TransportBatch r]
 batchTransmissions_ bSize = addBatch . foldr addTransmission ([], 0, 0, [], [])
   where
     -- 19 = 2 bytes reserved for pad size + 1 for transmission count + 16 auth tag from block encryption
     bSize' = bSize - 19
-    addTransmission :: (Either TransportError ByteString, r) -> ([TransportBatch r], Int, Int, [ByteString], [r]) -> ([TransportBatch r], Int, Int, [ByteString], [r])
+    addTransmission :: (Either TransportError SizedBuilder, r) -> ([TransportBatch r], Int, Int, [SizedBuilder], [r]) -> ([TransportBatch r], Int, Int, [SizedBuilder], [r])
     addTransmission (t_, r) acc@(bs, !len, !n, ss, rs) = case t_ of
       Left e -> (TBError e r : addBatch acc, 0, 0, [], [])
       Right s
@@ -2395,44 +2402,44 @@ batchTransmissions_ bSize = addBatch . foldr addTransmission ([], 0, 0, [], [])
         | sLen <= bSize' -> (addBatch acc, sLen, 1, [s], [r])
         | otherwise -> (TBError TELargeMsg r : addBatch acc, 0, 0, [], [])
         where
-          sLen = B.length s
+          sLen = builderLength s
           len' = len + sLen
-    addBatch :: ([TransportBatch r], Int, Int, [ByteString], [r]) -> [TransportBatch r]
+    addBatch :: ([TransportBatch r], Int, Int, [SizedBuilder], [r]) -> [TransportBatch r]
     addBatch (bs, _len, n, ss, rs) = if n == 0 then bs else TBTransmissions b n rs : bs
       where
-        b = B.concat $ B.singleton (lenEncode n) : ss
+        b = BB.word8 (fromIntegral n) <> mconcat ss
 
-tEncode :: Bool -> SentRawTransmission -> ByteString
+tEncode :: Bool -> SentRawTransmission -> SizedBuilder
 tEncode serviceAuth (auth, t) = tEncodeAuth serviceAuth auth <> t
 {-# INLINE tEncode #-}
 
-tEncodeForBatch :: Bool -> SentRawTransmission -> ByteString
-tEncodeForBatch serviceAuth = smpEncode . Large . tEncode serviceAuth
+tEncodeForBatch :: Bool -> SentRawTransmission -> SizedBuilder
+tEncodeForBatch serviceAuth = largePrefixed . tEncode serviceAuth
 {-# INLINE tEncodeForBatch #-}
 
-tEncodeBatch1 :: Bool -> SentRawTransmission -> ByteString
-tEncodeBatch1 serviceAuth t = lenEncode 1 `B.cons` tEncodeForBatch serviceAuth t
+tEncodeBatch1 :: Bool -> SentRawTransmission -> SizedBuilder
+tEncodeBatch1 serviceAuth t = BB.word8 1 <> tEncodeForBatch serviceAuth t
 {-# INLINE tEncodeBatch1 #-}
 
 -- tForAuth is lazy to avoid computing it when there is no key to sign
-data TransmissionForAuth = TransmissionForAuth {tForAuth :: ~ByteString, tToSend :: ByteString}
+data TransmissionForAuth = TransmissionForAuth {tForAuth :: ~ByteString, tToSend :: SizedBuilder}
 
 encodeTransmissionForAuth :: ProtocolEncoding v e c => THandleParams v p -> Transmission c -> TransmissionForAuth
 encodeTransmissionForAuth THandleParams {thVersion = v, sessionId, implySessId} t =
-  TransmissionForAuth {tForAuth, tToSend = if implySessId then t' else tForAuth}
+  TransmissionForAuth {tForAuth = buildBytes forAuth, tToSend = if implySessId then t' else forAuth}
   where
-    tForAuth = smpEncode sessionId <> t'
+    forAuth = smpEncode sessionId <> t'
     t' = encodeTransmission_ v t
 {-# INLINE encodeTransmissionForAuth #-}
 
-encodeTransmission :: ProtocolEncoding v e c => THandleParams v p -> Transmission c -> ByteString
+encodeTransmission :: ProtocolEncoding v e c => THandleParams v p -> Transmission c -> SizedBuilder
 encodeTransmission THandleParams {thVersion = v, sessionId, implySessId} t =
   if implySessId then t' else smpEncode sessionId <> t'
   where
     t' = encodeTransmission_ v t
 {-# INLINE encodeTransmission #-}
 
-encodeTransmission_ :: ProtocolEncoding v e c => Version v -> Transmission c -> ByteString
+encodeTransmission_ :: ProtocolEncoding v e c => Version v -> Transmission c -> SizedBuilder
 encodeTransmission_ v (CorrId corrId, queueId, command) =
   smpEncode (corrId, queueId) <> encodeProtocol v command
 {-# INLINE encodeTransmission_ #-}

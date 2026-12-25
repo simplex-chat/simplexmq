@@ -23,7 +23,7 @@ import Control.Monad.Trans.Except (throwE)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Builder (Builder)
-import qualified Data.ByteString.Builder as BB
+import qualified Data.ByteString.Builder as BLD
 import qualified Data.ByteString.Lazy as LB
 import Data.ByteString.Short (ShortByteString)
 import Data.Functor (($>))
@@ -331,7 +331,7 @@ fileRecToCSV :: SenderId -> FileRec -> IO ByteString
 fileRecToCSV sId FileRec {fileInfo = FileInfo {sndKey, size, digest}, filePath, createdAt, expiresAt, fileStatus} = do
   path <- readTVarIO filePath
   status <- readTVarIO fileStatus
-  pure $ LB.toStrict $ BB.toLazyByteString $ mconcat (BB.char7 ',' `intersperse` fields path status) <> BB.char7 '\n'
+  pure $ LB.toStrict $ BLD.toLazyByteString $ mconcat (BLD.char7 ',' `intersperse` fields path status) <> BLD.char7 '\n'
   where
     fields path status =
       [ renderField (toField (Binary (unEntityId sId))),
@@ -346,7 +346,7 @@ fileRecToCSV sId FileRec {fileInfo = FileInfo {sndKey, size, digest}, filePath, 
 
 recipientToCSV :: RecipientId -> SenderId -> RcvPublicAuthKey -> ByteString
 recipientToCSV rId sId rKey =
-  LB.toStrict $ BB.toLazyByteString $ mconcat (BB.char7 ',' `intersperse` fields) <> BB.char7 '\n'
+  LB.toStrict $ BLD.toLazyByteString $ mconcat (BLD.char7 ',' `intersperse` fields) <> BLD.char7 '\n'
   where
     fields =
       [ renderField (toField (Binary (unEntityId rId))),
@@ -357,17 +357,17 @@ recipientToCSV rId sId rKey =
 renderField :: Action -> Builder
 renderField = \case
   Plain bld -> bld
-  Escape s -> BB.byteString s
-  EscapeByteA s -> BB.string7 "\\x" <> BB.byteStringHex s
-  EscapeIdentifier s -> BB.byteString s
+  Escape s -> BLD.byteString s
+  EscapeByteA s -> BLD.string7 "\\x" <> BLD.byteStringHex s
+  EscapeIdentifier s -> BLD.byteString s
   Many as -> mconcat (map renderField as)
 
 nullable :: Maybe Action -> Builder
 nullable = maybe mempty renderField
 
 quotedField :: Action -> Builder
-quotedField a = BB.char7 '"' <> escapeQuotes (renderField a) <> BB.char7 '"'
+quotedField a = BLD.char7 '"' <> escapeQuotes (renderField a) <> BLD.char7 '"'
   where
     escapeQuotes bld =
-      let bs = LB.toStrict $ BB.toLazyByteString bld
-       in BB.byteString $ B.concatMap (\c -> if c == '"' then "\"\"" else B.singleton c) bs
+      let bs = LB.toStrict $ BLD.toLazyByteString bld
+       in BLD.byteString $ B.concatMap (\c -> if c == '"' then "\"\"" else B.singleton c) bs

@@ -77,6 +77,7 @@ import Simplex.Messaging.Protocol
     serviceParty,
     partyServiceRole,
     queueIdsHash,
+    showServer,
   )
 import Simplex.Messaging.Session
 import Simplex.Messaging.TMap (TMap)
@@ -228,7 +229,7 @@ getSMPServerClient'' ca@SMPClientAgent {agentCfg, smpClients, smpSessions, worke
       r <- connectClient ca srv v `E.catches` clientHandlers
       case r of
         Right smp -> do
-          logInfo . decodeUtf8 $ "Agent connected to " <> showServer srv
+          logInfo . decodeUtf8 . buildBytes $ "Agent connected to " <> showServer srv
           let !owned = isOwnServer ca srv
               !c = (owned, smp)
           atomically $ do
@@ -250,7 +251,7 @@ getSMPServerClient'' ca@SMPClientAgent {agentCfg, smpClients, smpSessions, worke
 
 isOwnServer :: SMPClientAgent p -> SMPServer -> OwnServer
 isOwnServer SMPClientAgent {agentCfg} ProtocolServer {host} =
-  let srv = strEncode $ L.head host
+  let srv = buildBytes . strEncode $ L.head host
    in any (\s -> s == srv || B.cons '.' s `B.isSuffixOf` srv) (ownServerDomains agentCfg)
 
 -- | Run an SMP client for SMPClientVar
@@ -270,7 +271,7 @@ connectClient ca@SMPClientAgent {agentCfg, dbService, smpClients, smpSessions, m
     clientDisconnected :: SMPClient -> IO ()
     clientDisconnected smp = do
       removeClientAndSubs smp >>= serverDown
-      logInfo . decodeUtf8 $ "Agent disconnected from " <> showServer srv
+      logInfo . decodeUtf8 . buildBytes $ "Agent disconnected from " <> showServer srv
 
     removeClientAndSubs :: SMPClient -> IO (Maybe ServiceSub, Maybe (Map QueueId C.APrivateAuthKey))
     removeClientAndSubs smp = do
@@ -408,7 +409,7 @@ withSMP ca srv action = (getSMPServerClient' ca srv >>= action) `catchE` logSMPE
   where
     logSMPError :: SMPClientError -> ExceptT SMPClientError IO a
     logSMPError e = do
-      logInfo $ "SMP error (" <> safeDecodeUtf8 (strEncode srv) <> "): " <> tshow e
+      logInfo $ "SMP error (" <> safeDecodeUtf8 (buildBytes $ strEncode srv) <> "): " <> tshow e
       throwE e
 
 subscribeQueuesNtfs :: SMPClientAgent 'NotifierService -> SMPServer -> NonEmpty (NotifierId, NtfPrivateAuthKey) -> IO ()
@@ -522,10 +523,6 @@ activeClientSession' ca sessId srv = sameSess <$> tryReadSessVar srv (smpClients
 
 activeClientSession :: SMPClientAgent p -> SMPClient -> SMPServer -> STM Bool
 activeClientSession ca = activeClientSession' ca . sessionId . thParams
-
-showServer :: SMPServer -> ByteString
-showServer ProtocolServer {host, port} =
-  strEncode host <> B.pack (if null port then "" else ':' : port)
 
 addActiveSubs :: SMPClientAgent p -> SMPServer -> [(QueueId, (SessionId, C.APrivateAuthKey))] -> STM ()
 addActiveSubs = addSubsList_ . activeQueueSubs

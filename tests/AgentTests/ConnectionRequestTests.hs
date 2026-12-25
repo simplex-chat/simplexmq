@@ -125,7 +125,7 @@ testDhKey :: C.PublicKeyX25519
 testDhKey = "MCowBQYDK2VuAyEAjiswwI3O/NlS8Fk3HJUW870EY2bAwmttMBsvRB9eV3o="
 
 testDhKeyStr :: ByteString
-testDhKeyStr = strEncode testDhKey
+testDhKeyStr = buildBytes $ strEncode testDhKey
 
 connReqData :: ConnReqUriData
 connReqData =
@@ -234,7 +234,7 @@ url :: ByteString -> ByteString
 url = urlEncode True
 
 (==#) :: (StrEncoding a, HasCallStack) => a -> ByteString -> Expectation
-a ==# s = strEncode a `shouldBe` s
+a ==# s = buildBytes (strEncode a) `shouldBe` s
 
 (#==) :: (StrEncoding a, Eq a, Show a, HasCallStack) => a -> ByteString -> Expectation
 a #== s = strDecode s `shouldBe` Right a
@@ -288,7 +288,7 @@ connectionRequestTests =
       contactAddressV6 #== ("https://simplex.chat/contact#/?v=2-2&smp=" <> url queueStr)
       contactAddressClientData #==# ("simplex:/contact#/?v=6-8&smp=" <> url queueStr <> "&data=" <> url "{\"type\":\"group_link\", \"group_link_id\":\"abc\"}")
     it "should reject KEM ciphertext without KEM key in e2e params" $
-      strDecode @(RcvE2ERatchetParamsUri 'C.X448) (strEncode testE2ERatchetParams <> "&kem_ct=" <> strEncode (B.replicate 1039 '\0'))
+      strDecode @(RcvE2ERatchetParamsUri 'C.X448) (buildBytes $ strEncode testE2ERatchetParams <> "&kem_ct=" <> strEncode (B.replicate 1039 '\0'))
         `shouldSatisfy` isLeft
     it "should serialize / parse queue address, connection invitations and contact addresses as binary" $ do
       smpEncodingTest queue
@@ -379,7 +379,7 @@ connectionRequestTests =
       smpEncodingTest $ AgentRatchetInfo RatchetInfo {answeredKeyHash = Just "0123456789abcdef0123456789abcdef"}
   where
     smpEncodingTest :: (Encoding a, Eq a, Show a, HasCallStack) => a -> Expectation
-    smpEncodingTest a = smpDecode (smpEncode a) `shouldBe` Right a
+    smpEncodingTest a = smpDecode (buildBytes $ smpEncode a) `shouldBe` Right a
 
 shortSrv :: SMPServer
 shortSrv = SMPServer "smp.simplex.im" "" (C.KeyHash "")

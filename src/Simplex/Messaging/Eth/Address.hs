@@ -31,6 +31,7 @@ import Simplex.Messaging.Crypto (keccak256)
 import Simplex.Messaging.Crypto.BIP32 (ExtendedKey, derivePath_, xkKey)
 import qualified Simplex.Messaging.Crypto.Secp256k1 as S
 import Simplex.Messaging.Encoding (Encoding (..))
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 
 newtype Address = Address ByteString
@@ -38,7 +39,7 @@ newtype Address = Address ByteString
   deriving (ToJSON, FromJSON) via (StrJSON "Address" Address)
 
 instance StrEncoding Address where
-  strEncode = checksumAddress
+  strEncode = BB.bytes . checksumAddress
   strP = do
     _ <- optional $ A.string "0x"
     body <- A.takeWhile isHexDigit
@@ -50,10 +51,10 @@ instance StrEncoding Address where
       mixedCase s = BC.any isUpper s && BC.any isLower s
 
 instance Encoding Address where
-  smpEncode (Address a) = a
+  smpEncode (Address a) = BB.bytes a
   smpP = Address <$> A.take addressSize
 
-instance ToField Address where toField = toField . Binary . smpEncode
+instance ToField Address where toField = toField . Binary . buildBytes . smpEncode
 
 instance FromField Address where fromField = blobFieldDecoder smpDecode
 

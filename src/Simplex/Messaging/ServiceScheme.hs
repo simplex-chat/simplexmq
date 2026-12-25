@@ -9,8 +9,8 @@ module Simplex.Messaging.ServiceScheme
 
 import Control.Applicative (optional, (<|>))
 import qualified Data.Attoparsec.ByteString.Char8 as A
-import qualified Data.ByteString.Char8 as B
 import Data.Functor (($>))
+import Data.String (fromString)
 import Network.Socket (ServiceName)
 import Simplex.Messaging.Encoding.String (StrEncoding (..))
 import Simplex.Messaging.Transport.Client (TransportHost (..))
@@ -32,10 +32,10 @@ data SrvLoc = SrvLoc TransportHost ServiceName
 instance StrEncoding SrvLoc where
   strEncode (SrvLoc host port)
     | null port = strEncode host
-    | otherwise = h <> B.pack (':' : port)
+    | otherwise = h <> fromString (':' : port)
     where
       h = case host of
-        THIPv6 _ -> ('[' `B.cons` strEncode host) `B.snoc` ']'
+        THIPv6 _ -> "[" <> strEncode host <> "]"
         _ -> strEncode host
   strP = SrvLoc <$> strP <*> (port <|> pure "")
     where

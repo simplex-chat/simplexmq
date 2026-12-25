@@ -227,7 +227,7 @@ instance FilePartyI p => ProtocolEncoding XFTPVersion XFTPErrorType (FileCommand
     FACK -> e FACK_
     PING -> e PING_
     where
-      e :: Encoding a => a -> ByteString
+      e :: Encoding a => a -> SizedBuilder
       e = smpEncode
 
   protocolP v tag = (\(FileCmd _ c) -> checkParty c) <$?> protocolP v (FCT (sFileParty @p) tag)
@@ -336,7 +336,7 @@ instance ProtocolEncoding XFTPVersion XFTPErrorType FileResponse where
       _ -> e (FRErr_, ' ', err)
     FRPong -> e FRPong_
     where
-      e :: Encoding a => a -> ByteString
+      e :: Encoding a => a -> SizedBuilder
       e = smpEncode
 
   protocolP v = \case
