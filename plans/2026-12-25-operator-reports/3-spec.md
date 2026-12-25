@@ -144,7 +144,7 @@ A new reported queue is inserted with `last_report_id` 0, and the insertion of i
 | `QueueStore/Postgres/Migrations.hs`, `server_schema.sql` | migration above |
 | `StoreLog/ReadWrite.hs` | pending queues during restore |
 | `Web/Reports.hs` | `ACAddLink` with reason, `ACBlockLink`, `reportReason` |
-| `admin.js`, `reports.css` | Reason field on Add links, preselected Block reason, "Operator" in reports, deletion in every list |
+| `admin.js` | Reason field on Add links, preselected Block reason, "Operator" in reports, deletion in every list |
 
 ## 7. Tests
 
