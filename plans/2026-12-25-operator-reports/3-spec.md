@@ -193,7 +193,7 @@ flowchart TD
   D --> E[add last_report_id, set to the newest link, add the foreign key]
 ```
 
-The down migration gives each link its own row of `queue_reports`: the first link keeps the row, every further link gets a copy; a report without links is deleted.
+The down migration gives each link its own row of `queue_reports`, with new IDs above all report IDs, ordered by report ID; `status_report_id` of each queue becomes the newest of its rows whose report ID was not above the old `status_report_id`, or 0; the sequence is set above the new IDs; `report_count` and `new_report_count` are kept; a report without links is deleted.
 
 A new reported queue is inserted with `last_report_id` 0, and its first link sets it in the same transaction. Each added link sets `last_report_id`; the deletion of a report sets it to the newest remaining link of each of its queues, or deletes a queue left without links.
 

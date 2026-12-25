@@ -87,10 +87,16 @@ import Util
 import Web.Embedded (embeddedContent)
 #if defined(dbServerPostgres)
 import CoreTests.MsgStoreTests (testPostgresStoreCfg, testPostgresStoreConfig)
+import Database.PostgreSQL.Simple (Only (..))
+import qualified Database.PostgreSQL.Simple as DB
 import SMPClient (postgresStoreType)
+import Simplex.Messaging.Agent.Store.Postgres.Common (withTransaction)
+import qualified Simplex.Messaging.Agent.Store.Postgres.Migrations as Migrations
+import Simplex.Messaging.Agent.Store.Shared (Migration (..), MigrationsToRun (..), toDownMigration)
 import Simplex.Messaging.Server.MsgStore.Postgres (PostgresMsgStoreCfg (..), PostgresQueue)
-import Simplex.Messaging.Server.QueueStore.Postgres (getAllQueueReports)
+import Simplex.Messaging.Server.QueueStore.Postgres (PostgresQueueStore (..), getAllQueueReports)
 import Simplex.Messaging.Server.QueueStore.Postgres.Config (PostgresStoreCfg (..))
+import Simplex.Messaging.Server.QueueStore.Postgres.Migrations (serverMigrations)
 #endif
 
 reportsTests :: Spec
@@ -110,6 +116,7 @@ reportsTests = do
   describe "postgres store" $ do
     storeTests testPostgresStoreConfig
     it "should export reports of deleted queues and keep them when queues are removed" testRemovedQueueReports
+    it "should keep new reports and counts after the down migration" testDownMigration
     serverTests postgresStoreType
 #endif
   where
@@ -835,6 +842,42 @@ testRemovedQueueReports = withMsgStore testPostgresStoreConfig {queueStoreCfg = 
   let removedQueue = (newReportedQueue rqId (recipientId q) qr (testLink 1) RSNew $ seconds 1000) {queueRecipientId = Nothing, reportCount = 1, newReportCount = 1}
   reportedQueue st rqId `shouldReturn` Just removedQueue
   reportComments <$> queueReports st rqId `shouldReturn` ["removed queue"]
+
+testDownMigration :: HasTestEnv => IO ()
+testDownMigration = withMsgStore testPostgresStoreConfig $ \st -> do
+  g <- C.newRandom
+  (q1, _) <- newQueue st g 1
+  (q2, _) <- newQueue st g 2
+  (q3, _) <- newQueue st g 3
+  sharedId <- addReport st q1 (testLink 1) $ queueReport Nothing "shared" 1000
+  linkReport st q2 (testLink 2) sharedId
+  rq1 <- reportedQueueIdOf st $ recipientId q1
+  rq2 <- reportedQueueIdOf st $ recipientId q2
+  setStatus st rq1 RSDismissed 1001
+  addReport_ st q1 (testLink 1) $ queueReport Nothing "after dismiss" 1002
+  setStatus st rq2 RSReview 1003
+  laterId <- addReport st q2 (testLink 2) $ queueReport Nothing "after review" 1004
+  linkReport st q3 (testLink 3) laterId
+  rq3 <- reportedQueueIdOf st $ recipientId q3
+  let db = dbStore $ queueStore st
+  [m] <- pure $ filter (\Migration {name} -> name == "20261225_operator_reports") serverMigrations
+  Just downMigration <- pure $ toDownMigration m
+  Migrations.run db Nothing $ MTRDown [downMigration]
+  rows <-
+    withTransaction db $ \c ->
+      DB.query_
+        c
+        "SELECT r.reported_queue_id, q.queue_report_id > r.status_report_id, q.comment, r.report_count, r.new_report_count FROM queue_reports q JOIN reported_queues r ON r.reported_queue_id = q.reported_queue_id ORDER BY r.reported_queue_id, q.queue_report_id"
+  rows
+    `shouldBe` [ (rq1, False, "shared" :: Text, 2 :: Int, 1 :: Int),
+                 (rq1, True, "after dismiss", 2, 1),
+                 (rq2, False, "shared", 2, 1),
+                 (rq2, True, "after review", 2, 1),
+                 (rq3, True, "after review", 1, 1)
+               ]
+  withTransaction db (\c -> DB.query_ c "SELECT nextval(pg_get_serial_sequence('queue_reports', 'queue_report_id')) > MAX(queue_report_id) FROM queue_reports") `shouldReturn` [Only True]
+  Migrations.run db Nothing $ MTRUp [m]
+  reportCounts st rq1 `shouldReturn` Just (RLReported, 2, 1)
 #endif
 
 withStoreLog :: HasTestEnv => (STMMsgStore -> IO a) -> IO a

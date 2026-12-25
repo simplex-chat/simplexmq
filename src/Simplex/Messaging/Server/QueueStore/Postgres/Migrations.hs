@@ -1330,16 +1330,31 @@ ALTER TABLE reported_queues DROP COLUMN last_report_id;
 
 ALTER TABLE queue_reports ADD COLUMN reported_queue_id BIGINT;
 
-UPDATE queue_reports q
-SET reported_queue_id = (SELECT MIN(l.reported_queue_id) FROM queue_report_queues l WHERE l.queue_report_id = q.queue_report_id);
-
-INSERT INTO queue_reports (reported_queue_id, reason, comment, reported_at, from_admin)
-SELECT l.reported_queue_id, q.reason, q.comment, q.reported_at, q.from_admin
+CREATE TEMPORARY TABLE downgraded_reports AS
+SELECT
+  l.reported_queue_id,
+  l.queue_report_id AS linked_report_id,
+  m.max_report_id + ROW_NUMBER() OVER (ORDER BY l.queue_report_id, l.reported_queue_id) AS queue_report_id
 FROM queue_report_queues l
-JOIN queue_reports q ON q.queue_report_id = l.queue_report_id
-WHERE l.reported_queue_id != q.reported_queue_id;
+CROSS JOIN (SELECT COALESCE(MAX(queue_report_id), 0) AS max_report_id FROM queue_reports) m;
+
+INSERT INTO queue_reports (queue_report_id, reported_queue_id, reason, comment, reported_at, from_admin)
+OVERRIDING SYSTEM VALUE
+SELECT d.queue_report_id, d.reported_queue_id, q.reason, q.comment, q.reported_at, q.from_admin
+FROM downgraded_reports d
+JOIN queue_reports q ON q.queue_report_id = d.linked_report_id;
+
+UPDATE reported_queues r
+SET status_report_id = COALESCE(
+  (SELECT MAX(d.queue_report_id) FROM downgraded_reports d WHERE d.reported_queue_id = r.reported_queue_id AND d.linked_report_id <= r.status_report_id),
+  0
+);
+
+DROP TABLE downgraded_reports;
 
 DELETE FROM queue_reports WHERE reported_queue_id IS NULL;
+
+SELECT setval(pg_get_serial_sequence('queue_reports', 'queue_report_id'), COALESCE(MAX(queue_report_id), 0) + 1, false) FROM queue_reports;
 
 ALTER TABLE queue_reports ALTER COLUMN reported_queue_id SET NOT NULL;
 ALTER TABLE queue_reports ADD CONSTRAINT queue_reports_reported_queue_id_fkey FOREIGN KEY (reported_queue_id) REFERENCES reported_queues ON DELETE CASCADE;
