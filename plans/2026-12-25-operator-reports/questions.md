@@ -2,9 +2,12 @@
 
 Q8 and Q10 to Q20 are numbered as on the design page. Each one marked "built" is built as recommended and needs confirmation before the merge; another answer changes the pull request.
 
+## Decided
+
+- Q8. Pull requests. Decided by sh on 2026-12-25: one pull request with the reports changes and the webhook (D5).
+
 ## Built as recommended
 
-- Q8. Pull requests. Built: this one has the reports changes; the webhook is a later one.
 - Q10. Schema rule (D1). Built: `reported_queues.last_report_id BIGINT NOT NULL` with a foreign key `(reported_queue_id, last_report_id)` to `queue_reports (reported_queue_id, queue_report_id)`, checked at commit; a unique constraint on these columns of `queue_reports`; the memory store keeps reports as `NonEmpty`. Option: a constraint trigger checked at commit.
 - Q11. Delete of the last report, and Delete all reports. Built: the reported queue is deleted with them in every list; a blocked queue stays blocked and leaves the Blocked list. Option: the last report cannot be deleted. This replaces R8 and D33 of the plan of 2026-12-19, where a blocked link stays in Blocked when its reports are deleted.
 - Q12. Report of the operator (D4). Built: reason chosen on Add links; shown as "Operator". Option: no reason (Other).

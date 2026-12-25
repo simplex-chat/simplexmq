@@ -157,4 +157,4 @@ A new reported queue is inserted with `last_report_id` 0, and the insertion of i
 
 ## 8. Order of work
 
-One pull request with these changes; the webhook is a later pull request (Q8).
+One pull request with these changes and the webhook (D5); the reports changes are committed first.
