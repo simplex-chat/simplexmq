@@ -78,7 +78,8 @@ Report:
 | form on `/report` | one report, linked to every accepted queue of the form |
 | Review all, Block all, Block selected | one report of the operator, linked to every queue of the action |
 | Review or Block of one link | one report of the operator with one link |
-| its last link removed | report kept without links |
+| its last link removed by Remove from all reports | report kept without links |
+| its last link removed by the limit of 200 links of a queue | report deleted |
 | Delete report | report and all its links deleted |
 
 ## 3. Flows
@@ -226,7 +227,8 @@ The import from a store log sets the identity of `queue_reports` above every rep
 | R8 | `testSharedReports`, `testReportForms`, `testAddLinks` |
 | R9 | `testAddAndDeleteReports`, `testAdminCommands`, store log case of `RUNLINK` |
 | R10 | `testDeleteReports`, `testReportForms`, store log case of `RDROP` |
-| R11 | `testReportLimit`, `testReportForms`, store log case of a report without queues |
+| R11 | `testReportForms`, store log case of a report without queues |
+| R14 | `testReportLimit`, `testStoreLogRestart`, store log cases of the oldest link above the limit |
 | R12 | `testReportPage` |
 
 ## 8. Order of work

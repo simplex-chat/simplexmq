@@ -632,9 +632,9 @@ insertQueueReport db rId qr link = \case
             |]
             (reportId, rqId, rqId)
       pure (created_, rqId, rq_, reportId)
-    dropOldLink rqId reportId t =
-      void $
-        DB.execute
+    dropOldLink rqId reportId t = do
+      dropped <-
+        DB.query
           db
           [sql|
             DELETE FROM queue_report_queues
@@ -648,8 +648,11 @@ insertQueueReport db rId qr link = \case
                 LIMIT 1
               )
               AND (SELECT COUNT(1) FROM queue_report_queues WHERE reported_queue_id = ?) > ?
+            RETURNING queue_report_id
           |]
           (rqId, rqId, reportId, t - oldReportAge, rqId, maxQueueReports)
+      forM_ dropped $ \(Only droppedId) ->
+        void $ DB.execute db "DELETE FROM queue_reports WHERE queue_report_id = ? AND NOT EXISTS (SELECT 1 FROM queue_report_queues WHERE queue_report_id = ?)" (droppedId :: QueueReportId, droppedId)
 
 lockReportedQueue :: DB.Connection -> ReportedQueueId -> IO (Either ErrorType ReportedQueue)
 lockReportedQueue db rqId = firstRow id AUTH $ DB.query db (reportedQueueQuery <> " WHERE reported_queue_id = ? FOR UPDATE") (Only rqId)

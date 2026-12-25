@@ -554,11 +554,17 @@ storeLink st rq@ReportedQueue {reportedQueueId = rqId, reportCount, newReportCou
             if length rIds < maxQueueReports
               then pure Nothing
               else droppedReport reportedAt . catMaybes <$> mapM (linkedReport st) rIds
-          forM_ dropped_ $ \dId -> TM.adjust (second $ S.delete rqId) dId $ storedReports st
+          forM_ dropped_ $ \dId -> TM.update unlinkDropped dId $ storedReports st
           TM.adjust (second $ S.insert rqId) rId $ storedReports st
           let (newer, older) = span (> rId) $ maybe rIds (\dId -> filter (/= dId) rIds) dropped_
               rq' = rq {reportCount = reportCount + 1, newReportCount = if isNewReport rq rId then newReportCount + 1 else newReportCount}
           True <$ restoreReportedQueue st rq' (foldr L.cons (rId :| older) newer)
+  where
+    unlinkDropped (r, rqIds)
+      | S.null rqIds' = Nothing
+      | otherwise = Just (r, rqIds')
+      where
+        rqIds' = S.delete rqId rqIds
 
 linkedReport :: STMQueueStore q -> QueueReportId -> STM (Maybe (QueueReportId, QueueReport))
 linkedReport st rId = fmap ((rId,) . fst) <$> TM.lookup rId (storedReports st)

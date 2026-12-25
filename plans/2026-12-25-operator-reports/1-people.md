@@ -58,9 +58,9 @@ Report:
 stateDiagram-v2
   [*] --> Linked: form on /report, or action of the operator
   Linked --> Linked: a further queue linked, or a queue removed
-  Linked --> NoLinks: last queue removed
+  Linked --> NoLinks: last queue removed by Remove from all reports
   NoLinks --> [*]: Delete report
-  Linked --> [*]: Delete report
+  Linked --> [*]: Delete report, or last link removed by the limit of 200 links
 ```
 
 ## 5. Rules
@@ -75,9 +75,10 @@ stateDiagram-v2
 - R8 (U4; D17, D18). A report has one or more queues, and a queue can be in several reports; `#report=<id>` shows a report and its links.
 - R9 (D21, D22). "Remove from all reports" on a queue's page removes the queue from all its reports; the reports stay, and a blocked queue stays blocked.
 - R10 (D21, D23). A report is deleted only on its page, for all its queues; a queue left without reports leaves the lists.
-- R11 (D20). A report without queues is kept.
+- R11 (D20). A report left without queues by "Remove from all reports" is kept.
 - R12 (D16). A report has up to 20 links.
 - R13 (D24). Visible texts call a submission a "report" and mark a report of the operator "Operator".
+- R14 (D25). The limit of 200 links of a queue deletes a report whose last link it removes.
 
 Behaviour that follows from the recommended answers, built and awaiting confirmation, is in questions.md.
 

@@ -87,12 +87,7 @@ readQueueStore tty mkQ f st = do
               errPfx = "STORE: getCreateService, stored service " <> decodeLatin1 (strEncode serviceId) <> ", "
           QueueService qId (ASP party) serviceId -> withQueue qId "QueueService" $ \q -> setQueueService st q party serviceId
           SetReportedQueue rq@ReportedQueue {reportedQueueId = rqId} -> atomically $ unlessM (updateReportedQueue st rq) $ TM.insert rqId rq pending
-          AddReport rqId rId r -> atomically $ do
-            restoreReport st rId r
-            linked <- linkedIds rqId
-            linkReport rqId rId
-            linked' <- linkedIds rqId
-            forM_ (filter (`notElem` linked') linked) $ \dId -> TM.delete dId $ storedReports st
+          AddReport rqId rId r -> atomically $ restoreReport st rId r >> linkReport rqId rId
           SetReportStatus rqId status ts rId n n' -> atomically $ do
             TM.adjust (restoredStatus status ts rId n n') rqId pending
             restoreReportStatus st rqId status ts rId n n'
@@ -116,8 +111,6 @@ readQueueStore tty mkQ f st = do
           TM.lookup rqId pending >>= \case
             Just rq -> whenM (restoreFirstLink st rq rId) $ TM.delete rqId pending
             Nothing -> void $ restoreLink st rqId rId
-        linkedIds :: ReportedQueueId -> STM [QueueReportId]
-        linkedIds rqId = maybe [] (L.toList . snd) <$> TM.lookup rqId (reports st)
         keepPending :: ReportedQueueId -> ReportedQueue -> STM ()
         keepPending rqId rq = unlessM (TM.member rqId $ reports st) $ TM.insert rqId rq pending
         printError :: String -> IO ()

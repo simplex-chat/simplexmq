@@ -23,14 +23,12 @@ Q8 and Q10 to Q20 are numbered as on the design page. Each question below "Built
 - Q36. Page of a report. Decided by ep on 2026-12-25: `#report=<id>` shows the report and its links (D18).
 - Q37. Review all and Block all on Add links. Decided by ep on 2026-12-25: one report of the operator (D19).
 - Q45. Delete all reports. Decided by ep on 2026-12-25: replaced by "Remove from all reports" on the queue's page (D21, D22).
+- Q54. Storage of reports without links. Decided by sh on 2026-12-25: when the limit of 200 links of a queue removes the last link of a report, the report is deleted (D25).
 
 ## Built, unconfirmed
 
-Escalated, with an effect on security:
+Reports without links:
 
-- Q54. Storage of reports without links. A queue keeps up to 200 links; above that, the oldest link without a comment is removed, and by D20 its report stays. Before this change that report was deleted, so the reports of one queue were bounded. Now each form on `/report` adds a report that stays after its link is removed, so the store grows with every form, limited only by the rate limit of `/report`. Built: as D20 says, the report stays. Options:
-  - the removal of the oldest link deletes a report that it leaves without links; a report left without links by "Remove from all reports" stays (recommended);
-  - a limit on the number of reports without links on the server.
 - Q55. A report without links is found only by its address `#report=<id>`. Built: no list of such reports. Option: a list of reports without links.
 
 Admin page:

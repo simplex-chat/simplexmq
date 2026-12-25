@@ -626,11 +626,21 @@ testReportLimit :: (HasTestEnv, MsgStoreClass s) => s -> IO ()
 testReportLimit st = do
   g <- C.newRandom
   (q, _) <- newQueue st g 1
-  reportIds <- forM [1 .. maxQueueReports + 5] $ \i -> addReport st q (testLink 1) $ queueReport Nothing (if i == 100 then "" else tshow i) (1000 + fromIntegral i)
+  (q2, _) <- newQueue st g 2
+  reportIds <- forM [1 .. maxQueueReports + 5] $ \i -> do
+    reportId <- addReport st q (testLink 1) $ queueReport Nothing (if i == 100 then "" else tshow i) (1000 + fromIntegral i)
+    when (i `elem` sharedReports) $ linkReport st q2 (testLink 2) reportId
+    pure reportId
   rqId <- reportedQueueIdOf st $ recipientId q
+  rqId2 <- reportedQueueIdOf st $ recipientId q2
   reportCounts st rqId `shouldReturn` Just (RLNew, maxQueueReports + 5, maxQueueReports + 5)
   reportComments <$> queueReports st rqId `shouldReturn` map (\i -> if i == 100 then "" else tshow i) [maxQueueReports + 5, maxQueueReports + 4 .. 6]
-  forM_ (zip [1 :: Int .. 5] reportIds) $ \(i, reportId) -> reportQueues st reportId `shouldReturn` Just (queueReport Nothing (tshow i) (1000 + fromIntegral i), [])
+  forM_ (zip [1 .. 5] reportIds) $ \(i, reportId) ->
+    reportQueues st reportId `shouldReturn` (if i `elem` sharedReports then Just (queueReport Nothing (tshow i) (1000 + fromIntegral i), [rqId2]) else Nothing)
+  map fst <$> queueReports st rqId2 `shouldReturn` [reportIds !! 3, reportIds !! 1]
+  reportCounts st rqId2 `shouldReturn` Just (RLNew, 2, 2)
+  where
+    sharedReports = [2, 4] :: [Int]
 
 testDropWithoutComment :: (HasTestEnv, MsgStoreClass s) => s -> IO ()
 testDropWithoutComment st = do
@@ -749,7 +759,7 @@ testStoreLogRestart = do
     reportQueues st sharedId `shouldReturn` Just (queueReport (Just BRContent) "shared" 2008, [rq6, rq7])
     expected <- forM [rq1, rq2, rq4, rq5, rq6, rq7, rq9] $ \rqId -> (rqId,,) <$> reportedQueue st rqId <*> queueReports st rqId
     storedBefore <- readTVarIO $ storedReports qs
-    M.size (M.filter (S.null . snd) storedBefore) `shouldBe` 8
+    M.size (M.filter (S.null . snd) storedBefore) `shouldBe` 2
     pure (expected, storedBefore, rq3, recipientId q3, rq9, recipientId q9)
   replicateM_ 3 $ withStoreLog $ \st -> do
     forM_ expected $ \(rqId, rq, rs) -> do

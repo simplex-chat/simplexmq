@@ -25,6 +25,7 @@ Reports:
 - D22. That action removes the queue from all its reports at once; its confirmation says that the link leaves the lists and that a blocked link stays blocked. 2026-12-25, ep, conversation, message 54555.
 - D23. The deletion of a report removes all its links; every queue left without reports loses its record. 2026-12-25, ep, conversation, message 54559.
 - D24. Tables and code keep their names. Visible texts never say "queue report": a submission is a "report", "user report" is said only where needed, and a report of the operator is marked "Operator". 2026-12-25, ep, conversation, messages 54541 and 54546.
+- D25 (Q54). When the limit of 200 links of a queue removes the last link of a report, that report is deleted, as before this change; a report left without links by "Remove from all reports" stays (D20). 2026-12-25, sh, conversation.
 
 Delivery:
 

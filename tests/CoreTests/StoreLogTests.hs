@@ -186,6 +186,24 @@ storeLogTests =
             state = M.fromList [(rId, qr)]
           },
         SLTC
+          { name = "delete the report of the oldest link above the limit",
+            saved = [CreateQueue rId qr, SetReportedQueue rq] <> concat [[CreateReport (fromIntegral i) $ report Nothing "" (1000 + fromIntegral i), LinkReport 1 (fromIntegral i)] | i <- [1 .. maxQueueReports + 1]],
+            compacted = [CreateQueue rId qr] <> [CreateReport (fromIntegral i) $ report Nothing "" (1000 + fromIntegral i) | i <- [2 .. maxQueueReports + 1]] <> [SetReportedQueue rq] <> [LinkReport 1 (fromIntegral i) | i <- [2 .. maxQueueReports + 1]] <> [SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 (maxQueueReports + 1) (maxQueueReports + 1)],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
+          { name = "keep the report of the oldest link above the limit linked to another queue",
+            saved = createQueues <> [CreateReport 1 r1, SetReportedQueue rq, LinkReport 1 1, SetReportedQueue rq', LinkReport 2 1] <> concat [[CreateReport (fromIntegral i) $ report Nothing "" (1000 + fromIntegral i), LinkReport 1 (fromIntegral i)] | i <- [2 .. maxQueueReports + 1]],
+            compacted =
+              createQueues
+                <> [CreateReport 1 r1]
+                <> [CreateReport (fromIntegral i) $ report Nothing "" (1000 + fromIntegral i) | i <- [2 .. maxQueueReports + 1]]
+                <> [SetReportedQueue rq]
+                <> [LinkReport 1 (fromIntegral i) | i <- [2 .. maxQueueReports + 1]]
+                <> [SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 (maxQueueReports + 1) (maxQueueReports + 1), SetReportedQueue rq', LinkReport 2 1, SetReportStatus 2 RSNew (RoundedSystemTime 1000) 0 1 1],
+            state = M.fromList [(rId, qr), (rId', qr')]
+          },
+        SLTC
           { name = "add report of operator",
             saved = [CreateQueue rId qr, CreateReport 1 $ adminReport (Just BRContent) 1000, SetReportedQueue rq, LinkReport 1 1, SetReportStatus 1 RSReview (RoundedSystemTime 1000) 1 1 0],
             compacted = [CreateQueue rId qr, CreateReport 1 $ adminReport (Just BRContent) 1000, SetReportedQueue rq {reportStatus = RSReview, statusReportId = 1}, LinkReport 1 1, SetReportStatus 1 RSReview (RoundedSystemTime 1000) 1 1 0],
