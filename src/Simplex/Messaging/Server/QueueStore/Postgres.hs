@@ -721,7 +721,7 @@ batchInsertReports rs rqs toStore = do
   withTransaction (dbStore toStore) $ \db -> do
     void $ DB.executeMany db "INSERT INTO queue_reports (queue_report_id, reason, comment, reported_at, from_admin) OVERRIDING SYSTEM VALUE VALUES (?, ?, ?, ?, ?)" $ map reportToRow rs
     forM_ rqs $ \(rq, rIds) -> do
-      [Only rqId] <- DB.query db (insertReportedQueueQuery <> " RETURNING reported_queue_id") $ reportedQueueToRow rq
+      [Only (rqId :: ReportedQueueId)] <- DB.query db (insertReportedQueueQuery <> " RETURNING reported_queue_id") $ reportedQueueToRow rq
       DB.executeMany db "INSERT INTO queue_report_queues (reported_queue_id, queue_report_id) VALUES (?, ?)" $ map (rqId,) $ toList rIds
     void $ DB.execute_ db "UPDATE reported_queues r SET last_report_id = (SELECT MAX(l.queue_report_id) FROM queue_report_queues l WHERE l.reported_queue_id = r.reported_queue_id)"
     void (DB.query_ db "SELECT setval(pg_get_serial_sequence('queue_reports', 'queue_report_id'), GREATEST((SELECT COALESCE(MAX(queue_report_id), 0) FROM queue_reports), (SELECT COALESCE(MAX(status_report_id), 0) FROM reported_queues)) + 1, false)" :: IO [Only Int64])
