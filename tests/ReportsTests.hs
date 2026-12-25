@@ -1383,6 +1383,8 @@ testAddLinks msType = withReportsServer msType $ \env w -> withLinkAgent $ \a ->
   let st = msgStore env
   (full, contact) <- createContactLinks a contactData
   group <- createContactLink a groupData
+  relay <- createContactLink a compressedData
+  channel <- createContactLink a contactData
   contactId <- queueIdOf st contact
   groupId <- queueIdOf st group
   let reportedOf rId = fmap (\rq@ReportedQueue {link, reportCount, newReportCount} -> (link, reportList rq, reportCount, newReportCount)) <$> recipientReportedQueue st rId
@@ -1434,8 +1436,6 @@ testAddLinks msType = withReportsServer msType $ \env w -> withLinkAgent $ \a ->
   cmd (ACAddLink (CLShort contact) (Just BRSpam) "" Nothing) `shouldReturn` ARError AENotFound
   cmd (ACBlock (CLShort contact) (withoutNotice BRSpam) "" Nothing) `shouldReturn` ARError AENotFound
 
-  relay <- createContactLink a compressedData
-  channel <- createContactLink a contactData
   (relayQ, _) <- linkQueue st relay
   channelId <- queueIdOf st channel
   sendReports st Nothing [CLShort relay] `shouldReturn` [RRAccepted]
