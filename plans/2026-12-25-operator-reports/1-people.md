@@ -14,9 +14,10 @@ A link added by the operator on Add links has no report and no date. A reported 
 
 | Place | Change |
 |---|---|
-| Add links | a Reason field; Review and Block add a report of the operator |
-| Reports of a link | a report of the operator is marked "Operator" |
-| Block dialog | the reason of the reports is preselected |
+| Add links | Reason and Comment fields; Review and Block add a report of the operator |
+| Reports of a link | a report of the operator is marked "Operator"; each report opens its own page |
+| Report page | the report and every queue it names, with their actions |
+| Block dialog | the reason of the reports is preselected; a Comment field; every block adds a report of the operator |
 | Admin JSON | `fromAdmin` in each report |
 
 ## 4. Flows
@@ -28,11 +29,14 @@ sequenceDiagram
   actor O as Operator
   participant P as admin.js
   participant S as smp-server
-  O->>P: links, Reason
-  P->>S: addLink [link, reason]
-  S->>S: report of the operator, status In review
-  O->>P: Block, reason in the dialog
-  P->>S: blockLink [link, info]
+  O->>P: links, Reason, Comment
+  P->>S: addLink [link, reason, comment, null]
+  S->>S: new report of the operator, linked to the queue, status In review
+  S-->>P: report ID
+  P->>S: addLink [next link, reason, comment, report ID]
+  S->>S: the same report linked to the next queue
+  O->>P: Block, reason and comment in the dialog
+  P->>S: block [link, info, comment, null]
   S->>S: block the queue, report of the operator, status Blocked
 ```
 
@@ -52,6 +56,9 @@ stateDiagram-v2
 - R2 (U2; D2). The Block dialog takes its preselected reason from the reports of the link.
 - R3 (U3; D3). Each report has a flag "submitted by operator", `fromAdmin` in the admin JSON.
 - R4 (U1; D4). A link added by the operator gets a report of the operator, dated at the addition.
+- R5 (D13). A report is one submission: one form on `/report`, or one action of the operator; it is linked to every queue it names.
+- R6 (D14). Every block on the admin page adds a report of the operator.
+- R7 (D15). A report added after a restore is new for every queue whose status changed before it.
 
 Behaviour that follows from the recommended answers, built and awaiting confirmation, is in questions.md.
 
