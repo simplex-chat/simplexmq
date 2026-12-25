@@ -171,7 +171,7 @@ import Network.Socks5 (SocksCredentials (..))
 import Numeric.Natural
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.Builder (shortBytes)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (defaultJSON, dropPrefix, enumJSON, sumTypeJSON)
 import Simplex.Messaging.Protocol
@@ -479,7 +479,7 @@ clientSocksCredentials NetworkConfig {socksProxy, sessionMode} proxySessTs (user
           TSMUser -> ""
           TSMSession -> ":" <> bshow proxySessTs
           TSMServer -> ":" <> bshow proxySessTs <> "@" <> strEncode srv
-          TSMEntity -> ":" <> bshow proxySessTs <> "@" <> strEncode srv <> maybe "" (("/" <>) . shortBytes) entityId_
+          TSMEntity -> ":" <> bshow proxySessTs <> "@" <> strEncode srv <> maybe "" (("/" <>) . BB.shortBytes) entityId_
 
 -- | protocol client configuration.
 data ProtocolClientConfig v = ProtocolClientConfig

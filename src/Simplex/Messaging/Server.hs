@@ -111,7 +111,7 @@ import Simplex.Messaging.Client (NetworkConfig (..), NetworkRequestMode (..), Pr
 import Simplex.Messaging.Client.Agent (OwnServer, SMPClientAgent (..), SMPClientAgentConfig (..), SMPClientAgentEvent (..), closeSMPClientAgent, getSMPServerClient'', isOwnServer, lookupSMPServerClient, getConnectedSMPServerClient)
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.Builder (bytes, joinWith)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Protocol
 import Simplex.Messaging.Server.Control
@@ -796,7 +796,7 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
                   now <- liftIO getSystemTime
                   let age = systemSeconds now - systemSeconds createdAt
                   subscriptions' <- bshow . M.size <$> readTVarIO subscriptions
-                  hPutStrLn h . B.unpack . buildBytes $ joinWith "," [bshow cid, bytes $ encode sessionId, connected', strEncode createdAt, rcvActiveAt', sndActiveAt', bshow age, subscriptions']
+                  hPutStrLn h . B.unpack . buildBytes $ BB.joinWith "," [bshow cid, BB.bytes $ encode sessionId, connected', strEncode createdAt, rcvActiveAt', sndActiveAt', bshow age, subscriptions']
               CPStats -> withUserRole $ do
                 ss <- unliftIO u $ asks serverStats
                 st <- unliftIO u $ asks msgStore

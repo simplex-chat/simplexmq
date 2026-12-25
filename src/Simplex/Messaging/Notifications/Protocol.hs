@@ -62,7 +62,7 @@ import Simplex.Messaging.Agent.Protocol (updateSMPServerHosts)
 import Simplex.Messaging.Agent.Store.DB (FromField (..), ToField (..), fromTextField_)
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.Builder (bytes, joinWith, shortBytes)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Notifications.Transport (NTFVersion, ntfClientHandshake)
 import Simplex.Messaging.Protocol hiding (Command (..), CommandTag (..))
@@ -449,7 +449,7 @@ instance Encoding DeviceToken where
   smpP = DeviceToken <$> smpP <*> smpP
 
 instance StrEncoding DeviceToken where
-  strEncode (DeviceToken p t) = strEncode p <> " " <> shortBytes t
+  strEncode (DeviceToken p t) = strEncode p <> " " <> BB.shortBytes t
   strP = nullToken <|> hexToken
     where
       nullToken = "apns_null test_ntf_token" $> DeviceToken PPApnsNull "test_ntf_token"
@@ -472,7 +472,7 @@ instance FromJSON DeviceToken where
 -- because strEncode of NonEmpty list uses comma for separator,
 -- and encoding of PNMessageData's smpQueue has comma in list of hosts
 encodePNMessages :: NonEmpty PNMessageData -> SizedBuilder
-encodePNMessages = joinWith ";" . map strEncode . L.toList
+encodePNMessages = BB.joinWith ";" . map strEncode . L.toList
 
 pnMessagesP :: A.Parser (NonEmpty PNMessageData)
 pnMessagesP = L.fromList <$> strP `A.sepBy1` A.char ';'
@@ -533,7 +533,7 @@ instance Encoding NtfSubStatus where
     NSDeleted -> "DELETED"
     NSAuth -> "AUTH"
     NSService -> "SERVICE"
-    NSErr err -> "ERR " <> bytes err
+    NSErr err -> "ERR " <> BB.bytes err
   smpP =
     A.takeTill (== ' ') >>= \case
       "NEW" -> pure NSNew

@@ -43,7 +43,7 @@ import Simplex.Messaging.Agent.Store.DB (FromField (..), ToField (..), fromTextF
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.File (CryptoFile (..))
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.Builder (text)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers
 import Simplex.Messaging.Protocol (XFTPServer)
@@ -317,8 +317,8 @@ instance StrEncoding FileErrorType where
   strEncode = \case
     NOT_APPROVED -> "NOT_APPROVED"
     SIZE -> "SIZE"
-    REDIRECT e -> "REDIRECT " <> text (T.pack e)
-    FILE_IO e -> "FILE_IO " <> text (T.pack e)
+    REDIRECT e -> "REDIRECT " <> BB.text (T.pack e)
+    FILE_IO e -> "FILE_IO " <> BB.text (T.pack e)
     NO_FILE -> "NO_FILE"
 
 $(J.deriveJSON (sumTypeJSON id) ''FileErrorType)

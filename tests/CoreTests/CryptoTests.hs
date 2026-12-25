@@ -59,7 +59,7 @@ import Simplex.Messaging.Crypto.SNTRUP761.Bindings
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.Defines
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI (c_sntrup761_enc, c_sntrup761_keypair)
 import Simplex.Messaging.Encoding (Encoding, Large (..), buildBytes, smpDecode, smpEncode)
-import Simplex.Messaging.Encoding.Builder (bytes)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String (strDecode, strEncode)
 import Simplex.Messaging.Transport.Client
 import Simplex.Messaging.Transport.Credentials (genCredentials)
@@ -76,7 +76,7 @@ cryptoTests = do
     it "should pad / unpad string" . property $ \(s, paddedLen) ->
       let b = encodeUtf8 $ T.pack s
           len = B.length b
-          padded = C.pad (bytes b) paddedLen
+          padded = C.pad (BB.bytes b) paddedLen
        in if len < 2 ^ (16 :: Int) - 3 && len <= paddedLen - 2
             then (padded >>= C.unPad) == Right b
             else padded == Left C.CryptoLargeMsgError
@@ -84,9 +84,9 @@ cryptoTests = do
       C.pad "abc" 5 `shouldBe` Right "\000\003abc"
       C.pad "abc" 4 `shouldBe` Left C.CryptoLargeMsgError
       let s = B.replicate 65533 'a'
-      (C.pad (bytes s) 65535 >>= C.unPad) `shouldBe` Right s
-      C.pad (bytes $ B.replicate 65534 'a') 65536 `shouldBe` Left C.CryptoLargeMsgError
-      C.pad (bytes $ B.replicate 65535 'a') 65537 `shouldBe` Left C.CryptoLargeMsgError
+      (C.pad (BB.bytes s) 65535 >>= C.unPad) `shouldBe` Right s
+      C.pad (BB.bytes $ B.replicate 65534 'a') 65536 `shouldBe` Left C.CryptoLargeMsgError
+      C.pad (BB.bytes $ B.replicate 65535 'a') 65537 `shouldBe` Left C.CryptoLargeMsgError
     it "unpad should fail on invalid string" $ do
       C.unPad "\000\000" `shouldBe` Right ""
       C.unPad "\000" `shouldBe` Left C.CryptoInvalidMsgError
@@ -207,7 +207,7 @@ testDHCryptoBox = it "should encrypt / decrypt string with asymmetric DH keys" .
   pure $ \(s, pad) ->
     let b = encodeUtf8 $ T.pack s
         paddedLen = B.length b + abs pad + 2
-        cipher = C.cbEncrypt (C.dh' rk spk) nonce (bytes b) paddedLen
+        cipher = C.cbEncrypt (C.dh' rk spk) nonce (BB.bytes b) paddedLen
         plain = C.cbDecrypt (C.dh' sk rpk) nonce =<< cipher
      in isRight cipher && cipher /= plain && Right b == plain
 
@@ -235,7 +235,7 @@ testSecretBox = it "should encrypt / decrypt string with a random symmetric key"
     let b = encodeUtf8 $ T.pack s
         pad' = min (abs pad) 100000
         paddedLen = B.length b + pad' + 2
-        cipher = C.sbEncrypt k nonce (bytes b) paddedLen
+        cipher = C.sbEncrypt k nonce (BB.bytes b) paddedLen
         plain = C.sbDecrypt k nonce =<< cipher
      in isRight cipher && cipher /= plain && Right b == plain
 

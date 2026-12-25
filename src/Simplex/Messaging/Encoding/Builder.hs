@@ -25,7 +25,7 @@ import qualified Data.ByteArray as BA
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import Data.ByteString.Builder (Builder)
-import qualified Data.ByteString.Builder as BB
+import qualified Data.ByteString.Builder as BLD
 import Data.ByteString.Builder.Extra (byteStringCopy, lazyByteStringCopy, toLazyByteStringWith, untrimmedStrategy)
 import Data.ByteString.Builder.Prim (primBounded)
 import Data.ByteString.Builder.Prim.Internal (boundedPrim)
@@ -66,7 +66,7 @@ instance Monoid SizedBuilder where
   {-# INLINE mempty #-}
 
 instance IsString SizedBuilder where
-  fromString s = SizedBuilder (length s) (BB.string8 s)
+  fromString s = SizedBuilder (length s) (BLD.string8 s)
   {-# INLINE fromString #-}
 
 buildBytes :: SizedBuilder -> ByteString
@@ -92,27 +92,27 @@ byteArray a = SizedBuilder n $ primBounded (boundedPrim n copy) a
     copy x p = BA.withByteArray x (\s -> copyBytes p s n) $> p `plusPtr` n
 
 shortBytes :: ShortByteString -> SizedBuilder
-shortBytes s = SizedBuilder (SB.length s) (BB.shortByteString s)
+shortBytes s = SizedBuilder (SB.length s) (BLD.shortByteString s)
 {-# INLINE shortBytes #-}
 
 char :: Char -> SizedBuilder
-char = SizedBuilder 1 . BB.char8
+char = SizedBuilder 1 . BLD.char8
 {-# INLINE char #-}
 
 word8 :: Word8 -> SizedBuilder
-word8 = SizedBuilder 1 . BB.word8
+word8 = SizedBuilder 1 . BLD.word8
 {-# INLINE word8 #-}
 
 word16 :: Word16 -> SizedBuilder
-word16 = SizedBuilder 2 . BB.word16BE
+word16 = SizedBuilder 2 . BLD.word16BE
 {-# INLINE word16 #-}
 
 word32 :: Word32 -> SizedBuilder
-word32 = SizedBuilder 4 . BB.word32BE
+word32 = SizedBuilder 4 . BLD.word32BE
 {-# INLINE word32 #-}
 
 int64 :: Int64 -> SizedBuilder
-int64 = SizedBuilder 8 . BB.int64BE
+int64 = SizedBuilder 8 . BLD.int64BE
 {-# INLINE int64 #-}
 
 fill :: Int -> Char -> SizedBuilder

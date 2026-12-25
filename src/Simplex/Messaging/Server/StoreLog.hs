@@ -57,7 +57,7 @@ import Data.Time.Clock (UTCTime, addUTCTime, getCurrentTime, nominalDay)
 import Data.Time.Format.ISO8601 (iso8601Show, iso8601ParseM)
 import GHC.IO (catchAny)
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.Builder (joinWith)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Protocol
 import Simplex.Messaging.Server.QueueStore
@@ -212,7 +212,7 @@ instance StrEncoding SLRTag where
 
 instance StrEncoding StoreLogRecord where
   strEncode = \case
-    CreateQueue rId q -> joinWith " " [strEncode CreateQueue_, "rid=" <> strEncode rId, strEncode q]
+    CreateQueue rId q -> BB.joinWith " " [strEncode CreateQueue_, "rid=" <> strEncode rId, strEncode q]
     CreateLink rId lnkId d -> strEncode (CreateLink_, rId, lnkId, d)
     DeleteLink rId -> strEncode (DeleteLink_, rId)
     SecureQueue rId sKey -> strEncode (SecureQueue_, rId, sKey)

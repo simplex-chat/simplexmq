@@ -252,7 +252,7 @@ import Simplex.Messaging.Crypto.Ratchet
     data PQSupportOn,
   )
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.Builder (bytes, char, joinWith, lazyBytes, shortBytes, text)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.SimplexName (SimplexDomain (..), SimplexNameInfo (..), SimplexNameType (..), SimplexTLD (..), fullDomainName, shortNameInfoStr)
 import Simplex.Messaging.Parsers
@@ -1241,7 +1241,7 @@ instance ConnectionModeI m => StrEncoding (ConnectionRequestUri m) where
           queryStr =
             strEncode . QSP QEscape $
               -- semicolon is used to separate SMP queues because comma is used to separate server address hostnames
-              [("v", buildBytes $ strEncode crAgentVRange), ("smp", buildBytes . joinWith ";" $ map strEncode $ L.toList crSmpQueues)]
+              [("v", buildBytes $ strEncode crAgentVRange), ("smp", buildBytes . BB.joinWith ";" $ map strEncode $ L.toList crSmpQueues)]
                 <> maybe [] (\e2e -> [("e2e", buildBytes $ strEncode e2e)]) e2eParams
                 <> maybe [] (\k -> [("rk", buildBytes $ strEncode k)]) rk
                 <> maybe [] (\cd -> [("data", encodeUtf8 cd)]) crClientData
@@ -1264,7 +1264,7 @@ instance Encoding ABinaryConnectionRequestUri where
 
 instance Encoding ConnReqUriData where
   smpEncode ConnReqUriData {crAgentVRange, crSmpQueues, crClientData} =
-    smpEncode (crAgentVRange, crSmpQueues, LargeBuilder . text <$> crClientData)
+    smpEncode (crAgentVRange, crSmpQueues, LargeBuilder . BB.text <$> crClientData)
   smpP = do
     (crAgentVRange, smpQueues, clientData) <- smpP
     -- This patch to compensate for the fact that queueMode QMContact won't be included in queue encoding,
@@ -1739,12 +1739,12 @@ instance ConnectionModeI m => StrEncoding (ConnShortLink m) where
     CSLContact sch ct srv (LinkKey k) -> slEncode sch srv (toLower $ ctTypeChar ct) "" k
     where
       slEncode sch (SMPServer (h :| hs) port (C.KeyHash kh)) linkType lnkId k =
-        mconcat [strEncode baseUri, char linkType, "#", lnkIdStr, bytes $ B64.encodeUnpadded k, queryStr]
+        mconcat [strEncode baseUri, BB.char linkType, "#", lnkIdStr, BB.bytes $ B64.encodeUnpadded k, queryStr]
         where
           (baseUri, paramHosts) = case sch of
             SLSSimplex -> (SSSimplex, h : hs)
             SLSServer -> (SSAppServer (SrvLoc h ""), hs)
-          lnkIdStr = if SB.null lnkId then "" else bytes (B64.encodeUnpadded $ SB.fromShort lnkId) <> "/"
+          lnkIdStr = if SB.null lnkId then "" else BB.bytes (B64.encodeUnpadded $ SB.fromShort lnkId) <> "/"
           queryStr = if builderLength query == 0 then "" else "?" <> query
           query =
             strEncode . QSP QEscape $
@@ -1828,7 +1828,7 @@ ctTypeChar = \case
 {-# INLINE ctTypeChar #-}
 
 instance StrEncoding ContactConnType where
-  strEncode = char . ctTypeChar
+  strEncode = BB.char . ctTypeChar
   strP = A.anyChar >>= ctTypeP
 
 -- the servers passed to this function should be all preset servers, not servers configured by the user.
@@ -2154,7 +2154,7 @@ instance StrEncoding MsgErrorType where
       <|> "DUPLICATE" $> MsgDuplicate
   strEncode = \case
     MsgSkipped fromMsgId toMsgId ->
-      joinWith " " ["NO_ID", bshow fromMsgId, bshow toMsgId]
+      BB.joinWith " " ["NO_ID", bshow fromMsgId, bshow toMsgId]
     MsgBadId aMsgId -> "ID " <> bshow aMsgId
     MsgBadHash -> "HASH"
     MsgDuplicate -> "DUPLICATE"
@@ -2292,7 +2292,7 @@ instance StrEncoding JoinRequest where
   strEncode = \case
     JRConnReq ntfs cReq pqSup -> strEncode (ntfs, cReq, pqSup)
     JRServiceReq cReq pqSup signKey -> strEncode ('S', cReq, pqSup, signKey)
-    JRInvitationDR dr -> serializeBinary $ lazyBytes (J'.encode dr)
+    JRInvitationDR dr -> serializeBinary $ BB.lazyBytes (J'.encode dr)
   strP =
     (A.char 'S' *> (JRServiceReq <$> _strP <*> _strP <*> _strP))
       <|> (JRConnReq <$> strP <*> _strP <*> (_strP <|> pure PQSupportOff))
@@ -2350,9 +2350,9 @@ serializeCommand =
     NEW ntfs cMode pqIK subMode useDR -> s (NEW_, ntfs, cMode, pqIK, subMode, useDR)
     LSET uld cd_ -> s (LSET_, uld) <> maybe "" ((" " <>) . s) cd_
     LGET sl -> s (LGET_, sl)
-    JOIN joinReq subMode cInfo -> s (JOIN_, joinReq, subMode) <> " " <> serializeBinary (bytes cInfo)
-    LET confId cInfo -> joinWith " " [s LET_, shortBytes confId, serializeBinary (bytes cInfo)]
-    ACK mId rcptInfo_ -> s (ACK_, mId) <> maybe "" ((" " <>) . serializeBinary . bytes) rcptInfo_
+    JOIN joinReq subMode cInfo -> s (JOIN_, joinReq, subMode) <> " " <> serializeBinary (BB.bytes cInfo)
+    LET confId cInfo -> BB.joinWith " " [s LET_, BB.shortBytes confId, serializeBinary (BB.bytes cInfo)]
+    ACK mId rcptInfo_ -> s (ACK_, mId) <> maybe "" ((" " <>) . serializeBinary . BB.bytes) rcptInfo_
     SWCH -> s SWCH_
     DEL -> s DEL_
   where

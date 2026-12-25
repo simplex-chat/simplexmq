@@ -34,7 +34,7 @@ import qualified Data.Text as T
 import Data.Text.Encoding (decodeLatin1, encodeUtf8)
 import Simplex.Messaging.Agent.Store.DB (Binary (..), FromField (..), ToField (..), blobFieldDecoder, fromTextField_)
 import Simplex.Messaging.Encoding (Encoding (..))
-import Simplex.Messaging.Encoding.Builder (bytes, text)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (defaultJSON, dropPrefix, enumJSON)
 import Simplex.Messaging.ServiceScheme (ServiceScheme (..))
@@ -88,7 +88,7 @@ labelHash :: Text -> LabelHash
 labelHash label = LabelHash $ BA.convert (hash (encodeUtf8 (T.toLower label)) :: Digest Keccak_256)
 
 instance StrEncoding LabelHash where
-  strEncode (LabelHash h) = "[" <> bytes (BAE.convertToBase BAE.Base16 h) <> "]"
+  strEncode (LabelHash h) = "[" <> BB.bytes (BAE.convertToBase BAE.Base16 h) <> "]"
   strP = do
     h <- BAE.convertFromBase BAE.Base16 <$?> (A.char '[' *> A.takeWhile (/= ']') <* A.char ']')
     either fail pure $ labelHashBytes h
@@ -124,7 +124,7 @@ instance StrEncoding SimplexNameInfo where
       parseBare s = (\name -> SimplexDomain TLDSimplex (T.toLower name) []) <$> AT.parseOnly (nameLabelP <* AT.endOfInput) s
 
 instance StrEncoding SimplexDomain where
-  strEncode = text . fullDomainName
+  strEncode = BB.text . fullDomainName
   strP = parseDomain . safeDecodeUtf8 <$?> boundedNonSpace
     where
       parseDomain s = AT.parseOnly (nameLabelP `AT.sepBy1` AT.char '.' <* AT.endOfInput) s >>= mkDomain

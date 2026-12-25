@@ -41,8 +41,7 @@ import qualified Simplex.Messaging.Crypto as C
 import qualified Simplex.Messaging.Crypto.Ratchet as CR
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings (sntrup761Enc, sntrup761Keypair)
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.Builder hiding (int64)
-import qualified Simplex.Messaging.Encoding.Builder as EB
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Eth.RLP (RLPItem (..))
 import qualified Simplex.Messaging.Notifications.Protocol as NP
@@ -72,18 +71,18 @@ s64 = B.pack $ map (w2c . fromIntegral . (int64 `shiftR`)) [56, 48, 40, 32, 24, 
 
 primitives :: [Word8] -> String -> Word32 -> Int64 -> Int -> [(SizedBuilder, ByteString)]
 primitives ws s w i n =
-  [ (bytes bs, bs),
-    (lazyBytes $ LB.fromChunks [B.take 3 bs, B.drop 3 bs], bs),
-    (text t, encodeUtf8 t),
-    (byteArray bs, bs),
-    (shortBytes $ SB.toShort bs, bs),
-    (char c, B.singleton c),
-    (word8 $ fromIntegral w, B.singleton c),
-    (word16 $ fromIntegral w, bigEndian 2 w),
-    (word32 w, bigEndian 4 w),
-    (EB.int64 i, bigEndian 8 i),
-    (fill n' '#', B.replicate n' '#'),
-    (base64Url bs, U.encode bs),
+  [ (BB.bytes bs, bs),
+    (BB.lazyBytes $ LB.fromChunks [B.take 3 bs, B.drop 3 bs], bs),
+    (BB.text t, encodeUtf8 t),
+    (BB.byteArray bs, bs),
+    (BB.shortBytes $ SB.toShort bs, bs),
+    (BB.char c, B.singleton c),
+    (BB.word8 $ fromIntegral w, B.singleton c),
+    (BB.word16 $ fromIntegral w, bigEndian 2 w),
+    (BB.word32 w, bigEndian 4 w),
+    (BB.int64 i, bigEndian 8 i),
+    (BB.fill n' '#', B.replicate n' '#'),
+    (BB.base64Url bs, U.encode bs),
     (fromString s, B.pack s),
     (mempty, "")
   ]
@@ -132,16 +131,16 @@ encodingTests = modifyMaxSuccess (const 1000) $ do
             && length (LB.toChunks $ toLazyByteStringWith (untrimmedStrategy len len) LB.empty (toBuilder b)) <= 1
     it "should write base64url as base64-bytestring" . property $ \(ws :: [Word8]) ->
       let s = B.pack $ map w2c ws
-       in buildBytes (base64Url s) == U.encode s && builderLength (base64Url s) == B.length (U.encode s)
+       in buildBytes (BB.base64Url s) == U.encode s && builderLength (BB.base64Url s) == B.length (U.encode s)
     it "should write large primitives across the buffers of a lazy ByteString" $ do
       let s = B.pack $ map (w2c . fromIntegral) [0 .. 20000 :: Int]
-          b = bytes "prefix" <> base64Url s <> byteArray s <> fill 20000 '#'
+          b = BB.bytes "prefix" <> BB.base64Url s <> BB.byteArray s <> BB.fill 20000 '#'
           expected = "prefix" <> U.encode s <> s <> B.replicate 20000 '#'
       buildBytes b `shouldBe` expected
       LB.toStrict (toLazyByteString $ toBuilder b) `shouldBe` expected
     it "should parse TailBuilder as the bytes it encodes" . property $ \(ws :: [Word8]) ->
       let s = B.pack $ map w2c ws
-       in ((\(TailBuilder b) -> buildBytes b) <$> smpDecode (buildBytes . smpEncode . TailBuilder $ bytes s)) == Right s
+       in ((\(TailBuilder b) -> buildBytes b) <$> smpDecode (buildBytes . smpEncode . TailBuilder $ BB.bytes s)) == Right s
   describe "Encoding transport hosts" $ do
     describe "domain name hosts" $ do
       it "should encode / decode domain name" $ THDomainName "smp.simplex.im" #==# "smp.simplex.im"
@@ -273,7 +272,7 @@ encodingFixtures = do
       ownerAuth = AP.OwnerAuth {AP.ownerId = testBytes 12, AP.ownerKey = ownerPub, AP.authOwnerSig = C.sign' ownerPriv $ testBytes 44}
       contactData = AP.UserContactData {AP.direct = True, AP.owners = [ownerAuth], AP.relays = [shortLink], AP.userData = AP.UserLinkData $ testBytes 50, AP.ratchetKeys = Just (ratchetKeyId, e2eParamsUri)}
       message = SMP.Message msgId (MkSystemTime 1641032645 0) SMP.noMsgFlags . C.unsafeMaxLenBS $ testBytes 100
-      padded n = orError $ C.pad (bytes $ testBytes n) 100
+      padded n = orError $ C.pad (BB.bytes $ testBytes n) 100
       maxLenEncrypted n = C.cbEncryptMaxLenBS dhSecret nonce $ C.unsafeMaxLenBS @16 (testBytes n)
       transmissionBuilder :: SMP.ProtocolEncoding SMPVersion e c => Bool -> c -> SizedBuilder
       transmissionBuilder implySessId cmd = SMP.encodeTransmission (fixtureTHandleParams implySessId) (SMP.CorrId $ testBytes 24, SMP.EntityId . SB.toShort $ testBytes 24, cmd)
@@ -336,17 +335,17 @@ encodingFixtures = do
       ("pad 0", padded 0),
       ("pad 98", padded 98),
       ("pad 99", padded 99),
-      ("pad 65533", orError $ C.pad (bytes $ testBytes 65533) 65535),
-      ("pad 65534", orError $ C.pad (bytes $ testBytes 65534) 65536),
-      ("cbEncrypt", orError $ C.cbEncrypt dhSecret nonce (bytes $ testBytes 50) 100),
+      ("pad 65533", orError $ C.pad (BB.bytes $ testBytes 65533) 65535),
+      ("pad 65534", orError $ C.pad (BB.bytes $ testBytes 65534) 65536),
+      ("cbEncrypt", orError $ C.cbEncrypt dhSecret nonce (BB.bytes $ testBytes 50) 100),
       ("cbEncryptNoPad", C.cbEncryptNoPad dhSecret nonce $ testBytes 50),
-      ("sbEncrypt", orError $ C.sbEncrypt sbKey nonce (bytes $ testBytes 50) 100),
+      ("sbEncrypt", orError $ C.sbEncrypt sbKey nonce (BB.bytes $ testBytes 50) 100),
       ("cbEncryptMaxLenBS 0", maxLenEncrypted 0),
       ("cbEncryptMaxLenBS 16", maxLenEncrypted 16),
       ("cbEncryptMaxLenBS 17", maxLenEncrypted 17),
       ("cbAuthenticate", let C.CbAuthenticator s = C.cbAuthenticate dhPub dhPriv nonce (testBytes 50) in s),
       ("ClientMessage PHEmpty", bin . SMP.ClientMessage SMP.PHEmpty . Tail $ testBytes 50),
-      ("ClientMessage PHConfirmation", bin . SMP.ClientMessage (SMP.PHConfirmation authPub) . TailBuilder . bytes $ testBytes 50),
+      ("ClientMessage PHConfirmation", bin . SMP.ClientMessage (SMP.PHConfirmation authPub) . TailBuilder . BB.bytes $ testBytes 50),
       ("ClientMsgEnvelope", bin . SMP.ClientMsgEnvelope (SMP.PubHeader SMP.currentSMPClientVersion $ Just dhPub) nonce $ testBytes 50),
       ("tEncodeBatch1", buildBytes $ SMP.tEncodeBatch1 True (Nothing, transmissionBuilder True SMP.OK)),
       ("IV", bin . C.IV $ testBytes 16),
@@ -366,7 +365,7 @@ encodingFixtures = do
       ("AgentConnInfoReply", bin . AP.AgentConnInfoReply (queueInfo AP.SMPQueueInfo SMP.currentSMPClientVersion :| []) $ testBytes 100),
       ("AgentRejection", bin . AP.AgentRejection $ testBytes 20),
       ("AgentServiceResponse", bin . AP.AgentServiceResponse $ testBytes 20),
-      ("AgentMsgEnvelope", bin . AP.AgentMsgEnvelope AP.currentSMPAgentVersion . TailBuilder . bytes $ testBytes 15000),
+      ("AgentMsgEnvelope", bin . AP.AgentMsgEnvelope AP.currentSMPAgentVersion . TailBuilder . BB.bytes $ testBytes 15000),
       ("AgentConfirmation", bin . AP.AgentConfirmation AP.currentSMPAgentVersion Nothing . Tail $ testBytes 1000),
       ("AgentInvitation", bin . AP.AgentInvitation AP.currentSMPAgentVersion invReq . Tail $ testBytes 100),
       ("AgentContactRequest", bin . AP.AgentContactRequest AP.currentSMPAgentVersion (CR.AE2ERatchetParams CR.SRKSProposed e2eParams) ratchetKeyId . Tail $ testBytes 100),

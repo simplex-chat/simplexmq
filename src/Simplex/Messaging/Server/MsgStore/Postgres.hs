@@ -31,7 +31,7 @@ import qualified Control.Exception as E
 import Control.Monad
 import Control.Monad.Trans.Except
 import qualified Data.ByteString as B
-import qualified Data.ByteString.Builder as BB
+import qualified Data.ByteString.Builder as BLD
 import qualified Data.ByteString.Lazy as LB
 import Data.Functor (($>))
 import Data.IORef
@@ -285,8 +285,8 @@ exportDbMessages tty ms h = do
         FROM messages
         ORDER BY recipient_id, message_id ASC
       |]
-    writeMessages = BB.hPutBuilder h . encodeMessages . reverse
-    encodeMessages = mconcat . map (\(Only rId :. msg) -> toBuilder (strEncode $ MLRv3 rId $ toMessage msg) <> BB.char8 '\n')
+    writeMessages = BLD.hPutBuilder h . encodeMessages . reverse
+    encodeMessages = mconcat . map (\(Only rId :. msg) -> toBuilder (strEncode $ MLRv3 rId $ toMessage msg) <> BLD.char8 '\n')
     progress i = "Processed: " <> show i <> " records"
 
 getDbMessageStats :: PostgresMsgStore -> IO MessageStats
@@ -376,9 +376,9 @@ batchInsertMessages tty f toStore = do
 
 messageRecToText :: RecipientId -> Message -> B.ByteString
 messageRecToText rId msg =
-  LB.toStrict $ BB.toLazyByteString $ mconcat tabFields <> BB.char7 '\n'
+  LB.toStrict $ BLD.toLazyByteString $ mconcat tabFields <> BLD.char7 '\n'
   where
-    tabFields = BB.char7 ',' `intersperse` fields
+    tabFields = BLD.char7 ',' `intersperse` fields
     fields =
       [ renderField (toField rId),
         renderField (toField $ messageId msg),

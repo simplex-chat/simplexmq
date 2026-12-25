@@ -77,7 +77,7 @@ import Simplex.Messaging.Agent.QueryString
 import Simplex.Messaging.Agent.Store.DB (Binary (..), FromField (..), ToField (..))
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding (Encoding (..))
-import Simplex.Messaging.Encoding.Builder (bytes)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (defaultJSON, parseAll)
 import Simplex.Messaging.Protocol (XFTPServer)
@@ -215,7 +215,7 @@ instance StrEncoding AValidFileDescription where
   strP = strDecode <$?> A.takeByteString
 
 instance FilePartyI p => StrEncoding (FileDescription p) where
-  strEncode = bytes . Y.encode . encodeFileDescription
+  strEncode = BB.bytes . Y.encode . encodeFileDescription
   strDecode s = strDecode s >>= (\(AFD fd) -> checkParty fd)
   strP = strDecode <$?> A.takeByteString
 

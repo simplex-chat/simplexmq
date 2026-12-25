@@ -267,7 +267,7 @@ import GHC.TypeLits (ErrorMessage (..), KnownNat, Nat, TypeError, natVal, type (
 import Network.Transport.Internal (decodeWord16)
 import Simplex.Messaging.Agent.Store.DB (Binary (..), FromField (..), ToField (..), blobFieldDecoder)
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.Builder (byteArray, bytes, fill, lazyBytes, word16)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (parseAll, parseString)
 import Simplex.Messaging.Util (stateTVar', (<$?>))
@@ -637,7 +637,7 @@ encodePubKey = toPubKey $ encodeASNObj . publicToX509
 {-# INLINE encodePubKey #-}
 
 pubKeyBuilder :: CryptoPublicKey k => k -> SizedBuilder
-pubKeyBuilder = toPubKey $ \k -> lazyBytes . encodeASN1 DER $ toASN1 (publicToX509 k) []
+pubKeyBuilder = toPubKey $ \k -> BB.lazyBytes . encodeASN1 DER $ toASN1 (publicToX509 k) []
 {-# INLINE pubKeyBuilder #-}
 
 pubKeyBytes :: PublicKey a -> ByteString
@@ -891,8 +891,8 @@ instance AlgorithmI a => CryptoSignature (Signature a) where
     SignatureEd448 s -> BA.convert s
   {-# INLINE signatureBytes #-}
   signatureBuilder = \case
-    SignatureEd25519 s -> byteArray s
-    SignatureEd448 s -> byteArray s
+    SignatureEd25519 s -> BB.byteArray s
+    SignatureEd448 s -> BB.byteArray s
   {-# INLINE signatureBuilder #-}
   decodeSignature s = do
     ASignature _ sig <- decodeSignature s
@@ -1001,7 +1001,7 @@ newtype IV = IV {unIV :: ByteString}
   deriving (Eq, Show)
 
 instance Encoding IV where
-  smpEncode = bytes . unIV
+  smpEncode = BB.bytes . unIV
   smpP = IV <$> A.take (ivSize @AES256)
 
 instance ToJSON IV where
@@ -1022,7 +1022,7 @@ gcmIV s
 newtype AuthTag = AuthTag {unAuthTag :: AES.AuthTag}
 
 instance Encoding AuthTag where
-  smpEncode = byteArray . unAuthTag
+  smpEncode = BB.byteArray . unAuthTag
   smpP = AuthTag . AES.AuthTag . BA.convert <$> A.take authTagSize
 
 -- | Certificate fingerpint newtype.
@@ -1129,7 +1129,7 @@ canPad msgLen paddedLen = msgLen <= maxMsgLen && padLen >= 0
 
 pad :: SizedBuilder -> Int -> Either CryptoError ByteString
 pad msg paddedLen
-  | len <= maxMsgLen && padLen >= 0 = Right . buildBytes $ word16 (fromIntegral len) <> msg <> fill padLen '#'
+  | len <= maxMsgLen && padLen >= 0 = Right . buildBytes $ BB.word16 (fromIntegral len) <> msg <> BB.fill padLen '#'
   | otherwise = Left CryptoLargeMsgError
   where
     len = builderLength msg
@@ -1168,7 +1168,7 @@ unsafeMaxLenBS = MLBS
 {-# INLINE unsafeMaxLenBS #-}
 
 padMaxLenBS :: forall i. KnownNat i => MaxLenBS i -> MaxLenBS (i + 2)
-padMaxLenBS (MLBS msg) = MLBS . buildBytes $ word16 (fromIntegral len) <> bytes msg <> fill padLen '#'
+padMaxLenBS (MLBS msg) = MLBS . buildBytes $ BB.word16 (fromIntegral len) <> BB.bytes msg <> BB.fill padLen '#'
   where
     len = B.length msg
     padLen = maxLength @i - len
@@ -1513,7 +1513,7 @@ toCbNonce :: CbNonceI n => n -> CbNonce
 toCbNonce = CryptoBoxNonce . unCbNonce
 
 instance Encoding CbNonce where
-  smpEncode = bytes . unCbNonce
+  smpEncode = BB.bytes . unCbNonce
   smpP = CryptoBoxNonce <$> A.take 24
 
 newtype CorrCbNonce = CorrCbNonce ByteString

@@ -13,7 +13,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import Data.Word (Word32, Word8)
 import Simplex.Messaging.Encoding (Encoding (..), buildBytes, builderLength)
-import Simplex.Messaging.Encoding.Builder (bytes, word8)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Parsers (parseAll)
 import Simplex.Messaging.Util ((<$?>))
 
@@ -22,13 +22,13 @@ data RLPItem = RLPBytes ByteString | RLPList [RLPItem]
 instance Encoding RLPItem where
   smpEncode = \case
     RLPBytes b
-      | B.length b == 1 && B.head b < 0x80 -> bytes b
-      | otherwise -> lengthPrefixed 0x80 $ bytes b
+      | B.length b == 1 && B.head b < 0x80 -> BB.bytes b
+      | otherwise -> lengthPrefixed 0x80 $ BB.bytes b
     RLPList items -> lengthPrefixed 0xc0 $ foldMap smpEncode items
     where
       lengthPrefixed offset payload
-        | len < 56 = word8 (offset + fromIntegral len) <> payload
-        | otherwise = word8 (offset + 55 + fromIntegral (B.length lenBytes)) <> bytes lenBytes <> payload
+        | len < 56 = BB.word8 (offset + fromIntegral len) <> payload
+        | otherwise = BB.word8 (offset + 55 + fromIntegral (B.length lenBytes)) <> BB.bytes lenBytes <> payload
         where
           len = builderLength payload
           lenBytes = B.dropWhile (== 0) . buildBytes $ smpEncode (fromIntegral len :: Word32)

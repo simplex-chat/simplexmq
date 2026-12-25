@@ -61,7 +61,7 @@ import qualified Simplex.Messaging.Crypto as C
 import qualified Simplex.Messaging.Crypto.Ratchet as CR
 import Simplex.Messaging.Crypto.ShortLink (contactShortLinkKdf, decryptLinkData, encodeSignLinkData, encryptLinkData, newOwnerAuth)
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.Builder (bytes, joinWith)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Protocol (BlockingInfo (..), BlockingReason (..), BrokerMsg (..), EncDataBytes (..), EntityId (..), ErrorType (..), QueueMode (..), RecipientId, SMPServer, SParty (..), SenderId, SubscriptionMode (..), supportedSMPClientVRange, data NoCorrId, data NoEntity, data SMPServer)
 import Simplex.Messaging.Protocol.Types (ClientNotice (..))
@@ -260,7 +260,7 @@ testRecordEncoding = do
     let s = buildBytes $ strEncode r
     buildBytes . strEncode <$> (strDecode s :: Either String StoreLogRecord) `shouldBe` Right s
     s `shouldSatisfy` B.notElem '\n'
-  strEncode (SetReportedQueue rq) `shouldBe` joinWith " " ["RQUEUE 5", strEncode rId, strEncode senderId, "", strEncode l, "new 1000 0 0 0"]
+  strEncode (SetReportedQueue rq) `shouldBe` BB.joinWith " " ["RQUEUE 5", strEncode rId, strEncode senderId, "", strEncode l, "new 1000 0 0 0"]
   strEncode (SetReportStatus 5 (RSBlocked BRContent) (seconds 1006) 3 4 2) `shouldBe` "RSTATUS 5 blocked=content 1006 3 4 2"
   strEncode (AddReport 5 7 $ queueReport Nothing "a \"b\"" 1002) `shouldBe` "REPORT 5 7 other 1002 \"a \\\"b\\\"\""
   strEncode (DeleteReport 5 7) `shouldBe` "RREMOVE 5 7"
@@ -728,7 +728,7 @@ jpegWithFrame :: Char -> Word16 -> Word16 -> ByteString
 jpegWithFrame marker width height = "\255\216" <> jpegSegment '\224' "JFIF" <> jpegSegment '\219' "table" <> jpegSegment marker (buildBytes $ "\8" <> smpEncode (height, width))
 
 jpegSegment :: Char -> ByteString -> ByteString
-jpegSegment marker s = buildBytes $ fromString ['\255', marker] <> smpEncode (fromIntegral (B.length s + 2) :: Word16) <> bytes s
+jpegSegment marker s = buildBytes $ fromString ['\255', marker] <> smpEncode (fromIntegral (B.length s + 2) :: Word16) <> BB.bytes s
 
 longDescription :: Text
 longDescription = tshow [1 :: Int .. 200]

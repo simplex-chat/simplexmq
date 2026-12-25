@@ -29,7 +29,7 @@ import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.Ratchet
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.Builder (bytes)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String (Str (..))
 import Simplex.Messaging.Parsers (parseAll)
 import Simplex.Messaging.Util ((<$$>))
@@ -614,7 +614,7 @@ encrypt_ pqEnc_ (_, rc, _) msg =
   where
     encrypt = do
       (mek, rc') <- rcEncryptHeader rc pqEnc_ currentE2EEncryptVersion
-      msg' <- rcEncryptMsg mek paddedMsgLen $ bytes msg
+      msg' <- rcEncryptMsg mek paddedMsgLen $ BB.bytes msg
       pure (buildBytes msg', rc')
     checkLength (msg', rc') = do
       B.length msg' `shouldBe` fullMsgLen rc'
@@ -634,13 +634,13 @@ encryptV70 (_, rc@Ratchet {rcVersion = RatchetVersions {current}, rcDHRs, rcPN, 
   (mek@MsgEncryptKey {msgRcAD, msgEncHeader}, rc'@Ratchet {rcVersion = RatchetVersions {maxSupported}}) <- rcEncryptHeader rc Nothing currentE2EEncryptVersion
   msg' <-
     if current >= VersionE2E 3
-      then buildBytes <$> rcEncryptMsg mek paddedMsgLen (bytes msg)
+      then buildBytes <$> rcEncryptMsg mek paddedMsgLen (BB.bytes msg)
       else do
         Just SndRatchet {rcHKs} <- pure rcSnd
         Right (_ :: VersionE2E, iv, _ :: C.AuthTag, Large _) <- pure $ smpDecode msgEncHeader
         (tag, hdr) <- C.encryptAEAD rcHKs iv 88 msgRcAD $ smpEncode (maxSupported, C.publicKey rcDHRs, rcPN, rcNs)
         let emHeader = buildBytes $ smpEncode (current, iv, tag) <> smpEncode hdr
-        Right (Large _, emAuthTag :: C.AuthTag, Tail emBody) <- smpDecode . buildBytes <$> rcEncryptMsg (mek {msgEncHeader = emHeader} :: MsgEncryptKey a) paddedMsgLen (bytes msg)
+        Right (Large _, emAuthTag :: C.AuthTag, Tail emBody) <- smpDecode . buildBytes <$> rcEncryptMsg (mek {msgEncHeader = emHeader} :: MsgEncryptKey a) paddedMsgLen (BB.bytes msg)
         pure . buildBytes $ smpEncode (emHeader, emAuthTag, Tail emBody)
   pure (msg', rc', SMDNoChange)
 
@@ -662,7 +662,7 @@ msgHeaderV70 v hdr
 encryptV710 :: forall a. AlgorithmI a => (TVar ChaChaDRG, Ratchet a, SkippedMsgKeys) -> ByteString -> IO (Either CryptoError (ByteString, Ratchet a, SkippedMsgDiff))
 encryptV710 (_, rc@Ratchet {rcVersion = RatchetVersions {current}}, _) msg = runExceptT $ do
   (mek@MsgEncryptKey {msgEncHeader}, rc') <- rcEncryptHeader rc Nothing currentE2EEncryptVersion
-  msg' <- rcEncryptMsg (mek {msgEncHeader = buildBytes $ smpEncode current <> bytes (B.drop 2 msgEncHeader)} :: MsgEncryptKey a) paddedMsgLen (bytes msg)
+  msg' <- rcEncryptMsg (mek {msgEncHeader = buildBytes $ smpEncode current <> BB.bytes (B.drop 2 msgEncHeader)} :: MsgEncryptKey a) paddedMsgLen (BB.bytes msg)
   pure (buildBytes msg', rc', SMDNoChange)
 
 noSndKEM :: Ratchet a -> ()

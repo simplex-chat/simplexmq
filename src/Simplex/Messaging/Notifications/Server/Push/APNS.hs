@@ -66,7 +66,8 @@ import Network.Socket (HostName, ServiceName)
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Notifications.Protocol
 import Simplex.Messaging.Agent.RetryInterval (RetryInterval (..))
-import Simplex.Messaging.Encoding.Builder (SizedBuilder, shortBytes)
+import Simplex.Messaging.Encoding (SizedBuilder)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Notifications.Server.Push.APNS.Internal
 import Simplex.Messaging.Notifications.Server.Store.Types (NtfTknRec (..))
 import Simplex.Messaging.Parsers (defaultJSON)
@@ -287,7 +288,7 @@ ntfCategoryCheckMessage = "NTF_CAT_CHECK_MESSAGE"
 apnsNotification :: NtfTknRec -> C.CbNonce -> Int -> PushNotification -> Either C.CryptoError APNSNotification
 apnsNotification NtfTknRec {tknDhSecret} nonce paddedLen = \case
   PNVerification (NtfRegCode code) ->
-    encrypt (shortBytes code) $ \code' ->
+    encrypt (BB.shortBytes code) $ \code' ->
       apn APNSBackground {contentAvailable = 1} . Just $ J.object ["nonce" .= nonce, "verification" .= code']
   PNMessage pnMessageData ->
     encrypt (encodePNMessages pnMessageData) $ \ntfData ->

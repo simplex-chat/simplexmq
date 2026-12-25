@@ -13,7 +13,7 @@ import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.List (find)
 import qualified Network.HTTP.Types as Q
-import Simplex.Messaging.Encoding.Builder (bytes)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (parseAll)
 
@@ -24,7 +24,7 @@ data QSPEscaping = QEscape | QNoEscaping
   deriving (Show)
 
 instance StrEncoding QueryStringParams where
-  strEncode (QSP esc q) = bytes $ case esc of
+  strEncode (QSP esc q) = BB.bytes $ case esc of
     QEscape -> Q.renderSimpleQuery False q
     QNoEscaping ->
       Q.renderQueryPartialEscape False $

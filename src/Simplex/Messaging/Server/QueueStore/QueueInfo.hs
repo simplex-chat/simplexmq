@@ -20,7 +20,7 @@ import Data.Text.Encoding (decodeLatin1, encodeUtf8)
 import Data.Time.Clock (UTCTime)
 import Simplex.Messaging.Agent.Store.DB (FromField (..), ToField (..), fromTextField_)
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.Builder (lazyBytes)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Parsers (defaultJSON, dropPrefix, enumJSON)
 import Simplex.Messaging.Util (eitherToMaybe, (<$?>))
 
@@ -81,5 +81,5 @@ $(JQ.deriveJSON defaultJSON ''MsgInfo)
 $(JQ.deriveJSON defaultJSON ''QueueInfo)
 
 instance Encoding QueueInfo where
-  smpEncode = lazyBytes . J.encode
+  smpEncode = BB.lazyBytes . J.encode
   smpP = J.eitherDecodeStrict <$?> A.takeByteString

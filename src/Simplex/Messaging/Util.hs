@@ -96,7 +96,7 @@ import Data.Text.Encoding (decodeUtf8With, encodeUtf8)
 import qualified Data.Text.IO as T
 import Data.Time (NominalDiffTime)
 import GHC.Conc (labelThread, myThreadId, threadDelay)
-import Simplex.Messaging.Encoding.Builder (SizedBuilder)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import System.Directory (renameFile)
 import UnliftIO hiding (atomicModifyIORef')
 import qualified UnliftIO.Exception as UE
@@ -121,7 +121,7 @@ infixl 4 <$$>, <$$, <$?>
 f <$?> m = either fail pure . f =<< m
 {-# INLINE (<$?>) #-}
 
-bshow :: Show a => a -> SizedBuilder
+bshow :: Show a => a -> BB.SizedBuilder
 bshow = fromString . show
 {-# INLINE bshow #-}
 

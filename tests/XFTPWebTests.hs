@@ -36,7 +36,7 @@ import Simplex.FileTransfer.Types (FileHeader (..))
 import qualified Simplex.Messaging.Crypto as C
 import qualified Simplex.Messaging.Crypto.Lazy as LC
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.Builder (bytes)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String (strDecode, strEncode)
 import Simplex.Messaging.Transport.Server (loadFileFingerprint)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist)
@@ -456,21 +456,21 @@ tsPaddingTests = describe "crypto/padding" $ do
   it "pad" $ do
     let msg = "hello" :: B.ByteString
         paddedLen = 256 :: Int
-        expected = either (error . show) id $ C.pad (bytes msg) paddedLen
+        expected = either (error . show) id $ C.pad (BB.bytes msg) paddedLen
     actual <- callNode $ impPad <> jsOut ("P.pad(" <> jsUint8 msg <> ", " <> show paddedLen <> ")")
     actual `shouldBe` expected
 
   it "pad minimal" $ do
     let msg = "ab" :: B.ByteString
         paddedLen = 16 :: Int
-        expected = either (error . show) id $ C.pad (bytes msg) paddedLen
+        expected = either (error . show) id $ C.pad (BB.bytes msg) paddedLen
     actual <- callNode $ impPad <> jsOut ("P.pad(" <> jsUint8 msg <> ", " <> show paddedLen <> ")")
     actual `shouldBe` expected
 
   it "Haskell pad -> TS unPad" $ do
     let msg = "cross-language test" :: B.ByteString
         paddedLen = 128 :: Int
-        padded = either (error . show) id $ C.pad (bytes msg) paddedLen
+        padded = either (error . show) id $ C.pad (BB.bytes msg) paddedLen
     actual <- callNode $ impPad <> jsOut ("P.unPad(" <> jsUint8 padded <> ")")
     actual `shouldBe` msg
 
@@ -786,7 +786,7 @@ tsSecretboxTests = describe "crypto/secretbox" $ do
     it "cbEncrypt matches Haskell sbEncrypt_" $ do
       let msg = "hello NaCl secretbox" :: B.ByteString
           paddedLen = 256 :: Int
-          hsResult = either (error . show) id $ C.sbEncrypt_ key32 cbNonceVal (bytes msg) paddedLen
+          hsResult = either (error . show) id $ C.sbEncrypt_ key32 cbNonceVal (BB.bytes msg) paddedLen
       tsResult <-
         callNode $
           impSb <> jsOut ("S.cbEncrypt(" <> jsUint8 key32 <> "," <> jsUint8 nonce24 <> "," <> jsUint8 msg <> "," <> show paddedLen <> ")")
@@ -795,7 +795,7 @@ tsSecretboxTests = describe "crypto/secretbox" $ do
     it "Haskell sbEncrypt_ -> TS cbDecrypt" $ do
       let msg = "cross-language decrypt" :: B.ByteString
           paddedLen = 128 :: Int
-          cipher = either (error . show) id $ C.sbEncrypt_ key32 cbNonceVal (bytes msg) paddedLen
+          cipher = either (error . show) id $ C.sbEncrypt_ key32 cbNonceVal (BB.bytes msg) paddedLen
       tsResult <-
         callNode $
           impSb <> jsOut ("S.cbDecrypt(" <> jsUint8 key32 <> "," <> jsUint8 nonce24 <> "," <> jsUint8 cipher <> ")")
@@ -1381,7 +1381,7 @@ tsTransmissionTests = describe "protocol/transmission" $ do
     it "blockPad matches C.pad" $ do
       let msg = "hello pad test" :: B.ByteString
           blockSize = 256 :: Int
-          hsPadded = either (error . show) id $ C.pad (bytes msg) blockSize
+          hsPadded = either (error . show) id $ C.pad (BB.bytes msg) blockSize
       tsPadded <-
         callNode $
           impTx <> jsOut ("Tx.blockPad(" <> jsUint8 msg <> ", " <> show blockSize <> ")")
@@ -1390,7 +1390,7 @@ tsTransmissionTests = describe "protocol/transmission" $ do
     it "Haskell C.pad -> TS blockUnpad" $ do
       let msg = "cross-language unpad" :: B.ByteString
           blockSize = 128 :: Int
-          hsPadded = either (error . show) id $ C.pad (bytes msg) blockSize
+          hsPadded = either (error . show) id $ C.pad (BB.bytes msg) blockSize
       tsResult <-
         callNode $
           impTx <> jsOut ("Tx.blockUnpad(" <> jsUint8 hsPadded <> ")")
@@ -1416,7 +1416,7 @@ tsTransmissionTests = describe "protocol/transmission" $ do
           authenticator = smpBytes ("" :: B.ByteString)
           encoded = authenticator <> tWire
           batch = B.singleton 1 <> smpBytes (Large encoded)
-          expected = either (error . show) id $ C.pad (bytes batch) 16384
+          expected = either (error . show) id $ C.pad (BB.bytes batch) 16384
       tsResult <-
         callNode $
           impTx
@@ -1449,7 +1449,7 @@ tsTransmissionTests = describe "protocol/transmission" $ do
           -- implySessId = False: tToSend = tForAuth (sessionId on wire)
           encoded = authenticator <> tForAuth
           batch = B.singleton 1 <> smpBytes (Large encoded)
-          expected = either (error . show) id $ C.pad (bytes batch) 16384
+          expected = either (error . show) id $ C.pad (BB.bytes batch) 16384
       tsResult <-
         callNode $
           impTx
@@ -1479,7 +1479,7 @@ tsTransmissionTests = describe "protocol/transmission" $ do
           authenticator = smpBytes ("" :: B.ByteString)
           encoded = authenticator <> tWire
           batch = B.singleton 1 <> smpBytes (Large encoded)
-          block = either (error . show) id $ C.pad (bytes batch) 256
+          block = either (error . show) id $ C.pad (BB.bytes batch) 256
       tsResult <-
         callNode $
           impTx
@@ -1539,7 +1539,7 @@ tsHandshakeTests = describe "protocol/handshake" $ do
     it "encodeClientHandshake" $ do
       let kh = B.pack [1 .. 32]
           body = smpBytes (3 :: Word16) <> smpBytes kh
-          expected = either (error . show) id $ C.pad (bytes body) 16384
+          expected = either (error . show) id $ C.pad (BB.bytes body) 16384
       tsResult <-
         callNode $
           impHs
@@ -1579,7 +1579,7 @@ tsHandshakeTests = describe "protocol/handshake" $ do
               <> smpBytes sessId
               <> smpBytes (NE.fromList [Large cert1, Large cert2])
               <> smpBytes (Large signedKeyBytes)
-          serverBlock = either (error . show) id $ C.pad (bytes body) 16384
+          serverBlock = either (error . show) id $ C.pad (BB.bytes body) 16384
       tsResult <-
         callNode $
           impHs
@@ -1617,7 +1617,7 @@ tsHandshakeTests = describe "protocol/handshake" $ do
               <> smpBytes (NE.fromList [Large cert1, Large cert2])
               <> smpBytes (Large signedKeyBytes)
               <> smpBytes sigBytes
-          serverBlock = either (error . show) id $ C.pad (bytes body) 16384
+          serverBlock = either (error . show) id $ C.pad (BB.bytes body) 16384
       tsResult <-
         callNode $
           impHs
@@ -1639,7 +1639,7 @@ tsHandshakeTests = describe "protocol/handshake" $ do
               <> smpBytes (NE.fromList [Large cert1, Large cert2])
               <> smpBytes (Large signedKeyBytes)
               <> smpBytes ("" :: B.ByteString)
-          serverBlock = either (error . show) id $ C.pad (bytes body) 16384
+          serverBlock = either (error . show) id $ C.pad (BB.bytes body) 16384
       tsResult <-
         callNode $
           impHs

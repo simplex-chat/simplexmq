@@ -62,7 +62,7 @@ import Simplex.Messaging.Agent.Protocol (ConnReqUriData (..), ConnShortLink (..)
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.ShortLink (contactShortLinkKdf)
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.Builder (joinWith, lazyBytes)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (defaultJSON, dropPrefix, enumJSON, taggedObjectJSON)
 import Simplex.Messaging.Protocol
@@ -127,7 +127,7 @@ type CertFingerprint = B.ByteString
 
 instance StrEncoding ServiceRec where
   strEncode ServiceRec {serviceId, serviceRole, serviceCert, serviceCertHash, serviceCreatedAt} =
-    joinWith
+    BB.joinWith
       " "
       [ "service_id=" <> strEncode serviceId,
         "role=" <> smpEncode serviceRole,
@@ -281,7 +281,7 @@ oldReportAge = 72 * 3600
 
 instance StrEncoding ReportedQueue where
   strEncode ReportedQueue {reportedQueueId, queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, statusReportId, reportCount, newReportCount} =
-    joinWith
+    BB.joinWith
       " "
       [ strEncode reportedQueueId,
         strEncode queueRecipientId,
@@ -309,7 +309,7 @@ instance StrEncoding ReportedQueue where
 
 instance StrEncoding QueueReport where
   strEncode QueueReport {reason, comment, reportedAt} =
-    joinWith " " [maybe "other" strEncode reason, strEncode reportedAt, lazyBytes $ J.encode comment]
+    BB.joinWith " " [maybe "other" strEncode reason, strEncode reportedAt, BB.lazyBytes $ J.encode comment]
   strP = do
     reason <- ("other" $> Nothing <|> Just <$> strP) <* A.space
     reportedAt <- strP <* A.space

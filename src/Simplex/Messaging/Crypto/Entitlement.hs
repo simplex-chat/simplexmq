@@ -38,7 +38,7 @@ import Data.Word (Word16)
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.BBS
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.Builder (text)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (defaultJSON)
 import Simplex.Messaging.Util ((<$$>))
@@ -75,7 +75,7 @@ data EntitlementVerification = EVValid | EVInvalid | EVUnknownIssuer
 
 instance Encoding Entitlement where
   smpEncode Entitlement {expiresAt, entitlementName, extraInfo} =
-    lenPrefixed (strEncode expiresAt) <> smpEncode entitlementName <> largePrefixed (text extraInfo)
+    lenPrefixed (strEncode expiresAt) <> smpEncode entitlementName <> largePrefixed (BB.text extraInfo)
   smpP = do
     (expBs, entitlementName, Large extraBs) <- smpP
     expiresAt <- either fail pure $ strDecode (expBs :: ByteString)

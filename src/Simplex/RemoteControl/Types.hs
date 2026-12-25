@@ -45,7 +45,7 @@ import qualified Network.TLS as TLS
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.Builder (text)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (defaultJSON, dropPrefix, sumTypeJSON)
 import Simplex.Messaging.Transport (TLS, TSbChainKeys, TransportPeer (..))
@@ -82,24 +82,24 @@ instance AnyError RCErrorType where
 
 instance StrEncoding RCErrorType where
   strEncode = \case
-    RCEInternal err -> "INTERNAL" <> errText err
+    RCEInternal err -> "INTERNAL" <> text err
     RCEIdentity -> "IDENTITY"
     RCENoLocalAddress -> "NO_LOCAL_ADDR"
     RCENewController -> "NEW_CONTROLLER"
     RCENotDiscovered -> "NOT_DISCOVERED"
     RCETLSStartFailed -> "CTRL_TLS_START"
-    RCEException err -> "EXCEPTION" <> errText err
+    RCEException err -> "EXCEPTION" <> text err
     RCECtrlAuth -> "CTRL_AUTH"
     RCECtrlNotFound -> "CTRL_NOT_FOUND"
-    RCECtrlError err -> "CTRL_ERROR" <> errText err
+    RCECtrlError err -> "CTRL_ERROR" <> text err
     RCEInvitation -> "INVITATION"
     RCEVersion -> "VERSION"
     RCEEncrypt -> "ENCRYPT"
     RCEDecrypt -> "DECRYPT"
     RCEBlockSize -> "BLOCK_SIZE"
-    RCESyntax err -> "SYNTAX" <> errText err
+    RCESyntax err -> "SYNTAX" <> text err
     where
-      errText = (" " <>) . text . T.pack
+      text = (" " <>) . BB.text . T.pack
   strP =
     A.takeTill (== ' ') >>= \case
       "INTERNAL" -> RCEInternal <$> textP

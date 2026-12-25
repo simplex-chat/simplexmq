@@ -56,7 +56,7 @@ import Network.Socks5
 import qualified Network.TLS as T
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.Builder (bytes, joinWith, shortBytes)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (parseAll, parseString)
 import Simplex.Messaging.Transport
@@ -82,9 +82,9 @@ instance Encoding TransportHost where
 
 instance StrEncoding TransportHost where
   strEncode = \case
-    THIPv4 (a1, a2, a3, a4) -> joinWith "." $ map bshow [a1, a2, a3, a4]
+    THIPv4 (a1, a2, a3, a4) -> BB.joinWith "." $ map bshow [a1, a2, a3, a4]
     THIPv6 addr -> bshow $ toIPv6w addr
-    THOnionHost host -> shortBytes host
+    THOnionHost host -> BB.shortBytes host
     THDomainName host -> fromString host
   strP =
     A.choice
@@ -278,7 +278,7 @@ instance FromJSON SocksProxyWithAuth where
 
 instance StrEncoding SocksAuth where
   strEncode = \case
-    SocksAuthUsername {username, password} -> bytes username <> ":" <> bytes password <> "@"
+    SocksAuthUsername {username, password} -> BB.bytes username <> ":" <> BB.bytes password <> "@"
     SocksAuthNull -> "@"
     SocksIsolateByAuth -> ""
   strP = usernameP <|> (SocksAuthNull <$ A.char '@') <|> pure SocksIsolateByAuth

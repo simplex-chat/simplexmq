@@ -22,7 +22,7 @@ import GHC.Conc (getNumCapabilities, getNumProcessors, setNumCapabilities)
 import GHC.IO.Exception (IOException (..))
 import qualified GHC.IO.Exception as IOException
 import Network.Socket (ServiceName)
-import Simplex.Messaging.Encoding.Builder (SizedBuilder, buildBytes)
+import Simplex.Messaging.Encoding (SizedBuilder, buildBytes)
 import System.Directory (createDirectoryIfMissing, doesFileExist, removeDirectoryRecursive, removeFile)
 import System.Environment (lookupEnv)
 import System.FilePath ((</>))

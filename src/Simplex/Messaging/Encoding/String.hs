@@ -59,7 +59,7 @@ import qualified Data.X509 as X
 import qualified Data.X509.Validation as XV
 import GHC.TypeLits (KnownSymbol, Symbol, symbolVal)
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.Builder
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Parsers (parseAll)
 import Simplex.Messaging.Util (bshow, safeDecodeUtf8, (<$?>))
 
@@ -83,7 +83,7 @@ class StrEncoding a where
 
 -- base64url encoding/decoding of ByteStrings - the parser only allows non-empty strings
 instance StrEncoding ByteString where
-  strEncode = base64Url
+  strEncode = BB.base64Url
   {-# INLINE strEncode #-}
   strDecode = U.decode
   {-# INLINE strDecode #-}
@@ -108,7 +108,7 @@ newtype Str = Str {unStr :: ByteString}
   deriving (Eq, Show)
 
 instance StrEncoding Str where
-  strEncode = bytes . unStr
+  strEncode = BB.bytes . unStr
   strP = Str <$> A.takeTill (== ' ') <* optional A.space
 
 -- inherited from ByteString, the parser only allows non-empty strings
@@ -118,7 +118,7 @@ instance StrEncoding String where
   strP = B.unpack <$> strP
 
 instance StrEncoding Text where
-  strEncode = text
+  strEncode = BB.text
   strP = safeDecodeUtf8 <$> A.takeTill (\c -> c == ' ' || c == '\n')
 
 instance ToJSON Str where
@@ -192,7 +192,7 @@ instance StrEncoding XV.Fingerprint where
 
 -- lists encode/parse as comma-separated strings
 strEncodeList :: StrEncoding a => [a] -> SizedBuilder
-strEncodeList = joinWith "," . map strEncode
+strEncodeList = BB.joinWith "," . map strEncode
 
 strListP :: StrEncoding a => Parser [a]
 strListP = listItem `A.sepBy'` A.char ','
@@ -214,37 +214,37 @@ listItem :: StrEncoding a => Parser a
 listItem = parseAll strP <$?> A.takeTill (\c -> c == ',' || c == ' ' || c == '\n')
 
 instance (StrEncoding a, StrEncoding b) => StrEncoding (a, b) where
-  strEncode (a, b) = joinWith " " [strEncode a, strEncode b]
+  strEncode (a, b) = BB.joinWith " " [strEncode a, strEncode b]
   {-# INLINE strEncode #-}
   strP = (,) <$> strP_ <*> strP
   {-# INLINE strP #-}
 
 instance (StrEncoding a, StrEncoding b, StrEncoding c) => StrEncoding (a, b, c) where
-  strEncode (a, b, c) = joinWith " " [strEncode a, strEncode b, strEncode c]
+  strEncode (a, b, c) = BB.joinWith " " [strEncode a, strEncode b, strEncode c]
   {-# INLINE strEncode #-}
   strP = (,,) <$> strP_ <*> strP_ <*> strP
   {-# INLINE strP #-}
 
 instance (StrEncoding a, StrEncoding b, StrEncoding c, StrEncoding d) => StrEncoding (a, b, c, d) where
-  strEncode (a, b, c, d) = joinWith " " [strEncode a, strEncode b, strEncode c, strEncode d]
+  strEncode (a, b, c, d) = BB.joinWith " " [strEncode a, strEncode b, strEncode c, strEncode d]
   {-# INLINE strEncode #-}
   strP = (,,,) <$> strP_ <*> strP_ <*> strP_ <*> strP
   {-# INLINE strP #-}
 
 instance (StrEncoding a, StrEncoding b, StrEncoding c, StrEncoding d, StrEncoding e) => StrEncoding (a, b, c, d, e) where
-  strEncode (a, b, c, d, e) = joinWith " " [strEncode a, strEncode b, strEncode c, strEncode d, strEncode e]
+  strEncode (a, b, c, d, e) = BB.joinWith " " [strEncode a, strEncode b, strEncode c, strEncode d, strEncode e]
   {-# INLINE strEncode #-}
   strP = (,,,,) <$> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP
   {-# INLINE strP #-}
 
 instance (StrEncoding a, StrEncoding b, StrEncoding c, StrEncoding d, StrEncoding e, StrEncoding f) => StrEncoding (a, b, c, d, e, f) where
-  strEncode (a, b, c, d, e, f) = joinWith " " [strEncode a, strEncode b, strEncode c, strEncode d, strEncode e, strEncode f]
+  strEncode (a, b, c, d, e, f) = BB.joinWith " " [strEncode a, strEncode b, strEncode c, strEncode d, strEncode e, strEncode f]
   {-# INLINE strEncode #-}
   strP = (,,,,,) <$> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP
   {-# INLINE strP #-}
 
 instance (StrEncoding a, StrEncoding b, StrEncoding c, StrEncoding d, StrEncoding e, StrEncoding f, StrEncoding g) => StrEncoding (a, b, c, d, e, f, g) where
-  strEncode (a, b, c, d, e, f, g) = joinWith " " [strEncode a, strEncode b, strEncode c, strEncode d, strEncode e, strEncode f, strEncode g]
+  strEncode (a, b, c, d, e, f, g) = BB.joinWith " " [strEncode a, strEncode b, strEncode c, strEncode d, strEncode e, strEncode f, strEncode g]
   {-# INLINE strEncode #-}
   strP = (,,,,,,) <$> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP
   {-# INLINE strP #-}

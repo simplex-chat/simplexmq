@@ -42,7 +42,8 @@ import Data.String (fromString)
 import Data.Time.Clock.System (SystemTime (..))
 import Data.Word (Word16, Word32)
 import Network.Transport.Internal (decodeWord16, decodeWord32)
-import Simplex.Messaging.Encoding.Builder
+import Simplex.Messaging.Encoding.Builder (SizedBuilder, buildBytes, builderLength, toBuilder)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Parsers (parseAll)
 import Simplex.Messaging.Util ((<$?>))
 
@@ -64,7 +65,7 @@ class Encoding a where
   {-# INLINE smpP #-}
 
 instance Encoding Char where
-  smpEncode = char
+  smpEncode = BB.char
   {-# INLINE smpEncode #-}
   smpP = A.anyChar
   {-# INLINE smpP #-}
@@ -82,19 +83,19 @@ instance Encoding Bool where
   {-# INLINE smpP #-}
 
 instance Encoding Word16 where
-  smpEncode = word16
+  smpEncode = BB.word16
   {-# INLINE smpEncode #-}
   smpP = decodeWord16 <$> A.take 2
   {-# INLINE smpP #-}
 
 instance Encoding Word32 where
-  smpEncode = word32
+  smpEncode = BB.word32
   {-# INLINE smpEncode #-}
   smpP = decodeWord32 <$> A.take 4
   {-# INLINE smpP #-}
 
 instance Encoding Int64 where
-  smpEncode = int64
+  smpEncode = BB.int64
   {-# INLINE smpEncode #-}
   smpP = do
     l <- w32P
@@ -108,13 +109,13 @@ w32P = fromIntegral <$> smpP @Word32
 
 -- ByteStrings are assumed no longer than 255 bytes
 instance Encoding ByteString where
-  smpEncode = lenPrefixed . bytes
+  smpEncode = lenPrefixed . BB.bytes
   {-# INLINE smpEncode #-}
   smpP = A.take =<< lenP
   {-# INLINE smpP #-}
 
 instance Encoding ShortByteString where
-  smpEncode = lenPrefixed . shortBytes
+  smpEncode = lenPrefixed . BB.shortBytes
   {-# INLINE smpEncode #-}
   smpP = smpP >>= \s -> pure $! SB.toShort s
   {-# INLINE smpP #-}
@@ -124,11 +125,11 @@ lenP = fromIntegral . c2w <$> A.anyChar
 {-# INLINE lenP #-}
 
 lenPrefixed :: SizedBuilder -> SizedBuilder
-lenPrefixed b = word8 (fromIntegral $ builderLength b) <> b
+lenPrefixed b = BB.word8 (fromIntegral $ builderLength b) <> b
 {-# INLINE lenPrefixed #-}
 
 largePrefixed :: SizedBuilder -> SizedBuilder
-largePrefixed b = word16 (fromIntegral $ builderLength b) <> b
+largePrefixed b = BB.word16 (fromIntegral $ builderLength b) <> b
 {-# INLINE largePrefixed #-}
 
 instance Encoding a => Encoding (Maybe a) where
@@ -144,7 +145,7 @@ instance Encoding a => Encoding (Maybe a) where
 newtype Tail = Tail {unTail :: ByteString}
 
 instance Encoding Tail where
-  smpEncode = bytes . unTail
+  smpEncode = BB.bytes . unTail
   {-# INLINE smpEncode #-}
   smpP = Tail <$> A.takeByteString
   {-# INLINE smpP #-}
@@ -154,14 +155,14 @@ newtype TailBuilder = TailBuilder SizedBuilder
 instance Encoding TailBuilder where
   smpEncode (TailBuilder b) = b
   {-# INLINE smpEncode #-}
-  smpP = TailBuilder . bytes <$> A.takeByteString
+  smpP = TailBuilder . BB.bytes <$> A.takeByteString
   {-# INLINE smpP #-}
 
 -- newtype for encoding/decoding ByteStrings over 255 bytes with 2-bytes length prefix
 newtype Large = Large {unLarge :: ByteString}
 
 instance Encoding Large where
-  smpEncode (Large s) = largePrefixed $ bytes s
+  smpEncode (Large s) = largePrefixed $ BB.bytes s
   {-# INLINE smpEncode #-}
   smpP = do
     len <- fromIntegral <$> smpP @Word16
@@ -173,7 +174,7 @@ newtype LargeBuilder = LargeBuilder SizedBuilder
 instance Encoding LargeBuilder where
   smpEncode (LargeBuilder b) = largePrefixed b
   {-# INLINE smpEncode #-}
-  smpP = LargeBuilder . bytes . unLarge <$> smpP
+  smpP = LargeBuilder . BB.bytes . unLarge <$> smpP
   {-# INLINE smpP #-}
 
 instance Encoding SystemTime where
@@ -187,13 +188,13 @@ _smpP = A.space *> smpP
 
 -- lists encode/parse as a sequence of items prefixed with list length (as 1 byte)
 smpEncodeList :: Encoding a => [a] -> SizedBuilder
-smpEncodeList xs = word8 (fromIntegral $ length xs) <> foldMap smpEncode xs
+smpEncodeList xs = BB.word8 (fromIntegral $ length xs) <> foldMap smpEncode xs
 
 smpListP :: Encoding a => Parser [a]
 smpListP = (`A.count` smpP) =<< lenP
 
 instance Encoding Text where
-  smpEncode = lenPrefixed . text
+  smpEncode = lenPrefixed . BB.text
   {-# INLINE smpEncode #-}
   smpP = either (fail . show) pure . decodeUtf8' =<< smpP
   {-# INLINE smpP #-}

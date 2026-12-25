@@ -24,7 +24,7 @@ import Data.Word (Word32, Word64, Word8)
 import Simplex.Messaging.Crypto (keccak256)
 import Simplex.Messaging.Crypto.Secp256k1 (RecoverableSignature (..), Secp256k1PrivateKey, signRecoverable)
 import Simplex.Messaging.Encoding (Encoding (..), buildBytes)
-import Simplex.Messaging.Encoding.Builder (word8)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Eth.Address (Address, unAddress)
 import Simplex.Messaging.Eth.RLP
 import Simplex.Messaging.Util ((<$$>))
@@ -98,7 +98,7 @@ txFields Eip1559Tx {txChainId, txNonce, txMaxPriorityFeePerGas, txMaxFeePerGas, 
     be64 n = smpEncode (fromIntegral (n `shiftR` 32) :: Word32) <> smpEncode (fromIntegral n :: Word32)
 
 typed :: [RLPItem] -> ByteString
-typed items = buildBytes $ word8 eip1559Type <> smpEncode (RLPList items)
+typed items = buildBytes $ BB.word8 eip1559Type <> smpEncode (RLPList items)
 
 eip1559Type :: Word8
 eip1559Type = 0x02

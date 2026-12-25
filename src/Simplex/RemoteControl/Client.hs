@@ -61,7 +61,7 @@ import qualified Simplex.Messaging.Crypto.Lazy as LC
 import Simplex.Messaging.Crypto.SNTRUP761
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.Builder (lazyBytes)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String (StrEncoding (..))
 import Simplex.Messaging.Transport (TSbChainKeys (..), TLS (..), TransportPeer (..), cGet, cPut)
 import Simplex.Messaging.Transport.Buffer (peekBuffered)
@@ -227,7 +227,7 @@ prepareHostSession
     let ctrlHello = RCCtrlHello {}
     -- TODO send error response if something fails
     (sk, nonce') <- atomically $ stateTVar' sndKey C.sbcHkdf
-    encBody' <- liftEitherWith (const RCEBlockSize) $ C.sbEncrypt sk nonce' (lazyBytes $ J.encode ctrlHello) helloBlockSize
+    encBody' <- liftEitherWith (const RCEBlockSize) $ C.sbEncrypt sk nonce' (BB.lazyBytes $ J.encode ctrlHello) helloBlockSize
     let ctrlEncHello = RCCtrlEncHello {kem = kemCiphertext, encBody = encBody'}
     pure (ctrlEncHello, keys, hostHello, pairing {knownHost = Just knownHost'})
     where
@@ -335,7 +335,7 @@ prepareHostHello
         (kemPubKey, kemPrivKey) <- liftIO $ sntrup761Keypair drg
         let helloBody = RCHostHello {v = v', ca = C.certificateFingerprint caCert, app = hostAppInfo, kem = kemPubKey}
             sharedKey = C.dh' dhPubKey dhPrivKey
-        encBody <- liftEitherWith (const RCEBlockSize) $ C.cbEncrypt sharedKey nonce (lazyBytes $ J.encode helloBody) helloBlockSize
+        encBody <- liftEitherWith (const RCEBlockSize) $ C.cbEncrypt sharedKey nonce (BB.lazyBytes $ J.encode helloBody) helloBlockSize
         -- let sessKeys = CtrlSessKeys {hybridKey, idPubKey, sessPubKey = skey}
         let hostEncHello = RCHostEncHello {dhPubKey = C.publicKey dhPrivKey, nonce, encBody}
         pure (sharedKey, kemPrivKey, hostEncHello)

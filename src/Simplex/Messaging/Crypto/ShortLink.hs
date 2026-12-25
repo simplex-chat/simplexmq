@@ -38,7 +38,7 @@ import Simplex.Messaging.Agent.Client (cryptoError)
 import Simplex.Messaging.Agent.Protocol
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.Builder (bytes)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Protocol (EncDataBytes (..), EntityId (..), LinkId, QueueLinkData)
 import Simplex.Messaging.Util (liftEitherWith)
 
@@ -77,7 +77,7 @@ connLinkData vr = \case
   UserContactLinkData d -> ContactLinkData vr d
 
 encodeSign :: C.PrivateKeyEd25519 -> ByteString -> ByteString
-encodeSign pk s = buildBytes $ smpEncode (C.sign' pk s) <> bytes s
+encodeSign pk s = buildBytes $ smpEncode (C.sign' pk s) <> BB.bytes s
 
 -- | Generate a new owner key pair and create OwnerAuth signed by the authorizing key.
 -- ownerId is application-specific (e.g., MemberId in chat).
@@ -99,8 +99,8 @@ encryptUserData g k s = encryptData g k userDataPaddedLength s
 encryptData :: TVar ChaChaDRG -> C.SbKey -> Int -> ByteString -> ExceptT AgentErrorType IO EncDataBytes
 encryptData g k len s = do
   nonce <- liftIO $ atomically $ C.randomCbNonce g
-  ct <- liftEitherWith cryptoError $ C.sbEncrypt k nonce (bytes s) len
-  pure . EncDataBytes . buildBytes $ smpEncode nonce <> bytes ct
+  ct <- liftEitherWith cryptoError $ C.sbEncrypt k nonce (BB.bytes s) len
+  pure . EncDataBytes . buildBytes $ smpEncode nonce <> BB.bytes ct
 
 decryptLinkData :: forall c. ConnectionModeI c => LinkKey -> C.SbKey -> QueueLinkData -> Either AgentErrorType (FixedLinkData c, ConnLinkData c)
 decryptLinkData linkKey k (encFD, encMD) = do

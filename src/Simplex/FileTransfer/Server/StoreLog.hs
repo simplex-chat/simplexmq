@@ -35,7 +35,7 @@ import qualified Data.Map.Strict as M
 import Simplex.FileTransfer.Protocol (FileInfo (..))
 import Simplex.FileTransfer.Server.Store
 import Simplex.FileTransfer.Transport (XFTPErrorType (..))
-import Simplex.Messaging.Encoding.Builder (bytes)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Protocol (BlockingInfo, RcvPublicAuthKey, RecipientId, SenderId)
 import Simplex.Messaging.Server.QueueStore (ServerEntityStatus (..))
@@ -115,7 +115,7 @@ readFileStore f st = mapM_ (addFileLogRecord . LB.toStrict) . LB.lines =<< LB.re
       Left e -> B.putStrLn $ "Log parsing error (" <> B.pack e <> "): " <> B.take 100 s
       Right lr ->
         addToStore lr >>= \case
-          Left e -> B.putStrLn . buildBytes $ "Log processing error (" <> bshow e <> "): " <> bytes (B.take 100 s)
+          Left e -> B.putStrLn . buildBytes $ "Log processing error (" <> bshow e <> "): " <> BB.bytes (B.take 100 s)
           _ -> pure ()
     addToStore = \case
       AddFile sId file createdAt expiresAt status
