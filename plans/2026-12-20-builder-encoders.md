@@ -323,7 +323,7 @@ Each remaining ByteString inside an encoding is a library boundary or a stored v
 - It removes the concatenations of composite string forms: links, server addresses, store log lines (Server/StoreLog.hs:282), statistics (Notifications/Server/Stats.hs:243-267), and the JSON of links and keys in simplex-chat's API responses (`strToJSON`).
 - On the message path, `strEncode` encodes only an invitation's link (Agent/Protocol.hs:904), once per connection: no large object per message.
 - `strEncode` of a ByteString is `base64Url`, a `BoundedPrim` of the builder module over `U.encodeInto`, which writes the base64url form, with padding, into the buffer by the loop and table of `U.encode`; a property test compares the two.
-- `U.encodeInto` and `U.encodedLength` are added to base64-bytestring by [simplex-chat/base64-bytestring#1](https://github.com/simplex-chat/base64-bytestring/pull/1): `encodeWith` allocates and calls the loop that `encodeInto` exposes. cabal.project of both repositories pins that commit (885c2809), and simplex-chat's scripts/nix/sha256map.nix has its hash.
+- `U.encodeInto` and `U.encodedLength` are added to base64-bytestring by [simplex-chat/base64-bytestring#1](https://github.com/simplex-chat/base64-bytestring/pull/1): `encodeWith` and `encodeIntoWith` share the encoding loop, inlined into both, so `encode` allocates and runs as in 1.2.1.0. cabal.project of both repositories pins the pull request's head (ae16ad39), and simplex-chat's scripts/nix/sha256map.nix has its hash.
 - The first version wrote `bytes . U.encode`. The census showed its cost: the ratchet state's JSON, encoded at each sent and received message (S05, R10), copied each key's base64 form once more than master, +1 KB of small pinned memory per message without PQ and +8 KB with PQ; `base64Url` removes that copy.
 - The pull request lists the `strEncode` lines that produce bytes by file and line, after reading each; section "Uses" gives their counts by the text of each line.
 
@@ -654,19 +654,19 @@ Values: median (min–max) of 5 runs.
 - CPU time per message, by medians: send 3.8–7.5% lower; receive with receipt 1.8–3.6% lower, the ranges apart; receive and GET 0.3–2.6% lower, the ranges overlapping except GET at 12,000 B without PQ.
 - The micro census of the same builds (5 runs each, 1,000 iterations per entry), at 150 B without PQ: `rcEncryptMsg` 39.6 → 17.4 µs, `cbEncrypt` of the client message 59.0 → 46.6 µs, `sbEncrypt` of the block 66.2 → 49.9 µs; Ratchet JSON with PQ keys 45.7 → 52.7 µs, with the earlier loop of `base64Url` (base64url below).
 
-base64url, a micro benchmark on box 2 of `base64Url` over `U.encodeInto` (role `base64` of the census harness, -O2, 10 runs of each):
+base64url, a micro benchmark on box 2 (role `base64` of the census harness, -O2, 20 runs of each), two builds run alternately: the pinned commit with `base64Url` over `U.encodeInto`, and base64-bytestring 1.2.1.0 with the earlier `base64Url` loop. The pinned commit:
 
 | Input | `base64Url` into the buffer | `U.encode` copied into the buffer: master inside an encoding | `U.encode` alone |
 |---|---|---|---|
-| 32 B | 131 ns (126–285); 1 small object | 198 ns (194–243); 2 small objects | 112 ns (108–112); 1 small object |
-| 1 KB | 1.63 µs (1.63–1.66); 1 small object | 2.46 µs (2.44–2.48); 2 small objects | 1.62 µs (1.61–1.62); 1 small object |
-| 16 KB | 21.4 µs (21.2–21.8); 1 large object | 31.3 µs (31.2–31.7); 2 large objects | 21.2 µs (21.2–21.7); 1 large object |
+| 32 B | 131 ns (126–292); 1 small object | 187 ns (184–219); 2 small objects | 106 ns (103–107); 1 small object |
+| 1 KB | 1.64 µs (1.63–1.67); 1 small object | 2.55 µs (2.52–2.57); 2 small objects | 1.68 µs (1.68–1.69); 1 small object |
+| 16 KB | 21.1 µs (21.0–21.4); 1 large object | 32.6 µs (32.6–32.8); 2 large objects | 22.3 µs (22.3–22.4); 1 large object |
 
-- Against master's path inside an encoding, `base64Url` is faster by 34% at 32 B and 1 KB and by 32% at 16 KB, with one buffer in place of two.
-- Against `U.encode` alone, which also writes one buffer, it is slower by 18% (20 ns) at 32 B, 0.8% at 1 KB and 0.9% at 16 KB, and allocates 120 B more per call.
-- Where master passed the result of `U.encode` to `decodeLatin1` (`strToJSON`), the change adds this difference: 20 ns per call at 32 B, 0.01 ns per input byte at 1 KB and 16 KB.
-- The earlier `base64Url`, a loop of the builder module that looked up each output byte, took 117 ns, 2.25 µs and 31.1 µs at these sizes in the same harness (run of 24 Dec).
-- In that run, `U.encode` of base64-bytestring 1.2.1.0 took 106 ns, 1.72 µs and 22.6 µs, and allocated 56 B less per call than `U.encode` of the pinned commit.
+- Against master's path inside an encoding, `base64Url` is faster by 30% at 32 B, 36% at 1 KB and 35% at 16 KB, with one buffer in place of two.
+- Against `U.encode` alone, which also writes one buffer, it is slower by 24% (25 ns) at 32 B and faster by 2.5% at 1 KB and 5.4% at 16 KB; it allocates 184 B more per call.
+- Where master passed the result of `U.encode` to `decodeLatin1` (`strToJSON`), the change adds 25 ns per call at 32 B and saves 0.04 ns per input byte at 1 KB and 0.07 ns at 16 KB.
+- The earlier `base64Url`, a loop of the builder module that looked up each output byte, took 117 ns, 2.24 µs and 31.1 µs at these sizes and allocated 232 B less per call.
+- `U.encode` of the pinned commit allocates the same bytes per call as 1.2.1.0 (424, 1,748 and 22,232), and its time is within 1.2% of it: 106 and 106 ns, 1.68 and 1.70 µs, 22.3 and 22.6 µs.
 
 ## Out of this plan
 
