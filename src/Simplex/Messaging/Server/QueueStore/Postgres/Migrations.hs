@@ -24,7 +24,8 @@ serverSchemaMigrations =
     ("20260916_prometheus_indexes", m20260916_prometheus_indexes, Just down_m20260916_prometheus_indexes),
     ("20260917_msg_queues_hot", m20260917_msg_queues_hot, Just down_m20260917_msg_queues_hot),
     ("20260918_expire_messages", m20260918_expire_messages, Just down_m20260918_expire_messages),
-    ("20261220_queue_reports", m20261220_queue_reports, Just down_m20261220_queue_reports)
+    ("20261220_queue_reports", m20261220_queue_reports, Just down_m20261220_queue_reports),
+    ("20261225_operator_reports", m20261225_operator_reports, Just down_m20261225_operator_reports)
   ]
 
 -- | The list of migrations in ascending order by date
@@ -1278,4 +1279,74 @@ DROP INDEX idx_reported_queues_link_id;
 DROP INDEX idx_reported_queues_sender_id;
 DROP INDEX idx_reported_queues_report_status;
 DROP TABLE reported_queues;
+    |]
+
+m20261225_operator_reports :: Text
+m20261225_operator_reports =
+  [r|
+ALTER TABLE queue_reports ADD COLUMN from_admin BOOLEAN NOT NULL DEFAULT FALSE;
+
+INSERT INTO queue_reports (reported_queue_id, reason, comment, reported_at, from_admin)
+SELECT r.reported_queue_id, NULL, '', r.status_at, TRUE
+FROM reported_queues r
+WHERE NOT EXISTS (SELECT 1 FROM queue_reports q WHERE q.reported_queue_id = r.reported_queue_id);
+
+UPDATE reported_queues r
+SET status_report_id = q.queue_report_id, report_count = r.report_count + 1
+FROM queue_reports q
+WHERE q.reported_queue_id = r.reported_queue_id AND q.from_admin;
+
+CREATE TABLE queue_report_queues(
+  reported_queue_id BIGINT NOT NULL REFERENCES reported_queues ON DELETE CASCADE,
+  queue_report_id BIGINT NOT NULL REFERENCES queue_reports ON DELETE CASCADE,
+  PRIMARY KEY (reported_queue_id, queue_report_id)
+);
+
+CREATE INDEX idx_queue_report_queues_queue_report_id ON queue_report_queues(queue_report_id);
+
+INSERT INTO queue_report_queues (reported_queue_id, queue_report_id)
+SELECT reported_queue_id, queue_report_id FROM queue_reports;
+
+DROP INDEX idx_queue_reports_reported_queue_id;
+ALTER TABLE queue_reports DROP COLUMN reported_queue_id;
+
+ALTER TABLE reported_queues ADD COLUMN last_report_id BIGINT;
+
+UPDATE reported_queues r
+SET last_report_id = (SELECT MAX(l.queue_report_id) FROM queue_report_queues l WHERE l.reported_queue_id = r.reported_queue_id);
+
+ALTER TABLE reported_queues ALTER COLUMN last_report_id SET NOT NULL;
+
+ALTER TABLE reported_queues ADD CONSTRAINT reported_queues_reported_queue_id_last_report_id_fkey
+  FOREIGN KEY (reported_queue_id, last_report_id) REFERENCES queue_report_queues (reported_queue_id, queue_report_id)
+  DEFERRABLE INITIALLY DEFERRED;
+    |]
+
+down_m20261225_operator_reports :: Text
+down_m20261225_operator_reports =
+  [r|
+ALTER TABLE reported_queues DROP CONSTRAINT reported_queues_reported_queue_id_last_report_id_fkey;
+ALTER TABLE reported_queues DROP COLUMN last_report_id;
+
+ALTER TABLE queue_reports ADD COLUMN reported_queue_id BIGINT;
+
+UPDATE queue_reports q
+SET reported_queue_id = (SELECT MIN(l.reported_queue_id) FROM queue_report_queues l WHERE l.queue_report_id = q.queue_report_id);
+
+INSERT INTO queue_reports (reported_queue_id, reason, comment, reported_at, from_admin)
+SELECT l.reported_queue_id, q.reason, q.comment, q.reported_at, q.from_admin
+FROM queue_report_queues l
+JOIN queue_reports q ON q.queue_report_id = l.queue_report_id
+WHERE l.reported_queue_id != q.reported_queue_id;
+
+DELETE FROM queue_reports WHERE reported_queue_id IS NULL;
+
+ALTER TABLE queue_reports ALTER COLUMN reported_queue_id SET NOT NULL;
+ALTER TABLE queue_reports ADD CONSTRAINT queue_reports_reported_queue_id_fkey FOREIGN KEY (reported_queue_id) REFERENCES reported_queues ON DELETE CASCADE;
+CREATE INDEX idx_queue_reports_reported_queue_id ON queue_reports(reported_queue_id, queue_report_id);
+
+DROP INDEX idx_queue_report_queues_queue_report_id;
+DROP TABLE queue_report_queues;
+
+ALTER TABLE queue_reports DROP COLUMN from_admin;
     |]

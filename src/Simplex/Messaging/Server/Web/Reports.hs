@@ -129,20 +129,23 @@ data AdminCommand
 data SessionCommand
   = ACGetList ReportList (Maybe (SystemSeconds, ReportedQueueId))
   | ACGetReports ReportedQueueId
+  | ACGetReport QueueReportId
   | ACGetLinks [ContactLink]
-  | ACAddLink ContactLink
+  | ACAddLink ContactLink (Maybe BlockingReason) Text (Maybe QueueReportId)
   | ACReview ReportedQueueId
-  | ACBlock RecipientId BlockingInfo
+  | ACBlock ContactLink BlockingInfo Text (Maybe QueueReportId)
   | ACUnblock RecipientId
   | ACDismiss ReportedQueueId
-  | ACDeleteReport ReportedQueueId QueueReportId
-  | ACDeleteReports ReportedQueueId
+  | ACDeleteReport QueueReportId
+  | ACRemoveFromReports ReportedQueueId
   deriving (Eq, Show)
 
 data AdminResponse
   = ARLoggedIn SessionToken
   | ARLinks ReportCounts [AdminLink] (Maybe Int)
   | ARReports AdminLink [(QueueReportId, QueueReport)] (Maybe Int)
+  | ARReport (QueueReportId, QueueReport) [AdminLink] (Maybe Int)
+  | ARReportAdded QueueReportId
   | AROk
   | ARError AdminError
   deriving (Eq, Show)
@@ -150,7 +153,8 @@ data AdminResponse
 data AdminLink = AdminLink
   { link :: ContactLink,
     linkState :: Maybe LinkState,
-    reported :: Maybe ReportedQueue
+    reported :: Maybe ReportedQueue,
+    reportReason :: Maybe BlockingReason
   }
   deriving (Eq, Show)
 
@@ -169,6 +173,7 @@ data AdminError
   | AENotFound
   | AEList ReportList
   | AEQuota Int
+  | AEComment Int
   | AEStore ErrorType
   deriving (Eq, Show)
 
@@ -306,7 +311,7 @@ adminAllowed ReportsWeb {adminPassword, adminPageToken} req =
 
 adminRoute :: MsgStoreClass s => ReportsWeb -> Env s -> Request -> IO Response
 adminRoute w env req = case routeMethod req of
-  "GET" -> pure $ page w N.ok200 "Reports" $ "<div id=\"admin\" class=\"reports\" data-max-links=\"" <> tshow maxReportLinks <> "\"><noscript>This page requires JavaScript.</noscript></div><script src=\"/media/report.js\"></script><script src=\"/media/admin.js\"></script>"
+  "GET" -> pure $ page w N.ok200 "Reports" $ "<div id=\"admin\" class=\"reports\" data-max-links=\"" <> tshow maxReportLinks <> "\" data-max-comment=\"" <> tshow maxCommentLength <> "\"><noscript>This page requires JavaScript.</noscript></div><script src=\"/media/report.js\"></script><script src=\"/media/admin.js\"></script>"
   "POST" -> withBody jsonContentType req $ \body -> case decodeAdminCommand body of
     Left _ -> pure $ responseLBS N.badRequest400 textHeaders "Bad command"
     Right cmd -> responseLBS N.ok200 (("Content-Type", jsonContentType) : securityHeaders) . J.encode <$> processAdminCommand w env (remoteHost req) sessionToken cmd
@@ -353,34 +358,18 @@ processAdminCommand w env addr token_ = \case
         rq <- reportedQueue rqId
         l <- storeResult $ reportedLink st rq
         ARReports l <$> storeResult (getQueueReports @(StoreQueue s) qs rqId) <*> blocksLeft
+      ACGetReport reportId ->
+        storeResult (getReport @(StoreQueue s) qs reportId) >>= \case
+          Just (r, rqs) -> ARReport (reportId, r) <$> mapM (storeResult . reportedLink st) rqs <*> blocksLeft
+          Nothing -> throwE AENotFound
       ACGetLinks ls -> linksResponse =<< mapM adminLink ls
-      ACAddLink link ->
-        liftIO (getContactQueue srvIdentity st link) >>= \case
-          Right (q, _) -> do
-            list_ <- fmap reportList <$> recipientReportedQueue (recipientId q)
-            forM_ list_ $ \l -> when (l `elem` [RLBlocked, RLReview]) $ throwE $ AEList l
-            ts <- liftIO getSystemSeconds
-            storeResult $ addReviewedQueue qs q link ts
-            storeResult $ updateReportedLink st q link
-            pure AROk
-          Left AUTH ->
-            linkReportedQueue link >>= \case
-              Just rq -> checkQueueExists rq >> transition rq [RLNew, RLReported, RLProcessed] RSReview
-              Nothing -> throwE AENotFound
-          Left e -> throwE $ AEStore e
+      ACAddLink link reason comment reportId_ -> ARReportAdded <$> addLinkReport link reason comment reportId_ RSReview checkReviewed
       ACReview rqId -> do
         rq <- reportedQueue rqId
         checkQueueExists rq
         transition rq [RLNew] RSReview
       ACDismiss rqId -> reportedQueue rqId >>= \rq -> transition rq [RLNew, RLReview, RLReported] RSDismissed
-      ACBlock rId info -> do
-        qr <- storeResult $ getQueueRec st SRecipient rId
-        rq_ <- recipientReportedQueue rId
-        when ((reportList <$> rq_) == Just RLBlocked) $ throwE $ AEList RLBlocked
-        liftIO (runReaderT (blockStoreQueue info qr) env) >>= \case
-          Left (BQEQuota n) -> throwE $ AEQuota n
-          Left (BQEStore e) -> throwE $ storeError e
-          Right _ -> pure AROk
+      ACBlock link info@BlockingInfo {reason} comment reportId_ -> ARReportAdded <$> addLinkReport link (Just reason) comment reportId_ (RSBlocked reason) (blockQueueRec info)
       ACUnblock rId -> do
         qr@(_, QueueRec {status}) <- storeResult $ getQueueRec st SRecipient rId
         rq_ <- recipientReportedQueue rId
@@ -389,22 +378,52 @@ processAdminCommand w env addr token_ = \case
           (EntityBlocked _, _) -> storeResult (unblockStoreQueue st qr) $> AROk
           (_, Just rq) -> setStatus rq RSUnblocked
           (_, Nothing) -> pure AROk
-      ACDeleteReport rqId rId -> storeResult (deleteQueueReport @(StoreQueue s) qs rqId rId) $> AROk
-      ACDeleteReports rqId -> storeResult (deleteQueueReports @(StoreQueue s) qs rqId) $> AROk
+      ACDeleteReport reportId -> storeResult (deleteQueueReport @(StoreQueue s) qs reportId) $> AROk
+      ACRemoveFromReports rqId -> storeResult (removeFromReports @(StoreQueue s) qs rqId) $> AROk
     linksResponse ls = ARLinks <$> storeResult (getReportCounts @(StoreQueue s) qs) <*> pure ls <*> blocksLeft
     blocksLeft = liftIO $ runReaderT blocksLeftToday env
     adminLink link =
       liftIO (getContactQueue srvIdentity st link) >>= \case
         Right (q, qr) -> do
           state <- liftIO $ getLinkState st link (q, qr)
-          AdminLink link (Just state) <$> recipientReportedQueue (recipientId q)
+          reported <- recipientReportedQueue (recipientId q)
+          reportReason <- maybe (pure Nothing) (\ReportedQueue {reportedQueueId} -> storeResult $ getReportReason @(StoreQueue s) qs reportedQueueId) reported
+          pure AdminLink {link, linkState = Just state, reported, reportReason}
         Left AUTH ->
           linkReportedQueue link >>= \case
             Just rq -> do
-              AdminLink {linkState, reported} <- storeResult $ reportedLink st rq
-              pure AdminLink {link, linkState, reported}
-            Nothing -> pure AdminLink {link, linkState = Nothing, reported = Nothing}
+              AdminLink {linkState, reported, reportReason} <- storeResult $ reportedLink st rq
+              pure AdminLink {link, linkState, reported, reportReason}
+            Nothing -> pure AdminLink {link, linkState = Nothing, reported = Nothing, reportReason = Nothing}
         Left e -> throwE $ AEStore e
+    addLinkReport link reason comment reportId_ status check = do
+      when (T.length comment > maxCommentLength) $ throwE $ AEComment maxCommentLength
+      liftIO (getContactQueue srvIdentity st link) >>= \case
+        Right qr@(q, _) -> do
+          check qr
+          reportId <- addOperatorReport q link reason comment reportId_ status
+          reportId <$ storeResult (updateReportedLink st q link)
+        Left AUTH ->
+          linkReportedQueue link >>= \case
+            Just ReportedQueue {queueRecipientId = Just rId, link = rqLink} -> do
+              qr@(q, _) <- storeResult $ getQueueRec st SRecipient rId
+              check qr
+              addOperatorReport q rqLink reason comment reportId_ status
+            _ -> throwE AENotFound
+        Left e -> throwE $ AEStore e
+    addOperatorReport q link reason comment reportId_ status = do
+      ts <- liftIO getSystemSeconds
+      storeResult $ addAdminReport qs q link (maybe (Left QueueReport {reason, comment, reportedAt = ts, fromAdmin = True}) Right reportId_) status ts
+    checkReviewed (q, _) = do
+      list_ <- fmap reportList <$> recipientReportedQueue (recipientId q)
+      forM_ list_ $ \l -> when (l `elem` [RLBlocked, RLReview]) $ throwE $ AEList l
+    blockQueueRec info qr@(q, _) = do
+      rq_ <- recipientReportedQueue (recipientId q)
+      when ((reportList <$> rq_) == Just RLBlocked) $ throwE $ AEList RLBlocked
+      liftIO (runReaderT (blockStoreQueue info qr) env) >>= \case
+        Left (BQEQuota n) -> throwE $ AEQuota n
+        Left (BQEStore e) -> throwE $ storeError e
+        Right _ -> pure ()
     isBlocked = \case
       EntityBlocked _ -> True
       _ -> False
@@ -474,25 +493,25 @@ validSession w = \case
     maybe False (> now) <$> TM.lookupIO token (sessions w)
 
 processReport :: MsgStoreClass s => C.KeyHash -> s -> ReportRequest -> IO (NonEmpty (ContactLink, ReportResponse))
-processReport srvIdentity st ReportRequest {links, reason, comment} =
-  evalStateT (forM links $ \l -> (l,) <$> reportLink l) M.empty
+processReport srvIdentity st ReportRequest {links, reason, comment} = do
+  reportedAt <- getSystemSeconds
+  let report = QueueReport {reason, comment, reportedAt, fromAdmin = False}
+  evalStateT (forM links $ \l -> (l,) <$> reportLink report l) (M.empty, Nothing)
   where
-    reportLink l =
+    reportLink report l =
       lift (activeQueue <$> getContactQueue srvIdentity st l) >>= \case
         Left response -> pure response
         Right q -> do
           let rId = recipientId q
-          response <- gets (M.lookup rId) >>= maybe (lift $ addReport q l) pure
-          modify' $ M.insert rId response
+          response <- gets (M.lookup rId . fst) >>= maybe (addReport report q l) pure
+          modify' $ first $ M.insert rId response
           lift $ updateReportedLink st q l $> response
-    addReport q l = do
-      reportedAt <- getSystemSeconds
-      r <- addQueueReport (queueStore st) q l QueueReport {reason, comment, reportedAt}
-      pure $ case r of
-        Right () -> RRAccepted
-        Left AUTH -> RRNotHosted
-        Left (BLOCKED BlockingInfo {reason = blockingReason}) -> RRBlocked blockingReason
-        Left _ -> RRBusy
+    addReport report q l =
+      gets snd >>= lift . addQueueReport (queueStore st) q l . maybe (Left report) Right >>= \case
+        Right reportId -> modify' (second $ const $ Just reportId) $> RRAccepted
+        Left AUTH -> pure RRNotHosted
+        Left (BLOCKED BlockingInfo {reason = blockingReason}) -> pure $ RRBlocked blockingReason
+        Left _ -> pure RRBusy
 
 activeQueue :: Either ErrorType (q, QueueRec) -> Either ReportResponse q
 activeQueue = \case
@@ -526,16 +545,17 @@ updateReportedLink st q = \case
   where
     qs = queueStore st
 
-reportedLink :: MsgStoreClass s => s -> ReportedQueue -> IO (Either ErrorType AdminLink)
-reportedLink st rq@ReportedQueue {queueRecipientId, link} = case queueRecipientId of
-  Nothing -> pure $ Right removedLink
-  Just rId ->
-    getQueueRec st SRecipient rId >>= \case
-      Right q -> (\state -> Right AdminLink {link, linkState = Just state, reported = Just rq}) <$> getLinkState st link q
-      Left AUTH -> pure $ Right removedLink
-      Left e -> pure $ Left e
-  where
-    removedLink = AdminLink {link, linkState = Nothing, reported = Just rq}
+reportedLink :: forall s. MsgStoreClass s => s -> ReportedQueue -> IO (Either ErrorType AdminLink)
+reportedLink st rq@ReportedQueue {reportedQueueId, queueRecipientId, link} =
+  getReportReason @(StoreQueue s) (queueStore st) reportedQueueId $>>= \reportReason ->
+    let adminLink linkState = AdminLink {link, linkState, reported = Just rq, reportReason}
+     in case queueRecipientId of
+          Nothing -> pure $ Right $ adminLink Nothing
+          Just rId ->
+            getQueueRec st SRecipient rId >>= \case
+              Right q -> Right . adminLink . Just <$> getLinkState st link q
+              Left AUTH -> pure $ Right $ adminLink Nothing
+              Left e -> pure $ Left e
 
 getLinkState :: MsgStoreClass s => s -> ContactLink -> (StoreQueue s, QueueRec) -> IO LinkState
 getLinkState st link (q, QueueRec {queueMode, status}) = do

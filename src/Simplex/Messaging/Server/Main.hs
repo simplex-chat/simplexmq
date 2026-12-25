@@ -103,7 +103,7 @@ import Simplex.Messaging.Server.QueueStore.Postgres (PostgresQueueStore, batchIn
 import Simplex.Messaging.Server.QueueStore.STM (STMQueueStore (..))
 import Simplex.Messaging.Server.QueueStore.Types
 import Simplex.Messaging.Server.StoreLog (closeStoreLog, logNewService, logCreateQueue, openWriteStoreLog)
-import Simplex.Messaging.Server.StoreLog.ReadWrite (writeQueueReports)
+import Simplex.Messaging.Server.StoreLog.ReadWrite (writeReports)
 import Simplex.Messaging.Util (ifM)
 import System.Directory (renameFile)
 import System.IO (IOMode (..), withFile)
@@ -651,7 +651,9 @@ importStoreLogToDatabase storeLogFile dbOpts = do
   ps :: PostgresQueueStore PostgresQueue <- newQueueStore @PostgresQueue storeCfg
   sCnt <- batchInsertServices services' ps
   qCnt <- batchInsertQueues True qs ps
-  (`batchInsertReports` ps) =<< readTVarIO (reports st)
+  rs <- M.assocs . fmap fst <$> readTVarIO (storedReports st)
+  rqs <- M.elems <$> readTVarIO (reports st)
+  batchInsertReports rs rqs ps
   closeQueueStore @PostgresQueue ps
   renameFile storeLogFile $ storeLogFile <> ".bak"
   pure (sCnt, qCnt)
@@ -678,7 +680,7 @@ exportDatabaseToStoreLog dbOpts storeLogFilePath = do
   sl <- openWriteStoreLog False storeLogFilePath
   Sum sCnt <- foldServiceRecs ps $ \sr -> logNewService sl sr $> Sum (1 :: Int)
   Sum qCnt <- foldQueueRecs True True ps $ \(rId, qr) -> logCreateQueue sl rId qr $> Sum (1 :: Int)
-  mapM_ (writeQueueReports sl) =<< getAllQueueReports ps
+  uncurry (writeReports sl) =<< getAllQueueReports ps
   closeStoreLog sl
   closeQueueStore @PostgresQueue ps
   pure (sCnt, qCnt)

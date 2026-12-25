@@ -29,11 +29,12 @@ module Simplex.Messaging.Server.QueueStore
     noReportCounts,
     isSecuredMsgQueue,
     checkNotBlocked,
+    checkAdminReport,
     newReportedQueue,
     reportList,
-    isBlockedQueue,
+    isNewReport,
     subtractReport,
-    addStoredReport,
+    droppedReport,
     shortLinkId,
     contactLinkQueueId,
     isServerLink,
@@ -161,7 +162,8 @@ instance StrEncoding ServerEntityStatus where
 data QueueReport = QueueReport
   { reason :: Maybe BlockingReason,
     comment :: Text,
-    reportedAt :: SystemSeconds
+    reportedAt :: SystemSeconds,
+    fromAdmin :: Bool
   }
   deriving (Eq, Show)
 
@@ -227,6 +229,11 @@ checkNotBlocked = \case
   EntityBlocked info -> Left $ BLOCKED info
   _ -> Right ()
 
+checkAdminReport :: ReportStatus -> ServerEntityStatus -> Either ErrorType ()
+checkAdminReport = \case
+  RSBlocked _ -> const $ Right ()
+  _ -> checkNotBlocked
+
 newReportedQueue :: ReportedQueueId -> RecipientId -> QueueRec -> ContactLink -> ReportStatus -> SystemSeconds -> ReportedQueue
 newReportedQueue reportedQueueId rId QueueRec {senderId, queueData} link reportStatus statusAt =
   ReportedQueue {reportedQueueId, queueRecipientId = Just rId, queueSenderId = senderId, queueLinkId = fst <$> queueData, link, reportStatus, statusAt, statusReportId = 0, reportCount = 0, newReportCount = 0}
@@ -234,21 +241,14 @@ newReportedQueue reportedQueueId rId QueueRec {senderId, queueData} link reportS
 isNewReport :: ReportedQueue -> QueueReportId -> Bool
 isNewReport ReportedQueue {statusReportId} rId = rId > statusReportId
 
-isBlockedQueue :: Bool -> ReportedQueue -> Bool
-isBlockedQueue queueExists rq = queueExists && reportList rq == RLBlocked
-
 subtractReport :: QueueReportId -> ReportedQueue -> ReportedQueue
 subtractReport rId rq@ReportedQueue {reportCount, newReportCount} = rq {reportCount = n, newReportCount = min n n'}
   where
     n = max 0 $ reportCount - 1
     n' = if isNewReport rq rId then max 0 $ newReportCount - 1 else newReportCount
 
-addStoredReport :: (QueueReportId, QueueReport) -> [(QueueReportId, QueueReport)] -> [(QueueReportId, QueueReport)]
-addStoredReport r@(_, QueueReport {reportedAt = RoundedSystemTime t}) rs
-  | length rs < maxQueueReports = r : rs
-  | otherwise = case find (isOld . snd) oldestFirst <|> listToMaybe oldestFirst of
-      Just (dropped, _) -> r : filter ((/= dropped) . fst) rs
-      Nothing -> r : rs
+droppedReport :: SystemSeconds -> [(QueueReportId, QueueReport)] -> Maybe QueueReportId
+droppedReport (RoundedSystemTime t) rs = fst <$> (find (isOld . snd) oldestFirst <|> listToMaybe oldestFirst)
   where
     oldestFirst = reverse rs
     isOld QueueReport {comment, reportedAt} = T.null comment && reportedAt < RoundedSystemTime (t - oldReportAge)
@@ -306,13 +306,14 @@ instance StrEncoding ReportedQueue where
     pure ReportedQueue {reportedQueueId, queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, statusReportId, reportCount, newReportCount}
 
 instance StrEncoding QueueReport where
-  strEncode QueueReport {reason, comment, reportedAt} =
-    B.unwords [maybe "other" strEncode reason, strEncode reportedAt, LB.toStrict $ J.encode comment]
+  strEncode QueueReport {reason, comment, reportedAt, fromAdmin} =
+    B.unwords $ [maybe "other" strEncode reason, strEncode reportedAt] <> ["admin" | fromAdmin] <> [LB.toStrict $ J.encode comment]
   strP = do
     reason <- ("other" $> Nothing <|> Just <$> strP) <* A.space
     reportedAt <- strP <* A.space
+    fromAdmin <- "admin " $> True <|> pure False
     comment <- JT.parseEither J.parseJSON <$?> J.json'
-    pure QueueReport {reason, comment, reportedAt}
+    pure QueueReport {reason, comment, reportedAt, fromAdmin}
 
 instance StrEncoding ReportStatus where
   strEncode = \case

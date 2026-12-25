@@ -447,12 +447,19 @@ WITH (fillfactor='80', autovacuum_vacuum_scale_factor='0.02', autovacuum_analyze
 
 
 
+CREATE TABLE smp_server.queue_report_queues (
+    reported_queue_id bigint NOT NULL,
+    queue_report_id bigint NOT NULL
+);
+
+
+
 CREATE TABLE smp_server.queue_reports (
     queue_report_id bigint NOT NULL,
-    reported_queue_id bigint NOT NULL,
     reason text,
     comment text NOT NULL,
-    reported_at bigint NOT NULL
+    reported_at bigint NOT NULL,
+    from_admin boolean DEFAULT false NOT NULL
 );
 
 
@@ -478,7 +485,8 @@ CREATE TABLE smp_server.reported_queues (
     status_at bigint NOT NULL,
     status_report_id bigint NOT NULL,
     report_count bigint NOT NULL,
-    new_report_count bigint NOT NULL
+    new_report_count bigint NOT NULL,
+    last_report_id bigint NOT NULL
 );
 
 
@@ -519,6 +527,11 @@ ALTER TABLE ONLY smp_server.migrations
 
 ALTER TABLE ONLY smp_server.msg_queues
     ADD CONSTRAINT msg_queues_pkey PRIMARY KEY (recipient_id);
+
+
+
+ALTER TABLE ONLY smp_server.queue_report_queues
+    ADD CONSTRAINT queue_report_queues_pkey PRIMARY KEY (reported_queue_id, queue_report_id);
 
 
 
@@ -583,7 +596,7 @@ CREATE UNIQUE INDEX idx_msg_queues_sender_id ON smp_server.msg_queues USING btre
 
 
 
-CREATE INDEX idx_queue_reports_reported_queue_id ON smp_server.queue_reports USING btree (reported_queue_id, queue_report_id);
+CREATE INDEX idx_queue_report_queues_queue_report_id ON smp_server.queue_report_queues USING btree (queue_report_id);
 
 
 
@@ -630,10 +643,20 @@ ALTER TABLE ONLY smp_server.msg_queues
 
 
 
-ALTER TABLE ONLY smp_server.queue_reports
-    ADD CONSTRAINT queue_reports_reported_queue_id_fkey FOREIGN KEY (reported_queue_id) REFERENCES smp_server.reported_queues(reported_queue_id) ON DELETE CASCADE;
+ALTER TABLE ONLY smp_server.queue_report_queues
+    ADD CONSTRAINT queue_report_queues_queue_report_id_fkey FOREIGN KEY (queue_report_id) REFERENCES smp_server.queue_reports(queue_report_id) ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY smp_server.queue_report_queues
+    ADD CONSTRAINT queue_report_queues_reported_queue_id_fkey FOREIGN KEY (reported_queue_id) REFERENCES smp_server.reported_queues(reported_queue_id) ON DELETE CASCADE;
 
 
 
 ALTER TABLE ONLY smp_server.reported_queues
     ADD CONSTRAINT reported_queues_recipient_id_fkey FOREIGN KEY (recipient_id) REFERENCES smp_server.msg_queues(recipient_id) ON UPDATE RESTRICT ON DELETE SET NULL;
+
+
+
+ALTER TABLE ONLY smp_server.reported_queues
+    ADD CONSTRAINT reported_queues_reported_queue_id_last_report_id_fkey FOREIGN KEY (reported_queue_id, last_report_id) REFERENCES smp_server.queue_report_queues(reported_queue_id, queue_report_id) DEFERRABLE INITIALLY DEFERRED;
