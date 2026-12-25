@@ -81,7 +81,7 @@ import Simplex.Messaging.Transport (TLS, transport)
 import Simplex.Messaging.Util (bshow, safeDecodeUtf8, tshow)
 import System.Timeout (timeout)
 import Test.Hspec hiding (fit, it)
-import UnliftIO.Async (forConcurrently_)
+import UnliftIO.Async (concurrently, forConcurrently_)
 import UnliftIO.Exception (bracket)
 import Util
 import Web.Embedded (embeddedContent)
@@ -119,6 +119,7 @@ reportsTests = do
       it "should delete reports and remove queues from reports" $ withMsgStore c testDeleteReports
       it "should link one report to several queues" $ withMsgStore c testSharedReports
       it "should count a report made before the status change as not new" $ withMsgStore c testLinkAfterStatus
+      it "should delete a report while it is linked to other queues" $ withMsgStore c testDeleteWhileLinked
       it "should accept reports while the queue is removed from reports" $ withMsgStore c testAddAndDeleteReports
       it "should drop the oldest report above the limit" $ withMsgStore c testReportLimit
       it "should drop old reports without comments first" $ withMsgStore c testDropWithoutComment
@@ -622,6 +623,28 @@ testSharedReports st = do
   storeResult $ deleteQueueReport @(StoreQueue s) qs operatorId
   reportQueues st operatorId `shouldReturn` Nothing
   reportLists st `shouldReturn` []
+
+testDeleteWhileLinked :: forall s. (HasTestEnv, MsgStoreClass s) => s -> IO ()
+testDeleteWhileLinked st = do
+  g <- C.newRandom
+  (q1, _) <- newQueue st g 1
+  (q2, _) <- newQueue st g 2
+  (q3, _) <- newQueue st g 3
+  let qs = queueStore st
+  keptId <- addReport st q2 (testLink 2) $ queueReport Nothing "kept" 1000
+  rq2 <- reportedQueueIdOf st $ recipientId q2
+  forM_ [1 .. 50 :: Int] $ \i -> do
+    reportId <- addReport st q1 (testLink 1) $ queueReport Nothing (tshow i) (1000 + fromIntegral i)
+    (linked2, (linked3, deleted)) <-
+      concurrently (addQueueReport qs q2 (testLink 2) $ Right reportId) $
+        concurrently (addQueueReport qs q3 (testLink 3) $ Right reportId) (deleteQueueReport @(StoreQueue s) qs reportId)
+    deleted `shouldBe` Right ()
+    forM_ [linked2, linked3] (`shouldSatisfy` either (== AUTH) (== reportId))
+    reportQueues st reportId `shouldReturn` Nothing
+    recipientReportedQueue st (recipientId q1) `shouldReturn` Nothing
+    recipientReportedQueue st (recipientId q3) `shouldReturn` Nothing
+    map fst <$> queueReports st rq2 `shouldReturn` [keptId]
+    reportCounts st rq2 `shouldReturn` Just (RLNew, 1, 1)
 
 testLinkAfterStatus :: forall s. (HasTestEnv, MsgStoreClass s) => s -> IO ()
 testLinkAfterStatus st = do

@@ -197,6 +197,8 @@ The down migration gives each link its own row of `queue_reports`: the first lin
 
 A new reported queue is inserted with `last_report_id` 0, and its first link sets it in the same transaction. Each added link sets `last_report_id`; the deletion of a report sets it to the newest remaining link of each of its queues, or deletes a queue left without links.
 
+Locks, in this order: the row of `queue_reports` (`FOR UPDATE`) when a report is linked to a further queue or deleted, then the rows of `reported_queues`. The deletion of a report adjusts only the queues whose links it deleted. The limit of 200 links deletes a report left without links only when no other transaction holds that report (`SKIP LOCKED`).
+
 The import from a store log sets the identity of `queue_reports` above every report ID and every `status_report_id`.
 
 ## 6. Changes by module

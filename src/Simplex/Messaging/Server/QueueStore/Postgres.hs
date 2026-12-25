@@ -575,12 +575,12 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
   deleteQueueReport :: PostgresQueueStore q -> QueueReportId -> IO (Either ErrorType ())
   deleteQueueReport st rId =
     E.uninterruptibleMask_ $ runExceptT $ do
-      withDB "deleteQueueReport" st $ \db -> do
-        rqs <- DB.query db (reportedQueueQuery <> " WHERE reported_queue_id IN (SELECT reported_queue_id FROM queue_report_queues WHERE queue_report_id = ?) ORDER BY reported_queue_id FOR UPDATE") (Only rId)
-        deleted <- DB.execute db "DELETE FROM queue_reports WHERE queue_report_id = ?" (Only rId)
-        if deleted == 0
-          then pure $ Left AUTH
-          else Right <$> mapM_ (unlinkReport db) rqs
+      withDB "deleteQueueReport" st $ \db ->
+        lockQueueReport db rId $>> do
+          rqs <- DB.query db (reportedQueueQuery <> " WHERE reported_queue_id IN (SELECT reported_queue_id FROM queue_report_queues WHERE queue_report_id = ?) ORDER BY reported_queue_id FOR UPDATE") (Only rId)
+          unlinked <- map fromOnly <$> DB.query db "DELETE FROM queue_report_queues WHERE queue_report_id = ? RETURNING reported_queue_id" (Only rId)
+          void $ DB.execute db "DELETE FROM queue_reports WHERE queue_report_id = ?" (Only rId)
+          Right <$> mapM_ (unlinkReport db) (filter (\ReportedQueue {reportedQueueId} -> reportedQueueId `elem` unlinked) rqs)
       withLog "deleteQueueReport" st (`logRemoveReport` rId)
     where
       unlinkReport db rq@ReportedQueue {reportedQueueId = rqId} =
@@ -610,10 +610,7 @@ insertQueueReport db rId qr link = \case
   Left r@QueueReport {reason, comment, reportedAt, fromAdmin} -> do
     [Only reportId] <- DB.query db "INSERT INTO queue_reports (reason, comment, reported_at, from_admin) VALUES (?, ?, ?, ?) RETURNING queue_report_id" (reason, comment, reportedAt, fromAdmin)
     Right <$> linkQueue (Just r) reportId reportedAt
-  Right reportId ->
-    DB.query db "SELECT reported_at FROM queue_reports WHERE queue_report_id = ?" (Only reportId) >>= \case
-      Only reportedAt : _ -> Right <$> linkQueue Nothing reportId reportedAt
-      [] -> pure $ Left AUTH
+  Right reportId -> lockQueueReport db reportId $>>= fmap Right . linkQueue Nothing reportId
   where
     linkQueue created_ reportId reportedAt@(RoundedSystemTime t) = do
       (rqId, rq_) <- insertReportedQueue db rId qr link RSNew reportedAt
@@ -652,7 +649,18 @@ insertQueueReport db rId qr link = \case
           |]
           (rqId, rqId, reportId, t - oldReportAge, rqId, maxQueueReports)
       forM_ dropped $ \(Only droppedId) ->
-        void $ DB.execute db "DELETE FROM queue_reports WHERE queue_report_id = ? AND NOT EXISTS (SELECT 1 FROM queue_report_queues WHERE queue_report_id = ?)" (droppedId :: QueueReportId, droppedId)
+        void $
+          DB.execute
+            db
+            [sql|
+              DELETE FROM queue_reports
+              WHERE queue_report_id IN (SELECT queue_report_id FROM queue_reports WHERE queue_report_id = ? FOR UPDATE SKIP LOCKED)
+                AND NOT EXISTS (SELECT 1 FROM queue_report_queues WHERE queue_report_id = ?)
+            |]
+            (droppedId :: QueueReportId, droppedId)
+
+lockQueueReport :: DB.Connection -> QueueReportId -> IO (Either ErrorType SystemSeconds)
+lockQueueReport db rId = firstRow fromOnly AUTH $ DB.query db "SELECT reported_at FROM queue_reports WHERE queue_report_id = ? FOR UPDATE" (Only rId)
 
 lockReportedQueue :: DB.Connection -> ReportedQueueId -> IO (Either ErrorType ReportedQueue)
 lockReportedQueue db rqId = firstRow id AUTH $ DB.query db (reportedQueueQuery <> " WHERE reported_queue_id = ? FOR UPDATE") (Only rqId)
