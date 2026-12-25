@@ -697,7 +697,7 @@ testAddedLinks st = do
 testStoreLogRestart :: HasTestEnv => IO ()
 testStoreLogRestart = do
   g <- C.newRandom
-  (expected, storedBefore, rq3, q3) <- withStoreLog $ \st -> do
+  (expected, storedBefore, rq3, q3, rq9, rId9) <- withStoreLog $ \st -> do
     let qs = queueStore st
         report = addReport_ st
         deleteReport rqId i = do
@@ -734,16 +734,23 @@ testStoreLogRestart = do
     rq6 <- reportedQueueIdOf st $ recipientId q6
     rq7 <- reportedQueueIdOf st $ recipientId q7
     setStatus st rq7 RSReview 2009
+    (q9, _) <- newQueue st g 9
+    report q9 (testLink 9) $ queueReport Nothing "kept" 2010
+    report q9 (testLink 9) $ queueReport Nothing "deleted after review" 2011
+    rq9 <- reportedQueueIdOf st $ recipientId q9
+    setStatus st rq9 RSDismissed 2012
+    deleteReport rq9 0
+    reportCounts st rq9 `shouldReturn` Just (RLProcessed, 1, 0)
     reportCounts st rq1 `shouldReturn` Just (RLReported, maxQueueReports + 5, 1)
     length <$> queueReports st rq1 `shouldReturn` maxQueueReports - 1
     reportCounts st rq4 `shouldReturn` Just (RLReview, 1, 0)
     map snd <$> queueReports st rq4 `shouldReturn` [adminReport (Just BRSpam) 2005]
     reportedQueue st rq5 `shouldReturn` Nothing
     reportQueues st sharedId `shouldReturn` Just (queueReport (Just BRContent) "shared" 2008, [rq6, rq7])
-    expected <- forM [rq1, rq2, rq4, rq5, rq6, rq7] $ \rqId -> (rqId,,) <$> reportedQueue st rqId <*> queueReports st rqId
+    expected <- forM [rq1, rq2, rq4, rq5, rq6, rq7, rq9] $ \rqId -> (rqId,,) <$> reportedQueue st rqId <*> queueReports st rqId
     storedBefore <- readTVarIO $ storedReports qs
     M.size (M.filter (S.null . snd) storedBefore) `shouldBe` 8
-    pure (expected, storedBefore, rq3, recipientId q3)
+    pure (expected, storedBefore, rq3, recipientId q3, rq9, recipientId q9)
   replicateM_ 3 $ withStoreLog $ \st -> do
     forM_ expected $ \(rqId, rq, rs) -> do
       reportedQueue st rqId `shouldReturn` rq
@@ -752,6 +759,9 @@ testStoreLogRestart = do
     reportedQueue st rq3 `shouldReturn` Nothing
     recipientReportedQueue st q3 `shouldReturn` Nothing
   withStoreLog $ \st -> do
+    (q9, _) <- storeResult $ getQueueRec st SRecipient rId9
+    addReport_ st q9 (testLink 9) $ queueReport Nothing "after restart" 3000
+    reportCounts st rq9 `shouldReturn` Just (RLReported, 2, 1)
     (q, _) <- newQueue st g 8
     addReport_ st q (testLink 8) $ queueReport Nothing "after restart" 3000
     rqId <- reportedQueueIdOf st (recipientId q)

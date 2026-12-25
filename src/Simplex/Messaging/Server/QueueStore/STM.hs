@@ -525,8 +525,9 @@ restoreReportedQueue st rq@ReportedQueue {reportedQueueId = rqId, queueRecipient
   modifyTVar' (lastReportedQueueId st) (max rqId)
 
 updateReportedQueue :: STMQueueStore q -> ReportedQueue -> STM Bool
-updateReportedQueue st rq@ReportedQueue {reportedQueueId = rqId} = do
+updateReportedQueue st rq@ReportedQueue {reportedQueueId = rqId, statusReportId} = do
   modifyTVar' (lastReportedQueueId st) (max rqId)
+  modifyTVar' (lastQueueReportId st) (max statusReportId)
   TM.lookup rqId (reports st) >>= \case
     Just (_, rIds) -> True <$ restoreReportedQueue st rq rIds
     Nothing -> pure False
@@ -566,7 +567,9 @@ linkedReports :: STMQueueStore q -> ReportedQueueId -> STM [(QueueReportId, Queu
 linkedReports st rqId = TM.lookup rqId (reports st) >>= maybe (pure []) (fmap catMaybes . mapM (linkedReport st) . L.toList . snd)
 
 restoreReportStatus :: STMQueueStore q -> ReportedQueueId -> ReportStatus -> SystemSeconds -> QueueReportId -> Int -> Int -> STM ()
-restoreReportStatus st rqId status ts rId n n' = TM.adjust (first $ restoredStatus status ts rId n n') rqId $ reports st
+restoreReportStatus st rqId status ts rId n n' = do
+  TM.adjust (first $ restoredStatus status ts rId n n') rqId $ reports st
+  modifyTVar' (lastQueueReportId st) (max rId)
 
 restoredStatus :: ReportStatus -> SystemSeconds -> QueueReportId -> Int -> Int -> ReportedQueue -> ReportedQueue
 restoredStatus status ts rId n n' rq = rq {reportStatus = status, statusAt = ts, statusReportId = rId, reportCount = n, newReportCount = n'}
