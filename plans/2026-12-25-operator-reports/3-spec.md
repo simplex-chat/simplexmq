@@ -21,6 +21,8 @@ data SessionCommand
   | ACGetReport QueueReportId
   | ACAddLink ContactLink (Maybe BlockingReason) Text (Maybe QueueReportId)
   | ACBlock ContactLink BlockingInfo Text (Maybe QueueReportId)
+  | ACDeleteReport QueueReportId
+  | ACRemoveFromReports ReportedQueueId
   | ...
 
 data AdminResponse
@@ -47,12 +49,14 @@ data AdminLink = AdminLink
 
 ```haskell
 addQueueReport :: s -> q -> ContactLink -> Either QueueReport QueueReportId -> IO (Either ErrorType QueueReportId)
-addAdminReport :: s -> q -> ContactLink -> Either QueueReport QueueReportId -> ReportStatus -> IO (Either ErrorType QueueReportId)
+addAdminReport :: s -> q -> ContactLink -> Either QueueReport QueueReportId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType QueueReportId)
 getReport :: s -> QueueReportId -> IO (Either ErrorType (Maybe (QueueReport, [ReportedQueue])))
 getReportReason :: s -> ReportedQueueId -> IO (Either ErrorType (Maybe BlockingReason))
+deleteQueueReport :: s -> QueueReportId -> IO (Either ErrorType ())
+removeFromReports :: s -> ReportedQueueId -> IO (Either ErrorType ())
 ```
 
-`Left` adds a new report linked to the queue; `Right` links an existing report. A queue already linked to the report is left unchanged. `addReviewedQueue` is removed.
+`Left` adds a new report linked to the queue; `Right` links an existing report. A queue already linked to the report is left unchanged. `addReviewedQueue` and `deleteQueueReports` are removed.
 
 ## 2. State machines
 
@@ -63,9 +67,9 @@ Reported queue, by action:
 | link of a report | none or any status | link added, counts + 1; new count + 1 when the report is newer than the status |
 | Review on Add links | none, New, Reported again, Processed | link of a report of the operator, status In review, new count 0, `statusReportId` = newest link |
 | Block | none, any status except Blocked | queue blocked, link of a report of the operator, status Blocked, new count 0 |
-| delete a report on the queue's page | has 2 or more links | link removed, counts reduced |
-| delete the last report | has 1 link | reported queue deleted |
-| Delete all reports | any | all links and the reported queue deleted |
+| Delete report on the report's page | has 2 or more links | link removed, counts reduced |
+| Delete report on the report's page | has 1 link | reported queue deleted |
+| Remove from all reports | any | all links and the reported queue deleted; the reports stay |
 
 Report:
 
@@ -74,7 +78,8 @@ Report:
 | form on `/report` | one report, linked to every accepted queue of the form |
 | Review all, Block all, Block selected | one report of the operator, linked to every queue of the action |
 | Review or Block of one link | one report of the operator with one link |
-| its last link removed | report deleted |
+| its last link removed | report kept without links |
+| Delete report | report and all its links deleted |
 
 ## 3. Flows
 
@@ -109,17 +114,23 @@ Store log restore:
 
 ```mermaid
 flowchart LR
+  RN[RNEW] --> S[(reports)]
   RQ[RQUEUE] -->|stored queue| U[update, keep links]
   RQ -->|new queue| P[(pending queues)]
-  RP[REPORT] --> S[report stored]
-  S -->|pending queue| F[queue with its first link]
-  S -->|stored queue| A[link added]
-  RL[RLINK] -->|pending queue| F
-  RL -->|stored queue| A
+  RL[RLINK] -->|pending queue| F[queue with its first link]
+  RL -->|stored queue| A[link added]
   RS[RSTATUS] --> P
   RS --> U
+  RD[RDROP] --> D[report and its links deleted]
+  RU[RUNLINK] --> X[queue removed from its reports]
+  OR[old REPORT] --> S
+  OR --> F
+  OR --> A
+  OD[old RREMOVE, RDELETE] -->|queue left without reports, kept by the old server| P
   E[end of log] -->|each pending queue| O[report of the operator dated statusAt]
 ```
+
+RQUEUE and RSTATUS raise the next report number above their status report ID.
 
 ## 4. Protocol and API
 
@@ -130,6 +141,8 @@ Admin JSON:
 | `getReport` | report ID | `report`: `[[id, report], links, blocks left]` |
 | `addLink` | `[link, reason, comment, report ID]`; reason `"spam"`, `"content"` or `null`; report ID or `null` | `reportAdded`: report ID |
 | `block` | `[link, {reason, notice}, comment, report ID]` | `reportAdded`: report ID |
+| `deleteReport` | report ID | `ok` |
+| `removeFromReports` | reported queue ID | `ok` |
 
 A comment longer than 1000 characters is refused with the error `comment`. Reports have `fromAdmin: true|false`. A link has `reportReason` when a report of its queue has Spam or Content.
 
@@ -138,13 +151,13 @@ Admin page addresses: `#reports=<queue ID>` shows a queue and its reports; `#rep
 Store log records:
 
 ```
-REPORT <rqId> <rId> <reason> <reportedAt> [admin] <comment JSON>
+RNEW <rId> <reason> <reportedAt> [admin] <comment JSON>
 RLINK <rqId> <rId>
-RREMOVE <rqId> <rId>
-RDELETE <rqId>
+RDROP <rId>
+RUNLINK <rqId>
 ```
 
-`REPORT` adds a report and its link to a queue; `RLINK` links an existing report. A `REPORT` record without `admin` is a report of a person. A record of an old store log is read with the same meaning.
+A `RNEW` record without `admin` is a report of a person. `REPORT`, `RREMOVE` and `RDELETE` are read from old store logs only, with the meaning they had on the old server.
 
 ## 5. Database
 
@@ -178,9 +191,9 @@ flowchart TD
   D --> E[add last_report_id, set to the newest link, add the foreign key]
 ```
 
-The down migration gives each link its own row of `queue_reports`: the first link keeps the row, every further link gets a copy.
+The down migration gives each link its own row of `queue_reports`: the first link keeps the row, every further link gets a copy; a report without links is deleted.
 
-A new reported queue is inserted with `last_report_id` 0, and its first link sets it in the same transaction. Each added link sets `last_report_id`; the removal of a link sets it to the newest remaining link. A report without links is deleted in the same transaction.
+A new reported queue is inserted with `last_report_id` 0, and its first link sets it in the same transaction. Each added link sets `last_report_id`; the deletion of a report sets it to the newest remaining link of each of its queues, or deletes a queue left without links.
 
 The import from a store log sets the identity of `queue_reports` above every report ID and every `status_report_id`.
 
@@ -189,15 +202,15 @@ The import from a store log sets the identity of `queue_reports` above every rep
 | Module | Change |
 |---|---|
 | `QueueStore.hs` | `fromAdmin`, its store log encoding, `checkAdminReport`; `addStoredReport` returns `NonEmpty`; `isBlockedQueue` removed |
-| `QueueStore/Types.hs` | `addQueueReport`, `addAdminReport`, `getReport`, `getReportReason`; `addReviewedQueue` removed |
+| `QueueStore/Types.hs` | `addQueueReport`, `addAdminReport`, `getReport`, `getReportReason`, `deleteQueueReport`, `removeFromReports`; `addReviewedQueue` and `deleteQueueReports` removed |
 | `QueueStore/STM.hs` | reports and links, deletion rules, restore of pending queues, next report number |
 | `QueueStore/Postgres.hs` | `queue_report_queues`, `from_admin`, `last_report_id`, deletion rules, import and export |
 | `QueueStore/Postgres/Migrations.hs`, `server_schema.sql` | migration above |
-| `StoreLog.hs` | `RLINK` record |
+| `StoreLog.hs` | `RNEW`, `RLINK`, `RDROP` and `RUNLINK` records |
 | `StoreLog/ReadWrite.hs` | reports and links, pending queues during restore |
 | `Server/Main.hs` | import and export of reports and links |
-| `Web/Reports.hs` | one report for each form, `getReport`, `addLink` and `block` with comment and report ID, `reportReason`, comment length |
-| `admin.js` | Reason and Comment fields on Add links, Comment in the Block dialog, preselected Block reason, one report for Review all, Block all and Block selected, report page, "Operator" in reports, deletion in every list |
+| `Web/Reports.hs` | one report for each form, `getReport`, `addLink` and `block` with comment and report ID, `deleteReport` with a report ID, `removeFromReports`, `reportReason`, comment length, limit of 20 links |
+| `admin.js` | Reason and Comment fields on Add links, Comment in the Block dialog, preselected Block reason, one report for Review all, Block all and Block selected, report page with Delete report, "Open report" on a queue's page, "Remove from all reports", "Operator" in reports |
 
 ## 7. Tests
 
@@ -209,8 +222,13 @@ The import from a store log sets the identity of `queue_reports` above every rep
 | R4 | `testAddedLinks`, `testAddLinks` |
 | R5 | `testReportForms`, `testSharedReports`, store log cases of links |
 | R6 | `testAdminCommands`, `testAddLinks` |
-| R7 | store log case of a deleted reviewed report |
+| R7 | store log case of a deleted reviewed report, `testStoreLogRestart` |
+| R8 | `testSharedReports`, `testReportForms`, `testAddLinks` |
+| R9 | `testAddAndDeleteReports`, `testAdminCommands`, store log case of `RUNLINK` |
+| R10 | `testDeleteReports`, `testReportForms`, store log case of `RDROP` |
+| R11 | `testReportLimit`, `testReportForms`, store log case of a report without queues |
+| R12 | `testReportPage` |
 
 ## 8. Order of work
 
-One pull request with these changes and the webhook (D5); the reports changes are committed first, and the numbering fix of D15 in its own commit.
+One pull request with these changes and the webhook (D5); the reports changes are committed first, then the numbering fix of D15 and the limit of D16, each in its own commit.

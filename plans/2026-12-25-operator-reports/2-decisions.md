@@ -17,6 +17,14 @@ Reports:
 - D14 (Q33). Every block on the admin page, also Block in the lists and Block selected, adds a report of the operator, with a reason, a comment and `from_admin`. 2026-12-25, ep, conversation, message 54512.
 - D15. After a restore, the next report number is greater than every restored report ID and every restored status report ID. 2026-12-25, ep, conversation, message 54515.
 - D16. A report has up to 20 links; this replaces the limit of 10 of D25 and D29 of the plan of 2026-12-19. 2026-12-25, ep, conversation, message 54563.
+- D17. A report is what a person submits, and a queue is a queue; a report has one or more queues, and a queue can be in several reports. Code, records and tests whose only purpose is the earlier model are removed; the upgrade loads old data. 2026-12-25, ep, conversation, message 54528.
+- D18 (Q36). The address `#report=<id>` shows the report and its links. 2026-12-25, ep, conversation, message 54524.
+- D19 (Q37). Review all and Block all on Add links create one report of the operator. 2026-12-25, ep, conversation, message 54524.
+- D20 (Q35). A report left without links is kept. 2026-12-25, ep, conversation, message 54524.
+- D21 (Q34). A report is deleted only on its page `#report=<id>`; the list of reports on a queue's page has no Delete button. The queue's page has the action "Remove from all reports" in place of "Delete all reports" of D7: all links of that queue are removed, its record is deleted, a blocked queue stays blocked, and the reports stay. 2026-12-25, ep, conversation, message 54536.
+- D22. That action removes the queue from all its reports at once; its confirmation says that the link leaves the lists and that a blocked link stays blocked. 2026-12-25, ep, conversation, message 54555.
+- D23. The deletion of a report removes all its links; every queue left without reports loses its record. 2026-12-25, ep, conversation, message 54559.
+- D24. Tables and code keep their names. Visible texts never say "queue report": a submission is a "report", "user report" is said only where needed, and a report of the operator is marked "Operator". 2026-12-25, ep, conversation, messages 54541 and 54546.
 
 Delivery:
 
