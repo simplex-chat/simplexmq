@@ -258,6 +258,15 @@ storeLogTests =
             state = M.fromList [(rId, qr)]
           },
         SLTC
+          { name = "link a report made before the status change as not new",
+            saved = createQueues <> [CreateReport 1 r1, SetReportedQueue rq', LinkReport 2 1, CreateReport 2 r2, SetReportedQueue rq, LinkReport 1 2, SetReportStatus 2 RSDismissed (RoundedSystemTime 1002) 2 1 0, LinkReport 2 2],
+            compacted =
+              createQueues
+                <> [CreateReport 1 r1, CreateReport 2 r2, SetReportedQueue rq, LinkReport 1 2, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1]
+                <> [SetReportedQueue rq' {reportStatus = RSDismissed, statusAt = RoundedSystemTime 1002, statusReportId = 2}, LinkReport 2 1, LinkReport 2 2, SetReportStatus 2 RSDismissed (RoundedSystemTime 1002) 2 2 0],
+            state = M.fromList [(rId, qr), (rId', qr')]
+          },
+        SLTC
           { name = "keep report without queues",
             saved = [CreateQueue rId qr, CreateReport 1 r1, SetReportedQueue rq, LinkReport 1 1, RemoveFromReports 1],
             compacted = [CreateQueue rId qr, CreateReport 1 r1],

@@ -668,7 +668,8 @@ setReportStatusQuery :: Query
 setReportStatusQuery =
   [sql|
     UPDATE reported_queues
-    SET report_status = ?, status_at = ?, new_report_count = 0, status_report_id = last_report_id
+    SET report_status = ?, status_at = ?, new_report_count = 0,
+      status_report_id = (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM queue_reports_queue_report_id_seq)
     WHERE reported_queue_id = ?
     RETURNING status_report_id, report_count
   |]

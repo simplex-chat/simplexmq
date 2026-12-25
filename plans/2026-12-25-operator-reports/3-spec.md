@@ -64,8 +64,9 @@ Reported queue, by action:
 
 | Action | Before | After |
 |---|---|---|
-| link of a report | none or any status | link added, counts + 1; new count + 1 when the report is newer than the status |
-| Review on Add links | none, New, Reported again, Processed | link of a report of the operator, status In review, new count 0, `statusReportId` = newest link |
+| link of a report | none or any status | link added, counts + 1; new count + 1 when the report ID is above `statusReportId` |
+| Review on Add links | none, New, Reported again, Processed | link of a report of the operator, status In review, new count 0 |
+| any status change | any | `statusReportId` = the last report ID of the server: `lastQueueReportId` in memory, the last value of the sequence of `queue_reports` in PostgreSQL |
 | Block | none, any status except Blocked | queue blocked, link of a report of the operator, status Blocked, new count 0 |
 | Delete report on the report's page | has 2 or more links | link removed, counts reduced |
 | Delete report on the report's page | has 1 link | reported queue deleted |

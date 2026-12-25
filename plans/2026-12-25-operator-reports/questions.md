@@ -52,7 +52,7 @@ Reports and links:
 
 - Q30. Date of the report of the operator (D4). Built: the time of the action. Option: another date.
 - Q32. Review or Block of a link whose queue is found only through its reported queue, for example after its link data was deleted. Built: a report of the operator is added as for other links (D11). Option: no report for such links.
-- Q43. A report linked to a queue whose status changed after the report was made, for example a form whose queues are reported while the operator acts. Built: the link is counted, but not as new. Option: it is counted as new.
+- Q43. A report linked to a queue whose status changed after the report was made, for example a form whose queues are reported while the operator acts. Built: the link is counted, but not as new, as the status change records the last report ID of the server. Option: it is counted as new.
 - Q52. Limit of D16. Built: the limit counts the entered links, also two links of one queue; the same limit applies to Add links. Option: distinct queues are counted.
 - Q57. A block whose report is then refused by the store, for example after a database error. Built: the queue stays blocked without the report, and the error is shown. Option: the block is undone.
 

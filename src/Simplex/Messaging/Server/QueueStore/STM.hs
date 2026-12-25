@@ -514,7 +514,7 @@ updateReportStatus :: STMQueueStore q -> ReportedQueueId -> ReportStatus -> Syst
 updateReportStatus st rqId status ts = TM.lookup rqId (reports st) >>= mapM update
   where
     update (rq@ReportedQueue {reportCount}, rIds) = do
-      let rId = maximum rIds
+      rId <- readTVar $ lastQueueReportId st
       TM.insert rqId (rq {reportStatus = status, statusAt = ts, statusReportId = rId, newReportCount = 0}, rIds) $ reports st
       pure (rId, reportCount)
 

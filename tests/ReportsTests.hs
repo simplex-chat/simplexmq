@@ -118,6 +118,7 @@ reportsTests = do
       it "should move queues between report lists" $ withMsgStore c testReportLists
       it "should delete reports and remove queues from reports" $ withMsgStore c testDeleteReports
       it "should link one report to several queues" $ withMsgStore c testSharedReports
+      it "should count a report made before the status change as not new" $ withMsgStore c testLinkAfterStatus
       it "should accept reports while the queue is removed from reports" $ withMsgStore c testAddAndDeleteReports
       it "should drop the oldest report above the limit" $ withMsgStore c testReportLimit
       it "should drop old reports without comments first" $ withMsgStore c testDropWithoutComment
@@ -448,7 +449,7 @@ testReportLists st = do
   setStatus st rq2 RSUnblocked 1021
   reportLists st `shouldReturn` [(RLProcessed, [rq2, rq1])]
   addReport_ st q1 l1 $ queueReport (Just BRSpam) "again" 1030
-  reportedQueue st rq1 `shouldReturn` Just reported1 {reportStatus = RSDismissed, statusAt = seconds 1020, statusReportId = secondId, reportCount = 3, newReportCount = 1}
+  reportedQueue st rq1 `shouldReturn` Just reported1 {reportStatus = RSDismissed, statusAt = seconds 1020, statusReportId = q2ReportId, reportCount = 3, newReportCount = 1}
   reportLists st `shouldReturn` [(RLReported, [rq1]), (RLProcessed, [rq2])]
   setStatus st rq1 RSDismissed 1040
   (againId, _) : _ <- queueReports st rq1
@@ -621,6 +622,26 @@ testSharedReports st = do
   storeResult $ deleteQueueReport @(StoreQueue s) qs operatorId
   reportQueues st operatorId `shouldReturn` Nothing
   reportLists st `shouldReturn` []
+
+testLinkAfterStatus :: forall s. (HasTestEnv, MsgStoreClass s) => s -> IO ()
+testLinkAfterStatus st = do
+  g <- C.newRandom
+  (q1, _) <- newQueue st g 1
+  (q2, _) <- newQueue st g 2
+  addReport_ st q2 (testLink 2) $ queueReport Nothing "before the form" 1000
+  formId <- addReport st q1 (testLink 1) $ queueReport (Just BRSpam) "form" 1001
+  rq2 <- reportedQueueIdOf st $ recipientId q2
+  setStatus st rq2 RSDismissed 1002
+  linkReport st q2 (testLink 2) formId
+  reportCounts st rq2 `shouldReturn` Just (RLProcessed, 2, 0)
+  fmap (\ReportedQueue {statusReportId} -> statusReportId) <$> reportedQueue st rq2 `shouldReturn` Just formId
+  laterId <- addReport st q1 (testLink 1) $ queueReport Nothing "after the status" 1003
+  linkReport st q2 (testLink 2) laterId
+  reportCounts st rq2 `shouldReturn` Just (RLReported, 3, 1)
+  storeResult $ deleteQueueReport @(StoreQueue s) (queueStore st) formId
+  reportCounts st rq2 `shouldReturn` Just (RLReported, 2, 1)
+  storeResult $ deleteQueueReport @(StoreQueue s) (queueStore st) laterId
+  reportCounts st rq2 `shouldReturn` Just (RLProcessed, 1, 0)
 
 testReportLimit :: (HasTestEnv, MsgStoreClass s) => s -> IO ()
 testReportLimit st = do
