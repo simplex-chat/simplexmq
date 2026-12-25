@@ -49,8 +49,8 @@ source-repository-package
 
 source-repository-package
     type: git
-    location: https://github.com/evgeny-simplex/base64-bytestring.git
-    tag: ae16ad397f2c585b6f6b73789394dc6b2a641365
+    location: https://github.com/simplex-chat/base64-bytestring.git
+    tag: 7d4eb383db1ff7876331e8cc568eee199717429f
 
 -- backported fork due http-5.0
 source-repository-package

@@ -323,7 +323,7 @@ Each remaining ByteString inside an encoding is a library boundary or a stored v
 - It removes the concatenations of composite string forms: links, server addresses, store log lines (Server/StoreLog.hs:282), statistics (Notifications/Server/Stats.hs:243-267), and the JSON of links and keys in simplex-chat's API responses (`strToJSON`).
 - On the message path, `strEncode` encodes only an invitation's link (Agent/Protocol.hs:904), once per connection: no large object per message.
 - `strEncode` of a ByteString is `base64Url`, a `BoundedPrim` of the builder module over `U.encodeInto`, which writes the base64url form, with padding, into the buffer by the loop and table of `U.encode`; a property test compares the two.
-- `U.encodeInto` and `U.encodedLength` are added to base64-bytestring by [simplex-chat/base64-bytestring#1](https://github.com/simplex-chat/base64-bytestring/pull/1): `encodeWith` and `encodeIntoWith` share the encoding loop, inlined into both, so `encode` allocates and runs as in 1.2.1.0. cabal.project of both repositories pins the pull request's head (ae16ad39), and simplex-chat's scripts/nix/sha256map.nix has its hash.
+- `U.encodeInto` and `U.encodedLength` are added to base64-bytestring by [simplex-chat/base64-bytestring#1](https://github.com/simplex-chat/base64-bytestring/pull/1): `encodeWith` and `encodeIntoWith` share the encoding loop, inlined into both, so `encode` allocates and runs as in 1.2.1.0. cabal.project of both repositories pins its squash commit on `simplex` (7d4eb383), and simplex-chat's scripts/nix/sha256map.nix has its hash.
 - The first version wrote `bytes . U.encode`. The census showed its cost: the ratchet state's JSON, encoded at each sent and received message (S05, R10), copied each key's base64 form once more than master, +1 KB of small pinned memory per message without PQ and +8 KB with PQ; `base64Url` removes that copy.
 - The pull request lists the `strEncode` lines that produce bytes by file and line, after reading each; section "Uses" gives their counts by the text of each line.
 
@@ -654,7 +654,7 @@ Values: median (min–max) of 5 runs.
 - CPU time per message, by medians: send 3.8–7.5% lower; receive with receipt 1.8–3.6% lower, the ranges apart; receive and GET 0.3–2.6% lower, the ranges overlapping except GET at 12,000 B without PQ.
 - The micro census of the same builds (5 runs each, 1,000 iterations per entry), at 150 B without PQ: `rcEncryptMsg` 39.6 → 17.4 µs, `cbEncrypt` of the client message 59.0 → 46.6 µs, `sbEncrypt` of the block 66.2 → 49.9 µs; Ratchet JSON with PQ keys 45.7 → 52.7 µs, with the earlier loop of `base64Url` (base64url below).
 
-base64url, a micro benchmark on box 2 (role `base64` of the census harness, -O2, 20 runs of each), two builds run alternately: the pinned commit with `base64Url` over `U.encodeInto`, and base64-bytestring 1.2.1.0 with the earlier `base64Url` loop. The pinned commit:
+base64url, a micro benchmark on box 2 (role `base64` of the census harness, -O2, 20 runs of each), two builds run alternately: the pull request's head (ae16ad39, the library files of 7d4eb383) with `base64Url` over `U.encodeInto`, and base64-bytestring 1.2.1.0 with the earlier `base64Url` loop. The pull request's head:
 
 | Input | `base64Url` into the buffer | `U.encode` copied into the buffer: master inside an encoding | `U.encode` alone |
 |---|---|---|---|
