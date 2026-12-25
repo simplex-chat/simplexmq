@@ -94,7 +94,7 @@ import Simplex.Messaging.Agent.Store.Postgres.Common (withTransaction)
 import qualified Simplex.Messaging.Agent.Store.Postgres.Migrations as Migrations
 import Simplex.Messaging.Agent.Store.Shared (Migration (..), MigrationsToRun (..), toDownMigration)
 import Simplex.Messaging.Server.MsgStore.Postgres (PostgresMsgStoreCfg (..), PostgresQueue)
-import Simplex.Messaging.Server.QueueStore.Postgres (PostgresQueueStore (..), getAllQueueReports)
+import Simplex.Messaging.Server.QueueStore.Postgres (PostgresQueueStore (dbStore), getAllQueueReports)
 import Simplex.Messaging.Server.QueueStore.Postgres.Config (PostgresStoreCfg (..))
 import Simplex.Messaging.Server.QueueStore.Postgres.Migrations (serverMigrations)
 #endif
