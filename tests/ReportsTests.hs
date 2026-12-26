@@ -116,7 +116,7 @@ reportsTests = do
   it "should retry webhook calls until they are accepted" $ withMsgStore testSMTStoreConfig testWebhookRetries
   it "should retry webhook calls while the receiver is down" $ withMsgStore testSMTStoreConfig testWebhookReceiverDown
   it "should retry webhook calls that time out" $ withMsgStore testSMTStoreConfig testWebhookTimeout
-  it "should save the unsent mark of a report again before its webhook call" testUnsentMarkRetry
+  it "should save the unsent mark of a report again before its webhook call" testUnsentMarkRetryLog
   it "should continue webhook calls after restart with store log" $ testWebhookRestart withStoreLog
   describe "memory store" $ do
     storeTests testSMTStoreConfig
@@ -129,7 +129,7 @@ reportsTests = do
     it "should mark reports saved before the migration as sent" testSentMarkMigration
     it "should add a report of the operator to reported queues without reports at the migration" testOldSchemaMigration
     it "should keep unsent reports in database after restart" $ testUnsentReportsRestart withPostgresStore
-    it "should continue webhook calls after restart with database" $ testWebhookRestart withPostgresStore
+    it "should save the unsent mark of a report again in database before its webhook call" testUnsentMarkRetryDB    it "should continue webhook calls after restart with database" $ testWebhookRestart withPostgresStore
     serverTests postgresStoreType
 #endif
   where
@@ -920,27 +920,34 @@ testWebhookTimeout st = do
       noMoreCalls calls
   unsentReport st `shouldReturn` Nothing
 
-testUnsentMarkRetry :: HasTestEnv => IO ()
-testUnsentMarkRetry = withStoreLog $ \st -> do
+testUnsentMarkRetryLog :: HasTestEnv => IO ()
+testUnsentMarkRetryLog = withStoreLog $ \st -> do
+  Just sl <- readTVarIO $ storeLog $ queueStore st
+  reportId <- testUnsentMarkRetry st (closeStoreLog sl) (openWriteStoreLog True (storeLogFilePath sl) >>= setStoreLog (queueStore st))
+  readTVarIO (storeLog $ queueStore st) >>= mapM_ closeStoreLog
+  logLines <- B.lines <$> B.readFile (storeLogFilePath sl)
+  drop (length logLines - 2) logLines `shouldBe` ["RUNSENT " <> strEncode reportId, "RSENT " <> strEncode reportId]
+
+testUnsentMarkRetry :: (HasTestEnv, MsgStoreClass s) => s -> IO () -> IO () -> IO QueueReportId
+testUnsentMarkRetry st failWrites restoreWrites = do
   g <- C.newRandom
   (q, _) <- newQueue st g 1
   reportId <- addReport st q (testLink 1) $ queueReport Nothing "mark saved again" 1000
-  Just sl <- readTVarIO $ storeLog $ queueStore st
-  closeStoreLog sl
   withWebhookReceiver [] $ \cfg calls -> do
     wh@ReportWebhook {unmarkedReports} <- newReportWebhook cfg
-    completeReport st (Just wh) reportId
-    readTVarIO unmarkedReports `shouldReturn` S.singleton reportId
     withAsync (runReportWebhook wh st) $ \_ -> do
       noMoreCalls calls
+      failWrites
+      completeReport st (Just wh) reportId
+      unsentReport st `shouldReturn` Nothing
+      noMoreCalls calls
       readTVarIO unmarkedReports `shouldReturn` S.singleton reportId
-      openWriteStoreLog True (storeLogFilePath sl) >>= setStoreLog (queueStore st)
+      restoreWrites
       nextCall calls `shouldReturn` webhookCall (reportJson reportId "other" "mark saved again" False "1970-01-01T00:16:40Z" [linkJson $ testLink 1])
       noMoreCalls calls
     readTVarIO unmarkedReports `shouldReturn` S.empty
   unsentReport st `shouldReturn` Nothing
-  logLines <- B.lines <$> B.readFile (storeLogFilePath sl)
-  drop (length logLines - 2) logLines `shouldBe` ["RUNSENT " <> strEncode reportId, "RSENT " <> strEncode reportId]
+  pure reportId
 
 testWebhookRestart :: forall s. (HasTestEnv, MsgStoreClass s) => (forall a. (s -> IO a) -> IO a) -> IO ()
 testWebhookRestart withStore = do
@@ -1312,6 +1319,13 @@ testOldSchemaMigration = withMsgStore testPostgresStoreConfig $ \st -> do
   withTransaction db (\c -> DB.query_ c "SELECT reported_queue_id FROM reported_queues r WHERE last_report_id <> (SELECT MAX(queue_report_id) FROM queue_report_queues l WHERE l.reported_queue_id = r.reported_queue_id)")
     `shouldReturn` ([] :: [Only ReportedQueueId])
   unsentReport st `shouldReturn` Nothing
+
+testUnsentMarkRetryDB :: HasTestEnv => IO ()
+testUnsentMarkRetryDB = withMsgStore testPostgresStoreConfig $ \st -> do
+  let execute q = withTransaction (dbStore $ queueStore st) $ void . (`DB.execute_` q)
+  void $ testUnsentMarkRetry st (execute failSentMark) (execute "DROP TRIGGER fail_sent_mark ON queue_reports; DROP FUNCTION fail_sent_mark()")
+  where
+    failSentMark = "CREATE FUNCTION fail_sent_mark() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'sent mark not saved'; END $$; CREATE TRIGGER fail_sent_mark BEFORE UPDATE ON queue_reports FOR EACH ROW EXECUTE FUNCTION fail_sent_mark()"
 
 withPostgresStore :: HasTestEnv => (PostgresMsgStore -> IO a) -> IO a
 withPostgresStore = bracket (newMsgStore testPostgresStoreConfig) closeMsgStore

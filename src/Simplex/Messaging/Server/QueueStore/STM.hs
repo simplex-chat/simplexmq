@@ -507,9 +507,9 @@ instance StoreQueueClass q => QueueStoreClass q (STMQueueStore q) where
 
   setReportSent :: STMQueueStore q -> QueueReportId -> Bool -> IO (Either ErrorType ())
   setReportSent st rId sent =
-    withLock' (reportsLock st) "setReportSent" $ do
-      atomically $ modifyTVar' (unsentReports st) $ if sent then S.delete rId else S.insert rId
-      withLog "setReportSent" st $ \s -> logReportSent s rId sent
+    withLock' (reportsLock st) "setReportSent" $
+      withLog "setReportSent" st (\s -> logReportSent s rId sent)
+        $>> (Right <$> atomically (modifyTVar' (unsentReports st) $ if sent then S.delete rId else S.insert rId))
 
 storeReport :: StoreQueueClass q => STMQueueStore q -> q -> QueueRec -> ContactLink -> Either QueueReport QueueReportId -> STM (Either ErrorType (Maybe QueueReport, ReportedQueueId, Maybe ReportedQueue, QueueReportId))
 storeReport st sq qr link = \case
