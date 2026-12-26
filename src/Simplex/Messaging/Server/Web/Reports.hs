@@ -22,7 +22,13 @@ module Simplex.Messaging.Server.Web.Reports
     ReportRequest (..),
     ReportResponse (..),
     LinkState (..),
+    ReportWebhook (..),
+    ReportWebhookConfig (..),
     newReportsWeb,
+    newReportWebhook,
+    runReportWebhook,
+    reportWebhookDelay,
+    reportWebhookRetryInterval,
     reportsMiddleware,
     processAdminCommand,
     processReport,
@@ -39,13 +45,15 @@ module Simplex.Messaging.Server.Web.Reports
 
 import Control.Applicative ((<|>))
 import Control.Concurrent.STM
+import qualified Control.Exception as E
+import Control.Logger.Simple (logError, logWarn)
 import Control.Monad
 import Control.Monad.Except
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Reader (runReaderT)
-import Control.Monad.State.Strict (evalStateT, gets, lift, modify')
+import Control.Monad.State.Strict (gets, lift, modify', runStateT)
 import Control.Monad.Trans.Except
-import Data.Aeson (FromJSON (..), ToJSON (..))
+import Data.Aeson (FromJSON (..), ToJSON (..), (.=))
 import qualified Data.Aeson as J
 import qualified Data.Aeson.TH as JQ
 import qualified Data.Aeson.Types as JT
@@ -61,16 +69,20 @@ import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
 import qualified Data.Map.Strict as M
-import Data.Maybe (catMaybes, fromMaybe, isJust)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeUtf8', encodeUtf8)
+import Data.Time.Clock.System (SystemTime (..), getSystemTime)
 import Data.Word (Word16, Word8)
 import GHC.TypeLits (KnownNat)
+import qualified Network.HTTP.Client as HC
+import Network.HTTP.Client.TLS (tlsManagerSettings)
 import qualified Network.HTTP.Types as N
 import Network.Socket (SockAddr (..), hostAddress6ToTuple, hostAddressToTuple)
 import Network.Wai (Middleware, Request (..), Response, getRequestBodyChunk, mapResponseHeaders, responseLBS)
 import Simplex.Messaging.Agent.Protocol (ConnectionLink (..))
+import Simplex.Messaging.Agent.RetryInterval (RetryInterval (..), withRetryInterval)
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (defaultJSON, dropPrefix, taggedObjectJSON)
@@ -79,6 +91,7 @@ import Simplex.Messaging.Server (BlockQueueError (..), blockStoreQueue, blocksLe
 import Simplex.Messaging.Server.Env.STM (Env (..), msgStore)
 import Simplex.Messaging.Server.Information (PGPKey (..), ServerContactAddress (..))
 import Simplex.Messaging.Server.MsgStore.Types (MsgStoreClass (..), getQueueRec)
+import Simplex.Messaging.Server.Names.HttpResolver (RpcAuth, authHeader)
 import Simplex.Messaging.Server.QueueStore
 import Simplex.Messaging.Server.QueueStore.QueueInfo (QueueMode)
 import Simplex.Messaging.Server.QueueStore.Types (QueueStoreClass (..), StoreQueueClass (..))
@@ -87,7 +100,8 @@ import Simplex.Messaging.Server.Web (render)
 import Simplex.Messaging.SystemTime
 import Simplex.Messaging.TMap (TMap)
 import qualified Simplex.Messaging.TMap as TM
-import Simplex.Messaging.Util (bshow, eitherToMaybe, safeDecodeUtf8, tshow, ($>>=))
+import Simplex.Messaging.Util (bshow, catchOwn', eitherToMaybe, safeDecodeUtf8, threadDelay', tshow, ($>>=))
+import System.Timeout (timeout)
 
 data ReportsWeb = ReportsWeb
   { serverStarted :: TMVar Bool,
@@ -99,7 +113,22 @@ data ReportsWeb = ReportsWeb
     failedLogins :: RequestCounts 3600 ByteString,
     recentReports :: RequestCounts 60 ByteString,
     recentLinkChecks :: RequestCounts 60 ByteString,
-    reportsSalt :: ByteString
+    reportsSalt :: ByteString,
+    reportWebhook :: Maybe ReportWebhook
+  }
+
+data ReportWebhookConfig = ReportWebhookConfig
+  { webhookUrl :: String,
+    webhookAuth :: Maybe RpcAuth,
+    sendDelay :: Int64,
+    retryInterval :: RetryInterval
+  }
+
+data ReportWebhook = ReportWebhook
+  { webhookConfig :: ReportWebhookConfig,
+    webhookRequest :: HC.Request,
+    webhookManager :: HC.Manager,
+    reportSaved :: TMVar ()
   }
 
 newtype SessionToken = SessionToken ByteString
@@ -203,14 +232,27 @@ $(JQ.deriveJSON (taggedObjectJSON $ dropPrefix "AE") ''AdminError)
 
 $(JQ.deriveJSON (taggedObjectJSON $ dropPrefix "AR") ''AdminResponse)
 
-newReportsWeb :: TMVar Bool -> ByteString -> Maybe ServerContactAddress -> Maybe ByteString -> Maybe ByteString -> IO ReportsWeb
-newReportsWeb serverStarted pageHtml contacts adminPassword adminPageToken = do
+newReportsWeb :: TMVar Bool -> ByteString -> Maybe ServerContactAddress -> Maybe ByteString -> Maybe ByteString -> Maybe ReportWebhook -> IO ReportsWeb
+newReportsWeb serverStarted pageHtml contacts adminPassword adminPageToken reportWebhook = do
   sessions <- TM.emptyIO
   failedLogins <- newTVarIO (RoundedSystemTime 0, M.empty)
   recentReports <- newTVarIO (RoundedSystemTime 0, M.empty)
   recentLinkChecks <- newTVarIO (RoundedSystemTime 0, M.empty)
   reportsSalt <- atomically . C.randomBytes 32 =<< C.newRandom
-  pure ReportsWeb {serverStarted, pageHtml, contacts, adminPassword, adminPageToken, sessions, failedLogins, recentReports, recentLinkChecks, reportsSalt}
+  pure ReportsWeb {serverStarted, pageHtml, contacts, adminPassword, adminPageToken, sessions, failedLogins, recentReports, recentLinkChecks, reportsSalt, reportWebhook}
+
+newReportWebhook :: ReportWebhookConfig -> IO ReportWebhook
+newReportWebhook webhookConfig@ReportWebhookConfig {webhookUrl, webhookAuth} = do
+  request <- HC.parseRequest webhookUrl
+  let webhookRequest =
+        request
+          { HC.method = N.methodPost,
+            HC.redirectCount = 0,
+            HC.requestHeaders = ("Content-Type", jsonContentType) : maybe [] (pure . authHeader) webhookAuth
+          }
+  webhookManager <- HC.newManager tlsManagerSettings
+  reportSaved <- newEmptyTMVarIO
+  pure ReportWebhook {webhookConfig, webhookRequest, webhookManager, reportSaved}
 
 sessionTTL :: Int64
 sessionTTL = 43200
@@ -238,6 +280,15 @@ maxNetworkReports = 30
 
 maxCountedClients :: Int
 maxCountedClients = 32768
+
+reportWebhookDelay :: Int64
+reportWebhookDelay = 60
+
+reportWebhookRetryInterval :: RetryInterval
+reportWebhookRetryInterval = RetryInterval {initialInterval = 5000000, increaseAfter = 0, maxInterval = 600000000}
+
+reportWebhookTimeout :: Int
+reportWebhookTimeout = 10000000
 
 blockedPostLink :: Text
 blockedPostLink = "https://simplex.chat/blog/20250114-simplex-network-large-groups-privacy-preserving-content-moderation.html#preventing-server-abuse-without-compromising-e2e-encryption"
@@ -272,7 +323,7 @@ reportRoute w env req = case routeMethod req of
         allowRequest w (recentReports w) (remoteHost req) >>= \case
           False -> pure $ mapResponseHeaders (("Retry-After", "60") :) $ formPage N.tooManyRequests429 (Just tooManyReportsText) form
           True ->
-            processReport (serverIdentity env) st r >>= \case
+            processReport (serverIdentity env) st (reportWebhook w) r >>= \case
               (_, response) :| [] -> pure $ responsePage form response
               responses -> pure $ responsesPage responses
   _ -> pure methodNotAllowed
@@ -413,7 +464,9 @@ processAdminCommand w env addr token_ = \case
         Left e -> throwE $ AEStore e
     addOperatorReport q link reason comment reportId_ status = do
       ts <- liftIO getSystemSeconds
-      storeResult $ addAdminReport qs q link (maybe (Left (QueueReport {reason, comment, reportedAt = ts, fromAdmin = True}, True)) Right reportId_) status ts
+      let report = QueueReport {reason, comment, reportedAt = ts, fromAdmin = True}
+      reportId <- storeResult $ addAdminReport qs q link (maybe (Left (report, isNothing $ reportWebhook w)) Right reportId_) status ts
+      reportId <$ when (isNothing reportId_) (liftIO $ notifyWebhook $ reportWebhook w)
     checkReviewed (q, _) = do
       list_ <- fmap reportList <$> recipientReportedQueue (recipientId q)
       forM_ list_ $ \l -> when (l `elem` [RLBlocked, RLReview]) $ throwE $ AEList l
@@ -492,11 +545,13 @@ validSession w = \case
     now <- getSystemSeconds
     maybe False (> now) <$> TM.lookupIO token (sessions w)
 
-processReport :: MsgStoreClass s => C.KeyHash -> s -> ReportRequest -> IO (NonEmpty (ContactLink, ReportResponse))
-processReport srvIdentity st ReportRequest {links, reason, comment} = do
+processReport :: MsgStoreClass s => C.KeyHash -> s -> Maybe ReportWebhook -> ReportRequest -> IO (NonEmpty (ContactLink, ReportResponse))
+processReport srvIdentity st webhook_ ReportRequest {links, reason, comment} = do
   reportedAt <- getSystemSeconds
   let report = QueueReport {reason, comment, reportedAt, fromAdmin = False}
-  evalStateT (forM links $ \l -> (l,) <$> reportLink report l) (M.empty, Nothing)
+  (responses, (_, reportId_)) <- runStateT (forM links $ \l -> (l,) <$> reportLink report l) (M.empty, Nothing)
+  when (isJust reportId_) $ notifyWebhook webhook_
+  pure responses
   where
     reportLink report l =
       lift (activeQueue <$> getContactQueue srvIdentity st l) >>= \case
@@ -507,11 +562,78 @@ processReport srvIdentity st ReportRequest {links, reason, comment} = do
           modify' $ first $ M.insert rId response
           lift $ updateReportedLink st q l $> response
     addReport report q l =
-      gets snd >>= lift . addQueueReport (queueStore st) q l . maybe (Left (report, True)) Right >>= \case
+      gets snd >>= lift . addQueueReport (queueStore st) q l . maybe (Left (report, isNothing webhook_)) Right >>= \case
         Right reportId -> modify' (second $ const $ Just reportId) $> RRAccepted
         Left AUTH -> pure RRNotHosted
         Left (BLOCKED BlockingInfo {reason = blockingReason}) -> pure $ RRBlocked blockingReason
         Left _ -> pure RRBusy
+
+notifyWebhook :: Maybe ReportWebhook -> IO ()
+notifyWebhook = mapM_ $ \ReportWebhook {reportSaved} -> atomically $ void $ tryPutTMVar reportSaved ()
+
+runReportWebhook :: forall s. MsgStoreClass s => ReportWebhook -> s -> IO ()
+runReportWebhook wh@ReportWebhook {webhookConfig = ReportWebhookConfig {sendDelay, retryInterval}, reportSaved} st = forever $ unsentReport >>= sendReport
+  where
+    qs = queueStore st
+    unsentReport =
+      withRetryInterval retryInterval $ \_ loop ->
+        getUnsentReport @(StoreQueue s) qs >>= \case
+          Right (Just r) -> pure r
+          Right Nothing -> atomically (takeTMVar reportSaved) >> unsentReport
+          Left e -> logError ("report webhook: " <> tshow e) >> loop
+    sendReport (rId, RoundedSystemTime t) = do
+      MkSystemTime now ns <- getSystemTime
+      threadDelay' $ (t + sendDelay - now) * 1000000 - fromIntegral ns `div` 1000
+      withRetryInterval retryInterval $ \_ loop ->
+        (runExceptT (callWebhook rId) `catchOwn'` (pure . Left . tshow)) >>= \case
+          Right () -> pure ()
+          Left e -> logWarn ("report webhook: report " <> safeDecodeUtf8 (strEncode rId) <> " not sent, " <> e) >> loop
+    callWebhook rId = storeResult (getReport @(StoreQueue s) qs rId) >>= mapM_ (sendCall rId)
+    sendCall rId (r, rqs) = do
+      queues <- mapM (storeResult . webhookQueue st) rqs
+      ExceptT $ postWebhook wh $ webhookBody rId r queues
+      storeResult $ setReportSent @(StoreQueue s) qs rId
+    storeResult :: IO (Either ErrorType a) -> ExceptT Text IO a
+    storeResult = withExceptT tshow . ExceptT
+
+webhookQueue :: MsgStoreClass s => s -> ReportedQueue -> IO (Either ErrorType (ContactLink, Maybe LinkContent))
+webhookQueue st ReportedQueue {queueRecipientId, link} = case queueRecipientId of
+  Nothing -> pure $ Right (link, Nothing)
+  Just rId ->
+    getQueueRec st SRecipient rId >>= \case
+      Right q -> Right . (link,) . linkProfile <$> getLinkState st link q
+      Left AUTH -> pure $ Right (link, Nothing)
+      Left e -> pure $ Left e
+  where
+    linkProfile LinkState {content} = eitherToMaybe =<< content
+
+webhookBody :: QueueReportId -> QueueReport -> [(ContactLink, Maybe LinkContent)] -> J.Value
+webhookBody rId QueueReport {reason, comment, reportedAt, fromAdmin} queues =
+  J.object
+    [ "report"
+        .= J.object
+          [ "id" .= rId,
+            "queues" .= map queueJSON queues,
+            "reason" .= maybe (J.String "other") toJSON reason,
+            "comment" .= comment,
+            "fromAdmin" .= fromAdmin,
+            "reportedAt" .= roundedToUTCTime reportedAt
+          ]
+    ]
+  where
+    queueJSON (link, content_) = J.object $ ("link" .= link) : maybe [] (\c -> ["content" .= c {image = Nothing}]) content_
+
+postWebhook :: ReportWebhook -> J.Value -> IO (Either Text ())
+postWebhook ReportWebhook {webhookRequest, webhookManager} body =
+  result <$> timeout reportWebhookTimeout (E.try $ HC.httpNoBody webhookRequest {HC.requestBody = HC.RequestBodyLBS $ J.encode body} webhookManager)
+  where
+    result = \case
+      Nothing -> Left "timeout"
+      Just (Left (HC.HttpExceptionRequest _ e)) -> Left $ tshow e
+      Just (Left (HC.InvalidUrlException _ e)) -> Left $ T.pack e
+      Just (Right response)
+        | N.statusIsSuccessful (HC.responseStatus response) -> Right ()
+        | otherwise -> Left $ "status " <> tshow (N.statusCode $ HC.responseStatus response)
 
 activeQueue :: Either ErrorType (q, QueueRec) -> Either ReportResponse q
 activeQueue = \case

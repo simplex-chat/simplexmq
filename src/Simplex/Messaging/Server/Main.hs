@@ -74,7 +74,7 @@ import Simplex.Messaging.Server.Expiration
 import Simplex.Messaging.Server.Information
 import Simplex.Messaging.Server.Main.Init
 import Simplex.Messaging.Server.Web (EmbeddedWebParams (..), WebHttpsParams (..))
-import Simplex.Messaging.Server.Web.Reports (newReportsWeb, reportsMiddleware)
+import Simplex.Messaging.Server.Web.Reports (ReportWebhook, ReportWebhookConfig (..), newReportWebhook, newReportsWeb, reportWebhookDelay, reportWebhookRetryInterval, reportsMiddleware, runReportWebhook)
 import Simplex.Messaging.Server.MsgStore.Types (MsgStoreClass, SQSType (..), SMSType (..))
 import Simplex.Messaging.Server.Names (NamesConfig (..), RpcAuth (..))
 import Simplex.Messaging.Transport (supportedProxyClientSMPRelayVRange, alpnSupportedSMPHandshakes, supportedServerSMPRelayVRange)
@@ -87,6 +87,7 @@ import System.Exit (exitFailure)
 import System.FilePath (combine)
 import System.IO (BufferMode (..), hSetBuffering, stderr, stdout)
 import Text.Read (readMaybe)
+import UnliftIO.Async (withAsync)
 
 #if defined(dbServerPostgres)
 import Control.Exception (SomeException, try)
@@ -425,23 +426,24 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
                   }
           env <- newEnv cfg
           started <- newEmptyTMVarIO
-          routes <- webRoutes started env
+          (routes, reportWebhook) <- webRoutes started env
+          let serve = withReportWebhook env reportWebhook . runSMPServerEnv started env
           case webStaticPath' of
             Just path | sharedHTTP -> do
               runWebServer path Nothing routes ServerInformation {config, information}
               attachStaticFiles path routes $ \attachHTTP -> do
                 logDebug "Allocated web server resources"
-                runSMPServerEnv started env (Just attachHTTP) `finally` logDebug "Releasing web server resources..."
+                serve (Just attachHTTP) `finally` logDebug "Releasing web server resources..."
             Just path -> do
               runWebServer path webHttpsParams' routes ServerInformation {config, information}
-              runSMPServerEnv started env Nothing
+              serve Nothing
             Nothing -> do
               logWarn "No server static path set"
-              runSMPServerEnv started env Nothing
+              serve Nothing
           logDebug "Bye"
-        webRoutes :: MsgStoreClass s => TMVar Bool -> Env s -> IO Middleware
+        webRoutes :: MsgStoreClass s => TMVar Bool -> Env s -> IO (Middleware, Maybe ReportWebhook)
         webRoutes started env@Env {config = ServerConfig {information}} = case reportsHtml_ of
-          Nothing -> pure id
+          Nothing -> pure (id, Nothing)
           Just pageHtml -> do
             adminPassword <- forM (eitherToMaybe $ lookupValue "WEB" "admin_password" ini) $ \p ->
               if T.length p < minAdminPasswordLength
@@ -451,8 +453,15 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
               if T.length t < minAdminPageTokenLength || T.any (not . pageTokenChar) t
                 then exitError $ "Error: [WEB] admin_page_token must have " <> show minAdminPageTokenLength <> " characters or more, only letters, digits, - and _"
                 else pure $ encodeUtf8 t
-            w <- newReportsWeb started pageHtml (operatorContacts =<< information) adminPassword adminPageToken
-            pure $ reportsMiddleware w env
+            reportWebhook <- mapM (newReportWebhook <=< reportWebhookConfig) $ eitherToMaybe $ lookupValue "WEB" "report_webhook" ini
+            w <- newReportsWeb started pageHtml (operatorContacts =<< information) adminPassword adminPageToken reportWebhook
+            pure (reportsMiddleware w env, reportWebhook)
+        reportWebhookConfig url = do
+          webhookAuth <- forM (eitherToMaybe $ lookupValue "WEB" "report_webhook_auth" ini) $ either (exitError . ("Error: [WEB] report_webhook_auth: " <>)) pure . parseRpcAuth
+          webhookUrl <- T.unpack url <$ either (exitError . ("Error: [WEB] report_webhook: " <>)) pure (validateUrl url webhookAuth)
+          pure ReportWebhookConfig {webhookUrl, webhookAuth, sendDelay = reportWebhookDelay, retryInterval = reportWebhookRetryInterval}
+        withReportWebhook :: MsgStoreClass s => Env s -> Maybe ReportWebhook -> IO () -> IO ()
+        withReportWebhook env = maybe id $ \wh -> withAsync (runReportWebhook wh $ msgStore env) . const
         operatorContacts ServerPublicInfo {adminContacts, complaintsContacts} = complaintsContacts <|> adminContacts
         pageTokenChar ch = isAscii ch && isAlphaNum ch || ch == '-' || ch == '_'
         logStats = settingIsOn "STORE_LOG" "log_stats" ini
@@ -775,8 +784,8 @@ readNamesConfig ini
           | otherwise ->
               error $ "[NAMES] " <> T.unpack key <> " must be in [" <> show floor_ <> ".." <> show ceiling_ <> "] (got " <> show n <> ")"
 
--- | Validate the resolver_endpoint URL: it must be an absolute http(s) URL with a host.
--- http + resolver_auth to a non-loopback host is rejected.
+-- | Validate resolver_endpoint and report_webhook: an absolute http(s) URL with a host.
+-- http with an auth setting to a non-loopback host is rejected.
 validateUrl :: Text -> Maybe RpcAuth -> Either String String
 validateUrl url auth_ = do
   let s = T.unpack url
@@ -787,9 +796,9 @@ validateUrl url auth_ = do
   let host = uriRegName ua
   when (null host) $ Left "empty host"
   when (uriPort ua == ":") $ Left "empty port"
-  unless (null (uriUserInfo ua)) $ Left "userinfo (user:pass@) not allowed; put credentials in resolver_auth"
+  unless (null (uriUserInfo ua)) $ Left "userinfo (user:pass@) not allowed; put credentials in the auth setting"
   when (scheme == "http:" && isJust auth_ && not (isLoopback host)) $
-    Left "http with resolver_auth on a non-loopback host not allowed (the Authorization header would travel in cleartext); use https, or drop resolver_auth"
+    Left "http with the auth setting on a non-loopback host not allowed (the Authorization header would travel in cleartext); use https, or drop the auth setting"
   Right (dropWhileEnd (== '/') s)
   where
     isLoopback h = h == "localhost" || h == "127.0.0.1" || h == "[::1]" || h == "0.0.0.0"

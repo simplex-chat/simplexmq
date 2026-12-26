@@ -160,7 +160,7 @@ smpServerTestStatic = do
   Right ini <- readIniFile iniFile
   lookupValue "WEB" "static_path" ini `shouldBe` Right (T.pack webPath)
   let transport = [("host", "localhost"), ("port", "5223"), ("log_tls_errors", "off"), ("websockets", "off")]
-      web = [("http", "8000"), ("https", "5223"), ("cert", "tests/fixtures/web.crt"), ("key", "tests/fixtures/web.key"), ("static_path", T.pack webPath), ("admin_password", "test admin password"), ("admin_page_token", "test-page_token-1")]
+      web = [("http", "8000"), ("https", "5223"), ("cert", "tests/fixtures/web.crt"), ("key", "tests/fixtures/web.key"), ("static_path", T.pack webPath), ("admin_password", "test admin password"), ("admin_page_token", "test-page_token-1"), ("report_webhook", "http://127.0.0.1:8090/hook"), ("report_webhook_auth", "basic user:password")]
       information = [("source_code", "https://github.com/simplex-chat/simplexmq"), ("admin_email", "admin@example.org"), ("complaints_email", "abuse@example.org")]
       ini' = ini {iniSections = HM.insert "TRANSPORT" transport $ HM.insert "WEB" web $ HM.insert "INFORMATION" information (iniSections ini)}
   writeIniFile iniFile ini'
@@ -322,12 +322,18 @@ testStartInvalidAdminSettings = do
   void $ capture_ $ withArgs ["init", "-y", "--no-password", "--disable-store-log", "--web-path", webPath] $ smpServerCLI cfgPath logPath
   Right ini <- readIniFile iniFile
   forM_
-    [ ("admin_password", "15 characters..", "Error: [WEB] admin_password must have 16 characters or more\n"),
-      ("admin_page_token", "15-characters--", tokenError),
-      ("admin_page_token", "prohibited/character", tokenError)
+    [ ([("admin_password", "15 characters..")], "Error: [WEB] admin_password must have 16 characters or more\n"),
+      ([("admin_page_token", "15-characters--")], tokenError),
+      ([("admin_page_token", "prohibited/character")], tokenError),
+      ([("report_webhook", "not a url")], "Error: [WEB] report_webhook: not an absolute URI\n"),
+      ([("report_webhook", "ftp://hooks.example.com/smp")], "Error: [WEB] report_webhook: scheme must be http or https\n"),
+      ([("report_webhook", "https://hooks.example.com:/smp")], "Error: [WEB] report_webhook: empty port\n"),
+      ([("report_webhook", "https://user:password@hooks.example.com/smp")], "Error: [WEB] report_webhook: userinfo (user:pass@) not allowed; put credentials in the auth setting\n"),
+      ([("report_webhook", "http://hooks.example.com/smp"), ("report_webhook_auth", "basic user:password")], "Error: [WEB] report_webhook: http with the auth setting on a non-loopback host not allowed"),
+      ([("report_webhook", "https://hooks.example.com/smp"), ("report_webhook_auth", "basic user")], "Error: [WEB] report_webhook_auth: basic auth expects user:password\n")
     ]
-    $ \(setting, value, message) -> do
-      let web = [("http", "8000"), ("static_path", T.pack webPath), (setting, value)]
+    $ \(settings, message) -> do
+      let web = [("http", "8000"), ("static_path", T.pack webPath)] <> settings
       writeIniFile iniFile ini {iniSections = HM.insert "WEB" web $ iniSections ini}
       ProcessResult {prStdout, prExitCode, prException} <-
         captureProcessResult . withArgs ["start"] $

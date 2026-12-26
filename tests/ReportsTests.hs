@@ -48,12 +48,13 @@ import Data.Word (Word16, Word32, Word8)
 import qualified Network.HTTP.Client as H1
 import qualified Network.HTTP.Types as N
 import Network.Socket (SockAddr (..), tupleToHostAddress, tupleToHostAddress6)
-import Network.Wai (responseLBS)
+import Network.Wai (rawPathInfo, requestHeaders, requestMethod, responseLBS, strictRequestBody)
 import Network.Wai.Handler.Warp (testWithApplication)
 import SMPAgentClient (agentCfg, initAgentServers, testDB, testSMPServer)
 import SMPClient (AServerConfig (..), cfgMS, serverBracket, testKeyHash, testPort, testPrometheusMetricsFile)
 import Simplex.Messaging.Agent (AgentClient, createConnection)
 import Simplex.Messaging.Agent.Protocol (ConnReqUriData (..), ConnShortLink (..), ConnectionLink (..), ConnectionMode (..), ConnectionRequestUri (..), ContactConnType (..), CreatedConnLink (..), LinkKey (..), SConnectionMode (..), SMPQueueAddress (..), SMPQueueUri (..), ShortLinkScheme (..), UserConnLinkData (..), UserContactData (..), UserLinkData (..), supportedSMPAgentVRange)
+import Simplex.Messaging.Agent.RetryInterval (RetryInterval (..))
 import Simplex.Messaging.Client (data NRMInteractive)
 import Simplex.Messaging.Compression (compressionLevel)
 import qualified Simplex.Messaging.Crypto as C
@@ -68,6 +69,7 @@ import Simplex.Messaging.Server.Env.STM (AStoreType (..), Client (Client, client
 import Simplex.Messaging.Server.Information (PGPKey (..), ServerContactAddress (..))
 import Simplex.Messaging.Server.MsgStore.STM (STMMsgStore)
 import Simplex.Messaging.Server.MsgStore.Types
+import Simplex.Messaging.Server.Names (RpcAuth (..))
 import Simplex.Messaging.Server.QueueStore
 import Simplex.Messaging.Server.QueueStore.STM (STMQueueStore (..), setStoreLog)
 import Simplex.Messaging.Server.QueueStore.Types
@@ -81,7 +83,7 @@ import Simplex.Messaging.Transport (TLS, transport)
 import Simplex.Messaging.Util (bshow, safeDecodeUtf8, tshow)
 import System.Timeout (timeout)
 import Test.Hspec hiding (fit, it)
-import UnliftIO.Async (concurrently, forConcurrently_)
+import UnliftIO.Async (concurrently, forConcurrently_, withAsync)
 import UnliftIO.Exception (bracket)
 import Util
 import Web.Embedded (embeddedContent)
@@ -110,6 +112,8 @@ reportsTests = do
   it "should restore concurrent reports from store log" testConcurrentReports
   it "should not accept reports when store log fails" testStoreLogFailure
   it "should keep unsent reports in store log after restart" $ testUnsentReportsRestart withStoreLog
+  it "should retry webhook calls until they are accepted" $ withMsgStore testSMTStoreConfig testWebhookRetries
+  it "should continue webhook calls after restart with store log" $ testWebhookRestart withStoreLog
   describe "memory store" $ do
     storeTests testSMTStoreConfig
     serverTests $ ASType SQSMemory SMSMemory
@@ -120,6 +124,7 @@ reportsTests = do
     it "should keep new reports and counts after the down migration" testDownMigration
     it "should mark reports saved before the migration as sent" testSentMarkMigration
     it "should keep unsent reports in database after restart" $ testUnsentReportsRestart withPostgresStore
+    it "should continue webhook calls after restart with database" $ testWebhookRestart withPostgresStore
     serverTests postgresStoreType
 #endif
   where
@@ -131,6 +136,7 @@ reportsTests = do
       it "should count a report made before the status change as not new" $ withMsgStore c testLinkAfterStatus
       it "should delete a report while it is linked to other queues" $ withMsgStore c testDeleteWhileLinked
       it "should return the oldest unsent report until it is sent or deleted" $ withMsgStore c testUnsentReports
+      it "should send one webhook call per report with all its queues" $ withMsgStore c testWebhookCalls
       it "should accept reports while the queue is removed from reports" $ withMsgStore c testAddAndDeleteReports
       it "should drop the oldest report above the limit" $ withMsgStore c testReportLimit
       it "should drop old reports without comments first" $ withMsgStore c testDropWithoutComment
@@ -153,6 +159,7 @@ reportsTests = do
       it "should serve admin page and commands" $ testAdminPage msType
       it "should apply control port blocks to reports and keep reports of deleted queues" $ testControlPort msType
       it "should save the number of reported queues in each list as a metric" $ testReportMetric msType
+      it "should send reports of the form and of the operator to the webhook" $ testReportWebhook msType
 
 testAdminPassword :: Text
 testAdminPassword = "test admin password"
@@ -729,6 +736,162 @@ testUnsentReports st = do
   reportQueues st formId `shouldReturn` Just (queueReport (Just BRSpam) "form" 1001, [rq1, rq2])
   map fst <$> queueReports st rq1 `shouldReturn` [laterId, formId, sentId]
 
+data WebhookCall = WebhookCall
+  { callMethod :: N.Method,
+    callPath :: ByteString,
+    callAuth :: Maybe ByteString,
+    callContentType :: Maybe ByteString,
+    callBody :: Maybe J.Value
+  }
+  deriving (Eq, Show)
+
+withWebhookReceiver :: [N.Status] -> (ReportWebhookConfig -> TQueue WebhookCall -> IO a) -> IO a
+withWebhookReceiver statuses test = do
+  calls <- newTQueueIO
+  next <- newTVarIO statuses
+  let app req respond = do
+        callBody <- J.decode <$> strictRequestBody req
+        let header name = lookup name $ requestHeaders req
+        atomically $ writeTQueue calls WebhookCall {callMethod = requestMethod req, callPath = rawPathInfo req, callAuth = header "Authorization", callContentType = header "Content-Type", callBody}
+        status <- atomically $ stateTVar next $ \case
+          s : ss -> (s, ss)
+          [] -> (N.ok200, [])
+        respond $ responseLBS status [("Location", "/redirected")] ""
+  testWithApplication (pure app) $ \port -> test (testWebhookConfig port) calls
+
+testWebhookConfig :: Int -> ReportWebhookConfig
+testWebhookConfig port =
+  ReportWebhookConfig
+    { webhookUrl = "http://127.0.0.1:" <> show port <> "/hook",
+      webhookAuth = Just $ AuthBasic "user" "password",
+      sendDelay = 0,
+      retryInterval = RetryInterval {initialInterval = 100000, increaseAfter = 0, maxInterval = 200000}
+    }
+
+withWebhookWorker :: MsgStoreClass s => s -> [N.Status] -> (TQueue WebhookCall -> IO a) -> IO a
+withWebhookWorker st statuses test = withWebhookReceiver statuses $ \cfg calls -> do
+  wh <- newReportWebhook cfg
+  withAsync (runReportWebhook wh st) $ \_ -> test calls
+
+nextCall :: TQueue WebhookCall -> IO WebhookCall
+nextCall calls = timeout 5000000 (atomically $ readTQueue calls) >>= maybe (error "no webhook call") pure
+
+noMoreCalls :: TQueue WebhookCall -> IO ()
+noMoreCalls calls = do
+  threadDelay 300000
+  atomically (tryReadTQueue calls) `shouldReturn` Nothing
+
+webhookCall :: J.Value -> WebhookCall
+webhookCall body = WebhookCall {callMethod = "POST", callPath = "/hook", callAuth = Just "Basic dXNlcjpwYXNzd29yZA==", callContentType = Just "application/json", callBody = Just body}
+
+reportJson :: QueueReportId -> Text -> Text -> Bool -> J.Value -> [J.Value] -> J.Value
+reportJson rId reason comment fromAdmin reportedAt queues =
+  J.object ["report" .= J.object ["id" .= rId, "queues" .= queues, "reason" .= reason, "comment" .= comment, "fromAdmin" .= fromAdmin, "reportedAt" .= reportedAt]]
+
+linkJson :: ContactLink -> J.Value
+linkJson l = J.object ["link" .= safeDecodeUtf8 (strEncode l)]
+
+linkContentJson :: ContactLink -> J.Value -> J.Value
+linkContentJson l content = J.object ["link" .= safeDecodeUtf8 (strEncode l), "content" .= content]
+
+testWebhookCalls :: forall s. (HasTestEnv, MsgStoreClass s) => s -> IO ()
+testWebhookCalls st = do
+  g <- C.newRandom
+  (q1, _) <- newQueue st g 1
+  (q2, _) <- newQueue st g 2
+  (q3, _) <- newQueue st g 3
+  (q4, _) <- newQueue st g 4
+  let qs = queueStore st
+  addReport_ st q1 (testLink 1) $ queueReport Nothing "sent" 999
+  formId <- addNewReport st q1 (testLink 1) False $ queueReport (Just BRSpam) "form" 1000
+  linkReport st q2 (testLink 2) formId
+  deletedId <- addNewReport st q3 (testLink 3) False $ queueReport Nothing "deleted" 1001
+  storeResult $ deleteQueueReport @(StoreQueue s) qs deletedId
+  removedId <- addNewReport st q4 (testLink 4) False $ queueReport (Just BRContent) "removed" 1002
+  storeResult . removeFromReports @(StoreQueue s) qs =<< reportedQueueIdOf st (recipientId q4)
+  operatorId <- storeResult $ addAdminReport qs q3 (testLink 3) (Left (adminReport Nothing 1003, False)) RSReview (seconds 1003)
+  withWebhookWorker st [] $ \calls -> do
+    nextCall calls `shouldReturn` webhookCall (reportJson formId "spam" "form" False "1970-01-01T00:16:40Z" [linkJson $ testLink 1, linkJson $ testLink 2])
+    nextCall calls `shouldReturn` webhookCall (reportJson removedId "content" "removed" False "1970-01-01T00:16:42Z" [])
+    nextCall calls `shouldReturn` webhookCall (reportJson operatorId "other" "" True "1970-01-01T00:16:43Z" [linkJson $ testLink 3])
+    noMoreCalls calls
+  unsentReport st `shouldReturn` Nothing
+
+testWebhookRetries :: HasTestEnv => STMMsgStore -> IO ()
+testWebhookRetries st = do
+  g <- C.newRandom
+  (q, _) <- newQueue st g 1
+  firstId <- addNewReport st q (testLink 1) False $ queueReport Nothing "first" 1000
+  secondId <- addNewReport st q (testLink 1) False $ queueReport Nothing "second" 1001
+  withWebhookWorker st [N.internalServerError500, N.notFound404, N.found302] $ \calls -> do
+    replicateM_ 4 $ nextCall calls `shouldReturn` webhookCall (reportJson firstId "other" "first" False "1970-01-01T00:16:40Z" [linkJson $ testLink 1])
+    nextCall calls `shouldReturn` webhookCall (reportJson secondId "other" "second" False "1970-01-01T00:16:41Z" [linkJson $ testLink 1])
+    noMoreCalls calls
+  unsentReport st `shouldReturn` Nothing
+
+testWebhookRestart :: forall s. (HasTestEnv, MsgStoreClass s) => (forall a. (s -> IO a) -> IO a) -> IO ()
+testWebhookRestart withStore = do
+  g <- C.newRandom
+  let call rId comment reportedAt = webhookCall $ reportJson rId "other" comment False reportedAt [linkJson $ testLink 1]
+  (firstId, secondId) <- withStore $ \st -> do
+    (q, _) <- newQueue st g 1
+    firstId <- addNewReport st q (testLink 1) False $ queueReport Nothing "first" 1000
+    secondId <- addNewReport st q (testLink 1) False $ queueReport Nothing "second" 1001
+    withWebhookWorker st (N.ok200 : repeat N.serviceUnavailable503) $ \calls -> do
+      nextCall calls `shouldReturn` call firstId "first" "1970-01-01T00:16:40Z"
+      nextCall calls `shouldReturn` call secondId "second" "1970-01-01T00:16:41Z"
+    pure (firstId, secondId)
+  withStore $ \st -> do
+    unsentReport st `shouldReturn` Just (secondId, seconds 1001)
+    withWebhookWorker st [] $ \calls -> do
+      nextCall calls `shouldReturn` call secondId "second" "1970-01-01T00:16:41Z"
+      noMoreCalls calls
+    unsentReport st `shouldReturn` Nothing
+  firstId `shouldSatisfy` (< secondId)
+
+testReportWebhook :: HasTestEnv => AStoreType -> IO ()
+testReportWebhook msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do
+  (full, contact) <- createContactLinks a contactData
+  group <- createContactLink a groupData
+  notSentContact <- createContactLink a contactData
+  notSentGroup <- createContactLink a groupData
+  let st = msgStore env
+      contactJson = linkContentJson (CLShort contact) $ J.object [("displayName", "alice"), ("fullName", "Alice <A>"), ("shortDescr", "Short description"), ("message", "Welcome message")]
+      groupJson = linkContentJson (CLShort group) $ J.object [("displayName", "team"), ("fullName", ""), ("shortDescr", "Short"), ("description", "Group description")]
+      reportTime rId = reportQueues st rId >>= maybe (error "no report") (\(QueueReport {reportedAt}, _) -> pure $ J.toJSON $ roundedToUTCTime reportedAt)
+  cmd <- adminLogin w env
+  sendReports st (Just BRSpam) [CLShort notSentContact] `shouldReturn` [RRAccepted]
+  cmd (ACAddLink (CLShort notSentGroup) (Just BRSpam) "" Nothing) >>= (`shouldSatisfy` reportAdded)
+  unsentReport st `shouldReturn` Nothing
+  withWebhookReceiver [] $ \cfg calls -> do
+    wh <- newReportWebhook cfg {sendDelay = 2}
+    let w' = w {reportWebhook = Just wh}
+    cmd' <- adminLogin w' env
+    withAsync (runReportWebhook wh st) $ \_ -> withReportsApp env w' $ \_ request -> do
+      let post links = request "/report" [] $ H1.urlEncodedBody [("links", B.intercalate "\n" $ map strEncode links), ("reason", "spam"), ("comment", "Sends ads")]
+      formSent <- post [CLShort contact, full, CLShort group, testLink 1]
+      H1.responseStatus formSent `shouldBe` N.ok200
+      contactRq <- reportedQueueIdOf st =<< queueIdOf st contact
+      groupRq <- reportedQueueIdOf st =<< queueIdOf st group
+      [(formId, _)] <- queueReports st contactRq
+      map fst <$> queueReports st groupRq `shouldReturn` [formId]
+      formTime <- reportTime formId
+      noMoreCalls calls
+      nextCall calls `shouldReturn` webhookCall (reportJson formId "spam" "Sends ads" False formTime [contactJson, groupJson])
+      fullSent <- post [full]
+      H1.responseStatus fullSent `shouldBe` N.ok200
+      (fullId, _) : _ <- queueReports st contactRq
+      fullTime <- reportTime fullId
+      nextCall calls `shouldReturn` webhookCall (reportJson fullId "spam" "Sends ads" False fullTime [contactJson])
+      notSent <- post [testLink 1]
+      H1.responseStatus notSent `shouldBe` N.notFound404
+      ARReportAdded operatorId <- cmd' (ACAddLink (CLShort contact) (Just BRContent) "checked" Nothing)
+      cmd' (ACAddLink (CLShort group) (Just BRContent) "checked" $ Just operatorId) `shouldReturn` ARReportAdded operatorId
+      operatorTime <- reportTime operatorId
+      nextCall calls `shouldReturn` webhookCall (reportJson operatorId "content" "checked" True operatorTime [contactJson, groupJson])
+      noMoreCalls calls
+  unsentReport st `shouldReturn` Nothing
+
 testReportLimit :: (HasTestEnv, MsgStoreClass s) => s -> IO ()
 testReportLimit st = do
   g <- C.newRandom
@@ -1011,7 +1174,7 @@ withReportsServerCfg msType changeCfg test = case cfgMS msType of
   ASrvCfg _ _ cfg' -> do
     env <- newEnv $ changeCfg cfg' {transports = [(testPort, transport @TLS, False)], dailyBlockQueueQuota = 3, prometheusInterval = Just 1}
     serverStarted <- newTMVarIO True
-    w <- newReportsWeb serverStarted (reportsHtml embeddedContent) (Just testContacts) (Just $ encodeUtf8 testAdminPassword) (Just testPageToken)
+    w <- newReportsWeb serverStarted (reportsHtml embeddedContent) (Just testContacts) (Just $ encodeUtf8 testAdminPassword) (Just testPageToken) Nothing
     serverBracket (\started -> runSMPServerEnv started env Nothing) (threadDelay 10000) $ \_ -> test env w
 
 testContacts :: ServerContactAddress
@@ -1148,7 +1311,7 @@ queueIdOf st l = recipientId . fst <$> linkQueue st l
 
 sendReports :: MsgStoreClass s => s -> Maybe BlockingReason -> [ContactLink] -> IO [ReportResponse]
 sendReports st reason ls = do
-  rs <- processReport testKeyHash st ReportRequest {links = L.fromList ls, reason, comment = "comment"}
+  rs <- processReport testKeyHash st Nothing ReportRequest {links = L.fromList ls, reason, comment = "comment"}
   map fst (L.toList rs) `shouldBe` ls
   pure $ map snd $ L.toList rs
 
