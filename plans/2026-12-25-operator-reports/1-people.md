@@ -22,7 +22,7 @@ An operator who handles reports in another tool, such as a help desk, learns of 
 |---|---|
 | Add links | Reason and Comment fields; Review and Block add a report of the operator |
 | Reports of a link | a report of the operator is marked "Operator"; each report has the link "Open report" in place of Delete; "Remove from all reports" in place of "Delete all reports" |
-| Report page `#report=<id>` | the report, "Delete report", and every link of the report with its actions |
+| Report page `#report=<id>` | the heading "Report" and the tab title "SimpleX Chat - Report"; the report, "Delete report", and every link of the report with its actions |
 | Block dialog | the reason of the reports is preselected; a Comment field; every block adds a report of the operator |
 | `/report` | up to 20 links in one report |
 | Admin JSON | `fromAdmin` in each report; one request with all links of Review all, Block all or Block selected |
