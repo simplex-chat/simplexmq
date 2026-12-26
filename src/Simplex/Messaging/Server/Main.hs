@@ -74,7 +74,7 @@ import Simplex.Messaging.Server.Expiration
 import Simplex.Messaging.Server.Information
 import Simplex.Messaging.Server.Main.Init
 import Simplex.Messaging.Server.Web (EmbeddedWebParams (..), WebHttpsParams (..))
-import Simplex.Messaging.Server.Web.Reports (ReportWebhook, ReportWebhookConfig (..), newReportWebhook, newReportsWeb, reportWebhookRetryInterval, reportWebhookTimeout, reportsMiddleware, runReportWebhook)
+import Simplex.Messaging.Server.Web.Reports (ReportWebhookConfig (..), newReportWebhook, newReportsWeb, reportWebhookRetryInterval, reportWebhookTimeout, reportsMiddleware, reportsWebThreads)
 import Simplex.Messaging.Server.MsgStore.Types (MsgStoreClass, SQSType (..), SMSType (..))
 import Simplex.Messaging.Server.Names (NamesConfig (..), RpcAuth (..))
 import Simplex.Messaging.Transport (supportedProxyClientSMPRelayVRange, alpnSupportedSMPHandshakes, supportedServerSMPRelayVRange)
@@ -425,8 +425,8 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
                   }
           env <- newEnv cfg
           started <- newEmptyTMVarIO
-          (routes, reportWebhook) <- webRoutes started env
-          let serve attachHTTP_ = runSMPServerEnv started env attachHTTP_ $ maybe [] (\wh -> [runReportWebhook wh $ msgStore env]) reportWebhook
+          (routes, webThreads) <- webRoutes started env
+          let serve attachHTTP_ = runSMPServerEnv started env attachHTTP_ webThreads
           case webStaticPath' of
             Just path | sharedHTTP -> do
               runWebServer path Nothing routes ServerInformation {config, information}
@@ -440,9 +440,9 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
               logWarn "No server static path set"
               serve Nothing
           logDebug "Bye"
-        webRoutes :: MsgStoreClass s => TMVar Bool -> Env s -> IO (Middleware, Maybe ReportWebhook)
+        webRoutes :: MsgStoreClass s => TMVar Bool -> Env s -> IO (Middleware, [IO ()])
         webRoutes started env@Env {config = ServerConfig {information}} = case reportsHtml_ of
-          Nothing -> pure (id, Nothing)
+          Nothing -> pure (id, [])
           Just pageHtml -> do
             adminPassword <- forM (eitherToMaybe $ lookupValue "WEB" "admin_password" ini) $ \p ->
               if T.length p < minAdminPasswordLength
@@ -454,7 +454,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
                 else pure $ encodeUtf8 t
             reportWebhook <- mapM (newReportWebhook <=< reportWebhookConfig) $ eitherToMaybe $ lookupValue "WEB" "report_webhook" ini
             w <- newReportsWeb started pageHtml (operatorContacts =<< information) adminPassword adminPageToken reportWebhook
-            pure (reportsMiddleware w env, reportWebhook)
+            pure (reportsMiddleware w env, reportsWebThreads w $ msgStore env)
         reportWebhookConfig url = do
           webhookAuth <- forM (eitherToMaybe $ lookupValue "WEB" "report_webhook_auth" ini) $ either (exitError . ("Error: [WEB] report_webhook_auth: " <>)) pure . parseRpcAuth
           webhookUrl <- T.unpack url <$ either (exitError . ("Error: [WEB] report_webhook: " <>)) pure (validateUrl url webhookAuth)

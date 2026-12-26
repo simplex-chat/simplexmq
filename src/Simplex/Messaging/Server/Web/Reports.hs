@@ -27,6 +27,7 @@ module Simplex.Messaging.Server.Web.Reports
     newReportsWeb,
     newReportWebhook,
     runReportWebhook,
+    reportsWebThreads,
     reportWebhookRetryInterval,
     reportWebhookTimeout,
     reportsMiddleware,
@@ -588,6 +589,9 @@ completeReport st webhook_ rId = forM_ webhook_ $ \ReportWebhook {reportSaved} -
   setReportSent @(StoreQueue s) (queueStore st) rId False >>= \case
     Right () -> atomically $ void $ tryPutTMVar reportSaved ()
     Left e -> logError $ "report webhook: report " <> safeDecodeUtf8 (strEncode rId) <> " not marked unsent, " <> tshow e
+
+reportsWebThreads :: MsgStoreClass s => ReportsWeb -> s -> [IO ()]
+reportsWebThreads w st = maybe [] (\wh -> [runReportWebhook wh st]) $ reportWebhook w
 
 runReportWebhook :: forall s. MsgStoreClass s => ReportWebhook -> s -> IO ()
 runReportWebhook wh@ReportWebhook {retryInterval, reportSaved} st = forever $ unsentReport >>= maybe (atomically $ takeTMVar reportSaved) sendReport
