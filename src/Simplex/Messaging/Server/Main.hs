@@ -87,7 +87,6 @@ import System.Exit (exitFailure)
 import System.FilePath (combine)
 import System.IO (BufferMode (..), hSetBuffering, stderr, stdout)
 import Text.Read (readMaybe)
-import UnliftIO.Async (withAsync)
 
 #if defined(dbServerPostgres)
 import Control.Exception (SomeException, try)
@@ -427,7 +426,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
           env <- newEnv cfg
           started <- newEmptyTMVarIO
           (routes, reportWebhook) <- webRoutes started env
-          let serve = withReportWebhook env reportWebhook . runSMPServerEnv started env
+          let serve attachHTTP_ = runSMPServerEnv started env attachHTTP_ $ maybe [] (\wh -> [runReportWebhook wh $ msgStore env]) reportWebhook
           case webStaticPath' of
             Just path | sharedHTTP -> do
               runWebServer path Nothing routes ServerInformation {config, information}
@@ -460,8 +459,6 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
           webhookAuth <- forM (eitherToMaybe $ lookupValue "WEB" "report_webhook_auth" ini) $ either (exitError . ("Error: [WEB] report_webhook_auth: " <>)) pure . parseRpcAuth
           webhookUrl <- T.unpack url <$ either (exitError . ("Error: [WEB] report_webhook: " <>)) pure (validateUrl url webhookAuth)
           pure ReportWebhookConfig {webhookUrl, webhookAuth, retryInterval = reportWebhookRetryInterval}
-        withReportWebhook :: MsgStoreClass s => Env s -> Maybe ReportWebhook -> IO () -> IO ()
-        withReportWebhook env = maybe id $ \wh -> withAsync (runReportWebhook wh $ msgStore env) . const
         operatorContacts ServerPublicInfo {adminContacts, complaintsContacts} = complaintsContacts <|> adminContacts
         pageTokenChar ch = isAscii ch && isAlphaNum ch || ch == '-' || ch == '_'
         logStats = settingIsOn "STORE_LOG" "log_stats" ini

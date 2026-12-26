@@ -1198,7 +1198,7 @@ withReportsServerCfg msType changeCfg test = case cfgMS msType of
     env <- newEnv $ changeCfg cfg' {transports = [(testPort, transport @TLS, False)], dailyBlockQueueQuota = 3, prometheusInterval = Just 1}
     serverStarted <- newTMVarIO True
     w <- newReportsWeb serverStarted (reportsHtml embeddedContent) (Just testContacts) (Just $ encodeUtf8 testAdminPassword) (Just testPageToken) Nothing
-    serverBracket (\started -> runSMPServerEnv started env Nothing) (threadDelay 10000) $ \_ -> test env w
+    serverBracket (\started -> runSMPServerEnv started env Nothing []) (threadDelay 10000) $ \_ -> test env w
 
 testContacts :: ServerContactAddress
 testContacts =
