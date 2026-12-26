@@ -130,7 +130,8 @@ reportsTests = do
     it "should add a report of the operator to reported queues without reports at the migration" testOldSchemaMigration
     it "should keep unsent reports in database after restart" $ testUnsentReportsRestart withPostgresStore
     it "should save the unsent mark of a report again in database before its webhook call" testUnsentMarkRetryDB
-    it "should export the number of the deleted newest reported queue" testLastReportedQueueExport    it "should continue webhook calls after restart with database" $ testWebhookRestart withPostgresStore
+    it "should export the number of the deleted newest reported queue" testLastReportedQueueExport
+    it "should continue webhook calls after restart with database" $ testWebhookRestart withPostgresStore
     serverTests postgresStoreType
 #endif
   where
