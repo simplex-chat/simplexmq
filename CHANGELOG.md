@@ -1,3 +1,58 @@
+# 7.2.1
+
+Version 7.2.1.0
+
+SMP agent:
+- keep the order of the events of a received message or command when the event queue is full (#2163).
+
+Servers:
+- start when the store log folder has backups named without `Z` (#2172).
+
+# 7.2.0
+
+Version 7.2.0.1
+
+_Please note_: this version supports SMP client versions 3 and 4. SimpleX Chat apps before v5.8.2 cannot connect to apps of this version (#2160).
+
+SMP agent:
+- remove the KEY handshake of connection establishment: invitations and reply queues that the sender cannot secure are refused with `AGENT A_VERSION`, and new links have SMP client versions 3-4 (#2160).
+- remove synchronous functions that no app calls (#2161).
+- resume message delivery and stored commands before all servers are subscribed; the commands of a server wait only for the subscriptions to that server (#2162).
+- run stored commands in the order they were created, also when the clock is set back (#2164).
+- keep messages and delivery receipts after interrupted acknowledgements (#2063).
+- prevent delivery deadlocks with connection deletion on PostgreSQL (#2104).
+- less memory for VACUUM after database migrations (#2133), also on Android 8.0-12L, with SQLite temporary files in the database directory (#2135).
+- sqlcipher-simple 0.4.19.0: a failed COMMIT or RELEASE is rolled back (#2085).
+- parse `simplex:` links without the slash after the scheme (#2092).
+
+SMP client:
+- improve concurrency management and SMP proxy memory usage (#2118).
+- remove the requests that were never sent, in clients with a message queue (#2120).
+
+SMP server:
+- link reports: links are reported on `/report`, and the operator reviews the reports and blocks or unblocks the links on `/admin` (#2157, #2168).
+- PostgreSQL queue store: entity counts read without scanning the queue table (#2111), and the queue dates of a subscription batch written in one statement (#2117).
+
+Servers:
+- reload renewed web certificates without a restart (#2081).
+- stop operations cancelled by their thread or by a timeout, including connection attempts cancelled right after TCP connect (#2077, #2088).
+- less memory kept by the IDs of received transmissions and by long-lived IDs and keys (#2114, #2151).
+
+Name resolver:
+- resolve `.simplex` names on Ethereum mainnet by default (#2090), with the `.simplex` contract addresses also set in `.env` (#2051).
+- report the holder of a subname as its owner (#2091).
+- logs without client addresses and queried names, and without each request by default (#2137).
+
+XFTP:
+- xftp-web: errors shown as text, downloads limited to the sizes in file descriptions (#2072).
+
+Code:
+- build with GHC 9.14.2 only (#2116).
+- sntrup761 from the portable code of libntruprime (#2130), verified against known answers (#2112).
+- load the core on Android 8, and verify BBS proofs on 32-bit targets (#2094, #2100, #2106).
+- read encrypted files from saved positions (#2159).
+- names: cryptographic primitives, Ethereum transaction encoding and signatures for the names service (#1889, #2080, #2083).
+
 # 7.1.0
 
 Version 7.1.0.18
