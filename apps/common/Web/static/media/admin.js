@@ -225,26 +225,18 @@
     focusView(location.hash !== hash ? -1 : focusIndex ?? entryIndex)
   }
 
-  const runForLinks = (links, command) =>
-    run(async () => {
-      const errors = []
-      for (const l of links) {
-        try {
-          await command(l)
-        } catch (e) {
-          if (e.type === "session") throw e
-          errors.push(`${l.link}: ${e.message}`)
-          if (!(e instanceof AdminError) || e.type === "quota") break
-        }
-      }
-      if (errors.length > 0) throw new Error(errors.join("\n"))
-    })
+  const sendLinks = async (type, links, ...params) => {
+    if (links.length === 0) return
+    const errors = await send(type, [links, ...params])
+    if (links.length === 1 && errors.length === 1) throw new AdminError(errors[0][1])
+    if (errors.length > 0) throw new Error(errors.map(([link, error]) => `${link}: ${errorMessage(error)}`).join("\n"))
+  }
 
-  const sendBlock = (l, {info, comment}, reportId) => send("block", [l.link, info, comment, reportId])
+  const sendBlock = (links, {info, comment}) => sendLinks("block", links.map(({link}) => link), info, comment)
 
   const blockLink = async (l, comment) => {
     const block = await confirmBlock([l], comment)
-    if (block) await run(() => sendBlock(l, block, null))
+    if (block) await run(() => sendBlock([l], block))
   }
 
   const removeFromReports = async ({linkState, reported}) => {
@@ -274,7 +266,7 @@
     return [...new Map(fullLinksFirst.map((l) => [l.linkState.queueId, l])).values()]
   }
 
-  const addLink = (link, reportId) => send("addLink", [link, addReason === "other" ? null : addReason, addComment, reportId])
+  const addLinks = (links) => sendLinks("addLinks", links, addReason === "other" ? null : addReason, addComment)
 
   const reviewWithReason = (button) => {
     button.dataset.needsReason = ""
@@ -297,20 +289,11 @@
     return [h("label", {class: "reports-label", for: "add-comment"}, "Comment"), field]
   }
 
-  const reviewAll = (links) => {
-    let reportId = null
-    return runForLinks(links.filter(({reported}) => !reported || listOf(reported) !== "review"), async ({link}) => {
-      reportId = await addLink(link, reportId)
-    })
-  }
+  const reviewAll = (links) => run(() => addLinks(links.filter(({reported}) => !reported || listOf(reported) !== "review").map(({link}) => link)))
 
   const blockAll = async (links, comment) => {
     const block = await confirmBlock(links, comment)
-    if (!block) return
-    let reportId = null
-    await runForLinks(links, async (l) => {
-      reportId = await sendBlock(l, block, reportId)
-    })
+    if (block) await run(() => sendBlock(links, block))
   }
 
   const profileView = ({linkState}) => {
@@ -332,7 +315,7 @@
     const {link, linkState, reported} = l
     const list = reported ? listOf(reported) : null
     const id = reported && reported.reportedQueueId
-    const review = action("Review", () => run(() => (addView ? addLink(link, null) : send("review", id))))
+    const review = action("Review", () => run(() => (addView ? addLinks([link]) : send("review", id))))
     if (addView) reviewWithReason(review)
     const canReview = canBlock(l) && (list === "new" || (addView && list !== "review"))
     const queueAction = !linkState ? null : isBlocked(l) ? action("Unblock", () => run(() => send("unblock", linkState.queueId))) : action("Block", () => blockLink(l, addView ? addComment : ""), true)

@@ -265,10 +265,24 @@ linkReport st q l reportId = storeResult (addQueueReport (queueStore st) q l $ R
 addOperatorReport :: MsgStoreClass s => s -> StoreQueue s -> ContactLink -> Maybe BlockingReason -> ReportStatus -> Int64 -> IO QueueReportId
 addOperatorReport st q l reason status t = storeResult $ addAdminReport (queueStore st) q l (Left (adminReport reason t, True)) status (seconds t)
 
-reportAdded :: AdminResponse -> Bool
-reportAdded = \case
-  ARReportAdded _ -> True
-  _ -> False
+addLink :: ContactLink -> Maybe BlockingReason -> Text -> SessionCommand
+addLink l = ACAddLinks (l :| [])
+
+blockLink :: ContactLink -> BlockingInfo -> Text -> SessionCommand
+blockLink l = ACBlock (l :| [])
+
+linkError :: ContactLink -> AdminError -> AdminResponse
+linkError l e = ARLinkErrors [(l, e)]
+
+linksAdded :: AdminResponse
+linksAdded = ARLinkErrors []
+
+newestReportId :: MsgStoreClass s => s -> ConnShortLink 'CMContact -> IO QueueReportId
+newestReportId st l = do
+  rqId <- reportedQueueIdOf st =<< queueIdOf st l
+  queueReports st rqId >>= \case
+    (rId, _) : _ -> pure rId
+    [] -> error "no reports"
 
 reportCounts :: MsgStoreClass s => s -> ReportedQueueId -> IO (Maybe (ReportList, Int, Int))
 reportCounts st rqId = fmap (\rq@ReportedQueue {reportCount, newReportCount} -> (reportList rq, reportCount, newReportCount)) <$> reportedQueue st rqId
@@ -357,6 +371,7 @@ testAdminJSON = do
   let l = testLink 1
       l' = fullLink [rId]
       linkStr = safeDecodeUtf8 $ strEncode l
+      linkStr' = safeDecodeUtf8 $ strEncode l'
       rIdStr = safeDecodeUtf8 $ strEncode rId
       tagged t = J.object ["type" .= (t :: Text)]
       command :: J.ToJSON a => Text -> a -> J.Value
@@ -371,11 +386,11 @@ testAdminJSON = do
           (ACGetReports 5, command "getReports" (5 :: Int)),
           (ACGetReport 7, command "getReport" (7 :: Int)),
           (ACGetLinks [l], command "getLinks" [linkStr]),
-          (ACAddLink l (Just BRSpam) "comment" Nothing, command "addLink" [J.toJSON linkStr, J.toJSON ("spam" :: Text), J.toJSON ("comment" :: Text), J.Null]),
-          (ACAddLink l Nothing "" $ Just 7, command "addLink" [J.toJSON linkStr, J.Null, J.toJSON ("" :: Text), J.toJSON (7 :: Int)]),
+          (ACAddLinks (l :| []) (Just BRSpam) "comment", command "addLinks" [J.toJSON [linkStr], J.toJSON ("spam" :: Text), J.toJSON ("comment" :: Text)]),
+          (ACAddLinks (l :| [l']) Nothing "", command "addLinks" [J.toJSON [linkStr, linkStr'], J.Null, J.toJSON ("" :: Text)]),
           (ACReview 5, command "review" (5 :: Int)),
-          (ACBlock l (withoutNotice BRSpam) "" Nothing, command "block" [J.toJSON linkStr, J.object ["reason" .= ("spam" :: Text)], J.toJSON ("" :: Text), J.Null]),
-          (ACBlock l (withWeekNotice BRContent) "comment" $ Just 7, command "block" [J.toJSON linkStr, J.object ["reason" .= ("content" :: Text), "notice" .= J.object ["ttl" .= (604800 :: Int)]], J.toJSON ("comment" :: Text), J.toJSON (7 :: Int)]),
+          (ACBlock (l :| []) (withoutNotice BRSpam) "", command "block" [J.toJSON [linkStr], J.object ["reason" .= ("spam" :: Text)], J.toJSON ("" :: Text)]),
+          (ACBlock (l :| [l']) (withWeekNotice BRContent) "comment", command "block" [J.toJSON [linkStr, linkStr'], J.object ["reason" .= ("content" :: Text), "notice" .= J.object ["ttl" .= (604800 :: Int)]], J.toJSON ("comment" :: Text)]),
           (ACUnblock rId, command "unblock" rIdStr),
           (ACDismiss 5, command "dismiss" (5 :: Int)),
           (ACDeleteReport 7, command "deleteReport" (7 :: Int)),
@@ -418,7 +433,8 @@ testAdminJSON = do
   J.toJSON (ARLinks noReportCounts {countNew = 1, countReview = 2} [] (Just 3)) `shouldBe` command "links" (J.toJSON [J.object ["new" .= (1 :: Int), "review" .= (2 :: Int), "reported" .= (0 :: Int), "blocked" .= (0 :: Int), "processed" .= (0 :: Int)], J.toJSON ([] :: [Int]), J.toJSON (3 :: Int)])
   J.toJSON (ARLinks noReportCounts [] Nothing) `shouldBe` command "links" (J.toJSON [J.object ["new" .= (0 :: Int), "review" .= (0 :: Int), "reported" .= (0 :: Int), "blocked" .= (0 :: Int), "processed" .= (0 :: Int)], J.toJSON ([] :: [Int]), J.Null])
   J.toJSON (ARReport (8, adminReport (Just BRSpam) 1000) [] Nothing) `shouldBe` command "report" (J.toJSON [J.toJSON [J.toJSON (8 :: Int), J.toJSON (adminReport (Just BRSpam) 1000)], J.toJSON ([] :: [Int]), J.Null])
-  J.toJSON (ARReportAdded 8) `shouldBe` command "reportAdded" (8 :: Int)
+  J.toJSON (ARLinkErrors [(l, AEList RLBlocked), (l', AEQuota 3)]) `shouldBe` command "linkErrors" [J.toJSON [J.toJSON linkStr, command "list" ("blocked" :: Text)], J.toJSON [J.toJSON linkStr', command "quota" (3 :: Int)]]
+  J.toJSON (ARLinkErrors []) `shouldBe` command "linkErrors" ([] :: [Int])
   J.toJSON (ARError $ AEComment 1000) `shouldBe` command "error" (command "comment" (1000 :: Int))
   forM_
     [ ARLoggedIn $ SessionToken "token",
@@ -428,7 +444,8 @@ testAdminJSON = do
       ARReports adminLink [] Nothing,
       ARReport (7, queueReport (Just BRSpam) "comment" 1000) [adminLink] (Just 3),
       ARReport (8, adminReport Nothing 1001) [] Nothing,
-      ARReportAdded 7,
+      ARLinkErrors [(l, AENotFound), (l', AEStore AUTH)],
+      ARLinkErrors [],
       AROk,
       ARError AELogin,
       ARError AELoginLimit,
@@ -861,7 +878,7 @@ testReportWebhook msType = withReportsServer msType $ \env w -> withLinkAgent $ 
       reportTime rId = reportQueues st rId >>= maybe (error "no report") (\(QueueReport {reportedAt}, _) -> pure $ J.toJSON $ roundedToUTCTime reportedAt)
   cmd <- adminLogin w env
   sendReports st (Just BRSpam) [CLShort notSentContact] `shouldReturn` [RRAccepted]
-  cmd (ACAddLink (CLShort notSentGroup) (Just BRSpam) "" Nothing) >>= (`shouldSatisfy` reportAdded)
+  cmd (addLink (CLShort notSentGroup) (Just BRSpam) "") `shouldReturn` linksAdded
   unsentReport st `shouldReturn` Nothing
   withWebhookReceiver [] $ \cfg calls -> do
     wh <- newReportWebhook cfg {sendDelay = 2}
@@ -885,8 +902,9 @@ testReportWebhook msType = withReportsServer msType $ \env w -> withLinkAgent $ 
       nextCall calls `shouldReturn` webhookCall (reportJson fullId "spam" "Sends ads" False fullTime [contactJson])
       notSent <- post [testLink 1]
       H1.responseStatus notSent `shouldBe` N.notFound404
-      ARReportAdded operatorId <- cmd' (ACAddLink (CLShort contact) (Just BRContent) "checked" Nothing)
-      cmd' (ACAddLink (CLShort group) (Just BRContent) "checked" $ Just operatorId) `shouldReturn` ARReportAdded operatorId
+      cmd' (ACAddLinks (CLShort contact :| [CLShort group]) (Just BRContent) "checked") `shouldReturn` linksAdded
+      operatorId <- newestReportId st contact
+      newestReportId st group `shouldReturn` operatorId
       operatorTime <- reportTime operatorId
       nextCall calls `shouldReturn` webhookCall (reportJson operatorId "content" "checked" True operatorTime [contactJson, groupJson])
       noMoreCalls calls
@@ -1342,8 +1360,8 @@ testReportedLinks msType = withReportsServer msType $ \env w -> withLinkAgent $ 
   sendReports st Nothing [fullLink [EntityId "unknown", senderId], otherServerLink, full] `shouldReturn` [RRNotHosted, RRNotHosted, RRAccepted]
   reportedLinkOf contactId `shouldReturn` Just (full, 2)
   adminLinks cmd [otherServerLink] `shouldReturn` [AdminLink {link = otherServerLink, linkState = Nothing, reported = Nothing, reportReason = Nothing}]
-  cmd (ACAddLink otherServerLink (Just BRSpam) "" Nothing) `shouldReturn` ARError AENotFound
-  cmd (ACBlock otherServerLink (withoutNotice BRSpam) "" Nothing) `shouldReturn` ARError AENotFound
+  cmd (addLink otherServerLink (Just BRSpam) "") `shouldReturn` linkError otherServerLink AENotFound
+  cmd (blockLink otherServerLink (withoutNotice BRSpam) "") `shouldReturn` linkError otherServerLink AENotFound
   sendReports st Nothing [CLShort contact, otherDomain, simplexLink, full] `shouldReturn` replicate 4 RRAccepted
   reportedLinkOf contactId `shouldReturn` Just (CLShort contact, 3)
   sendReports st Nothing [otherDomain] `shouldReturn` [RRAccepted]
@@ -1409,15 +1427,16 @@ testAdminCommands msType = withReportsServer msType $ \env w -> withLinkAgent $ 
   cmd (ACUnblock contactId) `shouldReturn` ARError (AEList RLNew)
   cmd (ACReview contactRq) `shouldReturn` AROk
   cmd (ACReview contactRq) `shouldReturn` ARError (AEList RLReview)
-  cmd (ACBlock (CLShort contact) (withWeekNotice BRContent) (T.replicate (maxCommentLength + 1) "a") Nothing) `shouldReturn` ARError (AEComment maxCommentLength)
+  cmd (blockLink (CLShort contact) (withWeekNotice BRContent) (T.replicate (maxCommentLength + 1) "a")) `shouldReturn` ARError (AEComment maxCommentLength)
   queueStatusOf st contact `shouldReturn` EntityActive
-  ARReportAdded blockId <- cmd (ACBlock (CLShort contact) (withWeekNotice BRContent) "  operator\r\ncom\0ment \n" Nothing)
+  cmd (blockLink (CLShort contact) (withWeekNotice BRContent) "  operator\r\ncom\0ment \n") `shouldReturn` linksAdded
+  blockId <- newestReportId st contact
   queueStatusOf st contact `shouldReturn` EntityBlocked (withWeekNotice BRContent)
   map (\(rId, QueueReport {reason, comment, fromAdmin}) -> (rId == blockId, reason, comment, fromAdmin)) <$> queueReports st contactRq
     `shouldReturn` [(True, Just BRContent, "operator\ncomment", True), (False, Nothing, "comment", False), (False, Just BRSpam, "comment", False)]
   reportCounts st contactRq `shouldReturn` Just (RLBlocked, 3, 0)
   sendReport contact (Just BRSpam) `shouldReturn` [RRBlocked BRContent]
-  cmd (ACBlock (CLShort contact) (withoutNotice BRSpam) "" Nothing) `shouldReturn` ARError (AEList RLBlocked)
+  cmd (blockLink (CLShort contact) (withoutNotice BRSpam) "") `shouldReturn` linkError (CLShort contact) (AEList RLBlocked)
   reportCounts st contactRq `shouldReturn` Just (RLBlocked, 3, 0)
   cmd (ACDismiss contactRq) `shouldReturn` ARError (AEList RLBlocked)
   cmd (ACDeleteReport reportId) `shouldReturn` AROk
@@ -1447,24 +1466,25 @@ testAdminCommands msType = withReportsServer msType $ \env w -> withLinkAgent $ 
   recipientReportedQueue st contactId `shouldReturn` Nothing
   forM_ [ACRemoveFromReports contactRq', ACDeleteReport reportId, ACGetReport reportId, ACReview contactRq', ACDismiss contactRq', ACGetReports contactRq'] $ \c ->
     cmd c `shouldReturn` ARError AENotFound
-  cmd (ACBlock (CLShort relay) (withoutNotice BRSpam) "" Nothing) >>= (`shouldSatisfy` reportAdded)
+  cmd (blockLink (CLShort relay) (withoutNotice BRSpam) "") `shouldReturn` linksAdded
   queueStatusOf st relay `shouldReturn` EntityBlocked (withoutNotice BRSpam)
   fmap reportList <$> recipientReportedQueue st relayId `shouldReturn` Just RLBlocked
   cmd (ACUnblock relayId) `shouldReturn` AROk
   queueStatusOf st relay `shouldReturn` EntityActive
   fmap reportList <$> recipientReportedQueue st relayId `shouldReturn` Just RLProcessed
   sendReport (shortLink 1) Nothing `shouldReturn` [RRNotHosted]
-  cmd (ACBlock (testLink 1) (withoutNotice BRSpam) "" Nothing) `shouldReturn` ARError AENotFound
-  cmd (ACBlock (CLShort contact) (withoutNotice BRSpam) "" Nothing) >>= (`shouldSatisfy` reportAdded)
-  cmd (ACBlock (CLShort group) (withoutNotice BRSpam) "" Nothing) `shouldReturn` ARError (AEQuota 3)
+  cmd (ACBlock (testLink 1 :| [CLShort contact, CLShort group, CLShort relay]) (withoutNotice BRSpam) "")
+    `shouldReturn` ARLinkErrors [(testLink 1, AENotFound), (CLShort group, AEQuota 3)]
+  queueStatusOf st contact `shouldReturn` EntityBlocked (withoutNotice BRSpam)
   queueStatusOf st group `shouldReturn` EntityActive
+  queueStatusOf st relay `shouldReturn` EntityActive
   recipientReportedQueue st groupId `shouldReturn` Nothing
   sendReport group (Just BRSpam) `shouldReturn` [RRAccepted]
   groupRq <- reportedQueueIdOf st groupId
   void $ storeResult . deleteQueue st . fst =<< linkQueue st group
   reportedQueue st groupRq >>= (`shouldSatisfy` \case Just ReportedQueue {reportStatus = RSNew, reportCount = 1} -> True; _ -> False)
   cmd (ACReview groupRq) `shouldReturn` ARError AENotFound
-  cmd (ACBlock (CLShort group) (withoutNotice BRSpam) "" Nothing) `shouldReturn` ARError AENotFound
+  cmd (blockLink (CLShort group) (withoutNotice BRSpam) "") `shouldReturn` linkError (CLShort group) AENotFound
   cmd (ACUnblock groupId) `shouldReturn` ARError AENotFound
   cmd (ACDismiss groupRq) `shouldReturn` AROk
   cmd (ACRemoveFromReports groupRq) `shouldReturn` AROk
@@ -1534,10 +1554,10 @@ testUnblock msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> 
   (contactQ, _) <- linkQueue st contact
   sendReports st Nothing [CLShort contact] `shouldReturn` [RRAccepted]
   contactRq <- reportedQueueIdOf st $ recipientId contactQ
-  cmd (ACBlock (CLShort contact) (withoutNotice BRSpam) "" Nothing) >>= (`shouldSatisfy` reportAdded)
+  cmd (blockLink (CLShort contact) (withoutNotice BRSpam) "") `shouldReturn` linksAdded
   storeResult $ suspendQueue (queueStore st) contactQ
   queueStatusOf st contact `shouldReturn` EntityOff
-  cmd (ACBlock (CLShort contact) (withoutNotice BRSpam) "" Nothing) `shouldReturn` ARError (AEList RLBlocked)
+  cmd (blockLink (CLShort contact) (withoutNotice BRSpam) "") `shouldReturn` linkError (CLShort contact) (AEList RLBlocked)
   cmd (ACUnblock $ recipientId contactQ) `shouldReturn` AROk
   queueStatusOf st contact `shouldReturn` EntityOff
   listOf contactRq `shouldReturn` Just RLProcessed
@@ -1561,30 +1581,31 @@ testBlockQuota msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
   let stats = serverStats env
       yesterday = RoundedSystemTime $ today - 86400
       restart changeStats = getServerStatsData stats >>= either error (setServerStats stats) . strDecode . strEncode . changeStats
-      block = cmd $ ACBlock (CLShort contact) (withoutNotice BRSpam) "" Nothing
+      block = cmd $ blockLink (CLShort contact) (withoutNotice BRSpam) ""
+      quotaUsed = linkError (CLShort contact) (AEQuota 3)
       useQuota = do
         forM_ [3, 2, 1] $ \n -> do
           blocksLeft cmd `shouldReturn` Just n
-          block >>= (`shouldSatisfy` reportAdded)
+          block `shouldReturn` linksAdded
           cmd (ACUnblock contactId) `shouldReturn` AROk
         blocksLeft cmd `shouldReturn` Just 0
-        block `shouldReturn` ARError (AEQuota 3)
+        block `shouldReturn` quotaUsed
   useQuota
   writeIORef (qBlockedDay stats) yesterday
   useQuota
   restart $ \d -> d {_fromTime = roundedToUTCTime yesterday}
-  block `shouldReturn` ARError (AEQuota 3)
+  block `shouldReturn` quotaUsed
   restart $ \d -> d {_qBlockedDay = yesterday}
   useQuota
 
 testBlockQuotaSettings :: HasTestEnv => AStoreType -> IO ()
 testBlockQuotaSettings msType =
-  forM_ [(0, Nothing, reportAdded), (-1, Just 0, (== ARError (AEQuota (-1))))] $ \(quota, left, blocked) ->
+  forM_ [(0, Nothing, []), (-1, Just 0, [AEQuota (-1)])] $ \(quota, left, errors) ->
     withReportsServerCfg msType (\cfg' -> cfg' {dailyBlockQueueQuota = quota}) $ \env w -> withLinkAgent $ \a -> do
       cmd <- adminLogin w env
       contact <- createContactLink a contactData
       blocksLeft cmd `shouldReturn` left
-      cmd (ACBlock (CLShort contact) (withoutNotice BRSpam) "" Nothing) >>= (`shouldSatisfy` blocked)
+      cmd (blockLink (CLShort contact) (withoutNotice BRSpam) "") `shouldReturn` ARLinkErrors (map (CLShort contact,) errors)
       blocksLeft cmd `shouldReturn` left
 
 blocksLeft :: (SessionCommand -> IO AdminResponse) -> IO (Maybe Int)
@@ -1600,14 +1621,14 @@ testBlockQuotaLogStats msType = do
     cmd <- adminLogin w env
     contact <- createContactLink a contactData
     contactId <- queueIdOf (msgStore env) contact
-    let block = cmd $ ACBlock (CLShort contact) (withoutNotice BRSpam) "" Nothing
+    let block = cmd $ blockLink (CLShort contact) (withoutNotice BRSpam) ""
         logTime = readIORef $ fromTime $ serverStats env
         waitForLog t = logTime >>= \t' -> when (t' == t) $ threadDelay 100000 >> waitForLog t
     replicateM_ 3 $ do
-      block >>= (`shouldSatisfy` reportAdded)
+      block `shouldReturn` linksAdded
       cmd (ACUnblock contactId) `shouldReturn` AROk
     timeout 20000000 (replicateM_ 2 $ logTime >>= waitForLog) `shouldReturn` Just ()
-    block `shouldReturn` ARError (AEQuota 3)
+    block `shouldReturn` linkError (CLShort contact) (AEQuota 3)
 
 testBlockFullSendingQueue :: HasTestEnv => AStoreType -> IO ()
 testBlockFullSendingQueue msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do
@@ -1623,7 +1644,7 @@ testBlockFullSendingQueue msType = withReportsServer msType $ \env w -> withLink
   subscriber@Client {sndQ} <- newClient (-1) 1 clientTHParams =<< getSystemTime
   void $ atomically $ upsertSubscribedClient contactId subscriber queueSubscribers
   atomically $ writeTBQueue sndQ queued
-  timeout 5000000 (cmd $ ACBlock (CLShort contact) info "" Nothing) >>= (`shouldSatisfy` maybe False reportAdded)
+  timeout 5000000 (cmd $ blockLink (CLShort contact) info "") `shouldReturn` Just linksAdded
   fmap reportList <$> recipientReportedQueue st contactId `shouldReturn` Just RLBlocked
   timeout 5000000 (replicateM 2 $ atomically $ readTBQueue sndQ) `shouldReturn` Just [queued, ((NoCorrId, contactId, ERR $ BLOCKED info) :| [], [])]
 
@@ -1639,35 +1660,36 @@ testAddLinks msType = withReportsServer msType $ \env w -> withLinkAgent $ \a ->
   groupId <- queueIdOf st group
   let reportedOf rId = fmap (\rq@ReportedQueue {link, reportCount, newReportCount} -> (link, reportList rq, reportCount, newReportCount)) <$> recipientReportedQueue st rId
       reportsOf rId = reportedQueueIdOf st rId >>= fmap (map (\(_, QueueReport {reason, comment, fromAdmin}) -> (reason, comment, fromAdmin))) . queueReports st
-  cmd (ACAddLink (testLink 1) (Just BRSpam) "" Nothing) `shouldReturn` ARError AENotFound
-  cmd (ACAddLink full (Just BRSpam) (T.replicate (maxCommentLength + 1) "a") Nothing) `shouldReturn` ARError (AEComment maxCommentLength)
+  cmd (addLink (testLink 1) (Just BRSpam) "") `shouldReturn` linkError (testLink 1) AENotFound
+  cmd (addLink full (Just BRSpam) (T.replicate (maxCommentLength + 1) "a")) `shouldReturn` ARError (AEComment maxCommentLength)
   recipientReportedQueue st contactId `shouldReturn` Nothing
-  cmd (ACAddLink full (Just BRSpam) " add\0ed\r\nlink\r\n" Nothing) >>= (`shouldSatisfy` reportAdded)
+  cmd (addLink full (Just BRSpam) " add\0ed\r\nlink\r\n") `shouldReturn` linksAdded
   reportedOf contactId `shouldReturn` Just (full, RLReview, 1, 0)
   reportsOf contactId `shouldReturn` [(Just BRSpam, "added\nlink", True)]
-  cmd (ACAddLink (CLShort contact) Nothing "" Nothing) `shouldReturn` ARError (AEList RLReview)
+  cmd (addLink (CLShort contact) Nothing "") `shouldReturn` linkError (CLShort contact) (AEList RLReview)
   contactRq <- reportedQueueIdOf st contactId
   cmd (ACDismiss contactRq) `shouldReturn` AROk
-  ARReportAdded newestId <- cmd (ACAddLink (CLShort contact) Nothing "" Nothing)
+  cmd (addLink (CLShort contact) Nothing "") `shouldReturn` linksAdded
+  newestId <- newestReportId st contact
   reportedOf contactId `shouldReturn` Just (CLShort contact, RLReview, 2, 0)
   reportsOf contactId `shouldReturn` [(Nothing, "", True), (Just BRSpam, "added\nlink", True)]
-  map fst <$> queueReports st contactRq >>= (`shouldSatisfy` \ids -> take 1 ids == [newestId])
   fmap (\ReportedQueue {statusReportId} -> statusReportId) <$> reportedQueue st contactRq `shouldReturn` Just newestId
   map (\AdminLink {reportReason} -> reportReason) <$> adminLinks cmd [CLShort contact] `shouldReturn` [Just BRSpam]
 
   runReaderT (blockSenderQueue (shortLinkId group) $ withoutNotice BRSpam) env >>= (`shouldSatisfy` isRight) . first (const ())
   recipientReportedQueue st groupId `shouldReturn` Nothing
-  cmd (ACAddLink (CLShort group) (Just BRSpam) "" Nothing) `shouldReturn` ARError (AEList RLBlocked)
+  cmd (addLink (CLShort group) (Just BRSpam) "") `shouldReturn` linkError (CLShort group) (AEList RLBlocked)
   recipientReportedQueue st groupId `shouldReturn` Nothing
   cmd (ACUnblock groupId) `shouldReturn` AROk
-  ARReportAdded blockId <- cmd (ACBlock (CLShort group) (withoutNotice BRContent) "blocked" Nothing)
-  queueStatusOf st group `shouldReturn` EntityBlocked (withoutNotice BRContent)
+  cmd (ACBlock (CLShort group :| [testLink 1, CLShort contact]) (withWeekNotice BRContent) "blocked") `shouldReturn` linkError (testLink 1) AENotFound
+  blockId <- newestReportId st group
+  queueStatusOf st group `shouldReturn` EntityBlocked (withWeekNotice BRContent)
   reportedOf groupId `shouldReturn` Just (CLShort group, RLBlocked, 1, 0)
   reportsOf groupId `shouldReturn` [(Just BRContent, "blocked", True)]
-  cmd (ACBlock (CLShort group) (withoutNotice BRSpam) "" Nothing) `shouldReturn` ARError (AEList RLBlocked)
+  cmd (blockLink (CLShort group) (withoutNotice BRSpam) "") `shouldReturn` linkError (CLShort group) (AEList RLBlocked)
   reportedOf groupId `shouldReturn` Just (CLShort group, RLBlocked, 1, 0)
 
-  cmd (ACBlock (CLShort contact) (withWeekNotice BRContent) "" $ Just blockId) `shouldReturn` ARReportAdded blockId
+  newestReportId st contact `shouldReturn` blockId
   queueStatusOf st contact `shouldReturn` EntityBlocked (withWeekNotice BRContent)
   reportedOf contactId `shouldReturn` Just (CLShort contact, RLBlocked, 3, 0)
   reportsOf contactId `shouldReturn` [(Just BRContent, "blocked", True), (Nothing, "", True), (Just BRSpam, "added\nlink", True)]
@@ -1675,7 +1697,7 @@ testAddLinks msType = withReportsServer msType $ \env w -> withLinkAgent $ \a ->
   ARReport (blockId', _) blockedLinks _ <- cmd (ACGetReport blockId)
   blockId' `shouldBe` blockId
   map (\AdminLink {link, reported} -> (link, (\ReportedQueue {reportedQueueId} -> reportedQueueId) <$> reported)) blockedLinks `shouldBe` [(CLShort contact, Just contactRq), (CLShort group, Just groupRq)]
-  cmd (ACAddLink (CLShort contact) (Just BRSpam) "" Nothing) `shouldReturn` ARError (AEList RLBlocked)
+  cmd (addLink (CLShort contact) (Just BRSpam) "") `shouldReturn` linkError (CLShort contact) (AEList RLBlocked)
   void $ storeResult . deleteQueue st . fst =<< linkQueue st contact
   Just contactRec <- reportedQueue st contactRq
   Just groupRec <- recipientReportedQueue st groupId
@@ -1683,21 +1705,21 @@ testAddLinks msType = withReportsServer msType $ \env w -> withLinkAgent $ \a ->
   map (\AdminLink {link, linkState, reported, reportReason} -> (link, isJust linkState, reported, reportReason)) links'
     `shouldBe` [(CLShort contact, False, Just contactRec, Just BRContent), (full, False, Just contactRec, Just BRContent), (CLShort group, True, Just groupRec, Just BRContent), (testLink 1, False, Nothing, Nothing)]
   sendReports st Nothing [CLShort contact, testLink 1] `shouldReturn` [RRNotHosted, RRNotHosted]
-  cmd (ACAddLink (CLShort contact) (Just BRSpam) "" Nothing) `shouldReturn` ARError AENotFound
-  cmd (ACBlock (CLShort contact) (withoutNotice BRSpam) "" Nothing) `shouldReturn` ARError AENotFound
+  cmd (addLink (CLShort contact) (Just BRSpam) "") `shouldReturn` linkError (CLShort contact) AENotFound
+  cmd (blockLink (CLShort contact) (withoutNotice BRSpam) "") `shouldReturn` linkError (CLShort contact) AENotFound
 
   (relayQ, _) <- linkQueue st relay
   channelId <- queueIdOf st channel
   sendReports st Nothing [CLShort relay] `shouldReturn` [RRAccepted]
   storeResult $ deleteQueueLinkData (queueStore st) relayQ
   map (\AdminLink {linkState} -> isJust linkState) <$> adminLinks cmd [CLShort relay] `shouldReturn` [True]
-  ARReportAdded reviewId <- cmd (ACAddLink (CLShort relay) (Just BRSpam) "" Nothing)
+  cmd (ACAddLinks (CLShort relay :| [CLShort relay, CLShort channel]) (Just BRSpam) "") `shouldReturn` linkError (CLShort relay) (AEList RLReview)
   reportedOf (recipientId relayQ) `shouldReturn` Just (CLShort relay, RLReview, 2, 0)
   reportsOf (recipientId relayQ) `shouldReturn` [(Just BRSpam, "", True), (Nothing, "comment", False)]
-  cmd (ACAddLink (CLShort relay) (Just BRSpam) "" Nothing) `shouldReturn` ARError (AEList RLReview)
-  cmd (ACAddLink (CLShort channel) (Just BRSpam) "" $ Just reviewId) `shouldReturn` ARReportAdded reviewId
   reportedOf channelId `shouldReturn` Just (CLShort channel, RLReview, 1, 0)
   reportsOf channelId `shouldReturn` [(Just BRSpam, "", True)]
+  (reviewId, _) : _ <- queueReports st =<< reportedQueueIdOf st (recipientId relayQ)
+  newestReportId st channel `shouldReturn` reviewId
 
 testLoginLimit :: HasTestEnv => AStoreType -> IO ()
 testLoginLimit msType = withReportsServer msType $ \env w -> do
@@ -1839,7 +1861,7 @@ testReportMetric msType = withReportsServer msType $ \env w -> withLinkAgent $ \
   savedCounts [0, 0, 0, 0, 1]
   sendReport
   savedCounts [0, 0, 1, 0, 0]
-  cmd (ACBlock (CLShort contact) (withoutNotice BRSpam) "" Nothing) >>= (`shouldSatisfy` reportAdded)
+  cmd (blockLink (CLShort contact) (withoutNotice BRSpam) "") `shouldReturn` linksAdded
   savedCounts [0, 0, 0, 1, 0]
 
 type HTTPRequest = ByteString -> [N.Header] -> (H1.Request -> H1.Request) -> IO (H1.Response LB.ByteString)
@@ -2036,9 +2058,10 @@ testAdminPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -
         cmd = post authorization . ACSession
     ARLinks counts [AdminLink {link}] (Just 3) <- cmd $ ACGetList RLNew Nothing
     (counts, link) `shouldBe` (noReportCounts {countNew = 1}, CLShort contact)
-    post [] (ACSession $ ACBlock (CLShort contact) (withWeekNotice BRSpam) "" Nothing) `shouldReturn` ARError AESession
+    post [] (ACSession $ blockLink (CLShort contact) (withWeekNotice BRSpam) "") `shouldReturn` ARError AESession
     queueStatusOf st contact `shouldReturn` EntityActive
-    ARReportAdded blockId <- cmd (ACBlock (CLShort contact) (withWeekNotice BRSpam) "" Nothing)
+    cmd (blockLink (CLShort contact) (withWeekNotice BRSpam) "") `shouldReturn` linksAdded
+    blockId <- newestReportId st contact
     queueStatusOf st contact `shouldReturn` EntityBlocked (withWeekNotice BRSpam)
     ARReport (blockId', _) [AdminLink {link = blockedLink}] (Just 2) <- cmd (ACGetReport blockId)
     (blockId', blockedLink) `shouldBe` (blockId, CLShort contact)
