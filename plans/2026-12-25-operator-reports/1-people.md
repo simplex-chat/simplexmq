@@ -4,12 +4,17 @@
 
 A link added by the operator on Add links has no report and no date. A reported link can exist without reports, so its reason and history are lost. The Block dialog shows Spam for every link, whatever its reports say. A form with several links is stored as a separate report for each link, so the operator cannot see which links were reported together.
 
+An operator who handles reports in another tool, such as a help desk, learns of a new report only from the admin page.
+
 ## 2. User stories
 
 - U1. An operator adds a link on Add links and later sees when and by whom it was added, among the reports of the link.
 - U2. An operator opens the Block dialog of a link and finds the reason of its reports already chosen.
 - U3. An operator reads the reports of a link and tells the reports of people from the reports of the operator.
 - U4. An operator opens a report and sees all links that were reported in it.
+- U5. An operator receives each new report in their own tool, once, with all its links and their profiles.
+- U6. An operator loses no report when the server restarts or their tool is down for a while.
+- U7. An operator who sets the webhook on a running server receives the reports made after that, and none of the older ones.
 
 ## 3. Product surface
 
@@ -21,6 +26,8 @@ A link added by the operator on Add links has no report and no date. A reported 
 | Block dialog | the reason of the reports is preselected; a Comment field; every block adds a report of the operator |
 | `/report` | up to 20 links in one report |
 | Admin JSON | `fromAdmin` in each report |
+| `[WEB]` settings | `report_webhook` and `report_webhook_auth` |
+| Webhook call | a JSON POST request for each report |
 
 ## 4. Flows
 
@@ -63,6 +70,25 @@ stateDiagram-v2
   Linked --> [*]: Delete report, or last link removed by the limit of 200 links
 ```
 
+Webhook call of a report:
+
+```mermaid
+sequenceDiagram
+  actor P as Person or operator
+  participant S as smp-server
+  participant W as webhook worker
+  participant R as receiver
+  P->>S: form on /report, or Review or Block
+  S->>S: report saved, not sent
+  S-->>W: new report
+  W->>W: wait until 60 s after the report
+  loop until the receiver answers 2xx
+    W->>S: report, its links and their profiles
+    W->>R: POST {"report": ...}
+  end
+  W->>S: report marked sent
+```
+
 ## 5. Rules
 
 - R1 (U1, U3; D1). A reported queue always has at least one report; the database schema and the memory store type rule out a reported queue without reports.
@@ -79,6 +105,11 @@ stateDiagram-v2
 - R12 (D16). A report has up to 20 links.
 - R13 (D24). Visible texts call a submission a "report" and mark a report of the operator "Operator".
 - R14 (D25). The limit of 200 links of a queue deletes a report whose last link it removes.
+- R15 (U5; D26, D29, D33). Each report gets one webhook call with all its saved links; a form without a saved link gets none.
+- R16 (U6; D27, D28). A call is retried until the receiver accepts it, also after a restart.
+- R17 (U7; Q59, Q60). Reports saved before the upgrade, or while `report_webhook` is unset, get no call.
+- R18 (D35). Without `report_webhook`, nothing is sent; an invalid webhook setting stops the server at start.
+- R19 (D36). Dismiss, Unblock and deletions send nothing.
 
 Behaviour that follows from the recommended answers, built and awaiting confirmation, is in questions.md.
 

@@ -27,6 +27,20 @@ Reports:
 - D24. Tables and code keep their names. Visible texts never say "queue report": a submission is a "report", "user report" is said only where needed, and a report of the operator is marked "Operator". 2026-12-25, ep, conversation, messages 54541 and 54546.
 - D25 (Q54). When the limit of 200 links of a queue removes the last link of a report, that report is deleted, as before this change; a report left without links by "Remove from all reports" stays (D20). 2026-12-25, sh, conversation.
 
+Webhook:
+
+- D26 (R15). Each report gets one webhook call: a form submitted on `/report`, or a report of the operator on the admin page. The call has all the saved links of the report. One worker sends the calls one at a time, oldest first. 2026-12-25, ep, conversation, messages 54221 and 54352.
+- D27 (R16). Each call is retried until the receiver accepts it with a 2xx status, with `withRetryInterval` of Agent/RetryInterval.hs: initial interval 5 s, `increaseAfter` 0, maximal interval 10 min, as Notifications/Server/Env.hs uses it. 4xx responses are retried too. 2026-12-25, ep, message 54221; sh, conversation.
+- D28 (R16). Calls survive a restart. Each report has a "sent" mark in PostgreSQL and in the store log, set when its call is accepted; after a restart, the worker continues with the oldest unsent report. 2026-12-25, sh, conversation.
+- D29 (R15). The request is a POST with the JSON body `{"report": {"id", "queues": [{"link", "content"}], "reason", "comment", "fromAdmin", "reportedAt"}}`; `reason` is `"spam"`, `"content"` or `"other"`; `reportedAt` is a UTC time such as `"2026-12-25T10:20:00Z"`. The body has no server host: the receiver knows the server from its login. 2026-12-25, ep, messages 54391 and 54485; sh, conversation.
+- D30 (R15). `content` is the profile of the link, the LinkContent of Server/Reports.hs without `image`: `displayName`, `fullName`, `shortDescr`, `description` and `message`. It is left out when the link has no profile or the profile cannot be read. 2026-12-25, sh, conversation.
+- D31. `link` is the link as the person typed it in the form. 2026-12-25, sh, conversation. Built otherwise, see Q64.
+- D32. The call has the report number only, without a link to the admin page. 2026-12-25, sh, conversation.
+- D33 (R15). The call has only saved links; a form without a saved link gets no call. 2026-12-25, sh, conversation.
+- D34. The response timeout is 10 s, without a setting. 2026-12-25, sh, conversation.
+- D35 (R18). `[WEB]` has the settings `report_webhook`, the URL, and `report_webhook_auth`. They are checked as `resolver_endpoint` and `resolver_auth` are, with `validateUrl` and `parseRpcAuth` of Main.hs: http with authorization only to localhost, user info in the URL refused, and an invalid value stops the server at start. Redirects are not followed. Without `report_webhook`, nothing is sent. Main/Init.hs writes both settings as comments. 2026-12-25, sh, conversation.
+- D36 (R19). Calls about Dismiss, Unblock or deletions, and actions taken from the receiver, are out of scope. 2026-12-25, sh, conversation.
+
 Delivery:
 
 - D5 (Q8). The reports changes and the webhook are delivered in one pull request. 2026-12-25, conversation.

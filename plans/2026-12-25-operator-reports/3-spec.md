@@ -239,3 +239,138 @@ The import from a store log sets the identity of `queue_reports` above every rep
 ## 8. Order of work
 
 One pull request with these changes and the webhook (D5); the reports changes are committed first, then the numbering fix of D15 and the limit of D16, each in its own commit.
+
+## 9. Report webhook
+
+Types:
+
+```haskell
+data ReportWebhookConfig = ReportWebhookConfig
+  { webhookUrl :: String,
+    webhookAuth :: Maybe RpcAuth,
+    sendDelay :: Int64,
+    retryInterval :: RetryInterval
+  }
+
+data ReportWebhook = ReportWebhook
+  { webhookConfig :: ReportWebhookConfig,
+    webhookRequest :: HC.Request,
+    webhookManager :: HC.Manager,
+    reportAdded :: TMVar ()
+  }
+
+data ReportsWeb = ReportsWeb
+  { ...,
+    reportWebhook :: Maybe ReportWebhook
+  }
+
+data STMQueueStore q = STMQueueStore
+  { ...,
+    unsentReports :: TVar (Set QueueReportId)
+  }
+```
+
+`QueueStoreClass`:
+
+```haskell
+addQueueReport :: s -> q -> ContactLink -> Either (QueueReport, Bool) QueueReportId -> IO (Either ErrorType QueueReportId)
+addAdminReport :: s -> q -> ContactLink -> Either (QueueReport, Bool) QueueReportId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType QueueReportId)
+getUnsentReport :: s -> IO (Either ErrorType (Maybe (QueueReportId, SystemSeconds)))
+setReportSent :: s -> QueueReportId -> IO (Either ErrorType ())
+```
+
+The `Bool` of a new report is its sent mark: `True` without `report_webhook`.
+
+Worker:
+
+```mermaid
+stateDiagram-v2
+  [*] --> Idle
+  Idle --> Idle: no unsent report, wait for reportAdded
+  Idle --> Due: oldest unsent report
+  Due --> Sending: sendDelay after reportedAt
+  Sending --> Sending: store error, HTTP error, timeout or non-2xx, after the retry interval
+  Sending --> Idle: report deleted
+  Sending --> Idle: 2xx, setReportSent
+```
+
+```
+loop
+  (rId, reportedAt) <- getUnsentReport, or wait for reportAdded
+  wait until reportedAt + sendDelay
+  withRetryInterval retryInterval
+    getReport rId: Nothing -> stop
+    queues: link and content of each reported queue, read now
+    POST, 10 s timeout: 2xx -> setReportSent rId, other -> retry
+```
+
+`reportAdded` is filled after every saved report of `/report` and of the admin page. `sendDelay` is 60 s on the server, so that the further links of a report are saved before its call.
+
+Request:
+
+```
+POST <report_webhook>
+Content-Type: application/json
+Authorization: <report_webhook_auth>
+
+{"report": {
+  "id": 345,
+  "queues": [{"link": "https://smp.example.com/a#...", "content": {"displayName": "...", "fullName": "..."}}],
+  "reason": "spam",
+  "comment": "...",
+  "fromAdmin": false,
+  "reportedAt": "2026-12-25T10:20:00Z"}}
+```
+
+Store log records:
+
+```
+RNEW <rId> [unsent ]<reason> <reportedAt> [admin ]<comment JSON>
+RSENT <rId>
+```
+
+`RNEW` without `unsent`, and the old `REPORT`, restore a sent report. Compaction writes `unsent` for unsent reports.
+
+Database:
+
+```sql
+queue_reports
+  ...
+  webhook_sent BOOLEAN NOT NULL DEFAULT TRUE
+  INDEX (queue_report_id) WHERE NOT webhook_sent
+```
+
+Migration `20261226_report_webhook` adds the column and the index; existing reports are sent. The import from a store log and the export to it keep the marks.
+
+Settings:
+
+| Setting | Check | Error at start |
+|---|---|---|
+| `report_webhook` | `validateUrl` | `Error: [WEB] report_webhook: <reason>` |
+| `report_webhook_auth` | `parseRpcAuth` | `Error: [WEB] report_webhook_auth: <reason>` |
+
+`validateUrl` refuses an empty port also for `resolver_endpoint`.
+
+Changes by module:
+
+| Module | Change |
+|---|---|
+| `QueueStore/Types.hs` | sent mark of a new report, `getUnsentReport`, `setReportSent` |
+| `QueueStore/STM.hs` | `unsentReports` |
+| `QueueStore/Postgres.hs` | `webhook_sent`, import and export |
+| `QueueStore/Postgres/Migrations.hs`, `server_schema.sql` | migration above |
+| `StoreLog.hs`, `StoreLog/ReadWrite.hs` | `unsent` in `RNEW`, `RSENT` |
+| `Web/Reports.hs` | `ReportWebhook`, sent mark and `reportAdded` of new reports, worker, request |
+| `Names/HttpResolver.hs` | `authHeader` exported |
+| `Server/Main.hs` | settings, worker thread, empty port |
+| `Main/Init.hs` | settings as comments |
+
+Tests:
+
+| Rule or answer | Test |
+|---|---|
+| R15 | `testWebhookCalls`, `testReportWebhook` |
+| R16 | `testWebhookRetries`, `testWebhookRestart`, `testWebhookStoreLogRestart` |
+| R17, Q59, Q60 | `testWebhookMigration`, `testRecordEncoding`, store log case of old reports, `testReportWebhook` |
+| R18, Q63 | `testStartInvalidAdminSettings`, `validateUrlSpec` |
+| Q61 | `testWebhookCalls` |
