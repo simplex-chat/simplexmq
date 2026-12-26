@@ -28,6 +28,7 @@ module Simplex.Messaging.Server.Web.Reports
     newReportWebhook,
     runReportWebhook,
     reportWebhookRetryInterval,
+    reportWebhookTimeout,
     reportsMiddleware,
     processAdminCommand,
     processReport,
@@ -118,13 +119,15 @@ data ReportsWeb = ReportsWeb
 data ReportWebhookConfig = ReportWebhookConfig
   { webhookUrl :: String,
     webhookAuth :: Maybe RpcAuth,
-    retryInterval :: RetryInterval
+    retryInterval :: RetryInterval,
+    webhookTimeout :: Int
   }
 
 data ReportWebhook = ReportWebhook
   { webhookRequest :: HC.Request,
     webhookManager :: HC.Manager,
     retryInterval :: RetryInterval,
+    webhookTimeout :: Int,
     reportSaved :: TMVar ()
   }
 
@@ -239,7 +242,7 @@ newReportsWeb serverStarted pageHtml contacts adminPassword adminPageToken repor
   pure ReportsWeb {serverStarted, pageHtml, contacts, adminPassword, adminPageToken, sessions, failedLogins, recentReports, recentLinkChecks, reportsSalt, reportWebhook}
 
 newReportWebhook :: ReportWebhookConfig -> IO ReportWebhook
-newReportWebhook ReportWebhookConfig {webhookUrl, webhookAuth, retryInterval} = do
+newReportWebhook ReportWebhookConfig {webhookUrl, webhookAuth, retryInterval, webhookTimeout} = do
   request <- HC.parseRequest webhookUrl
   let webhookRequest =
         request
@@ -249,7 +252,7 @@ newReportWebhook ReportWebhookConfig {webhookUrl, webhookAuth, retryInterval} = 
           }
   webhookManager <- HC.newManager tlsManagerSettings
   reportSaved <- newEmptyTMVarIO
-  pure ReportWebhook {webhookRequest, webhookManager, retryInterval, reportSaved}
+  pure ReportWebhook {webhookRequest, webhookManager, retryInterval, webhookTimeout, reportSaved}
 
 sessionTTL :: Int64
 sessionTTL = 43200
@@ -625,8 +628,8 @@ webhookBody rId QueueReport {reason, comment, reportedAt, fromAdmin} queues =
     queueJSON (link, content_) = J.object $ ("link" .= link) : maybe [] (\c -> ["content" .= c {image = Nothing}]) content_
 
 postWebhook :: ReportWebhook -> J.Value -> IO (Either Text ())
-postWebhook ReportWebhook {webhookRequest, webhookManager} body =
-  result <$> timeout reportWebhookTimeout (E.try $ HC.httpNoBody webhookRequest {HC.requestBody = HC.RequestBodyLBS $ J.encode body} webhookManager)
+postWebhook ReportWebhook {webhookRequest, webhookManager, webhookTimeout} body =
+  result <$> timeout webhookTimeout (E.try $ HC.httpNoBody webhookRequest {HC.requestBody = HC.RequestBodyLBS $ J.encode body} webhookManager)
   where
     result = \case
       Nothing -> Left "timeout"

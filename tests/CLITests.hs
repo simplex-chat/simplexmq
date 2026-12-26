@@ -9,6 +9,8 @@ module CLITests where
 import AgentTests.FunctionalAPITests (runRight_)
 import Control.Logger.Simple
 import Control.Monad
+import CoreTests.MsgStoreTests (testNewQueueRecData)
+import CoreTests.StoreLogTests (testContactLink)
 import qualified Crypto.PubKey.RSA as RSA
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy as BL
@@ -25,11 +27,18 @@ import qualified Network.HTTP2.Client as H2
 import Network.Socket (ServiceName)
 import qualified Network.TLS as TLS
 import Network.Wai (Application, responseLBS)
+import Network.Wai.Handler.Warp (defaultSettings, runSettings, setPort)
+import ReportsTests (linkJson, nextCall, reportJson, webhookCall, webhookReceiver)
 import SMPClient (copyWebCredential, fixtureFile, testCredentialCheckInterval, testWebCredentialReload, testWebCredentialReplaced, testWebCredentials, webServerCfg, withServerCfg)
 import Simplex.FileTransfer.Server.Main (xftpServerCLI)
+import qualified Simplex.Messaging.Crypto as C
+import Simplex.Messaging.Protocol (QueueMode (..))
 import Simplex.Messaging.Server.CLI (simplexmqVersionCommit)
 import Simplex.Messaging.Server.Env.STM (ServerConfig (serverStoreCfg), ServerStoreCfg (SSCMemory), checkHTTPSCredentials, newEnv)
 import Simplex.Messaging.Server.Main (smpServerCLI, smpServerCLI_)
+import Simplex.Messaging.Server.QueueStore (QueueReport (..), ReportStatus (..), newReportedQueue)
+import Simplex.Messaging.Server.StoreLog (StoreLogRecord (..), closeStoreLog, openWriteStoreLog, writeStoreLogRecord)
+import Simplex.Messaging.SystemTime (RoundedSystemTime (..))
 import Simplex.Messaging.Transport (TLS (..), Transport (cGet, cPut, getLn), TransportPeer (..), defaultSupportedParams, defaultSupportedParamsHTTPS, supportedClientSMPRelayVRange)
 import Simplex.Messaging.Transport.Client (TransportClientConfig (..), defaultTransportClientConfig, runTLSTransportClient, smpClientHandshake)
 import qualified Simplex.Messaging.Transport.HTTP2.Client as HC
@@ -37,7 +46,7 @@ import Simplex.Messaging.Transport.Server (CredentialError (..), ServerCredentia
 import Simplex.Messaging.Util (catchAll_)
 import qualified SMPWeb
 import Simplex.Messaging.Server.Web (EmbeddedContent (..), WebHttpsParams (..), serveStaticFiles, attachStaticFiles, runHTTPSServer)
-import System.Directory (doesFileExist)
+import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.Environment (withArgs)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
@@ -46,7 +55,7 @@ import System.Timeout (timeout)
 import Test.Hspec hiding (fit, it)
 import Test.Main (ProcessResult (..), captureProcessResult, withStdin)
 import UnliftIO (catchAny)
-import UnliftIO.Async (async, cancel, race_)
+import UnliftIO.Async (async, cancel, race_, withAsync)
 import UnliftIO.Concurrent (threadDelay)
 import UnliftIO.Exception (bracket)
 import Util
@@ -168,10 +177,25 @@ smpServerTestStatic = do
   Right ini_ <- readIniFile iniFile
   lookupValue "WEB" "https" ini_ `shouldBe` Right "5223"
 
+  g <- C.newRandom
+  (rId, qr) <- testNewQueueRecData g QMContact Nothing
+  createDirectoryIfMissing True logPath
+  sl <- openWriteStoreLog False $ logPath <> "/smp-server-store.log"
+  mapM_
+    (writeStoreLogRecord sl)
+    [ CreateQueue rId qr,
+      CreateReport 1 False QueueReport {reason = Nothing, comment = "", reportedAt = RoundedSystemTime 1000, fromAdmin = False},
+      SetReportedQueue $ newReportedQueue 1 rId qr testContactLink RSNew $ RoundedSystemTime 1000,
+      LinkReport 1 1
+    ]
+  closeStoreLog sl
+  (receiver, calls) <- webhookReceiver []
+
   let smpServerCLI' = smpServerCLI_ SMPWeb.smpGenerateSite serveStaticFiles attachStaticFiles (Just $ reportsHtml embeddedContent)
   let server = capture_ (withArgs ["start"] $ smpServerCLI' cfgPath logPath `catchAny` print)
-  bracket (async server) cancel $ \_t -> do
+  withAsync (runSettings (setPort 8090 defaultSettings) receiver) $ \_ -> bracket (async server) cancel $ \_t -> do
     threadDelay 1000000
+    nextCall calls `shouldReturn` webhookCall (reportJson 1 "other" "" False "1970-01-01T00:16:40Z" [linkJson testContactLink])
     html <- BL.readFile $ webPath <> "/index.html"
 
     -- "external" CA signing HTTP credentials

@@ -74,7 +74,7 @@ import Simplex.Messaging.Server.Expiration
 import Simplex.Messaging.Server.Information
 import Simplex.Messaging.Server.Main.Init
 import Simplex.Messaging.Server.Web (EmbeddedWebParams (..), WebHttpsParams (..))
-import Simplex.Messaging.Server.Web.Reports (ReportWebhook, ReportWebhookConfig (..), newReportWebhook, newReportsWeb, reportWebhookRetryInterval, reportsMiddleware, runReportWebhook)
+import Simplex.Messaging.Server.Web.Reports (ReportWebhook, ReportWebhookConfig (..), newReportWebhook, newReportsWeb, reportWebhookRetryInterval, reportWebhookTimeout, reportsMiddleware, runReportWebhook)
 import Simplex.Messaging.Server.MsgStore.Types (MsgStoreClass, SQSType (..), SMSType (..))
 import Simplex.Messaging.Server.Names (NamesConfig (..), RpcAuth (..))
 import Simplex.Messaging.Transport (supportedProxyClientSMPRelayVRange, alpnSupportedSMPHandshakes, supportedServerSMPRelayVRange)
@@ -458,7 +458,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
         reportWebhookConfig url = do
           webhookAuth <- forM (eitherToMaybe $ lookupValue "WEB" "report_webhook_auth" ini) $ either (exitError . ("Error: [WEB] report_webhook_auth: " <>)) pure . parseRpcAuth
           webhookUrl <- T.unpack url <$ either (exitError . ("Error: [WEB] report_webhook: " <>)) pure (validateUrl url webhookAuth)
-          pure ReportWebhookConfig {webhookUrl, webhookAuth, retryInterval = reportWebhookRetryInterval}
+          pure ReportWebhookConfig {webhookUrl, webhookAuth, retryInterval = reportWebhookRetryInterval, webhookTimeout = reportWebhookTimeout}
         operatorContacts ServerPublicInfo {adminContacts, complaintsContacts} = complaintsContacts <|> adminContacts
         pageTokenChar ch = isAscii ch && isAlphaNum ch || ch == '-' || ch == '_'
         logStats = settingIsOn "STORE_LOG" "log_stats" ini

@@ -12,7 +12,7 @@
 {-# LANGUAGE TypeApplications #-}
 {-# OPTIONS_GHC -fno-warn-ambiguous-fields #-}
 
-module ReportsTests (reportsTests) where
+module ReportsTests (reportsTests, webhookReceiver, nextCall, webhookCall, reportJson, linkJson) where
 
 import AgentTests.ConnectionRequestTests (connReqData, queueAddr)
 import AgentTests.EqInstances ()
@@ -47,9 +47,9 @@ import Data.Time.Clock.System (getSystemTime)
 import Data.Word (Word16, Word32, Word8)
 import qualified Network.HTTP.Client as H1
 import qualified Network.HTTP.Types as N
-import Network.Socket (SockAddr (..), tupleToHostAddress, tupleToHostAddress6)
-import Network.Wai (rawPathInfo, requestHeaders, requestMethod, responseLBS, strictRequestBody)
-import Network.Wai.Handler.Warp (testWithApplication)
+import Network.Socket (Family (..), SockAddr (..), SocketType (..), bind, close, defaultProtocol, socket, socketPort, tupleToHostAddress, tupleToHostAddress6)
+import Network.Wai (Application, rawPathInfo, requestHeaders, requestMethod, responseLBS, strictRequestBody)
+import Network.Wai.Handler.Warp (defaultSettings, runSettings, setPort, testWithApplication)
 import SMPAgentClient (agentCfg, initAgentServers, testDB, testSMPServer)
 import SMPClient (AServerConfig (..), cfgMS, serverBracket, testKeyHash, testPort, testPrometheusMetricsFile)
 import Simplex.Messaging.Agent (AgentClient, createConnection)
@@ -113,6 +113,8 @@ reportsTests = do
   it "should not accept reports when store log fails" testStoreLogFailure
   it "should keep unsent reports in store log after restart" $ testUnsentReportsRestart withStoreLog
   it "should retry webhook calls until they are accepted" $ withMsgStore testSMTStoreConfig testWebhookRetries
+  it "should retry webhook calls without authorization while the receiver is down" $ withMsgStore testSMTStoreConfig testWebhookReceiverDown
+  it "should retry webhook calls that time out" $ withMsgStore testSMTStoreConfig testWebhookTimeout
   it "should continue webhook calls after restart with store log" $ testWebhookRestart withStoreLog
   describe "memory store" $ do
     storeTests testSMTStoreConfig
@@ -770,6 +772,11 @@ data WebhookCall = WebhookCall
 
 withWebhookReceiver :: [N.Status] -> (ReportWebhookConfig -> TQueue WebhookCall -> IO a) -> IO a
 withWebhookReceiver statuses test = do
+  (app, calls) <- webhookReceiver statuses
+  testWithApplication (pure app) $ \port -> test (testWebhookConfig port) calls
+
+webhookReceiver :: [N.Status] -> IO (Application, TQueue WebhookCall)
+webhookReceiver statuses = do
   calls <- newTQueueIO
   next <- newTVarIO statuses
   let app req respond = do
@@ -780,15 +787,21 @@ withWebhookReceiver statuses test = do
           s : ss -> (s, ss)
           [] -> (N.ok200, [])
         respond $ responseLBS status [("Location", "/redirected")] ""
-  testWithApplication (pure app) $ \port -> test (testWebhookConfig port) calls
+  pure (app, calls)
 
 testWebhookConfig :: Int -> ReportWebhookConfig
 testWebhookConfig port =
   ReportWebhookConfig
     { webhookUrl = "http://127.0.0.1:" <> show port <> "/hook",
       webhookAuth = Just $ AuthBasic "user" "password",
-      retryInterval = RetryInterval {initialInterval = 100000, increaseAfter = 0, maxInterval = 200000}
+      retryInterval = RetryInterval {initialInterval = 100000, increaseAfter = 0, maxInterval = 200000},
+      webhookTimeout = reportWebhookTimeout
     }
+
+freePort :: IO Int
+freePort = bracket (socket AF_INET Stream defaultProtocol) close $ \s -> do
+  bind s $ SockAddrInet 0 $ tupleToHostAddress (127, 0, 0, 1)
+  fromIntegral <$> socketPort s
 
 withWebhookWorker :: MsgStoreClass s => s -> [N.Status] -> (TQueue WebhookCall -> IO a) -> IO a
 withWebhookWorker st statuses test = withWebhookReceiver statuses $ \cfg calls -> do
@@ -828,6 +841,7 @@ testWebhookCalls st = do
   formId <- addReport st q1 (testLink 1) $ queueReport (Just BRSpam) "form" 1000
   linkReport st q2 (testLink 2) formId
   markSent st formId False
+  void $ storeResult $ deleteQueue st q2
   deletedId <- addUnsentReport st q3 (testLink 3) $ queueReport Nothing "deleted" 1001
   storeResult $ deleteQueueReport @(StoreQueue s) qs deletedId
   removedId <- addUnsentReport st q4 (testLink 4) $ queueReport (Just BRContent) "removed" 1002
@@ -851,6 +865,42 @@ testWebhookRetries st = do
     replicateM_ 4 $ nextCall calls `shouldReturn` webhookCall (reportJson firstId "other" "first" False "1970-01-01T00:16:40Z" [linkJson $ testLink 1])
     nextCall calls `shouldReturn` webhookCall (reportJson secondId "other" "second" False "1970-01-01T00:16:41Z" [linkJson $ testLink 1])
     noMoreCalls calls
+  unsentReport st `shouldReturn` Nothing
+
+testWebhookReceiverDown :: HasTestEnv => STMMsgStore -> IO ()
+testWebhookReceiverDown st = do
+  g <- C.newRandom
+  (q, _) <- newQueue st g 1
+  reportId <- addUnsentReport st q (testLink 1) $ queueReport Nothing "receiver down" 1000
+  port <- freePort
+  wh <- newReportWebhook (testWebhookConfig port) {webhookAuth = Nothing}
+  (app, calls) <- webhookReceiver []
+  withAsync (runReportWebhook wh st) $ \_ -> do
+    threadDelay 300000
+    unsentReport st `shouldReturn` Just reportId
+    withAsync (runSettings (setPort port defaultSettings) app) $ \_ -> do
+      nextCall calls `shouldReturn` (webhookCall $ reportJson reportId "other" "receiver down" False "1970-01-01T00:16:40Z" [linkJson $ testLink 1]) {callAuth = Nothing}
+      noMoreCalls calls
+  unsentReport st `shouldReturn` Nothing
+
+testWebhookTimeout :: HasTestEnv => STMMsgStore -> IO ()
+testWebhookTimeout st = do
+  g <- C.newRandom
+  (q, _) <- newQueue st g 1
+  reportId <- addUnsentReport st q (testLink 1) $ queueReport Nothing "slow receiver" 1000
+  (app, calls) <- webhookReceiver []
+  slow <- newTVarIO True
+  let slowApp req respond = app req $ \response -> do
+        delayed <- atomically $ swapTVar slow False
+        when delayed $ threadDelay 2000000
+        respond response
+      call = webhookCall $ reportJson reportId "other" "slow receiver" False "1970-01-01T00:16:40Z" [linkJson $ testLink 1]
+  testWithApplication (pure slowApp) $ \port -> do
+    wh <- newReportWebhook ((testWebhookConfig port) {webhookTimeout = 200000} :: ReportWebhookConfig)
+    withAsync (runReportWebhook wh st) $ \_ -> do
+      nextCall calls `shouldReturn` call
+      nextCall calls `shouldReturn` call
+      noMoreCalls calls
   unsentReport st `shouldReturn` Nothing
 
 testWebhookRestart :: forall s. (HasTestEnv, MsgStoreClass s) => (forall a. (s -> IO a) -> IO a) -> IO ()
@@ -913,6 +963,17 @@ testReportWebhook msType = withReportsServer msType $ \env w -> withLinkAgent $ 
       newestReportId st group `shouldReturn` operatorId
       operatorTime <- reportTime operatorId
       nextCall calls `shouldReturn` webhookCall (reportJson operatorId "content" "checked" True operatorTime [contactJson, groupJson])
+      cmd' (ACBlock (CLShort contact :| [CLShort group]) (withoutNotice BRSpam) "blocked") `shouldReturn` linksAdded
+      blockId <- newestReportId st contact
+      newestReportId st group `shouldReturn` blockId
+      blockTime <- reportTime blockId
+      nextCall calls `shouldReturn` webhookCall (reportJson blockId "spam" "blocked" True blockTime [contactJson, groupJson])
+      contactId <- queueIdOf st contact
+      cmd' (ACUnblock contactId) `shouldReturn` AROk
+      notSentRq <- reportedQueueIdOf st =<< queueIdOf st notSentContact
+      cmd' (ACDismiss notSentRq) `shouldReturn` AROk
+      cmd' (ACDeleteReport fullId) `shouldReturn` AROk
+      cmd' (ACRemoveFromReports groupRq) `shouldReturn` AROk
       noMoreCalls calls
   unsentReport st `shouldReturn` Nothing
 
