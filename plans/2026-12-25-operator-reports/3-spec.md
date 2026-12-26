@@ -19,8 +19,8 @@ data STMQueueStore q = STMQueueStore
 data SessionCommand
   = ...
   | ACGetReport QueueReportId
-  | ACAddLink ContactLink (Maybe BlockingReason) Text (Maybe QueueReportId)
-  | ACBlock ContactLink BlockingInfo Text (Maybe QueueReportId)
+  | ACAddLinks (NonEmpty ContactLink) (Maybe BlockingReason) Text
+  | ACBlock (NonEmpty ContactLink) BlockingInfo Text
   | ACDeleteReport QueueReportId
   | ACRemoveFromReports ReportedQueueId
   | ...
@@ -28,7 +28,7 @@ data SessionCommand
 data AdminResponse
   = ...
   | ARReport (QueueReportId, QueueReport) [AdminLink] (Maybe Int)
-  | ARReportAdded QueueReportId
+  | ARLinkErrors [(ContactLink, AdminError)]
   | ...
 
 data AdminError
@@ -103,14 +103,19 @@ sequenceDiagram
   participant W as Web/Reports.hs
   participant B as blockStoreQueue
   participant Q as queue store
-  P->>W: block [link, info, comment, report ID or null]
-  W->>Q: queue of the link, or of its reported queue
-  W->>W: list is not Blocked
-  W->>B: block with info
-  B->>Q: blockQueue, status of an existing reported queue
-  W->>Q: addAdminReport, status Blocked
-  W-->>P: report ID
+  P->>W: block [links, info, comment]
+  loop each link, until the block quota is used up
+    W->>Q: queue of the link, or of its reported queue
+    W->>W: list is not Blocked
+    W->>B: block with info
+    B->>Q: blockQueue, status of an existing reported queue
+    W->>Q: addAdminReport, status Blocked: Left report for the first blocked link, Right report ID for the further ones
+  end
+  W->>Q: report marked unsent, when report_webhook is set
+  W-->>P: linkErrors [[link, error]]
 ```
+
+`addLinks` follows the same steps with `checkReviewed` in place of the block, and status In review.
 
 Store log restore:
 
@@ -142,12 +147,12 @@ Admin JSON:
 | Command | `data` | Response |
 |---|---|---|
 | `getReport` | report ID | `report`: `[[id, report], links, blocks left]` |
-| `addLink` | `[link, reason, comment, report ID]`; reason `"spam"`, `"content"` or `null`; report ID or `null` | `reportAdded`: report ID |
-| `block` | `[link, {reason, notice}, comment, report ID]` | `reportAdded`: report ID |
+| `addLinks` | `[links, reason, comment]`; reason `"spam"`, `"content"` or `null` | `linkErrors`: `[[link, error]]` |
+| `block` | `[links, {reason, notice}, comment]` | `linkErrors`: `[[link, error]]` |
 | `deleteReport` | report ID | `ok` |
 | `removeFromReports` | reported queue ID | `ok` |
 
-The comment of `addLink` and `block` is cleaned as the comment of `/report`: NUL characters are removed, CRLF becomes LF, and spaces at both ends are removed. A cleaned comment longer than 1000 characters is refused with the error `comment`. Reports have `fromAdmin: true|false`. A link has `reportReason` when a report of its queue has Spam or Content.
+The comment of `addLinks` and `block` is cleaned as the comment of `/report`: NUL characters are removed, CRLF becomes LF, and spaces at both ends are removed. A cleaned comment longer than 1000 characters is refused with the error `comment`. Reports have `fromAdmin: true|false`. A link has `reportReason` when a report of its queue has Spam or Content.
 
 Admin page addresses: `#reports=<queue ID>` shows a queue and its reports; `#report=<report ID>` shows a report and its queues.
 
@@ -215,8 +220,8 @@ The import from a store log sets the identity of `queue_reports` above every rep
 | `StoreLog.hs` | `RNEW`, `RLINK`, `RDROP`, `RUNLINK` and `RLAST` records |
 | `StoreLog/ReadWrite.hs` | reports and links, pending queues during restore |
 | `Server/Main.hs` | import and export of reports and links |
-| `Web/Reports.hs` | one report for each form, `getReport`, `addLink` and `block` with comment and report ID, `deleteReport` with a report ID, `removeFromReports`, `reportReason`, comment length, limit of 20 links |
-| `admin.js` | Reason and Comment fields on Add links, Comment in the Block dialog, preselected Block reason, one report for Review all, Block all and Block selected, report page with Delete report, "Open report" on a queue's page, "Remove from all reports", "Operator" in reports |
+| `Web/Reports.hs` | one report for each form, `getReport`, `addLinks` and `block` with links and comment, `deleteReport` with a report ID, `removeFromReports`, `reportReason`, comment length, limit of 20 links |
+| `admin.js` | Reason and Comment fields on Add links, Comment in the Block dialog, preselected Block reason, one request and one report for Review all, Block all and Block selected, report page with Delete report, "Open report" on a queue's page, "Remove from all reports", "Operator" in reports |
 
 ## 7. Tests
 
@@ -248,7 +253,6 @@ Types:
 data ReportWebhookConfig = ReportWebhookConfig
   { webhookUrl :: String,
     webhookAuth :: Maybe RpcAuth,
-    sendDelay :: Int64,
     retryInterval :: RetryInterval
   }
 
@@ -273,13 +277,25 @@ data STMQueueStore q = STMQueueStore
 `QueueStoreClass`:
 
 ```haskell
-addQueueReport :: s -> q -> ContactLink -> Either (QueueReport, Bool) QueueReportId -> IO (Either ErrorType QueueReportId)
-addAdminReport :: s -> q -> ContactLink -> Either (QueueReport, Bool) QueueReportId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType QueueReportId)
-getUnsentReport :: s -> IO (Either ErrorType (Maybe (QueueReportId, SystemSeconds)))
-setReportSent :: s -> QueueReportId -> IO (Either ErrorType ())
+getUnsentReport :: s -> IO (Either ErrorType (Maybe QueueReportId))
+setReportSent :: s -> QueueReportId -> Bool -> IO (Either ErrorType ())
 ```
 
-The `Bool` of a new report is its sent mark: `True` without `report_webhook`.
+A new report is saved as sent. Its sent mark:
+
+```mermaid
+stateDiagram-v2
+  [*] --> Sent: report saved, links being saved
+  Sent --> Unsent: last link saved, report_webhook set; reportSaved filled
+  Sent --> [*]: report_webhook unset, or restart before the last link
+  Unsent --> Sent: call accepted
+```
+
+```
+form on /report, or addLinks or block:
+  each link: Left report for the first saved link, Right report ID for the further ones
+  report_webhook set and a report saved: setReportSent rId False, fill reportSaved
+```
 
 Worker:
 
@@ -287,24 +303,20 @@ Worker:
 stateDiagram-v2
   [*] --> Idle
   Idle --> Idle: no unsent report, wait for reportSaved
-  Idle --> Due: oldest unsent report
-  Due --> Sending: sendDelay after reportedAt
+  Idle --> Sending: oldest unsent report
   Sending --> Sending: store error, HTTP error, timeout or non-2xx, after the retry interval
   Sending --> Idle: report deleted
-  Sending --> Idle: 2xx, setReportSent
+  Sending --> Idle: 2xx, setReportSent rId True
 ```
 
 ```
 loop
-  (rId, reportedAt) <- getUnsentReport, or wait for reportSaved
-  wait until reportedAt + sendDelay
+  rId <- getUnsentReport, or wait for reportSaved
   withRetryInterval retryInterval
     getReport rId: Nothing -> stop
     queues: link and content of each reported queue, read now
-    POST, 10 s timeout: 2xx -> setReportSent rId, other -> retry
+    POST, 10 s timeout: 2xx -> setReportSent rId True, other -> retry
 ```
-
-`reportSaved` is filled after each new report of `/report` and of the admin page. `sendDelay` is 60 s on the server, so that the further links of a report are saved before its call.
 
 Request:
 
@@ -327,9 +339,10 @@ Store log records:
 ```
 RNEW <rId> [unsent ]<reason> <reportedAt> [admin ]<comment JSON>
 RSENT <rId>
+RUNSENT <rId>
 ```
 
-`RNEW` without `unsent`, and the old `REPORT`, restore a sent report. Compaction writes `unsent` for unsent reports.
+A new report is logged as `RNEW` without `unsent`; `RUNSENT` follows its last link. `RNEW` without `unsent`, and the old `REPORT`, restore a sent report. Compaction writes `unsent` for unsent reports.
 
 Database:
 
@@ -355,12 +368,12 @@ Changes by module:
 
 | Module | Change |
 |---|---|
-| `QueueStore/Types.hs` | sent mark of a new report, `getUnsentReport`, `setReportSent` |
+| `QueueStore/Types.hs` | `getUnsentReport`, `setReportSent` |
 | `QueueStore/STM.hs` | `unsentReports` |
 | `QueueStore/Postgres.hs` | `webhook_sent`, import and export |
 | `QueueStore/Postgres/Migrations.hs`, `server_schema.sql` | migration above |
-| `StoreLog.hs`, `StoreLog/ReadWrite.hs` | `unsent` in `RNEW`, `RSENT` |
-| `Web/Reports.hs` | `ReportWebhook`, sent mark and `reportSaved` of new reports, worker, request |
+| `StoreLog.hs`, `StoreLog/ReadWrite.hs` | `unsent` in `RNEW`, `RSENT`, `RUNSENT` |
+| `Web/Reports.hs` | `ReportWebhook`, unsent mark and `reportSaved` of a complete report, worker, request |
 | `Names/HttpResolver.hs` | `authHeader` exported |
 | `Server/Main.hs` | settings, worker thread, empty port |
 | `Main/Init.hs` | settings as comments |
@@ -374,4 +387,6 @@ Tests:
 | R17, Q59, Q60 | `testSentMarkMigration`, `testRecordEncoding`, store log cases of old and unsent reports, `testReportWebhook` |
 | R18, Q63 | `testStartInvalidAdminSettings`, `validateUrlSpec` |
 | Q61 | `testWebhookCalls` |
-| Q62, Q64 | `testReportWebhook` |
+| Q62, D31, D37 | `testReportWebhook` |
+| D37, Q69 | `testAddLinks`, `testBlockQuota`, `testAdminJSON` |
+| Q70 | `testUnsentReports`, store log case of a report without `RUNSENT` |

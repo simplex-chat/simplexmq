@@ -25,7 +25,7 @@ An operator who handles reports in another tool, such as a help desk, learns of 
 | Report page `#report=<id>` | the report, "Delete report", and every link of the report with its actions |
 | Block dialog | the reason of the reports is preselected; a Comment field; every block adds a report of the operator |
 | `/report` | up to 20 links in one report |
-| Admin JSON | `fromAdmin` in each report |
+| Admin JSON | `fromAdmin` in each report; Review all, Block all and Block selected send all their links in one request |
 | `[WEB]` settings | `report_webhook` and `report_webhook_auth` |
 | Webhook call | a JSON POST request for each report |
 
@@ -39,14 +39,13 @@ sequenceDiagram
   participant P as admin.js
   participant S as smp-server
   O->>P: links, Reason, Comment
-  P->>S: addLink [link, reason, comment, null]
-  S->>S: new report of the operator, linked to the queue, status In review
-  S-->>P: report ID
-  P->>S: addLink [next link, reason, comment, report ID]
-  S->>S: the same report linked to the next queue
+  P->>S: addLinks [links, reason, comment]
+  S->>S: one new report of the operator, linked to each queue, status In review
+  S-->>P: linkErrors: each link that failed, with its error
   O->>P: Block, reason and comment in the dialog
-  P->>S: block [link, info, comment, null]
-  S->>S: block the queue, report of the operator, status Blocked
+  P->>S: block [links, info, comment]
+  S->>S: block each queue, one report of the operator, status Blocked
+  S-->>P: linkErrors
 ```
 
 Reported queue:
@@ -79,9 +78,10 @@ sequenceDiagram
   participant W as webhook worker
   participant R as receiver
   P->>S: form on /report, or Review or Block
-  S->>S: report saved, not sent
-  S-->>W: new report
-  W->>W: wait until 60 s after the report
+  S->>S: report saved, marked sent
+  S->>S: each further link saved
+  S->>S: after the last link, report marked unsent
+  S-->>W: report complete
   loop until the receiver answers 2xx
     W->>S: report, its links and their profiles
     W->>R: POST {"report": ...}
@@ -105,7 +105,7 @@ sequenceDiagram
 - R12 (D16). A report has up to 20 links.
 - R13 (D24). Visible texts call a submission a "report" and mark a report of the operator "Operator".
 - R14 (D25). The limit of 200 links of a queue deletes a report whose last link it removes.
-- R15 (U5; D26, D29, D33). Each report gets one webhook call with all its saved links; a form without a saved link gets none.
+- R15 (U5; D26, D29, D33, D37). Each report gets one webhook call with all its saved links, once all its links are saved; a form without a saved link gets none.
 - R16 (U6; D27, D28). A call is retried until the receiver accepts it, also after a restart.
 - R17 (U7; Q59, Q60). Reports saved before the upgrade, or while `report_webhook` is unset, get no call.
 - R18 (D35). Without `report_webhook`, nothing is sent; an invalid webhook setting stops the server at start.

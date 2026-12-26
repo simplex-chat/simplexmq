@@ -34,12 +34,13 @@ Webhook:
 - D28 (R16). Calls survive a restart. Each report has a "sent" mark in PostgreSQL and in the store log, set when its call is accepted; after a restart, the worker continues with the oldest unsent report. 2026-12-25, sh, conversation.
 - D29 (R15). The request is a POST with the JSON body `{"report": {"id", "queues": [{"link", "content"}], "reason", "comment", "fromAdmin", "reportedAt"}}`; `reason` is `"spam"`, `"content"` or `"other"`; `reportedAt` is a UTC time such as `"2026-12-25T10:20:00Z"`. The body has no server host: the receiver knows the server from its login. 2026-12-25, ep, messages 54391 and 54485; sh, conversation.
 - D30 (R15). `content` is the profile of the link, the LinkContent of Server/Reports.hs without `image`: `displayName`, `fullName`, `shortDescr`, `description` and `message`. It is left out when the link has no profile or the profile cannot be read. 2026-12-25, sh, conversation.
-- D31. `link` is the link as the person typed it in the form. 2026-12-25, sh, conversation. Built otherwise, see Q64.
+- D31 (Q64). `link` is the link saved for the reported queue: the first link reported for it, replaced by a short link once one is reported. This replaces the link as typed in the form, which is not saved for each report (D13). 2026-12-26, sh, conversation.
 - D32. The call has the report number only, without a link to the admin page. 2026-12-25, sh, conversation.
 - D33 (R15). The call has only saved links; a form without a saved link gets no call. 2026-12-25, sh, conversation.
 - D34. The response timeout is 10 s, without a setting. 2026-12-25, sh, conversation.
 - D35 (R18). `[WEB]` has the settings `report_webhook`, the URL, and `report_webhook_auth`. They are checked as `resolver_endpoint` and `resolver_auth` are, with `validateUrl` and `parseRpcAuth` of Main.hs: http with authorization only to localhost, user info in the URL refused, and an invalid value stops the server at start. Redirects are not followed. Without `report_webhook`, nothing is sent. Main/Init.hs writes both settings as comments. 2026-12-25, sh, conversation.
 - D36 (R19). Calls about Dismiss, Unblock or deletions, and actions taken from the receiver, are out of scope. 2026-12-25, sh, conversation.
+- D37 (R15, Q65). Review all, Block all and Block selected send all their links in one request; the server creates one report of the operator linked to all of them and returns the result of each link, as the page shows it. The report ID is not passed between requests. A call is due as soon as its report is complete: after all links of a form, or of an admin request, are processed; the worker never reads a report whose links are still being added. 2026-12-26, sh, conversation.
 
 Delivery:
 
