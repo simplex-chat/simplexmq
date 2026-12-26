@@ -7,7 +7,6 @@
 module CLITests where
 
 import AgentTests.FunctionalAPITests (runRight_)
-import Control.Concurrent.STM (atomically, newEmptyTMVarIO, putTMVar, takeTMVar)
 import Control.Logger.Simple
 import Control.Monad
 import CoreTests.MsgStoreTests (testNewQueueRecData)
@@ -28,8 +27,7 @@ import qualified Network.HTTP2.Client as H2
 import Network.Socket (ServiceName)
 import qualified Network.TLS as TLS
 import Network.Wai (Application, responseLBS)
-import Network.Wai.Handler.Warp (defaultSettings, runSettings, setBeforeMainLoop, setPort)
-import ReportsTests (linkJson, nextCall, reportJson, webhookCall, webhookReceiver)
+import ReportsTests (linkJson, nextCall, reportJson, webhookCall, webhookReceiver, withReceiver, withReceiverSocket)
 import SMPClient (copyWebCredential, fixtureFile, testCredentialCheckInterval, testWebCredentialReload, testWebCredentialReplaced, testWebCredentials, webServerCfg, withServerCfg)
 import Simplex.FileTransfer.Server.Main (xftpServerCLI)
 import qualified Simplex.Messaging.Crypto as C
@@ -56,7 +54,7 @@ import System.Timeout (timeout)
 import Test.Hspec hiding (fit, it)
 import Test.Main (ProcessResult (..), captureProcessResult, withStdin)
 import UnliftIO (catchAny)
-import UnliftIO.Async (async, cancel, race_, withAsync)
+import UnliftIO.Async (async, cancel, race_)
 import UnliftIO.Concurrent (threadDelay)
 import UnliftIO.Exception (bracket)
 import Util
@@ -191,12 +189,10 @@ smpServerTestStatic = do
     ]
   closeStoreLog sl
   (receiver, calls) <- webhookReceiver []
-  receiverReady <- newEmptyTMVarIO
 
   let smpServerCLI' = smpServerCLI_ SMPWeb.smpGenerateSite serveStaticFiles attachStaticFiles (Just $ reportsHtml embeddedContent)
   let server = capture_ (withArgs ["start"] $ smpServerCLI' cfgPath logPath `catchAny` print)
-      receiverSettings = setBeforeMainLoop (atomically $ putTMVar receiverReady ()) $ setPort 8090 defaultSettings
-      withServer test = withAsync (runSettings receiverSettings receiver) $ \_ -> atomically (takeTMVar receiverReady) >> bracket (async server) cancel test
+      withServer test = withReceiverSocket 8090 $ \s -> withReceiver s receiver $ bracket (async server) cancel test
   withServer $ \_t -> do
     threadDelay 1000000
     nextCall calls `shouldReturn` webhookCall (reportJson 1 "other" "" False "1970-01-01T00:16:40Z" [linkJson testContactLink])

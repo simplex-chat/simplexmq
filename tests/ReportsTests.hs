@@ -12,7 +12,7 @@
 {-# LANGUAGE TypeApplications #-}
 {-# OPTIONS_GHC -fno-warn-ambiguous-fields #-}
 
-module ReportsTests (reportsTests, webhookReceiver, nextCall, webhookCall, reportJson, linkJson) where
+module ReportsTests (reportsTests, webhookReceiver, withReceiverSocket, withReceiver, nextCall, webhookCall, reportJson, linkJson) where
 
 import AgentTests.ConnectionRequestTests (connReqData, queueAddr)
 import AgentTests.EqInstances ()
@@ -47,9 +47,9 @@ import Data.Time.Clock.System (getSystemTime)
 import Data.Word (Word16, Word32, Word8)
 import qualified Network.HTTP.Client as H1
 import qualified Network.HTTP.Types as N
-import Network.Socket (Family (..), SockAddr (..), SocketType (..), bind, close, defaultProtocol, socket, socketPort, tupleToHostAddress, tupleToHostAddress6)
+import Network.Socket (Family (..), PortNumber, SockAddr (..), Socket, SocketOption (ReuseAddr), SocketType (..), bind, close, defaultProtocol, listen, maxListenQueue, setSocketOption, socket, socketPort, tupleToHostAddress, tupleToHostAddress6)
 import Network.Wai (Application, rawPathInfo, requestHeaders, requestMethod, responseLBS, strictRequestBody)
-import Network.Wai.Handler.Warp (defaultSettings, runSettings, setPort, testWithApplication)
+import Network.Wai.Handler.Warp (defaultSettings, runSettingsSocket, testWithApplication)
 import SMPAgentClient (agentCfg, initAgentServers, testDB, testSMPServer)
 import SMPClient (AServerConfig (..), cfgMS, serverBracket, testKeyHash, testPort, testPrometheusMetricsFile)
 import Simplex.Messaging.Agent (AgentClient, createConnection)
@@ -798,10 +798,18 @@ testWebhookConfig port =
       webhookTimeout = reportWebhookTimeout
     }
 
-freePort :: IO Int
-freePort = bracket (socket AF_INET Stream defaultProtocol) close $ \s -> do
-  bind s $ SockAddrInet 0 $ tupleToHostAddress (127, 0, 0, 1)
-  fromIntegral <$> socketPort s
+withReceiverSocket :: PortNumber -> (Socket -> IO a) -> IO a
+withReceiverSocket port = bracket (socket AF_INET Stream defaultProtocol) close . bindLocal
+  where
+    bindLocal test s = do
+      setSocketOption s ReuseAddr 1
+      bind s $ SockAddrInet port $ tupleToHostAddress (127, 0, 0, 1)
+      test s
+
+withReceiver :: Socket -> Application -> IO a -> IO a
+withReceiver s app test = do
+  listen s maxListenQueue
+  withAsync (runSettingsSocket defaultSettings s app) $ const test
 
 withWebhookWorker :: MsgStoreClass s => s -> [N.Status] -> (TQueue WebhookCall -> IO a) -> IO a
 withWebhookWorker st statuses test = withWebhookReceiver statuses $ \cfg calls -> do
@@ -872,15 +880,16 @@ testWebhookReceiverDown st = do
   g <- C.newRandom
   (q, _) <- newQueue st g 1
   reportId <- addUnsentReport st q (testLink 1) $ queueReport Nothing "receiver down" 1000
-  port <- freePort
-  wh <- newReportWebhook (testWebhookConfig port) {webhookAuth = Nothing}
   (app, calls) <- webhookReceiver []
-  withAsync (runReportWebhook wh st) $ \_ -> do
-    threadDelay 300000
-    unsentReport st `shouldReturn` Just reportId
-    withAsync (runSettings (setPort port defaultSettings) app) $ \_ -> do
-      nextCall calls `shouldReturn` (webhookCall $ reportJson reportId "other" "receiver down" False "1970-01-01T00:16:40Z" [linkJson $ testLink 1]) {callAuth = Nothing}
-      noMoreCalls calls
+  withReceiverSocket 0 $ \s -> do
+    port <- socketPort s
+    wh <- newReportWebhook (testWebhookConfig $ fromIntegral port) {webhookAuth = Nothing}
+    withAsync (runReportWebhook wh st) $ \_ -> do
+      threadDelay 300000
+      unsentReport st `shouldReturn` Just reportId
+      withReceiver s app $ do
+        nextCall calls `shouldReturn` (webhookCall $ reportJson reportId "other" "receiver down" False "1970-01-01T00:16:40Z" [linkJson $ testLink 1]) {callAuth = Nothing}
+        noMoreCalls calls
   unsentReport st `shouldReturn` Nothing
 
 testWebhookTimeout :: HasTestEnv => STMMsgStore -> IO ()
