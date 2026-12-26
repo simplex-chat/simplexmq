@@ -113,7 +113,7 @@ reportsTests = do
   it "should not accept reports when store log fails" testStoreLogFailure
   it "should keep unsent reports in store log after restart" $ testUnsentReportsRestart withStoreLog
   it "should retry webhook calls until they are accepted" $ withMsgStore testSMTStoreConfig testWebhookRetries
-  it "should retry webhook calls without authorization while the receiver is down" $ withMsgStore testSMTStoreConfig testWebhookReceiverDown
+  it "should retry webhook calls while the receiver is down" $ withMsgStore testSMTStoreConfig testWebhookReceiverDown
   it "should retry webhook calls that time out" $ withMsgStore testSMTStoreConfig testWebhookTimeout
   it "should continue webhook calls after restart with store log" $ testWebhookRestart withStoreLog
   describe "memory store" $ do
@@ -939,6 +939,7 @@ testReportWebhook msType = withReportsServer msType $ \env w -> withLinkAgent $ 
   group <- createContactLink a groupData
   notSentContact <- createContactLink a contactData
   notSentGroup <- createContactLink a groupData
+  unreadable <- createContactLink a "not json"
   let st = msgStore env
       contactJson = linkContentJson (CLShort contact) $ J.object [("displayName", "alice"), ("fullName", "Alice <A>"), ("shortDescr", "Short description"), ("message", "Welcome message")]
       groupJson = linkContentJson (CLShort group) $ J.object [("displayName", "team"), ("fullName", ""), ("shortDescr", "Short"), ("description", "Group description")]
@@ -953,19 +954,25 @@ testReportWebhook msType = withReportsServer msType $ \env w -> withLinkAgent $ 
     cmd' <- adminLogin w' env
     withAsync (runReportWebhook wh st) $ \_ -> withReportsApp env w' $ \_ request -> do
       let post links = request "/report" [] $ H1.urlEncodedBody [("links", B.intercalate "\n" $ map strEncode links), ("reason", "spam"), ("comment", "Sends ads")]
-      formSent <- post [CLShort contact, full, CLShort group, testLink 1]
+      formSent <- post [CLShort contact, full, CLShort group, testLink 1, CLShort unreadable]
       H1.responseStatus formSent `shouldBe` N.ok200
       contactRq <- reportedQueueIdOf st =<< queueIdOf st contact
       groupRq <- reportedQueueIdOf st =<< queueIdOf st group
       [(formId, _)] <- queueReports st contactRq
       map fst <$> queueReports st groupRq `shouldReturn` [formId]
       formTime <- reportTime formId
-      nextCall calls `shouldReturn` webhookCall (reportJson formId "spam" "Sends ads" False formTime [contactJson, groupJson])
+      nextCall calls `shouldReturn` webhookCall (reportJson formId "spam" "Sends ads" False formTime [contactJson, groupJson, linkJson $ CLShort unreadable])
       fullSent <- post [full]
       H1.responseStatus fullSent `shouldBe` N.ok200
       (fullId, _) : _ <- queueReports st contactRq
       fullTime <- reportTime fullId
       nextCall calls `shouldReturn` webhookCall (reportJson fullId "spam" "Sends ads" False fullTime [contactJson])
+      reorderedSent <- post [CLShort group, CLShort contact]
+      H1.responseStatus reorderedSent `shouldBe` N.ok200
+      reorderedId <- newestReportId st group
+      newestReportId st contact `shouldReturn` reorderedId
+      reorderedTime <- reportTime reorderedId
+      nextCall calls `shouldReturn` webhookCall (reportJson reorderedId "spam" "Sends ads" False reorderedTime [contactJson, groupJson])
       notSent <- post [testLink 1]
       H1.responseStatus notSent `shouldBe` N.notFound404
       cmd' (ACAddLinks (CLShort contact :| [CLShort group]) (Just BRContent) "checked") `shouldReturn` linksAdded
@@ -981,6 +988,7 @@ testReportWebhook msType = withReportsServer msType $ \env w -> withLinkAgent $ 
       contactId <- queueIdOf st contact
       cmd' (ACUnblock contactId) `shouldReturn` AROk
       notSentRq <- reportedQueueIdOf st =<< queueIdOf st notSentContact
+      cmd' (ACReview notSentRq) `shouldReturn` AROk
       cmd' (ACDismiss notSentRq) `shouldReturn` AROk
       cmd' (ACDeleteReport fullId) `shouldReturn` AROk
       cmd' (ACRemoveFromReports groupRq) `shouldReturn` AROk
