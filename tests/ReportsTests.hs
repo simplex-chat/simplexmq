@@ -65,7 +65,7 @@ import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Protocol (BlockingInfo (..), BlockingReason (..), BrokerMsg (..), EncDataBytes (..), EntityId (..), ErrorType (..), QueueMode (..), RecipientId, SMPServer, SParty (..), SenderId, SubscriptionMode (..), supportedSMPClientVRange, data NoCorrId, data NoEntity, data SMPServer)
 import Simplex.Messaging.Protocol.Types (ClientNotice (..))
 import Simplex.Messaging.Server (BlockQueueError (..), blockSenderQueue, runSMPServerEnv, unblockSenderQueue)
-import Simplex.Messaging.Server.Env.STM (AStoreType (..), Client (Client, clientTHParams, sndQ), Env (server, serverStats), Server (Server, subscribers), ServerConfig (..), ServerSubscribers (ServerSubscribers, queueSubscribers), lookupSubscribedClient, msgStore, newClient, newEnv, readWriteQueueStore, upsertSubscribedClient)
+import Simplex.Messaging.Server.Env.STM (AStoreType (..), Client (Client, clientTHParams, sndQ), Env (server, serverActive, serverStats), Server (Server, subscribers), ServerConfig (..), StartOptions (..), ServerSubscribers (ServerSubscribers, queueSubscribers), lookupSubscribedClient, msgStore, newClient, newEnv, readWriteQueueStore, upsertSubscribedClient)
 import Simplex.Messaging.Server.Information (PGPKey (..), ServerContactAddress (..))
 import Simplex.Messaging.Server.MsgStore.STM (STMMsgStore)
 import Simplex.Messaging.Server.MsgStore.Types
@@ -81,10 +81,11 @@ import Simplex.Messaging.Server.Web.Reports
 import Simplex.Messaging.SystemTime
 import Simplex.Messaging.Transport (TLS, transport)
 import Simplex.Messaging.Util (bshow, safeDecodeUtf8, tshow)
+import System.Exit (ExitCode (..))
 import System.Timeout (timeout)
 import Test.Hspec hiding (fit, it)
 import UnliftIO.Async (concurrently, forConcurrently_, withAsync)
-import UnliftIO.Exception (bracket)
+import UnliftIO.Exception (bracket, finally)
 import Util
 import Web.Embedded (embeddedContent)
 #if defined(dbServerPostgres)
@@ -163,6 +164,7 @@ reportsTests = do
       it "should apply control port blocks to reports and keep reports of deleted queues" $ testControlPort msType
       it "should save the number of reported queues in each list as a metric" $ testReportMetric msType
       it "should send reports of the form and of the operator to the webhook" $ testReportWebhook msType
+      it "should stop extra server threads before the server saves its stores, and skip them in maintenance mode" $ testServerThreads msType
 
 testAdminPassword :: Text
 testAdminPassword = "test admin password"
@@ -994,6 +996,23 @@ testReportWebhook msType = withReportsServer msType $ \env w -> withLinkAgent $ 
       cmd' (ACRemoveFromReports groupRq) `shouldReturn` AROk
       noMoreCalls calls
   unsentReport st `shouldReturn` Nothing
+
+testServerThreads :: HasTestEnv => AStoreType -> IO ()
+testServerThreads msType = case cfgMS msType of
+  ASrvCfg _ _ cfg' -> do
+    let cfg = cfg' {transports = [(testPort, transport @TLS, False)]}
+    env <- newEnv cfg
+    activeAtStop <- newEmptyTMVarIO
+    started <- newEmptyTMVarIO
+    let untilStopped = forever (threadDelay 100000) `finally` (readTVarIO (serverActive env) >>= atomically . putTMVar activeAtStop)
+    runSMPServerEnv started env Nothing [threadDelay 300000, untilStopped]
+    atomically (takeTMVar activeAtStop) `shouldReturn` True
+    readTVarIO (serverActive env) `shouldReturn` False
+    threadRan <- newTVarIO False
+    maintenanceEnv <- newEnv cfg {startOptions = (startOptions cfg) {maintenance = True}}
+    maintenanceStarted <- newEmptyTMVarIO
+    runSMPServerEnv maintenanceStarted maintenanceEnv Nothing [atomically $ writeTVar threadRan True] `shouldThrow` (== ExitSuccess)
+    readTVarIO threadRan `shouldReturn` False
 
 testReportLimit :: (HasTestEnv, MsgStoreClass s) => s -> IO ()
 testReportLimit st = do
