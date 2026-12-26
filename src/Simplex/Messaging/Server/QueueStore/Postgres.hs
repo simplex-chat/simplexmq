@@ -707,13 +707,7 @@ insertReportedQueueQuery =
   |]
 
 importReportedQueueQuery :: Query
-importReportedQueueQuery =
-  [sql|
-    INSERT INTO reported_queues
-      (reported_queue_id, recipient_id, sender_id, link_id, link, report_status, status_at, status_report_id, report_count, new_report_count, last_report_id)
-    OVERRIDING SYSTEM VALUE
-    VALUES (?,?,?,?,?,?,?,?,?,?,0)
-  |]
+importReportedQueueQuery = "INSERT INTO reported_queues (" <> reportedQueueColumns <> ", last_report_id) OVERRIDING SYSTEM VALUE VALUES (?,?,?,?,?,?,?,?,?,?,?)"
 
 reportedQueueToRow :: ReportedQueue -> (Maybe RecipientId, SenderId, Maybe LinkId, ContactLink, ReportStatus, SystemSeconds, QueueReportId, Int, Int)
 reportedQueueToRow ReportedQueue {queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, statusReportId, reportCount, newReportCount} =
@@ -739,9 +733,8 @@ batchInsertReports lastQueueId lastId unsent rs rqs toStore = do
   putStrLn $ "Importing " <> show (length rs) <> " reports of " <> show (length rqs) <> " reported queues..."
   withTransaction (dbStore toStore) $ \db -> do
     void $ DB.executeMany db "INSERT INTO queue_reports (queue_report_id, reason, comment, reported_at, from_admin, webhook_sent) OVERRIDING SYSTEM VALUE VALUES (?, ?, ?, ?, ?, ?)" $ map reportToRow rs
-    void $ DB.executeMany db importReportedQueueQuery $ map (\(rq@ReportedQueue {reportedQueueId}, _) -> Only reportedQueueId :. reportedQueueToRow rq) rqs
+    void $ DB.executeMany db importReportedQueueQuery $ map (\(rq@ReportedQueue {reportedQueueId}, rIds) -> Only reportedQueueId :. reportedQueueToRow rq :. Only (maximum rIds)) rqs
     void $ DB.executeMany db "INSERT INTO queue_report_queues (reported_queue_id, queue_report_id) VALUES (?, ?)" [(reportedQueueId, rId) | (ReportedQueue {reportedQueueId}, rIds) <- rqs, rId <- toList rIds]
-    void $ DB.execute_ db "UPDATE reported_queues r SET last_report_id = (SELECT MAX(l.queue_report_id) FROM queue_report_queues l WHERE l.reported_queue_id = r.reported_queue_id)"
     void (DB.query db "SELECT setval(pg_get_serial_sequence('queue_reports', 'queue_report_id'), ?, false)" (Only $ lastId + 1) :: IO [Only Int64])
     void (DB.query db "SELECT setval(pg_get_serial_sequence('reported_queues', 'reported_queue_id'), ?, false)" (Only $ lastQueueId + 1) :: IO [Only Int64])
   where
