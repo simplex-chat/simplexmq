@@ -1,6 +1,7 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE StandaloneDeriving #-}
@@ -74,6 +75,12 @@ storeLogTests =
     let pubKey = fst <$> atomically (C.generateAuthKeyPair C.SEd25519 g)
         rcvSr = sr {serviceRole = SRMessaging}
         blockedWithNotice = BlockingInfo {reason = BRContent, notice = Just ClientNotice {ttl = Just 86400}}
+        report reason comment t = QueueReport {reason, comment, reportedAt = RoundedSystemTime t}
+        r1 = report (Just BRSpam) "first" 1000
+        r2 = report Nothing "" 1001
+        r3 = report (Just BRContent) "after review" 1003
+        rq = newReportedQueue 1 rId qr testContactLink RSNew $ RoundedSystemTime 1000
+        rqBlocked = rq {reportStatus = RSBlocked BRSpam, statusAt = RoundedSystemTime 1002, statusReportId = 1}
     newKeys <- runIO $ L.fromList <$> sequence [pubKey, pubKey]
     testSMPStoreLog
       ("SMP server store log, queueMode = " <> show qm)
@@ -132,6 +139,36 @@ storeLogTests =
             state = M.fromList [(rId, qr {rcvServiceId = Just serviceId, status = EntityBlocked blockedWithNotice})]
           },
         SLTC
+          { name = "add reports, dismiss and report again",
+            saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, AddReport 1 2 r2, SetReportStatus 1 RSDismissed (RoundedSystemTime 1002) 2 2 0, AddReport 1 3 r3],
+            compacted = [CreateQueue rId qr, SetReportedQueue rq {reportStatus = RSDismissed, statusAt = RoundedSystemTime 1002, statusReportId = 2}, AddReport 1 1 r1, AddReport 1 2 r2, AddReport 1 3 r3, SetReportStatus 1 RSDismissed (RoundedSystemTime 1002) 2 3 1],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
+          { name = "keep reports of deleted queue without its ID",
+            saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, DeleteQueue rId],
+            compacted = [SetReportedQueue rq {queueRecipientId = Nothing}, AddReport 1 1 r1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
+            state = M.fromList []
+          },
+        SLTC
+          { name = "delete one report",
+            saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, AddReport 1 2 r2, DeleteReport 1 2],
+            compacted = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
+          { name = "delete reports",
+            saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, DeleteReports 1],
+            compacted = [CreateQueue rId qr],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
+          { name = "delete reports of blocked queue",
+            saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, SetReportStatus 1 (RSBlocked BRSpam) (RoundedSystemTime 1002) 1 1 0, DeleteReports 1],
+            compacted = [CreateQueue rId qr, SetReportedQueue rqBlocked, SetReportStatus 1 (RSBlocked BRSpam) (RoundedSystemTime 1002) 1 0 0],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
           { name = "delete notifier",
             saved = [CreateQueue rId qr, AddNotifier rId ntfCreds, DeleteNotifier rId],
             compacted = [CreateQueue rId qr],
@@ -165,6 +202,9 @@ newTestServiceRec g = do
         serviceCreatedAt
       }
 
+testContactLink :: ContactLink
+testContactLink = either error id $ strDecode "https://localhost/a#zWiqx2UsTDuBWagYHRvy-70xoKKkUUcOD3jxvZANGj8?p=10001&c=LcJUMfVhwD8yxjAiSaDzzGF3-kLG4Uh0Fl_ZIjrRwjI"
+
 testSMPStoreLog :: String -> [SMPStoreLogTestCase] -> Spec
 testSMPStoreLog testSuite tests =
   describe testSuite $ forM_ tests $ \t@SLTC {name, saved} -> it name $ do
@@ -174,7 +214,7 @@ testSMPStoreLog testSuite tests =
     replicateM_ 3 $ testReadWrite t
 #if defined(dbServerPostgres)
     (sCnt, qCnt) <- importStoreLogToDatabase testStoreLogFile testStoreDBOpts
-    fromIntegral (sCnt + qCnt) `shouldBe` length (compacted t)
+    fromIntegral (sCnt + qCnt) `shouldBe` length (filter isEntity $ compacted t)
     imported <- B.readFile $ testStoreLogFile <> ".bak"
     (sCnt', qCnt') <- exportDatabaseToStoreLog testStoreDBOpts testStoreLogFile
     sCnt' `shouldBe` fromIntegral sCnt
@@ -183,6 +223,12 @@ testSMPStoreLog testSuite tests =
     imported `shouldBe` exported
 #endif
   where
+#if defined(dbServerPostgres)
+    isEntity = \case
+      NewService _ -> True
+      CreateQueue {} -> True
+      _ -> False
+#endif
     testReadWrite SLTC {compacted, state} = do
       st <- newMsgStore testSMTStoreConfig
       l <- readWriteQueueStore True (mkQueue st) testStoreLogFile $ queueStore st

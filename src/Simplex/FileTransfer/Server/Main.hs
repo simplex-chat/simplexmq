@@ -237,7 +237,7 @@ xftpServerCLI_ generateSite serveStaticFiles cfgPath logPath = do
                     webHttpPort = eitherToMaybe (lookupValue "WEB" "http" ini) >>= readMaybe . T.unpack
                 generateSite cfg information onionHost path
                 when (isJust webHttpPort || isJust webHttpsParams') $
-                  serveStaticFiles EmbeddedWebParams {webStaticPath = path, webHttpPort, webHttpsParams = webHttpsParams'}
+                  serveStaticFiles EmbeddedWebParams {webStaticPath = path, webRoutes = id, webHttpPort, webHttpsParams = webHttpsParams'}
               Nothing -> pure ()
             runXFTPServer cfg
       where
