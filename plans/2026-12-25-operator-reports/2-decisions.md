@@ -7,10 +7,10 @@ Reports:
 - D3 (R3). Reports have a boolean flag "submitted by operator"; its JSON name is `fromAdmin`. 2026-12-25, conversation, messages 54352 and 54391.
 - D4 (R4). A link added by the operator also gets a report with the date. 2026-12-25, conversation, message 54325.
 - D6 (Q10). The schema rule of D1 is a foreign key from `reported_queues (reported_queue_id, last_report_id)` to `queue_report_queues (reported_queue_id, queue_report_id)`, checked at commit; the memory store keeps the reports of a queue as `NonEmpty`. 2026-12-25, sh, conversation.
-- D7 (Q11). The deletion of the last report, or Delete all reports, deletes the reported queue in every list; the link leaves the lists, and a blocked queue stays blocked. 2026-12-25, sh, conversation.
+- D7 (Q11). A reported queue whose last report is deleted is deleted in every list; the link leaves the lists, and a blocked queue stays blocked. This replaces R8 and D33 of the plan of 2026-12-19, where a blocked link with its reports deleted stays in Blocked. 2026-12-25, sh, conversation.
 - D8 (Q12, Q20). The report of the operator has the reason chosen in one Reason select on the Add links tab, with Spam, Content and Other; it applies to Review and Review all of every link on the tab; Review buttons are disabled until a reason is chosen; Block keeps its own dialog. 2026-12-25, sh, conversation.
 - D9 (Q13). At the migration, and at the restore of an old store log, a reported queue without reports gets a report of the operator with reason Other, dated with its last status change. 2026-12-25, sh, conversation.
-- D10 (Q14, Q21). The Block dialog preselects the reason of the newest report that says Spam or Content; reports with Other are skipped; for several links, a reason is preselected only when all links have the same one; otherwise nothing is preselected and Block is disabled until a reason is chosen. 2026-12-25, sh, conversation.
+- D10 (Q14, Q21). The Block dialog preselects the reason of the newest report with the reason Spam or Content; reports with Other are skipped; for several links, a reason is preselected only when all links have the same one; otherwise nothing is preselected and Block is disabled until a reason is chosen. 2026-12-25, sh, conversation.
 - D11 (Q18). Review and Block on Add links always add a report of the operator, also for a queue with reports of people. 2026-12-25, sh, conversation.
 - D12 (Q19). The report of the operator is not new. 2026-12-25, sh, conversation.
 - D13. `queue_reports` holds the reports, one record for each submission: `queue_report_id`, `reason`, `comment`, `reported_at`, `from_admin`. The table `queue_report_queues` has only `queue_report_id` and `reported_queue_id` and links reports and reported queues, many to many. Existing data is migrated. 2026-12-25, ep, conversation, messages 54499 and 54508.
@@ -21,11 +21,13 @@ Reports:
 - D18 (Q36). The address `#report=<id>` shows the report and its links. 2026-12-25, ep, conversation, message 54524.
 - D19 (Q37). Review all and Block all on Add links create one report of the operator. 2026-12-25, ep, conversation, message 54524.
 - D20 (Q35). A report left without links is kept. 2026-12-25, ep, conversation, message 54524.
-- D21 (Q34). A report is deleted only on its page `#report=<id>`; the list of reports on a queue's page has no Delete button. The queue's page has the action "Remove from all reports" in place of "Delete all reports" of D7: all links of that queue are removed, its record is deleted, a blocked queue stays blocked, and the reports stay. 2026-12-25, ep, conversation, message 54536.
-- D22. That action removes the queue from all its reports at once; its confirmation says that the link leaves the lists and that a blocked link stays blocked. 2026-12-25, ep, conversation, message 54555.
-- D23. The deletion of a report removes all its links; every queue left without reports loses its record. 2026-12-25, ep, conversation, message 54559.
+- D21 (Q34). A report is deleted only on its page `#report=<id>`; the list of reports on a queue's page has no Delete button. The queue's page has an action that removes the queue from all its reports, in place of the earlier action that deleted all reports of a queue: all links of that queue are removed, its record is deleted, a blocked queue stays blocked, and the reports stay. 2026-12-25, ep, conversation, message 54536.
+- D22. With that action, the queue is removed from all its reports at once; its confirmation states that the link leaves the lists and that a blocked link stays blocked. 2026-12-25, ep, conversation, message 54555.
+- D23. With the deletion of a report, all its links are removed, and the record of every queue left without reports is deleted. 2026-12-25, ep, conversation, message 54559.
 - D24. Tables and code keep their names. Visible texts never say "queue report": a submission is a "report", "user report" is said only where needed, and a report of the operator is marked "Operator". 2026-12-25, ep, conversation, messages 54541 and 54546.
-- D25 (Q54). When the limit of 200 links of a queue removes the last link of a report, that report is deleted, as before this change; a report left without links by "Remove from all reports" stays (D20). 2026-12-25, sh, conversation.
+- D25 (Q54). A report whose last link is removed under the limit of 200 links of a queue is deleted, as before this change; a report left without links by the removal of a queue from all its reports stays (D20). 2026-12-25, sh, conversation.
+- D38. The comment of a report of the operator is optional, on Add links and in the Block dialog. 2026-12-25, sh, design page.
+- D39. The limit of D16 counts the links as typed, so two links of one queue count as two; the links field of Add links has the same limit. 2026-12-25, sh, design page.
 
 Webhook:
 
@@ -38,9 +40,9 @@ Webhook:
 - D32. The call has the report number only, without a link to the admin page. 2026-12-25, sh, conversation.
 - D33 (R15). The call has only saved links; a form without a saved link gets no call. 2026-12-25, sh, conversation.
 - D34. The response timeout is 10 s, without a setting. 2026-12-25, sh, conversation.
-- D35 (R18). `[WEB]` has the settings `report_webhook`, the URL, and `report_webhook_auth`. They are checked as `resolver_endpoint` and `resolver_auth` are, with `validateUrl` and `parseRpcAuth` of Main.hs: http with authorization only to localhost, user info in the URL refused, and an invalid value stops the server at start. Redirects are not followed. Without `report_webhook`, nothing is sent. Main/Init.hs writes both settings as comments. 2026-12-25, sh, conversation.
+- D35 (R18). `[WEB]` has the settings `report_webhook`, the URL, and `report_webhook_auth`. They are checked as `resolver_endpoint` and `resolver_auth` are, with `validateUrl` and `parseRpcAuth` of Main.hs: http with authorization only to localhost, user info in the URL refused, and smp-server does not start with an invalid value. Redirects are not followed. Without `report_webhook`, nothing is sent. Main/Init.hs writes both settings as comments. 2026-12-25, sh, conversation.
 - D36 (R19). Calls about Dismiss, Unblock or deletions, and actions taken from the receiver, are out of scope. 2026-12-25, sh, conversation.
-- D37 (R15, Q65). Review all, Block all and Block selected send all their links in one request; the server creates one report of the operator linked to all of them and returns the result of each link, as the page shows it. The report ID is not passed between requests. A call is due as soon as its report is complete: after all links of a form, or of an admin request, are processed; the worker never reads a report whose links are still being added. 2026-12-26, sh, conversation.
+- D37 (R15, Q65). The admin page sends all links of Review all, Block all and Block selected in one request; the server creates one report of the operator linked to all of them and returns the result of each link, as the page shows it. The report ID is not passed between requests. A call is due as soon as its report is complete: after all links of a form, or of an admin request, are processed; the worker never reads a report whose links are still being added. 2026-12-26, sh, conversation.
 
 Delivery:
 
