@@ -123,6 +123,7 @@ reportsTests = do
     it "should export reports of deleted queues and keep them when queues are removed" testRemovedQueueReports
     it "should keep new reports and counts after the down migration" testDownMigration
     it "should mark reports saved before the migration as sent" testSentMarkMigration
+    it "should add a report of the operator to reported queues without reports at the migration" testOldSchemaMigration
     it "should keep unsent reports in database after restart" $ testUnsentReportsRestart withPostgresStore
     it "should continue webhook calls after restart with database" $ testWebhookRestart withPostgresStore
     serverTests postgresStoreType
@@ -1135,6 +1136,42 @@ testSentMarkMigration = withMsgStore testPostgresStoreConfig $ \st -> do
   Just downMigration <- pure $ toDownMigration m
   Migrations.run db Nothing $ MTRDown [downMigration]
   Migrations.run db Nothing $ MTRUp [m]
+  unsentReport st `shouldReturn` Nothing
+
+testOldSchemaMigration :: HasTestEnv => IO ()
+testOldSchemaMigration = withMsgStore testPostgresStoreConfig $ \st -> do
+  g <- C.newRandom
+  qs <- mapM (fmap fst . newQueue st g) [1 .. 4]
+  forM_ (zip [1 ..] qs) $ \(n, q) -> addReport_ st q (testLink n) $ queueReport Nothing (tshow n) (1000 + fromIntegral n)
+  [q1, _, _, q4] <- pure qs
+  addReport_ st q1 (testLink 1) $ queueReport (Just BRSpam) "second" 1005
+  [rq1, rq2, rq3, rq4] <- mapM (reportedQueueIdOf st . recipientId) qs
+  setStatus st rq2 (RSBlocked BRSpam) 1010
+  setStatus st rq3 RSReview 1011
+  setStatus st rq4 RSDismissed 1012
+  addReport_ st q4 (testLink 4) $ queueReport Nothing "after dismiss" 1013
+  let db = dbStore $ queueStore st
+      ms = filter (\Migration {name} -> name `elem` ["20261225_operator_reports", "20261226_report_webhook"]) serverMigrations
+  map (\Migration {name} -> name) ms `shouldBe` ["20261225_operator_reports", "20261226_report_webhook"]
+  Just downMigrations <- pure $ mapM toDownMigration ms
+  Migrations.run db Nothing $ MTRDown downMigrations
+  withTransaction db $ \c -> do
+    void $ DB.execute c "DELETE FROM queue_reports WHERE reported_queue_id IN (?, ?)" (rq2, rq3)
+    void $ DB.execute c "UPDATE reported_queues SET report_count = 0, new_report_count = 0 WHERE reported_queue_id = ?" (Only rq2)
+    void $ DB.execute c "UPDATE reported_queues SET status_report_id = 0, report_count = 0, new_report_count = 0 WHERE reported_queue_id = ?" (Only rq3)
+  Migrations.run db Nothing $ MTRUp ms
+  map snd <$> queueReports st rq1 `shouldReturn` [queueReport (Just BRSpam) "second" 1005, queueReport Nothing "1" 1001]
+  reportCounts st rq1 `shouldReturn` Just (RLNew, 2, 2)
+  forM_ [(rq2, RLBlocked, 1010), (rq3, RLReview, 1011)] $ \(rqId, list, t) -> do
+    [(reportId, r)] <- queueReports st rqId
+    r `shouldBe` adminReport Nothing t
+    reportCounts st rqId `shouldReturn` Just (list, 1, 0)
+    fmap (\ReportedQueue {statusReportId} -> statusReportId) <$> reportedQueue st rqId `shouldReturn` Just reportId
+    reportQueues st reportId `shouldReturn` Just (adminReport Nothing t, [rqId])
+  reportComments <$> queueReports st rq4 `shouldReturn` ["after dismiss", "4"]
+  reportCounts st rq4 `shouldReturn` Just (RLReported, 2, 1)
+  withTransaction db (\c -> DB.query_ c "SELECT reported_queue_id FROM reported_queues r WHERE last_report_id <> (SELECT MAX(queue_report_id) FROM queue_report_queues l WHERE l.reported_queue_id = r.reported_queue_id)")
+    `shouldReturn` ([] :: [Only ReportedQueueId])
   unsentReport st `shouldReturn` Nothing
 
 withPostgresStore :: HasTestEnv => (PostgresMsgStore -> IO a) -> IO a
