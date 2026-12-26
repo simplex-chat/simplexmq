@@ -16,6 +16,7 @@ import CoreTests.MsgStoreTests
 import Crypto.Random (ChaChaDRG)
 import qualified Data.ByteString.Char8 as B
 import Data.Either (partitionEithers)
+import Data.List (sortOn)
 import qualified Data.List.NonEmpty as L
 import qualified Data.Map.Strict as M
 import qualified Data.X509 as X
@@ -75,12 +76,16 @@ storeLogTests =
     let pubKey = fst <$> atomically (C.generateAuthKeyPair C.SEd25519 g)
         rcvSr = sr {serviceRole = SRMessaging}
         blockedWithNotice = BlockingInfo {reason = BRContent, notice = Just ClientNotice {ttl = Just 86400}}
-        report reason comment t = QueueReport {reason, comment, reportedAt = RoundedSystemTime t}
+        report reason comment t = QueueReport {reason, comment, reportedAt = RoundedSystemTime t, fromAdmin = False}
+        adminReport reason t = QueueReport {reason, comment = "", reportedAt = RoundedSystemTime t, fromAdmin = True}
         r1 = report (Just BRSpam) "first" 1000
         r2 = report Nothing "" 1001
         r3 = report (Just BRContent) "after review" 1003
         rq = newReportedQueue 1 rId qr testContactLink RSNew $ RoundedSystemTime 1000
         rqBlocked = rq {reportStatus = RSBlocked BRSpam, statusAt = RoundedSystemTime 1002, statusReportId = 1}
+        rqReview = rq {reportStatus = RSReview, statusAt = RoundedSystemTime 1002}
+        rq' = newReportedQueue 2 rId' qr' testContactLink RSNew $ RoundedSystemTime 1000
+        createQueues = map (uncurry CreateQueue) $ sortOn fst [(rId, qr), (rId', qr')]
     newKeys <- runIO $ L.fromList <$> sequence [pubKey, pubKey]
     testSMPStoreLog
       ("SMP server store log, queueMode = " <> show qm)
@@ -141,31 +146,172 @@ storeLogTests =
         SLTC
           { name = "add reports, dismiss and report again",
             saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, AddReport 1 2 r2, SetReportStatus 1 RSDismissed (RoundedSystemTime 1002) 2 2 0, AddReport 1 3 r3],
-            compacted = [CreateQueue rId qr, SetReportedQueue rq {reportStatus = RSDismissed, statusAt = RoundedSystemTime 1002, statusReportId = 2}, AddReport 1 1 r1, AddReport 1 2 r2, AddReport 1 3 r3, SetReportStatus 1 RSDismissed (RoundedSystemTime 1002) 2 3 1],
+            compacted = [CreateQueue rId qr, CreateReport 1 True r1, CreateReport 2 True r2, CreateReport 3 True r3, SetReportedQueue rq {reportStatus = RSDismissed, statusAt = RoundedSystemTime 1002, statusReportId = 2}, LinkReport 1 1, LinkReport 1 2, LinkReport 1 3, SetReportStatus 1 RSDismissed (RoundedSystemTime 1002) 2 3 1],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
+          { name = "count old report after the status change as new when its ID is below the status report ID",
+            saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, SetReportStatus 1 RSDismissed (RoundedSystemTime 1002) 5 1 0, AddReport 1 3 r3],
+            compacted = [CreateQueue rId qr, CreateReport 1 True r1, CreateReport 3 True r3, SetReportedQueue rq {reportStatus = RSDismissed, statusAt = RoundedSystemTime 1002, statusReportId = 5}, LinkReport 1 1, LinkReport 1 3, SetReportStatus 1 RSDismissed (RoundedSystemTime 1002) 5 2 1],
             state = M.fromList [(rId, qr)]
           },
         SLTC
           { name = "keep reports of deleted queue without its ID",
             saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, DeleteQueue rId],
-            compacted = [SetReportedQueue rq {queueRecipientId = Nothing}, AddReport 1 1 r1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
+            compacted = [CreateReport 1 True r1, SetReportedQueue rq {queueRecipientId = Nothing}, LinkReport 1 1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
+            state = M.fromList []
+          },
+        SLTC
+          { name = "keep reports without queue ID when queue is deleted before the first link of its reported queue",
+            saved = [CreateQueue rId qr, CreateReport 1 True r1, SetReportedQueue rq, DeleteQueue rId, LinkReport 1 1],
+            compacted = [CreateReport 1 True r1, SetReportedQueue rq {queueRecipientId = Nothing}, LinkReport 1 1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
+            state = M.fromList []
+          },
+        SLTC
+          { name = "keep reports without queue ID when queue is deleted before the first old report of its reported queue",
+            saved = [CreateQueue rId qr, SetReportedQueue rq, DeleteQueue rId, AddReport 1 1 r1],
+            compacted = [CreateReport 1 True r1, SetReportedQueue rq {queueRecipientId = Nothing}, LinkReport 1 1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
             state = M.fromList []
           },
         SLTC
           { name = "delete one report",
             saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, AddReport 1 2 r2, DeleteReport 1 2],
-            compacted = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
+            compacted = [CreateQueue rId qr, LastReportId 2, CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
             state = M.fromList [(rId, qr)]
           },
         SLTC
           { name = "delete reports",
             saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, DeleteReports 1],
-            compacted = [CreateQueue rId qr],
+            compacted = [CreateQueue rId qr, LastReportId 1, LastReportedQueueId 1],
             state = M.fromList [(rId, qr)]
           },
         SLTC
-          { name = "delete reports of blocked queue",
+          { name = "add report of operator to blocked queue after its reports are deleted",
             saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, SetReportStatus 1 (RSBlocked BRSpam) (RoundedSystemTime 1002) 1 1 0, DeleteReports 1],
-            compacted = [CreateQueue rId qr, SetReportedQueue rqBlocked, SetReportStatus 1 (RSBlocked BRSpam) (RoundedSystemTime 1002) 1 0 0],
+            compacted = [CreateQueue rId qr, CreateReport 2 True $ adminReport Nothing 1002, SetReportedQueue rqBlocked {statusReportId = 2}, LinkReport 1 2, SetReportStatus 1 (RSBlocked BRSpam) (RoundedSystemTime 1002) 2 1 0],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
+          { name = "add report of operator to queue in review after its last report is deleted",
+            saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, SetReportStatus 1 RSReview (RoundedSystemTime 1002) 1 1 0, DeleteReport 1 1],
+            compacted = [CreateQueue rId qr, CreateReport 2 True $ adminReport Nothing 1002, SetReportedQueue rqReview {statusReportId = 2}, LinkReport 1 2, SetReportStatus 1 RSReview (RoundedSystemTime 1002) 2 1 0],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
+          { name = "drop the oldest report above the limit from old records",
+            saved = [CreateQueue rId qr, SetReportedQueue rq] <> [AddReport 1 (fromIntegral i) $ report Nothing "" (1000 + fromIntegral i) | i <- [1 .. maxQueueReports + 1]],
+            compacted = [CreateQueue rId qr] <> [CreateReport (fromIntegral i) True $ report Nothing "" (1000 + fromIntegral i) | i <- [2 .. maxQueueReports + 1]] <> [SetReportedQueue rq] <> [LinkReport 1 (fromIntegral i) | i <- [2 .. maxQueueReports + 1]] <> [SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 (maxQueueReports + 1) (maxQueueReports + 1)],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
+          { name = "delete the report of the oldest link above the limit",
+            saved = [CreateQueue rId qr, SetReportedQueue rq] <> concat [[CreateReport (fromIntegral i) True $ report Nothing "" (1000 + fromIntegral i), LinkReport 1 (fromIntegral i)] | i <- [1 .. maxQueueReports + 1]],
+            compacted = [CreateQueue rId qr] <> [CreateReport (fromIntegral i) True $ report Nothing "" (1000 + fromIntegral i) | i <- [2 .. maxQueueReports + 1]] <> [SetReportedQueue rq] <> [LinkReport 1 (fromIntegral i) | i <- [2 .. maxQueueReports + 1]] <> [SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 (maxQueueReports + 1) (maxQueueReports + 1)],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
+          { name = "keep the report of the oldest link above the limit linked to another queue",
+            saved = createQueues <> [CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, SetReportedQueue rq', LinkReport 2 1] <> concat [[CreateReport (fromIntegral i) True $ report Nothing "" (1000 + fromIntegral i), LinkReport 1 (fromIntegral i)] | i <- [2 .. maxQueueReports + 1]],
+            compacted =
+              createQueues
+                <> [CreateReport 1 True r1]
+                <> [CreateReport (fromIntegral i) True $ report Nothing "" (1000 + fromIntegral i) | i <- [2 .. maxQueueReports + 1]]
+                <> [SetReportedQueue rq]
+                <> [LinkReport 1 (fromIntegral i) | i <- [2 .. maxQueueReports + 1]]
+                <> [SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 (maxQueueReports + 1) (maxQueueReports + 1), SetReportedQueue rq', LinkReport 2 1, SetReportStatus 2 RSNew (RoundedSystemTime 1000) 0 1 1],
+            state = M.fromList [(rId, qr), (rId', qr')]
+          },
+        SLTC
+          { name = "add report of operator",
+            saved = [CreateQueue rId qr, CreateReport 1 True $ adminReport (Just BRContent) 1000, SetReportedQueue rq, LinkReport 1 1, SetReportStatus 1 RSReview (RoundedSystemTime 1000) 1 1 0],
+            compacted = [CreateQueue rId qr, CreateReport 1 True $ adminReport (Just BRContent) 1000, SetReportedQueue rq {reportStatus = RSReview, statusReportId = 1}, LinkReport 1 1, SetReportStatus 1 RSReview (RoundedSystemTime 1000) 1 1 0],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
+          { name = "add report of operator to reported queue without reports",
+            saved = [CreateQueue rId qr, SetReportedQueue rqReview],
+            compacted = [CreateQueue rId qr, CreateReport 1 True $ adminReport Nothing 1002, SetReportedQueue rqReview {statusReportId = 1}, LinkReport 1 1, SetReportStatus 1 RSReview (RoundedSystemTime 1002) 1 1 0],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
+          { name = "add report of operator to blocked queue without reports",
+            saved = [CreateQueue rId qr, SetReportedQueue rqBlocked, SetReportStatus 1 (RSBlocked BRSpam) (RoundedSystemTime 1002) 1 0 0],
+            compacted = [CreateQueue rId qr, CreateReport 2 True $ adminReport Nothing 1002, SetReportedQueue rqBlocked {statusReportId = 2}, LinkReport 1 2, SetReportStatus 1 (RSBlocked BRSpam) (RoundedSystemTime 1002) 2 1 0],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
+          { name = "add report of operator to reported queue without reports of deleted queue",
+            saved = [CreateQueue rId qr, SetReportedQueue rqReview, DeleteQueue rId],
+            compacted = [CreateReport 1 True $ adminReport Nothing 1002, SetReportedQueue rqReview {queueRecipientId = Nothing, statusReportId = 1}, LinkReport 1 1, SetReportStatus 1 RSReview (RoundedSystemTime 1002) 1 1 0],
+            state = M.fromList []
+          },
+        SLTC
+          { name = "restore the first report of reported queue",
+            saved = [CreateQueue rId qr, SetReportedQueue rqReview, SetReportedQueue rqReview {statusAt = RoundedSystemTime 1003}, AddReport 1 1 r1],
+            compacted = [CreateQueue rId qr, CreateReport 1 True r1, SetReportedQueue rqReview {statusAt = RoundedSystemTime 1003}, LinkReport 1 1, SetReportStatus 1 RSReview (RoundedSystemTime 1003) 0 1 1],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
+          { name = "delete reported queue without reports",
+            saved = [CreateQueue rId qr, SetReportedQueue rqReview, DeleteReports 1],
+            compacted = [CreateQueue rId qr, LastReportedQueueId 1],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
+          { name = "link one report to two queues and delete it",
+            saved = [CreateQueue rId qr, CreateQueue rId' qr', CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, SetReportedQueue rq', LinkReport 2 1, CreateReport 2 True r2, LinkReport 1 2, RemoveReport 1],
+            compacted = createQueues <> [LastReportedQueueId 2, CreateReport 2 True r2, SetReportedQueue rq, LinkReport 1 2, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
+            state = M.fromList [(rId, qr), (rId', qr')]
+          },
+        SLTC
+          { name = "remove queue from reports and keep its reports",
+            saved = [CreateQueue rId qr, CreateQueue rId' qr', CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, SetReportedQueue rq', LinkReport 2 1, RemoveFromReports 2],
+            compacted = createQueues <> [LastReportedQueueId 2, CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
+            state = M.fromList [(rId, qr), (rId', qr')]
+          },
+        SLTC
+          { name = "keep the number of a reported queue after a removed lower number",
+            saved = [CreateQueue rId qr, CreateQueue rId' qr', CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, SetReportedQueue rq', LinkReport 2 1, RemoveFromReports 1],
+            compacted = createQueues <> [CreateReport 1 True r1, SetReportedQueue rq', LinkReport 2 1, SetReportStatus 2 RSNew (RoundedSystemTime 1000) 0 1 1],
+            state = M.fromList [(rId, qr), (rId', qr')]
+          },
+        SLTC
+          { name = "keep status after the newest reviewed report is deleted",
+            saved = [CreateQueue rId qr, CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, CreateReport 2 True r2, LinkReport 1 2, SetReportStatus 1 RSDismissed (RoundedSystemTime 1002) 2 2 0, RemoveReport 2],
+            compacted = [CreateQueue rId qr, CreateReport 1 True r1, SetReportedQueue rq {reportStatus = RSDismissed, statusAt = RoundedSystemTime 1002, statusReportId = 2}, LinkReport 1 1, SetReportStatus 1 RSDismissed (RoundedSystemTime 1002) 2 1 0],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
+          { name = "link a report made before the status change as not new",
+            saved = createQueues <> [CreateReport 1 True r1, SetReportedQueue rq', LinkReport 2 1, CreateReport 2 True r2, SetReportedQueue rq, LinkReport 1 2, SetReportStatus 2 RSDismissed (RoundedSystemTime 1002) 2 1 0, LinkReport 2 2],
+            compacted =
+              createQueues
+                <> [CreateReport 1 True r1, CreateReport 2 True r2, SetReportedQueue rq, LinkReport 1 2, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1]
+                <> [SetReportedQueue rq' {reportStatus = RSDismissed, statusAt = RoundedSystemTime 1002, statusReportId = 2}, LinkReport 2 1, LinkReport 2 2, SetReportStatus 2 RSDismissed (RoundedSystemTime 1002) 2 2 0],
+            state = M.fromList [(rId, qr), (rId', qr')]
+          },
+        SLTC
+          { name = "keep report without queues",
+            saved = [CreateQueue rId qr, CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, RemoveFromReports 1],
+            compacted = [CreateQueue rId qr, LastReportedQueueId 1, CreateReport 1 True r1],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
+          { name = "keep unsent reports until they are sent",
+            saved = [CreateQueue rId qr, CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, ReportUnsent 1, CreateReport 2 True r2, LinkReport 1 2, ReportUnsent 2, ReportSent 1],
+            compacted = [CreateQueue rId qr, CreateReport 1 True r1, CreateReport 2 False r2, SetReportedQueue rq, LinkReport 1 1, LinkReport 1 2, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 2 2],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
+          { name = "keep report without unsent mark as sent",
+            saved = [CreateQueue rId qr, CreateQueue rId' qr', CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, SetReportedQueue rq', LinkReport 2 1],
+            compacted = createQueues <> [CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1, SetReportedQueue rq', LinkReport 2 1, SetReportStatus 2 RSNew (RoundedSystemTime 1000) 0 1 1],
+            state = M.fromList [(rId, qr), (rId', qr')]
+          },
+        SLTC
+          { name = "delete report before its unsent mark",
+            saved = [CreateQueue rId qr, CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, ReportUnsent 1, CreateReport 2 True r2, LinkReport 1 2, RemoveReport 2, ReportUnsent 2],
+            compacted = [CreateQueue rId qr, LastReportId 2, CreateReport 1 False r1, SetReportedQueue rq, LinkReport 1 1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
             state = M.fromList [(rId, qr)]
           },
         SLTC

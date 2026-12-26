@@ -50,8 +50,8 @@ class StoreQueueClass q => QueueStoreClass q s where
   setQueueServices :: (PartyI p, ServiceParty p) => s -> SParty p -> Maybe ServiceId -> [q] -> IO (Either ErrorType (Map RecipientId (Either ErrorType ())))
   getQueueNtfServices :: s -> [(NotifierId, a)] -> IO (Either ErrorType ([(Maybe ServiceId, [(NotifierId, a)])], [(NotifierId, a)]))
   getServiceQueueCountHash :: (PartyI p, ServiceParty p) => s -> SParty p -> ServiceId -> IO (Either ErrorType (Int64, IdsHash))
-  addQueueReport :: s -> q -> ContactLink -> QueueReport -> IO (Either ErrorType ())
-  addReviewedQueue :: s -> q -> ContactLink -> SystemSeconds -> IO (Either ErrorType ())
+  addQueueReport :: s -> q -> ContactLink -> Either QueueReport QueueReportId -> IO (Either ErrorType QueueReportId)
+  addAdminReport :: s -> q -> ContactLink -> Either QueueReport QueueReportId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType QueueReportId)
   setReportedLink :: s -> ReportedQueueId -> ConnShortLink 'CMContact -> IO (Either ErrorType ())
   setReportStatus :: s -> ReportedQueueId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType ())
   getReportedQueues :: s -> ReportList -> Maybe (SystemSeconds, ReportedQueueId) -> Int -> IO (Either ErrorType [ReportedQueue])
@@ -59,9 +59,13 @@ class StoreQueueClass q => QueueStoreClass q s where
   getRecipientReportedQueue :: s -> RecipientId -> IO (Either ErrorType (Maybe ReportedQueue))
   getLinkReportedQueue :: s -> ContactLink -> IO (Either ErrorType (Maybe ReportedQueue))
   getQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType [(QueueReportId, QueueReport)])
+  getReportReason :: s -> ReportedQueueId -> IO (Either ErrorType (Maybe BlockingReason))
+  getReport :: s -> QueueReportId -> IO (Either ErrorType (Maybe (QueueReport, [ReportedQueue])))
   getReportCounts :: s -> IO (Either ErrorType ReportCounts)
-  deleteQueueReport :: s -> ReportedQueueId -> QueueReportId -> IO (Either ErrorType ())
-  deleteQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType ())
+  deleteQueueReport :: s -> QueueReportId -> IO (Either ErrorType ())
+  removeFromReports :: s -> ReportedQueueId -> IO (Either ErrorType ())
+  getUnsentReport :: s -> IO (Either ErrorType (Maybe QueueReportId))
+  setReportSent :: s -> QueueReportId -> Bool -> IO (Either ErrorType ())
 
 data EntityCounts = EntityCounts
   { queueCount :: Int,

@@ -74,7 +74,7 @@ import Simplex.Messaging.Server.Expiration
 import Simplex.Messaging.Server.Information
 import Simplex.Messaging.Server.Main.Init
 import Simplex.Messaging.Server.Web (EmbeddedWebParams (..), WebHttpsParams (..))
-import Simplex.Messaging.Server.Web.Reports (newReportsWeb, reportsMiddleware)
+import Simplex.Messaging.Server.Web.Reports (ReportWebhookConfig (..), newReportWebhook, newReportsWeb, reportWebhookRetryInterval, reportWebhookTimeout, reportsMiddleware, reportsWebThreads)
 import Simplex.Messaging.Server.MsgStore.Types (MsgStoreClass, SQSType (..), SMSType (..))
 import Simplex.Messaging.Server.Names (NamesConfig (..), RpcAuth (..))
 import Simplex.Messaging.Transport (supportedProxyClientSMPRelayVRange, alpnSupportedSMPHandshakes, supportedServerSMPRelayVRange)
@@ -103,7 +103,7 @@ import Simplex.Messaging.Server.QueueStore.Postgres (PostgresQueueStore, batchIn
 import Simplex.Messaging.Server.QueueStore.STM (STMQueueStore (..))
 import Simplex.Messaging.Server.QueueStore.Types
 import Simplex.Messaging.Server.StoreLog (closeStoreLog, logNewService, logCreateQueue, openWriteStoreLog)
-import Simplex.Messaging.Server.StoreLog.ReadWrite (writeQueueReports)
+import Simplex.Messaging.Server.StoreLog.ReadWrite (writeReports)
 import Simplex.Messaging.Util (ifM)
 import System.Directory (renameFile)
 import System.IO (IOMode (..), withFile)
@@ -425,23 +425,24 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
                   }
           env <- newEnv cfg
           started <- newEmptyTMVarIO
-          routes <- webRoutes started env
+          (routes, webThreads) <- webRoutes started env
+          let serve attachHTTP_ = runSMPServerEnv started env attachHTTP_ webThreads
           case webStaticPath' of
             Just path | sharedHTTP -> do
               runWebServer path Nothing routes ServerInformation {config, information}
               attachStaticFiles path routes $ \attachHTTP -> do
                 logDebug "Allocated web server resources"
-                runSMPServerEnv started env (Just attachHTTP) `finally` logDebug "Releasing web server resources..."
+                serve (Just attachHTTP) `finally` logDebug "Releasing web server resources..."
             Just path -> do
               runWebServer path webHttpsParams' routes ServerInformation {config, information}
-              runSMPServerEnv started env Nothing
+              serve Nothing
             Nothing -> do
               logWarn "No server static path set"
-              runSMPServerEnv started env Nothing
+              serve Nothing
           logDebug "Bye"
-        webRoutes :: MsgStoreClass s => TMVar Bool -> Env s -> IO Middleware
+        webRoutes :: MsgStoreClass s => TMVar Bool -> Env s -> IO (Middleware, [IO ()])
         webRoutes started env@Env {config = ServerConfig {information}} = case reportsHtml_ of
-          Nothing -> pure id
+          Nothing -> pure (id, [])
           Just pageHtml -> do
             adminPassword <- forM (eitherToMaybe $ lookupValue "WEB" "admin_password" ini) $ \p ->
               if T.length p < minAdminPasswordLength
@@ -451,8 +452,13 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
               if T.length t < minAdminPageTokenLength || T.any (not . pageTokenChar) t
                 then exitError $ "Error: [WEB] admin_page_token must have " <> show minAdminPageTokenLength <> " characters or more, only letters, digits, - and _"
                 else pure $ encodeUtf8 t
-            w <- newReportsWeb started pageHtml (operatorContacts =<< information) adminPassword adminPageToken
-            pure $ reportsMiddleware w env
+            reportWebhook <- mapM (newReportWebhook <=< reportWebhookConfig) $ eitherToMaybe $ lookupValue "WEB" "report_webhook" ini
+            w <- newReportsWeb started pageHtml (operatorContacts =<< information) adminPassword adminPageToken reportWebhook
+            pure (reportsMiddleware w env, reportsWebThreads w $ msgStore env)
+        reportWebhookConfig url = do
+          webhookAuth <- forM (eitherToMaybe $ lookupValue "WEB" "report_webhook_auth" ini) $ either (exitError . ("Error: [WEB] report_webhook_auth: " <>)) pure . parseRpcAuth
+          webhookUrl <- T.unpack url <$ either (exitError . ("Error: [WEB] report_webhook: " <>)) pure (validateUrl url webhookAuth)
+          pure ReportWebhookConfig {webhookUrl, webhookAuth, retryInterval = reportWebhookRetryInterval, webhookTimeout = reportWebhookTimeout}
         operatorContacts ServerPublicInfo {adminContacts, complaintsContacts} = complaintsContacts <|> adminContacts
         pageTokenChar ch = isAscii ch && isAlphaNum ch || ch == '-' || ch == '_'
         logStats = settingIsOn "STORE_LOG" "log_stats" ini
@@ -651,7 +657,12 @@ importStoreLogToDatabase storeLogFile dbOpts = do
   ps :: PostgresQueueStore PostgresQueue <- newQueueStore @PostgresQueue storeCfg
   sCnt <- batchInsertServices services' ps
   qCnt <- batchInsertQueues True qs ps
-  (`batchInsertReports` ps) =<< readTVarIO (reports st)
+  lastQueueId <- readTVarIO $ lastReportedQueueId st
+  lastId <- readTVarIO $ lastQueueReportId st
+  unsent <- readTVarIO $ unsentReports st
+  rs <- M.assocs . fmap fst <$> readTVarIO (storedReports st)
+  rqs <- M.elems <$> readTVarIO (reports st)
+  batchInsertReports lastQueueId lastId unsent rs rqs ps
   closeQueueStore @PostgresQueue ps
   renameFile storeLogFile $ storeLogFile <> ".bak"
   pure (sCnt, qCnt)
@@ -678,7 +689,8 @@ exportDatabaseToStoreLog dbOpts storeLogFilePath = do
   sl <- openWriteStoreLog False storeLogFilePath
   Sum sCnt <- foldServiceRecs ps $ \sr -> logNewService sl sr $> Sum (1 :: Int)
   Sum qCnt <- foldQueueRecs True True ps $ \(rId, qr) -> logCreateQueue sl rId qr $> Sum (1 :: Int)
-  mapM_ (writeQueueReports sl) =<< getAllQueueReports ps
+  (lastQueueId, lastId, unsent, rs, rqs) <- getAllQueueReports ps
+  writeReports sl lastQueueId lastId unsent rs rqs
   closeStoreLog sl
   closeQueueStore @PostgresQueue ps
   pure (sCnt, qCnt)
@@ -770,8 +782,8 @@ readNamesConfig ini
           | otherwise ->
               error $ "[NAMES] " <> T.unpack key <> " must be in [" <> show floor_ <> ".." <> show ceiling_ <> "] (got " <> show n <> ")"
 
--- | Validate the resolver_endpoint URL: it must be an absolute http(s) URL with a host.
--- http + resolver_auth to a non-loopback host is rejected.
+-- | Validate resolver_endpoint and report_webhook: an absolute http(s) URL with a host.
+-- http with an auth setting to a non-loopback host is rejected.
 validateUrl :: Text -> Maybe RpcAuth -> Either String String
 validateUrl url auth_ = do
   let s = T.unpack url
@@ -781,9 +793,10 @@ validateUrl url auth_ = do
   ua <- maybe (Left "missing host") Right (uriAuthority uri)
   let host = uriRegName ua
   when (null host) $ Left "empty host"
-  unless (null (uriUserInfo ua)) $ Left "userinfo (user:pass@) not allowed; put credentials in resolver_auth"
+  when (uriPort ua == ":") $ Left "empty port"
+  unless (null (uriUserInfo ua)) $ Left "userinfo (user:pass@) not allowed; put credentials in the auth setting"
   when (scheme == "http:" && isJust auth_ && not (isLoopback host)) $
-    Left "http with resolver_auth on a non-loopback host not allowed (the Authorization header would travel in cleartext); use https, or drop resolver_auth"
+    Left "http with the auth setting on a non-loopback host not allowed (the Authorization header would travel in cleartext); use https, or drop the auth setting"
   Right (dropWhileEnd (== '/') s)
   where
     isLoopback h = h == "localhost" || h == "127.0.0.1" || h == "[::1]" || h == "0.0.0.0"
