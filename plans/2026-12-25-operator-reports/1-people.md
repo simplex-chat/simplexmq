@@ -122,7 +122,7 @@ sequenceDiagram
 - R18 (D35). Without `report_webhook`, nothing is sent; smp-server does not start with an invalid webhook setting.
 - R19 (D36). No call is made for Review in the lists, Dismiss, Unblock or deletions.
 - R20 (U1, U3; D8, D14, D38). A report of the operator has the reason chosen by the operator and an optional comment.
-- R21 (U5; D29, D30, D32, D35). A call holds only the report number, the saved links with their profiles without images, the reason, the comment, the operator mark and the time of the report. The address of the receiver and its authorization are set only by the operator, in the server settings; authorization over http is accepted only to localhost, and redirects are not followed.
+- R21 (U5; D29, D30, D32, D35). A call contains only the report number, the saved links with their profiles without images, the reason, the comment, the operator mark and the time of the report. The address of the receiver and its authorization are set only by the operator, in the server settings; authorization over http is accepted only to localhost, and redirects are not followed.
 - R22 (U1, U3; D9). At the upgrade, each reported queue without reports gets a report of the operator with the reason Other, dated at its last status change.
 - R23 (U3; D12). A report of the operator is not counted as new.
 

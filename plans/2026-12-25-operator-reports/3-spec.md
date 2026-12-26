@@ -59,7 +59,8 @@ data ReportWebhook = ReportWebhook
     webhookManager :: HC.Manager,
     retryInterval :: RetryInterval,
     webhookTimeout :: Int,
-    reportSaved :: TMVar ()
+    reportSaved :: TMVar (),
+    unmarkedReports :: TVar (Set QueueReportId)
   }
 
 data ReportsWeb = ReportsWeb
@@ -68,7 +69,7 @@ data ReportsWeb = ReportsWeb
   }
 ```
 
-`reports` holds the links of a queue, newest report first. `storedReports` holds each report and the queues it is linked to. `webhookTimeout` is `reportWebhookTimeout`, 10 s, in Main.hs; tests set a shorter one.
+`reports` holds the links of a queue, newest report first. `storedReports` holds each report and the queues it is linked to. `webhookTimeout` is `reportWebhookTimeout`, 10 s, in Main.hs; tests set a shorter one. `unmarkedReports` holds the reports whose unsent mark was not saved.
 
 `QueueStoreClass`:
 
@@ -124,38 +125,41 @@ Sent mark of a report:
 stateDiagram-v2
   [*] --> Saving: report saved as sent
   Saving --> Saving: further link saved
-  Saving --> Unsent: last link saved, report_webhook set, mark saved; reportSaved filled
+  Saving --> Unsent: last link saved, report_webhook set, mark saved, reportSaved filled
   Saving --> Done: last link saved, report_webhook unset
   Saving --> Done: restart before the last link
-  Saving --> Done: database write of the mark failed, error logged
-  Saving --> Waking: store log write of the mark failed, error logged
-  Waking --> Unsent: next pass of the worker, after another report
-  Waking --> Unsent: restart, PostgreSQL
-  Waking --> Done: restart, memory store
+  Saving --> Marking: last link saved, report_webhook set, mark not saved, error logged, reportSaved filled
+  Marking --> Marking: mark not saved by the worker, after the retry interval
+  Marking --> Unsent: mark saved by the worker
+  Marking --> Done: restart before the mark is saved
   Unsent --> Done: call accepted, mark saved
-  Unsent --> Unsent: call accepted, mark not saved; the call is sent again
+  Unsent --> Unsent: call accepted, mark not saved, the call is sent again
   Unsent --> [*]: report deleted
   Done --> [*]: report deleted
 ```
 
-`Saving` and `Done` are stored as sent. `Unsent` is stored as unsent. In `Waking`, the report is unsent in memory or in the database, the store log lacks `RUNSENT`, and the worker is not woken for it.
+`Saving` and `Done` are stored as sent. `Unsent` is stored as unsent. In `Marking`, the report ID is in `unmarkedReports`, and the worker saves the mark before its next call. A restart in `Marking` leads to `Unsent` when the database write of the mark was saved and only its store log write failed.
 
 Worker:
 
 ```mermaid
 stateDiagram-v2
-  [*] --> Reading
+  [*] --> Marking
+  Marking --> Marking: store error of setReportSent rId False, after the retry interval
+  Marking --> Reading: each report of unmarkedReports marked unsent and removed from it
   Reading --> Reading: store error of getUnsentReport, after the retry interval
   Reading --> Waiting: no unsent report
-  Waiting --> Reading: reportSaved taken
+  Waiting --> Marking: reportSaved taken
   Reading --> Sending: oldest unsent report
   Sending --> Sending: store error, HTTP error, timeout or non-2xx, after the retry interval
-  Sending --> Reading: report deleted
-  Sending --> Reading: 2xx, setReportSent rId True
+  Sending --> Marking: report deleted
+  Sending --> Marking: 2xx, setReportSent rId True
 ```
 
 ```
 forever
+  each rId of unmarkedReports: withRetryInterval retryInterval
+    setReportSent rId False: Right -> rId removed from unmarkedReports, Left -> error logged, retry
   rId_ <- withRetryInterval retryInterval: getUnsentReport, retried on a store error
   Nothing -> take reportSaved
   Just rId -> withRetryInterval retryInterval
@@ -192,17 +196,20 @@ sequenceDiagram
     W->>B: block with info
     B->>Q: blockQueue, status of an existing reported queue
     W->>Q: addAdminReport, status Blocked: Left report for the first blocked link, Right report ID for the further ones
-    W->>Q: updateReportedLink; its error is ignored
+    opt queue found by its link
+      W->>Q: updateReportedLink, its error ignored
+    end
   end
   W->>Q: completeReport: report marked unsent, when report_webhook is set
   W-->>P: linkErrors [[link, error]]
 ```
 
-`addLinks` follows the same steps with `checkReviewed` in place of the block, and status In review.
+`addLinks` is processed with the same steps, with `checkReviewed` in place of the block, and status In review.
 
 ```
 completeReport rId, when report_webhook is set:
-  setReportSent rId False: Right -> fill reportSaved; Left -> error logged
+  setReportSent rId False: Left -> error logged, rId added to unmarkedReports
+  fill reportSaved
 ```
 
 Link and profile of a reported queue, for the admin page and for the call (`reportedLinkState`):
@@ -245,6 +252,7 @@ flowchart LR
   RD[RDROP] --> D[report and its links deleted]
   RU[RUNLINK] --> X[queue removed from its reports]
   RT[RLAST] --> N[next report ID above it]
+  RQT[RQLAST] --> NQ[next reported queue number above it]
   OR[old REPORT] --> S
   OR --> F
   OR --> A
@@ -252,9 +260,10 @@ flowchart LR
   OD[old RREMOVE, RDELETE] --> OX[reports of the queue removed]
   OX -->|queue left without reports, kept by the old server| P
   E[end of log] -->|each pending queue| O[report of the operator dated statusAt]
+  O --> CR[recipient ID removed from each reported queue whose queue is not restored]
 ```
 
-At the restore of RQUEUE and RSTATUS, the next report number is raised above their status report ID. A report of an old `REPORT` record is counted as new also when its ID is below the status report ID, as on the old server.
+At the restore of RQUEUE and RSTATUS, the next report number is raised above their status report ID. The recipient ID of a reported queue is removed at the end of the log, as at a deletion of the queue in the running server, also when the DELETE record of the queue was written between RQUEUE and the first link. A report of an old `REPORT` record is counted as new also when its ID is below the status report ID, as on the old server.
 
 ## 4. Protocol and API
 
@@ -307,11 +316,12 @@ RLINK <rqId> <rId>
 RDROP <rId>
 RUNLINK <rqId>
 RLAST <rId>
+RQLAST <rqId>
 RSENT <rId>
 RUNSENT <rId>
 ```
 
-An `RNEW` record without `admin` is a report of a person. A new report is logged as `RNEW` without `unsent`; `RUNSENT` follows its last link. A report of `RNEW` without `unsent`, or of the old `REPORT`, is restored as sent. At compaction, `unsent` is written for unsent reports, and `RLAST` with the last report ID of the server when that ID is above all written report and status IDs; at the restore, the next report ID is raised above it. At the export from PostgreSQL, the last value of the sequence is written the same way, and at the import the sequence is set above it. `REPORT`, `RREMOVE` and `RDELETE` are read from old store logs only, with the meaning they had on the old server.
+An `RNEW` record without `admin` is a report of a person. A new report is logged as `RNEW` without `unsent`; `RUNSENT` follows its last link. A report of `RNEW` without `unsent`, or of the old `REPORT`, is restored as sent. At compaction, `unsent` is written for unsent reports, `RLAST` with the last report ID of the server when that ID is above all written report and status IDs, and `RQLAST` with the last reported queue number when it is above all written reported queue numbers; at the restore, the next report ID and the next reported queue number are raised above them. At the export from PostgreSQL, the last values of the sequences of `queue_reports` and `reported_queues` are written the same way. At the import, the sequence of `queue_reports` is set above the last report ID, and the sequence of `reported_queues` above the last reported queue number and above the new numbers of the imported reported queues. `REPORT`, `RREMOVE` and `RDELETE` are read from old store logs only, with the meaning they had on the old server.
 
 ## 5. Database
 
@@ -375,16 +385,16 @@ At the import from a store log, the identity of `queue_reports` is set above eve
 |---|---|
 | `QueueStore.hs` | `fromAdmin`, its store log encoding, `checkAdminReport`; `droppedReport` in place of `addStoredReport`; `isNewReport` exported; `isBlockedQueue` removed |
 | `QueueStore/Types.hs` | `addQueueReport`, `addAdminReport`, `getReport`, `getReportReason`, `deleteQueueReport`, `removeFromReports`, `getUnsentReport`, `setReportSent`; `addReviewedQueue` and `deleteQueueReports` removed |
-| `QueueStore/STM.hs` | reports and links, deletion rules, restore of pending queues, next report number, `unsentReports` |
-| `QueueStore/Postgres.hs` | `queue_report_queues`, `from_admin`, `last_report_id`, `webhook_sent`, deletion rules, import and export |
+| `QueueStore/STM.hs` | reports and links, deletion rules, restore of pending queues, `clearDeletedRecipients`, next report number, `unsentReports` |
+| `QueueStore/Postgres.hs` | `queue_report_queues`, `from_admin`, `last_report_id`, `webhook_sent`, deletion rules, import and export with the sequences of `queue_reports` and `reported_queues` |
 | `QueueStore/Postgres/Migrations.hs`, `server_schema.sql` | migrations above |
-| `StoreLog.hs` | `RNEW` with `unsent`, `RLINK`, `RDROP`, `RUNLINK`, `RLAST`, `RSENT` and `RUNSENT` records |
-| `StoreLog/ReadWrite.hs` | reports and links, pending queues during restore, old `REPORT` counted as new |
+| `StoreLog.hs` | `RNEW` with `unsent`, `RLINK`, `RDROP`, `RUNLINK`, `RLAST`, `RQLAST`, `RSENT` and `RUNSENT` records |
+| `StoreLog/ReadWrite.hs` | reports and links, pending queues during restore, recipient IDs of deleted queues removed at the end of the restore, old `REPORT` counted as new |
 | `Server.hs` | further threads of `runSMPServerEnv` |
 | `Server/Main.hs` | import and export of reports and links; webhook settings, the threads of the reports page as further threads; empty port |
 | `Main/Init.hs` | webhook settings as comments |
 | `Names/HttpResolver.hs` | `authHeader` exported |
-| `Web/Reports.hs` | one report for each form, `getReport`, `addLinks` and `block` with links and comment, `deleteReport` with a report ID, `removeFromReports`, `reportReason`, comment length, limit of 20 links; `ReportWebhook`, `completeReport`, worker, `reportsWebThreads`, request, `reportedLinkState`; `LinkAction` for Review and Block of admin links |
+| `Web/Reports.hs` | one report for each form, `getReport`, `addLinks` and `block` with links and comment, `deleteReport` with a report ID, `removeFromReports`, `reportReason`, comment length, limit of 20 links; `ReportWebhook`, `completeReport`, worker with the retry of unsent marks, `reportsWebThreads`, request, `reportedLinkState`; `LinkAction` for Review and Block of admin links |
 | `admin.js` | Reason and Comment fields on Add links, Comment in the Block dialog, preselected Block reason, one request and one report for Review all, Block all and Block selected, report page with Delete report, "Open report" on a queue's page, "Remove from all reports", "Operator" in reports |
 
 ## 7. Tests
@@ -407,7 +417,10 @@ At the import from a store log, the identity of `queue_reports` is set above eve
 | R14 | `testReportLimit`, `testStoreLogRestart`, store log cases of the oldest link above the limit |
 | R15 | `testWebhookCalls`, `testReportWebhook`, `smpServerTestStatic` |
 | R16 | `testWebhookRetries`, `testWebhookReceiverDown`, `testWebhookTimeout`, `testWebhookRestart` in both stores, `testUnsentReports`, `testUnsentReportsRestart` in both stores |
-| Q80 | `testServerThreads` |
+| Q80 | `testExtraThreadsStop`, `testExtraThreadError`, `testMaintenanceThreads` |
+| Q75 | `testUnsentMarkRetry` |
+| Q84, Q41 | `testStoreLogRestart`, `testRecordEncoding`, store log cases of removed reported queues |
+| Queue deleted before the first link of its reported queue | store log cases of a DELETE before `RLINK` and before the old `REPORT` |
 | Q78, D30 | `testReportWebhook` (links typed out of order, a profile that cannot be read) |
 | R17, Q59, Q60 | `testSentMarkMigration`, `testRecordEncoding`, store log cases of old and unsent reports, `testReportWebhook` |
 | R18, Q63 | `testStartInvalidAdminSettings`, `validateUrlSpec` |
