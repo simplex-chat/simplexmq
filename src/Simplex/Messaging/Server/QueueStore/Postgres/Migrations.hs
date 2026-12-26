@@ -25,7 +25,8 @@ serverSchemaMigrations =
     ("20260917_msg_queues_hot", m20260917_msg_queues_hot, Just down_m20260917_msg_queues_hot),
     ("20260918_expire_messages", m20260918_expire_messages, Just down_m20260918_expire_messages),
     ("20261220_queue_reports", m20261220_queue_reports, Just down_m20261220_queue_reports),
-    ("20261225_operator_reports", m20261225_operator_reports, Just down_m20261225_operator_reports)
+    ("20261225_operator_reports", m20261225_operator_reports, Just down_m20261225_operator_reports),
+    ("20261226_report_webhook", m20261226_report_webhook, Just down_m20261226_report_webhook)
   ]
 
 -- | The list of migrations in ascending order by date
@@ -1364,4 +1365,18 @@ DROP INDEX idx_queue_report_queues_queue_report_id;
 DROP TABLE queue_report_queues;
 
 ALTER TABLE queue_reports DROP COLUMN from_admin;
+    |]
+
+m20261226_report_webhook :: Text
+m20261226_report_webhook =
+  [r|
+ALTER TABLE queue_reports ADD COLUMN webhook_sent BOOLEAN NOT NULL DEFAULT TRUE;
+CREATE INDEX idx_queue_reports_webhook_sent ON queue_reports(queue_report_id) WHERE NOT webhook_sent;
+    |]
+
+down_m20261226_report_webhook :: Text
+down_m20261226_report_webhook =
+  [r|
+DROP INDEX idx_queue_reports_webhook_sent;
+ALTER TABLE queue_reports DROP COLUMN webhook_sent;
     |]

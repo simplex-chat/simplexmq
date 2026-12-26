@@ -22,6 +22,8 @@ import qualified Data.ByteString.Char8 as B
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as L
 import qualified Data.Map.Strict as M
+import Data.Set (Set)
+import qualified Data.Set as S
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeLatin1)
 import Simplex.Messaging.Encoding.String
@@ -40,16 +42,17 @@ writeQueueStore s st = do
   readTVarIO (services st) >>= mapM_ (logNewService s . serviceRec)
   withLoadedQueues st $ writeQueue
   lastId <- readTVarIO $ lastQueueReportId st
+  unsent <- readTVarIO $ unsentReports st
   rs <- map (second fst) . M.assocs <$> readTVarIO (storedReports st)
-  writeReports s lastId rs . M.elems =<< readTVarIO (reports st)
+  writeReports s lastId unsent rs . M.elems =<< readTVarIO (reports st)
   where
     writeQueue :: q -> IO ()
     writeQueue q = readTVarIO (queueRec q) >>= mapM_ (logCreateQueue s $ recipientId q)
 
-writeReports :: StoreLog 'WriteMode -> QueueReportId -> [(QueueReportId, QueueReport)] -> [(ReportedQueue, NonEmpty QueueReportId)] -> IO ()
-writeReports s lastId rs rqs = do
+writeReports :: StoreLog 'WriteMode -> QueueReportId -> Set QueueReportId -> [(QueueReportId, QueueReport)] -> [(ReportedQueue, NonEmpty QueueReportId)] -> IO ()
+writeReports s lastId unsent rs rqs = do
   when (lastId > maximum (0 : map fst rs <> map (\(ReportedQueue {statusReportId}, _) -> statusReportId) rqs)) $ logLastReportId s lastId
-  mapM_ (uncurry $ logCreateReport s) rs
+  mapM_ (\(rId, r) -> logCreateReport s rId (S.notMember rId unsent) r) rs
   mapM_ writeQueueReports rqs
   where
     writeQueueReports (rq@ReportedQueue {reportedQueueId = rqId, reportStatus, statusAt, statusReportId, reportCount, newReportCount}, rIds) = do
@@ -89,7 +92,7 @@ readQueueStore tty mkQ f st = do
               errPfx = "STORE: getCreateService, stored service " <> decodeLatin1 (strEncode serviceId) <> ", "
           QueueService qId (ASP party) serviceId -> withQueue qId "QueueService" $ \q -> setQueueService st q party serviceId
           SetReportedQueue rq@ReportedQueue {reportedQueueId = rqId} -> atomically $ unlessM (updateReportedQueue st rq) $ TM.insert rqId rq pending
-          AddReport rqId rId r -> atomically $ restoreReport st rId r >> linkReport rqId rId
+          AddReport rqId rId r -> atomically $ restoreReport st rId True r >> linkReport rqId rId
           SetReportStatus rqId status ts rId n n' -> atomically $ do
             TM.adjust (restoredStatus status ts rId n n') rqId pending
             restoreReportStatus st rqId status ts rId n n'
@@ -104,11 +107,12 @@ readQueueStore tty mkQ f st = do
             forM_ rq_ $ \rq@ReportedQueue {queueRecipientId} -> do
               queueExists <- maybe (pure False) (`TM.member` queues st) queueRecipientId
               when (queueExists && reportList rq == RLBlocked) $ keepPending rqId rq {reportCount = 0, newReportCount = 0}
-          CreateReport rId r -> atomically $ restoreReport st rId r
+          CreateReport rId sent r -> atomically $ restoreReport st rId sent r
           LinkReport rqId rId -> atomically $ linkReport rqId rId
           RemoveReport rId -> void $ atomically $ removeReport st rId
           RemoveFromReports rqId -> atomically $ TM.delete rqId pending >> void (unlinkReportedQueue st rqId)
           LastReportId rId -> atomically $ modifyTVar' (lastQueueReportId st) (max rId)
+          ReportSent rId -> atomically $ modifyTVar' (unsentReports st) (S.delete rId)
         linkReport :: ReportedQueueId -> QueueReportId -> STM ()
         linkReport rqId rId =
           TM.lookup rqId pending >>= \case

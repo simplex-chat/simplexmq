@@ -413,7 +413,7 @@ processAdminCommand w env addr token_ = \case
         Left e -> throwE $ AEStore e
     addOperatorReport q link reason comment reportId_ status = do
       ts <- liftIO getSystemSeconds
-      storeResult $ addAdminReport qs q link (maybe (Left QueueReport {reason, comment, reportedAt = ts, fromAdmin = True}) Right reportId_) status ts
+      storeResult $ addAdminReport qs q link (maybe (Left (QueueReport {reason, comment, reportedAt = ts, fromAdmin = True}, True)) Right reportId_) status ts
     checkReviewed (q, _) = do
       list_ <- fmap reportList <$> recipientReportedQueue (recipientId q)
       forM_ list_ $ \l -> when (l `elem` [RLBlocked, RLReview]) $ throwE $ AEList l
@@ -507,7 +507,7 @@ processReport srvIdentity st ReportRequest {links, reason, comment} = do
           modify' $ first $ M.insert rId response
           lift $ updateReportedLink st q l $> response
     addReport report q l =
-      gets snd >>= lift . addQueueReport (queueStore st) q l . maybe (Left report) Right >>= \case
+      gets snd >>= lift . addQueueReport (queueStore st) q l . maybe (Left (report, True)) Right >>= \case
         Right reportId -> modify' (second $ const $ Just reportId) $> RRAccepted
         Left AUTH -> pure RRNotHosted
         Left (BLOCKED BlockingInfo {reason = blockingReason}) -> pure $ RRBlocked blockingReason

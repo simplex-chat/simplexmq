@@ -93,7 +93,7 @@ import SMPClient (postgresStoreType)
 import Simplex.Messaging.Agent.Store.Postgres.Common (withTransaction)
 import qualified Simplex.Messaging.Agent.Store.Postgres.Migrations as Migrations
 import Simplex.Messaging.Agent.Store.Shared (Migration (..), MigrationsToRun (..), toDownMigration)
-import Simplex.Messaging.Server.MsgStore.Postgres (PostgresMsgStoreCfg (..), PostgresQueue)
+import Simplex.Messaging.Server.MsgStore.Postgres (PostgresMsgStore, PostgresMsgStoreCfg (..), PostgresQueue)
 import Simplex.Messaging.Server.QueueStore.Postgres (PostgresQueueStore (dbStore), getAllQueueReports)
 import Simplex.Messaging.Server.QueueStore.Postgres.Config (PostgresStoreCfg (..))
 import Simplex.Messaging.Server.QueueStore.Postgres.Migrations (serverMigrations)
@@ -109,6 +109,7 @@ reportsTests = do
   it "should restore reports from store log after restart" testStoreLogRestart
   it "should restore concurrent reports from store log" testConcurrentReports
   it "should not accept reports when store log fails" testStoreLogFailure
+  it "should keep unsent reports in store log after restart" $ testUnsentReportsRestart withStoreLog
   describe "memory store" $ do
     storeTests testSMTStoreConfig
     serverTests $ ASType SQSMemory SMSMemory
@@ -117,6 +118,8 @@ reportsTests = do
     storeTests testPostgresStoreConfig
     it "should export reports of deleted queues and keep them when queues are removed" testRemovedQueueReports
     it "should keep new reports and counts after the down migration" testDownMigration
+    it "should mark reports saved before the migration as sent" testSentMarkMigration
+    it "should keep unsent reports in database after restart" $ testUnsentReportsRestart withPostgresStore
     serverTests postgresStoreType
 #endif
   where
@@ -127,6 +130,7 @@ reportsTests = do
       it "should link one report to several queues" $ withMsgStore c testSharedReports
       it "should count a report made before the status change as not new" $ withMsgStore c testLinkAfterStatus
       it "should delete a report while it is linked to other queues" $ withMsgStore c testDeleteWhileLinked
+      it "should return the oldest unsent report until it is sent or deleted" $ withMsgStore c testUnsentReports
       it "should accept reports while the queue is removed from reports" $ withMsgStore c testAddAndDeleteReports
       it "should drop the oldest report above the limit" $ withMsgStore c testReportLimit
       it "should drop old reports without comments first" $ withMsgStore c testDropWithoutComment
@@ -234,7 +238,16 @@ reportQueues :: forall s. MsgStoreClass s => s -> QueueReportId -> IO (Maybe (Qu
 reportQueues st reportId = fmap (fmap (map (\ReportedQueue {reportedQueueId} -> reportedQueueId))) <$> storeResult (getReport @(StoreQueue s) (queueStore st) reportId)
 
 addReport :: MsgStoreClass s => s -> StoreQueue s -> ContactLink -> QueueReport -> IO QueueReportId
-addReport st q l = storeResult . addQueueReport (queueStore st) q l . Left
+addReport st q l = addNewReport st q l True
+
+addNewReport :: MsgStoreClass s => s -> StoreQueue s -> ContactLink -> Bool -> QueueReport -> IO QueueReportId
+addNewReport st q l sent r = storeResult $ addQueueReport (queueStore st) q l $ Left (r, sent)
+
+unsentReport :: forall s. MsgStoreClass s => s -> IO (Maybe (QueueReportId, SystemSeconds))
+unsentReport st = storeResult $ getUnsentReport @(StoreQueue s) (queueStore st)
+
+markSent :: forall s. MsgStoreClass s => s -> QueueReportId -> IO ()
+markSent st = storeResult . setReportSent @(StoreQueue s) (queueStore st)
 
 addReport_ :: MsgStoreClass s => s -> StoreQueue s -> ContactLink -> QueueReport -> IO ()
 addReport_ st q l = void . addReport st q l
@@ -243,7 +256,7 @@ linkReport :: MsgStoreClass s => s -> StoreQueue s -> ContactLink -> QueueReport
 linkReport st q l reportId = storeResult (addQueueReport (queueStore st) q l $ Right reportId) `shouldReturn` reportId
 
 addOperatorReport :: MsgStoreClass s => s -> StoreQueue s -> ContactLink -> Maybe BlockingReason -> ReportStatus -> Int64 -> IO QueueReportId
-addOperatorReport st q l reason status t = storeResult $ addAdminReport (queueStore st) q l (Left $ adminReport reason t) status (seconds t)
+addOperatorReport st q l reason status t = storeResult $ addAdminReport (queueStore st) q l (Left (adminReport reason t, True)) status (seconds t)
 
 reportAdded :: AdminResponse -> Bool
 reportAdded = \case
@@ -282,9 +295,11 @@ testRecordEncoding = do
           AddReport 5 1 $ queueReport (Just BRSpam) "spam" 1000,
           AddReport 5 2 $ queueReport (Just BRContent) "" 1001,
           AddReport 5 3 $ queueReport Nothing "quote \" newline \n unicode \1076 spaces  " 1002,
-          CreateReport 4 $ queueReport Nothing "quote \" newline \n unicode \1076 spaces  " 1003,
-          CreateReport 5 $ adminReport (Just BRContent) 1003,
-          CreateReport 6 $ adminReport Nothing 1003,
+          CreateReport 4 True $ queueReport Nothing "quote \" newline \n unicode \1076 spaces  " 1003,
+          CreateReport 5 True $ adminReport (Just BRContent) 1003,
+          CreateReport 6 True $ adminReport Nothing 1003,
+          CreateReport 7 False $ queueReport (Just BRSpam) "unsent" 1003,
+          CreateReport 8 False $ adminReport Nothing 1003,
           LinkReport 5 4,
           SetReportStatus 5 RSNew (seconds 1003) 0 1 1,
           SetReportStatus 5 RSReview (seconds 1004) 1 2 0,
@@ -296,7 +311,8 @@ testRecordEncoding = do
           DeleteReports 5,
           RemoveReport 4,
           RemoveFromReports 5,
-          LastReportId 7
+          LastReportId 7,
+          ReportSent 7
         ]
   forM_ records $ \r -> do
     let s = strEncode r
@@ -305,12 +321,21 @@ testRecordEncoding = do
   strEncode (SetReportedQueue rq) `shouldBe` B.unwords ["RQUEUE 5", strEncode rId, strEncode senderId, "", strEncode l, "new 1000 0 0 0"]
   strEncode (SetReportStatus 5 (RSBlocked BRContent) (seconds 1006) 3 4 2) `shouldBe` "RSTATUS 5 blocked=content 1006 3 4 2"
   strEncode (AddReport 5 7 $ queueReport Nothing "a \"b\"" 1002) `shouldBe` "REPORT 5 7 other 1002 \"a \\\"b\\\"\""
-  strEncode (CreateReport 7 $ queueReport Nothing "a \"b\"" 1002) `shouldBe` "RNEW 7 other 1002 \"a \\\"b\\\"\""
-  strEncode (CreateReport 8 $ adminReport (Just BRSpam) 1003) `shouldBe` "RNEW 8 spam 1003 admin \"\""
-  forM_ [("RNEW 7 spam 1002 \"admin \"", 7, queueReport (Just BRSpam) "admin " 1002), ("RNEW 8 other 1003 admin \"\"", 8, adminReport Nothing 1003)] $ \(s, reportId, report) ->
-    case strDecode s of
-      Right (CreateReport rId r) -> (rId, r) `shouldBe` (reportId, report)
-      r -> expectationFailure $ "unexpected record " <> either id (B.unpack . strEncode) r
+  strEncode (CreateReport 7 True $ queueReport Nothing "a \"b\"" 1002) `shouldBe` "RNEW 7 other 1002 \"a \\\"b\\\"\""
+  strEncode (CreateReport 8 True $ adminReport (Just BRSpam) 1003) `shouldBe` "RNEW 8 spam 1003 admin \"\""
+  strEncode (CreateReport 9 False $ queueReport Nothing "" 1004) `shouldBe` "RNEW 9 unsent other 1004 \"\""
+  strEncode (CreateReport 10 False $ adminReport (Just BRContent) 1005) `shouldBe` "RNEW 10 unsent content 1005 admin \"\""
+  forM_
+    [ ("RNEW 7 spam 1002 \"admin \"", 7, True, queueReport (Just BRSpam) "admin " 1002),
+      ("RNEW 8 other 1003 admin \"\"", 8, True, adminReport Nothing 1003),
+      ("RNEW 9 unsent other 1004 \"unsent \"", 9, False, queueReport Nothing "unsent " 1004),
+      ("RNEW 10 unsent spam 1005 admin \"\"", 10, False, adminReport (Just BRSpam) 1005)
+    ]
+    $ \(s, reportId, sent, report) ->
+      case strDecode s of
+        Right (CreateReport rId sent' r) -> (rId, sent', r) `shouldBe` (reportId, sent, report)
+        r -> expectationFailure $ "unexpected record " <> either id (B.unpack . strEncode) r
+  strEncode (ReportSent 9) `shouldBe` "RSENT 9"
   strEncode (LinkReport 5 7) `shouldBe` "RLINK 5 7"
   strEncode (RemoveReport 7) `shouldBe` "RDROP 7"
   strEncode (RemoveFromReports 5) `shouldBe` "RUNLINK 5"
@@ -485,16 +510,16 @@ testReportLists st = do
   (q3, _) <- newQueue st g 3
   (sameQueue, _) <- storeResult $ getQueueRec st SRecipient $ recipientId q3
   void $ storeResult $ deleteQueue st sameQueue
-  addQueueReport qs q3 (testLink 3) (Left $ queueReport Nothing "deleted queue" 1070) `shouldReturn` Left AUTH
-  addAdminReport qs q3 (testLink 3) (Left $ adminReport Nothing 1070) RSReview (seconds 1070) `shouldReturn` Left AUTH
-  addAdminReport qs q3 (testLink 3) (Left $ adminReport (Just BRSpam) 1070) (RSBlocked BRSpam) (seconds 1070) `shouldReturn` Left AUTH
+  addQueueReport qs q3 (testLink 3) (Left (queueReport Nothing "deleted queue" 1070, True)) `shouldReturn` Left AUTH
+  addAdminReport qs q3 (testLink 3) (Left (adminReport Nothing 1070, True)) RSReview (seconds 1070) `shouldReturn` Left AUTH
+  addAdminReport qs q3 (testLink 3) (Left (adminReport (Just BRSpam) 1070, True)) (RSBlocked BRSpam) (seconds 1070) `shouldReturn` Left AUTH
   recipientReportedQueue st (recipientId q3) `shouldReturn` Nothing
   (q4, qr4) <- newQueue st g 4
   let info = withoutNotice BRSpam
       rId4 = recipientId q4
   storeResult $ blockQueue qs q4 info
-  addQueueReport qs q4 (testLink 4) (Left $ queueReport Nothing "blocked queue" 1080) `shouldReturn` Left (BLOCKED info)
-  addAdminReport qs q4 (testLink 4) (Left $ adminReport Nothing 1080) RSReview (seconds 1080) `shouldReturn` Left (BLOCKED info)
+  addQueueReport qs q4 (testLink 4) (Left (queueReport Nothing "blocked queue" 1080, True)) `shouldReturn` Left (BLOCKED info)
+  addAdminReport qs q4 (testLink 4) (Left (adminReport Nothing 1080, True)) RSReview (seconds 1080) `shouldReturn` Left (BLOCKED info)
   recipientReportedQueue st rId4 `shouldReturn` Nothing
   void $ addOperatorReport st q4 (testLink 4) (Just BRSpam) (RSBlocked BRSpam) 1090
   rq4 <- reportedQueueIdOf st rId4
@@ -675,6 +700,35 @@ testLinkAfterStatus st = do
   storeResult $ deleteQueueReport @(StoreQueue s) (queueStore st) laterId
   reportCounts st rq2 `shouldReturn` Just (RLProcessed, 1, 0)
 
+testUnsentReports :: forall s. (HasTestEnv, MsgStoreClass s) => s -> IO ()
+testUnsentReports st = do
+  g <- C.newRandom
+  (q1, _) <- newQueue st g 1
+  (q2, _) <- newQueue st g 2
+  (q3, _) <- newQueue st g 3
+  let qs = queueStore st
+  unsentReport st `shouldReturn` Nothing
+  sentId <- addNewReport st q1 (testLink 1) True $ queueReport Nothing "sent" 1000
+  unsentReport st `shouldReturn` Nothing
+  formId <- addNewReport st q1 (testLink 1) False $ queueReport (Just BRSpam) "form" 1001
+  linkReport st q2 (testLink 2) formId
+  operatorId <- storeResult $ addAdminReport qs q3 (testLink 3) (Left (adminReport Nothing 1002, False)) RSReview (seconds 1002)
+  deletedId <- addNewReport st q2 (testLink 2) False $ queueReport Nothing "deleted" 1003
+  laterId <- addNewReport st q1 (testLink 1) False $ queueReport Nothing "later" 1004
+  sentId `shouldSatisfy` (< formId)
+  unsentReport st `shouldReturn` Just (formId, seconds 1001)
+  markSent st formId
+  unsentReport st `shouldReturn` Just (operatorId, seconds 1002)
+  markSent st operatorId
+  storeResult $ deleteQueueReport @(StoreQueue s) qs deletedId
+  unsentReport st `shouldReturn` Just (laterId, seconds 1004)
+  markSent st laterId
+  unsentReport st `shouldReturn` Nothing
+  rq1 <- reportedQueueIdOf st $ recipientId q1
+  rq2 <- reportedQueueIdOf st $ recipientId q2
+  reportQueues st formId `shouldReturn` Just (queueReport (Just BRSpam) "form" 1001, [rq1, rq2])
+  map fst <$> queueReports st rq1 `shouldReturn` [laterId, formId, sentId]
+
 testReportLimit :: (HasTestEnv, MsgStoreClass s) => s -> IO ()
 testReportLimit st = do
   g <- C.newRandom
@@ -842,7 +896,7 @@ testRemovedQueueReports = withMsgStore testPostgresStoreConfig {queueStoreCfg = 
   addReport_ st q (testLink 1) $ queueReport Nothing "removed queue" 1000
   rqId <- reportedQueueIdOf st $ recipientId q
   void $ storeResult $ deleteQueue st q
-  map (\(ReportedQueue {queueRecipientId}, _) -> queueRecipientId) . (\(_, _, rqs) -> rqs) <$> getAllQueueReports (queueStore st) `shouldReturn` [Nothing]
+  map (\(ReportedQueue {queueRecipientId}, _) -> queueRecipientId) . (\(_, _, _, rqs) -> rqs) <$> getAllQueueReports (queueStore st) `shouldReturn` [Nothing]
   compactQueues @PostgresQueue (queueStore st) `shouldReturn` 1
   let removedQueue = (newReportedQueue rqId (recipientId q) qr (testLink 1) RSNew $ seconds 1000) {queueRecipientId = Nothing, reportCount = 1, newReportCount = 1}
   reportedQueue st rqId `shouldReturn` Just removedQueue
@@ -883,6 +937,22 @@ testDownMigration = withMsgStore testPostgresStoreConfig $ \st -> do
   withTransaction db (\c -> DB.query_ c "SELECT nextval(pg_get_serial_sequence('queue_reports', 'queue_report_id')) > MAX(queue_report_id) FROM queue_reports") `shouldReturn` [Only True]
   Migrations.run db Nothing $ MTRUp [m]
   reportCounts st rq1 `shouldReturn` Just (RLReported, 2, 1)
+
+testSentMarkMigration :: HasTestEnv => IO ()
+testSentMarkMigration = withMsgStore testPostgresStoreConfig $ \st -> do
+  g <- C.newRandom
+  (q, _) <- newQueue st g 1
+  reportId <- addNewReport st q (testLink 1) False $ queueReport Nothing "before the upgrade" 1000
+  unsentReport st `shouldReturn` Just (reportId, seconds 1000)
+  let db = dbStore $ queueStore st
+  [m] <- pure $ filter (\Migration {name} -> name == "20261226_report_webhook") serverMigrations
+  Just downMigration <- pure $ toDownMigration m
+  Migrations.run db Nothing $ MTRDown [downMigration]
+  Migrations.run db Nothing $ MTRUp [m]
+  unsentReport st `shouldReturn` Nothing
+
+withPostgresStore :: HasTestEnv => (PostgresMsgStore -> IO a) -> IO a
+withPostgresStore = bracket (newMsgStore testPostgresStoreConfig) closeMsgStore
 #endif
 
 withStoreLog :: HasTestEnv => (STMMsgStore -> IO a) -> IO a
@@ -890,6 +960,23 @@ withStoreLog action = bracket (newMsgStore testSMTStoreConfig) closeMsgStore $ \
   sl <- readWriteQueueStore False (mkQueue st) (testPath "smp-server-store.log") (queueStore st)
   setStoreLog (queueStore st) sl
   action st
+
+testUnsentReportsRestart :: forall s. (HasTestEnv, MsgStoreClass s) => (forall a. (s -> IO a) -> IO a) -> IO ()
+testUnsentReportsRestart withStore = do
+  g <- C.newRandom
+  (firstId, secondId) <- withStore $ \st -> do
+    (q, _) <- newQueue st g 1
+    sentId <- addNewReport st q (testLink 1) True $ queueReport Nothing "sent" 1000
+    firstId <- addNewReport st q (testLink 1) False $ queueReport Nothing "first" 1001
+    secondId <- addNewReport st q (testLink 1) False $ queueReport (Just BRContent) "second" 1002
+    sentId `shouldSatisfy` (< firstId)
+    pure (firstId, secondId)
+  withStore $ \st -> do
+    unsentReport st `shouldReturn` Just (firstId, seconds 1001)
+    markSent st firstId
+  withStore $ \st -> do
+    unsentReport st `shouldReturn` Just (secondId, seconds 1002)
+    reportQueues st secondId `shouldReturn` Just (queueReport (Just BRContent) "second" 1002, [1])
 
 testConcurrentReports :: HasTestEnv => IO ()
 testConcurrentReports = do

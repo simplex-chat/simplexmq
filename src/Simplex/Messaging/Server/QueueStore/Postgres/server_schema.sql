@@ -459,7 +459,8 @@ CREATE TABLE smp_server.queue_reports (
     reason text,
     comment text NOT NULL,
     reported_at bigint NOT NULL,
-    from_admin boolean DEFAULT false NOT NULL
+    from_admin boolean DEFAULT false NOT NULL,
+    webhook_sent boolean DEFAULT true NOT NULL
 );
 
 
@@ -597,6 +598,10 @@ CREATE UNIQUE INDEX idx_msg_queues_sender_id ON smp_server.msg_queues USING btre
 
 
 CREATE INDEX idx_queue_report_queues_queue_report_id ON smp_server.queue_report_queues USING btree (queue_report_id);
+
+
+
+CREATE INDEX idx_queue_reports_webhook_sent ON smp_server.queue_reports USING btree (queue_report_id) WHERE (NOT webhook_sent);
 
 
 
