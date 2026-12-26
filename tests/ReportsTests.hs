@@ -85,7 +85,7 @@ import System.Exit (ExitCode (..))
 import System.Timeout (timeout)
 import Test.Hspec hiding (fit, it)
 import UnliftIO.Async (concurrently, forConcurrently_, withAsync)
-import UnliftIO.Exception (bracket, finally)
+import UnliftIO.Exception (bracket, finally, throwIO)
 import Util
 import Web.Embedded (embeddedContent)
 #if defined(dbServerPostgres)
@@ -164,7 +164,9 @@ reportsTests = do
       it "should apply control port blocks to reports and keep reports of deleted queues" $ testControlPort msType
       it "should save the number of reported queues in each list as a metric" $ testReportMetric msType
       it "should send reports of the form and of the operator to the webhook" $ testReportWebhook msType
-      it "should stop extra server threads before the server saves its stores, and skip them in maintenance mode" $ testServerThreads msType
+      it "should stop extra server threads before the server saves its stores" $ testExtraThreadsStop msType
+      it "should stop the server when an extra server thread fails" $ testExtraThreadError msType
+      it "should not start extra server threads in maintenance mode" $ testMaintenanceThreads msType
 
 testAdminPassword :: Text
 testAdminPassword = "test admin password"
@@ -997,22 +999,34 @@ testReportWebhook msType = withReportsServer msType $ \env w -> withLinkAgent $ 
       noMoreCalls calls
   unsentReport st `shouldReturn` Nothing
 
-testServerThreads :: HasTestEnv => AStoreType -> IO ()
-testServerThreads msType = case cfgMS msType of
-  ASrvCfg _ _ cfg' -> do
-    let cfg = cfg' {transports = [(testPort, transport @TLS, False)]}
-    env <- newEnv cfg
-    activeAtStop <- newEmptyTMVarIO
-    started <- newEmptyTMVarIO
-    let untilStopped = forever (threadDelay 100000) `finally` (readTVarIO (serverActive env) >>= atomically . putTMVar activeAtStop)
-    runSMPServerEnv started env Nothing [threadDelay 300000, untilStopped]
-    atomically (takeTMVar activeAtStop) `shouldReturn` True
-    readTVarIO (serverActive env) `shouldReturn` False
-    threadRan <- newTVarIO False
-    maintenanceEnv <- newEnv cfg {startOptions = (startOptions cfg) {maintenance = True}}
-    maintenanceStarted <- newEmptyTMVarIO
-    runSMPServerEnv maintenanceStarted maintenanceEnv Nothing [atomically $ writeTVar threadRan True] `shouldThrow` (== ExitSuccess)
-    readTVarIO threadRan `shouldReturn` False
+withServerEnv :: HasTestEnv => AStoreType -> (forall s. ServerConfig s -> ServerConfig s) -> (forall s. MsgStoreClass s => Env s -> IO a) -> IO a
+withServerEnv msType changeCfg test = case cfgMS msType of
+  ASrvCfg _ _ cfg -> newEnv (changeCfg cfg {transports = [(testPort, transport @TLS, False)]}) >>= test
+
+testExtraThreadsStop :: HasTestEnv => AStoreType -> IO ()
+testExtraThreadsStop msType = withServerEnv msType id $ \env -> do
+  running <- newEmptyTMVarIO
+  activeAtStop <- newEmptyTMVarIO
+  started <- newEmptyTMVarIO
+  let untilStopped = (atomically (putTMVar running ()) >> forever (threadDelay 100000)) `finally` (readTVarIO (serverActive env) >>= atomically . putTMVar activeAtStop)
+  timeout 5000000 (runSMPServerEnv started env Nothing [atomically $ readTMVar running, untilStopped]) `shouldReturn` Just ()
+  atomically (takeTMVar activeAtStop) `shouldReturn` True
+  readTVarIO (serverActive env) `shouldReturn` False
+
+testExtraThreadError :: HasTestEnv => AStoreType -> IO ()
+testExtraThreadError msType = withServerEnv msType id $ \env -> do
+  started <- newEmptyTMVarIO
+  timeout 5000000 (runSMPServerEnv started env Nothing [throwIO threadError]) `shouldThrow` (== threadError)
+  readTVarIO (serverActive env) `shouldReturn` False
+  where
+    threadError = userError "extra server thread error"
+
+testMaintenanceThreads :: HasTestEnv => AStoreType -> IO ()
+testMaintenanceThreads msType = withServerEnv msType (\cfg -> cfg {startOptions = (startOptions cfg) {maintenance = True}}) $ \env -> do
+  threadRan <- newTVarIO False
+  started <- newEmptyTMVarIO
+  runSMPServerEnv started env Nothing [atomically $ writeTVar threadRan True] `shouldThrow` (== ExitSuccess)
+  readTVarIO threadRan `shouldReturn` False
 
 testReportLimit :: (HasTestEnv, MsgStoreClass s) => s -> IO ()
 testReportLimit st = do
