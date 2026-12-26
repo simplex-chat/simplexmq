@@ -785,6 +785,7 @@ validateUrl url auth_ = do
   ua <- maybe (Left "missing host") Right (uriAuthority uri)
   let host = uriRegName ua
   when (null host) $ Left "empty host"
+  when (uriPort ua == ":") $ Left "empty port"
   unless (null (uriUserInfo ua)) $ Left "userinfo (user:pass@) not allowed; put credentials in resolver_auth"
   when (scheme == "http:" && isJust auth_ && not (isLoopback host)) $
     Left "http with resolver_auth on a non-loopback host not allowed (the Authorization header would travel in cleartext); use https, or drop resolver_auth"
