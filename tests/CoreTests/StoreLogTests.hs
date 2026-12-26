@@ -150,6 +150,12 @@ storeLogTests =
             state = M.fromList [(rId, qr)]
           },
         SLTC
+          { name = "count old report after the status change as new when its ID is below the status report ID",
+            saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, SetReportStatus 1 RSDismissed (RoundedSystemTime 1002) 5 1 0, AddReport 1 3 r3],
+            compacted = [CreateQueue rId qr, CreateReport 1 True r1, CreateReport 3 True r3, SetReportedQueue rq {reportStatus = RSDismissed, statusAt = RoundedSystemTime 1002, statusReportId = 5}, LinkReport 1 1, LinkReport 1 3, SetReportStatus 1 RSDismissed (RoundedSystemTime 1002) 5 2 1],
+            state = M.fromList [(rId, qr)]
+          },
+        SLTC
           { name = "keep reports of deleted queue without its ID",
             saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, DeleteQueue rId],
             compacted = [CreateReport 1 True r1, SetReportedQueue rq {queueRecipientId = Nothing}, LinkReport 1 1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],

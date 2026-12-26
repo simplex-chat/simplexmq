@@ -17,7 +17,7 @@ import Control.Applicative ((<|>))
 import Control.Concurrent.STM
 import Control.Logger.Simple
 import Control.Monad (forM_, void, when)
-import Data.Bifunctor (second)
+import Data.Bifunctor (first, second)
 import qualified Data.ByteString.Char8 as B
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as L
@@ -28,7 +28,7 @@ import qualified Data.Text as T
 import Data.Text.Encoding (decodeLatin1)
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Protocol (ASubscriberParty (..), ErrorType, RecipientId, SParty (..))
-import Simplex.Messaging.Server.QueueStore (QueueRec, QueueReport, QueueReportId, ReportList (..), ReportedQueue (..), ReportedQueueId, ServiceRec (..), reportList, subtractReport)
+import Simplex.Messaging.Server.QueueStore (QueueRec, QueueReport, QueueReportId, ReportList (..), ReportedQueue (..), ReportedQueueId, ServiceRec (..), isNewReport, reportList, subtractReport)
 import Simplex.Messaging.Server.QueueStore.STM (STMQueueStore (..), STMService (..), removeReport, restoreAdminReport, restoreFirstLink, restoreLink, restoreReport, restoreReportStatus, restoredStatus, unlinkReportedQueue, updateReportedQueue, withLoadedQueues)
 import Simplex.Messaging.Server.QueueStore.Types
 import Simplex.Messaging.Server.StoreLog
@@ -92,7 +92,10 @@ readQueueStore tty mkQ f st = do
               errPfx = "STORE: getCreateService, stored service " <> decodeLatin1 (strEncode serviceId) <> ", "
           QueueService qId (ASP party) serviceId -> withQueue qId "QueueService" $ \q -> setQueueService st q party serviceId
           SetReportedQueue rq@ReportedQueue {reportedQueueId = rqId} -> atomically $ unlessM (updateReportedQueue st rq) $ TM.insert rqId rq pending
-          AddReport rqId rId r -> atomically $ restoreReport st rId True r >> linkReport rqId rId
+          AddReport rqId rId r -> atomically $ do
+            restoreReport st rId True r
+            linkReport rqId rId
+            TM.adjust (first $ countOldReport rId) rqId $ reports st
           SetReportStatus rqId status ts rId n n' -> atomically $ do
             TM.adjust (restoredStatus status ts rId n n') rqId pending
             restoreReportStatus st rqId status ts rId n n'
@@ -119,6 +122,10 @@ readQueueStore tty mkQ f st = do
           TM.lookup rqId pending >>= \case
             Just rq -> whenM (restoreFirstLink st rq rId) $ TM.delete rqId pending
             Nothing -> void $ restoreLink st rqId rId
+        countOldReport :: QueueReportId -> ReportedQueue -> ReportedQueue
+        countOldReport rId rq@ReportedQueue {newReportCount}
+          | isNewReport rq rId = rq
+          | otherwise = rq {newReportCount = newReportCount + 1}
         keepPending :: ReportedQueueId -> ReportedQueue -> STM ()
         keepPending rqId rq = unlessM (TM.member rqId $ reports st) $ TM.insert rqId rq pending
         printError :: String -> IO ()
