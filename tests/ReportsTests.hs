@@ -892,12 +892,12 @@ testWebhookTimeout st = do
   slow <- newTVarIO True
   let slowApp req respond = app req $ \response -> do
         delayed <- atomically $ swapTVar slow False
-        when delayed $ threadDelay 2000000
+        when delayed $ threadDelay 3000000
         respond response
       call = webhookCall $ reportJson reportId "other" "slow receiver" False "1970-01-01T00:16:40Z" [linkJson $ testLink 1]
   testWithApplication (pure slowApp) $ \port -> do
     let ReportWebhookConfig {webhookUrl, webhookAuth, retryInterval} = testWebhookConfig port
-    wh <- newReportWebhook ReportWebhookConfig {webhookUrl, webhookAuth, retryInterval, webhookTimeout = 200000}
+    wh <- newReportWebhook ReportWebhookConfig {webhookUrl, webhookAuth, retryInterval, webhookTimeout = 1000000}
     withAsync (runReportWebhook wh st) $ \_ -> do
       nextCall calls `shouldReturn` call
       nextCall calls `shouldReturn` call
