@@ -605,13 +605,7 @@ runReportWebhook wh@ReportWebhook {webhookConfig = ReportWebhookConfig {retryInt
     storeResult = withExceptT tshow . ExceptT
 
 webhookQueue :: MsgStoreClass s => s -> ReportedQueue -> IO (Either ErrorType (ContactLink, Maybe LinkContent))
-webhookQueue st ReportedQueue {queueRecipientId, link} = case queueRecipientId of
-  Nothing -> pure $ Right (link, Nothing)
-  Just rId ->
-    getQueueRec st SRecipient rId >>= \case
-      Right q -> Right . (link,) . linkProfile <$> getLinkState st link q
-      Left AUTH -> pure $ Right (link, Nothing)
-      Left e -> pure $ Left e
+webhookQueue st rq@ReportedQueue {link} = fmap ((link,) . (linkProfile =<<)) <$> reportedLinkState st rq
   where
     linkProfile LinkState {content} = eitherToMaybe =<< content
 
@@ -676,16 +670,18 @@ updateReportedLink st q = \case
     qs = queueStore st
 
 reportedLink :: forall s. MsgStoreClass s => s -> ReportedQueue -> IO (Either ErrorType AdminLink)
-reportedLink st rq@ReportedQueue {reportedQueueId, queueRecipientId, link} =
+reportedLink st rq@ReportedQueue {reportedQueueId, link} =
   getReportReason @(StoreQueue s) (queueStore st) reportedQueueId $>>= \reportReason ->
-    let adminLink linkState = AdminLink {link, linkState, reported = Just rq, reportReason}
-     in case queueRecipientId of
-          Nothing -> pure $ Right $ adminLink Nothing
-          Just rId ->
-            getQueueRec st SRecipient rId >>= \case
-              Right q -> Right . adminLink . Just <$> getLinkState st link q
-              Left AUTH -> pure $ Right $ adminLink Nothing
-              Left e -> pure $ Left e
+    fmap (\linkState -> AdminLink {link, linkState, reported = Just rq, reportReason}) <$> reportedLinkState st rq
+
+reportedLinkState :: MsgStoreClass s => s -> ReportedQueue -> IO (Either ErrorType (Maybe LinkState))
+reportedLinkState st ReportedQueue {queueRecipientId, link} = case queueRecipientId of
+  Nothing -> pure $ Right Nothing
+  Just rId ->
+    getQueueRec st SRecipient rId >>= \case
+      Right q -> Right . Just <$> getLinkState st link q
+      Left AUTH -> pure $ Right Nothing
+      Left e -> pure $ Left e
 
 getLinkState :: MsgStoreClass s => s -> ContactLink -> (StoreQueue s, QueueRec) -> IO LinkState
 getLinkState st link (q, QueueRec {queueMode, status}) = do
