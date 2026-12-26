@@ -378,12 +378,12 @@ readWriteStoreLog readStore writeStore f st =
 removeStoreLogBackups :: FilePath -> IO ()
 removeStoreLogBackups f = do
   ts <- getCurrentTime
-  backups <- sortOn fst . mapMaybe backupPathTime <$> listDirectory (takeDirectory f)
+  times <- sortOn fst . mapMaybe backupPathTime <$> listDirectory (takeDirectory f)
   let new = addUTCTime (- nominalDay) ts
       old = addUTCTime (- oldBackupTTL) ts
-      backups1 = filter ((< new) . fst) backups -- exclude backups newer than 24 hours
-      backups2 = take (length backups1 - minOldBackups) backups1 -- keep 3 backups older than 24 hours
-      toDelete = map snd $ filter ((< old) . fst) backups2 -- remove all backups older than 21 day
+      times1 = filter ((< new) . fst) times -- exclude backups newer than 24 hours
+      times2 = take (length times1 - minOldBackups) times1 -- keep 3 backups older than 24 hours
+      toDelete = map snd $ filter ((< old) . fst) times2 -- remove all backups older than 21 day
   mapM_ removeFile toDelete
   when (length toDelete > 0) $ do
     putStrLn $ "Removed " <> show (length toDelete) <> " backups:"
