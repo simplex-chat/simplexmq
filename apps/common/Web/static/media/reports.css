@@ -1,0 +1,352 @@
+:root {
+  --reports-text: #3f484b;
+  --reports-muted: #606c71;
+  --reports-accent: #0053d0;
+  --reports-accent-text: #fff;
+  --reports-danger: #d32d22;
+  --reports-surface: #fff;
+  --reports-border: #d9e7ed;
+}
+
+.dark {
+  --reports-text: #fff;
+  --reports-muted: #b4bec2;
+  --reports-accent: #70f0f9;
+  --reports-accent-text: #000;
+  --reports-danger: #ff6b5f;
+  --reports-surface: #0c0b13;
+  --reports-border: #1e2a4a;
+}
+
+.dark .moon,
+html:not(.dark) .sun {
+  display: none;
+}
+
+@media (max-width: 1024px) {
+  header nav {
+    display: none;
+  }
+}
+
+.reports-title {
+  padding-bottom: 4px;
+}
+
+.reports {
+  max-width: 760px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  color: var(--reports-text);
+  font-size: 17px;
+  line-height: 1.5;
+}
+
+.reports a {
+  color: var(--reports-accent);
+}
+
+.reports-text,
+.reports-name {
+  overflow-wrap: anywhere;
+}
+
+.reports-text {
+  white-space: pre-line;
+}
+
+.reports-name {
+  font-weight: 600;
+}
+
+.reports-error {
+  color: var(--reports-danger);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.reports-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.reports-actions,
+.reports-admin-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+}
+
+.reports-admin-bar {
+  justify-content: space-between;
+}
+
+.reports-label {
+  font-weight: 600;
+  color: var(--reports-muted);
+}
+
+.reports-link {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.reports-input,
+.reports-select {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--reports-border);
+  border-radius: 8px;
+  background: var(--reports-surface);
+  color: var(--reports-text);
+  font: inherit;
+}
+
+.reports-select {
+  width: auto;
+}
+
+.reports-links {
+  height: 90px;
+  resize: vertical;
+  white-space: pre;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 14px;
+  line-height: 24px;
+}
+
+.reports-reasons {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.reports-button {
+  padding: 8px 20px;
+  border-radius: 34px;
+  background: var(--reports-accent);
+  color: var(--reports-accent-text);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.reports-secondary {
+  border: 1px solid var(--reports-accent);
+  background: transparent;
+  color: var(--reports-accent);
+}
+
+.reports-action {
+  color: var(--reports-accent);
+}
+
+.reports-action-danger {
+  color: var(--reports-danger);
+}
+
+.reports-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.reports-check-box {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--reports-accent);
+}
+
+.reports-check-box:focus-visible {
+  outline: 2px solid var(--reports-accent);
+  outline-offset: 2px;
+}
+
+.reports-action:hover {
+  text-decoration: underline;
+}
+
+.reports-button:disabled,
+.reports-action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.reports-action:focus-visible,
+.reports-button:focus-visible,
+.reports-input:focus-visible,
+.reports-select:focus-visible,
+.reports-tab:focus-visible {
+  outline: 2px solid var(--reports-accent);
+  outline-offset: 2px;
+}
+
+.reports-operator {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+.reports-heading {
+  font-size: 30px;
+  font-weight: 700;
+  color: var(--reports-muted);
+}
+
+.reports-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid var(--reports-border);
+  border-radius: 12px;
+  background: var(--reports-surface);
+}
+
+.reports-content {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.reports-content .reports-text + .reports-text {
+  margin-top: 8px;
+}
+
+.reports-content > div,
+.reports-link,
+.reports-comment {
+  max-height: 240px;
+  overflow: auto;
+}
+
+.reports-content > div,
+.reports-entry .reports-link,
+.reports-comment {
+  background:
+    linear-gradient(transparent, var(--reports-surface) 50%) bottom / 100% 28px no-repeat local,
+    linear-gradient(transparent, var(--reports-muted)) center bottom 1px / calc(100% - 2px) 12px no-repeat scroll;
+}
+
+.reports-picture {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  overflow: hidden;
+  border-radius: 50%;
+}
+
+.reports-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(12px);
+}
+
+.reports-picture:hover .reports-image,
+.reports-picture:focus .reports-image {
+  filter: none;
+}
+
+.reports-meta {
+  color: var(--reports-muted);
+  font-size: 14px;
+}
+
+.reports-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.reports-list li {
+  display: flex;
+  flex-direction: column;
+}
+
+.reports-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 20px;
+}
+
+.reports-item .reports-action {
+  font-size: 14px;
+}
+
+.reports-new {
+  color: var(--reports-accent);
+  font-weight: 700;
+}
+
+.reports-comment {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.reports-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+
+.reports-tab-current {
+  font-weight: 700;
+  text-decoration: underline;
+}
+
+.reports-dialog {
+  width: calc(100% - 32px);
+  max-width: 460px;
+  margin: auto;
+  padding: 24px;
+  border: 1px solid var(--reports-border);
+  border-radius: 12px;
+  background: var(--reports-surface);
+  color: var(--reports-text);
+  font-size: 17px;
+  line-height: 1.5;
+}
+
+.reports-dialog::backdrop {
+  background: rgb(0 0 0 / 50%);
+}
+
+.reports-dialog-title {
+  margin-bottom: 8px;
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.reports-dialog-warning {
+  margin-top: 12px;
+}
+
+.reports-dialog-field {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.reports-dialog-field + .reports-meta {
+  margin-top: 8px;
+}
+
+.reports-dialog-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 24px;
+  margin-top: 20px;
+}

@@ -114,7 +114,7 @@ import Simplex.Messaging.Agent.Store.Common (DBStore (..), withTransaction)
 import Simplex.Messaging.Agent.Store.Interface
 import qualified Simplex.Messaging.Agent.Store.DB as DB
 import Simplex.Messaging.Agent.Store.Shared (MigrationConfig (..), MigrationConfirmation (..), MigrationError (..))
-import Simplex.Messaging.Client (data NRMInteractive, NetworkConfig (..), ProtocolClientConfig (..), TransportSessionMode (..), defaultClientConfig, defaultSMPClientConfig, getProtocolClient, sendSMPMessage)
+import Simplex.Messaging.Client (data NRMInteractive, NetworkConfig (..), NetworkTimeout (..), ProtocolClientConfig (..), TransportSessionMode (..), defaultClientConfig, defaultSMPClientConfig, getProtocolClient, sendSMPMessage)
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.File (CryptoFile (..))
 import Simplex.Messaging.Crypto.Ratchet (InitialKeys (..), PQEncryption (..), PQSupport (..), data IKPQOff, data IKPQOn, data PQEncOff, data PQEncOn, data PQSupportOff, data PQSupportOn)
@@ -286,6 +286,9 @@ agentCfgVPrevPQ =
 
 agentCfgRatchetVPrev :: HasTestEnv => AgentConfig
 agentCfgRatchetVPrev = agentCfg {e2eEncryptVRange = prevRange $ e2eEncryptVRange agentCfg}
+
+initAgentServersLongConnect :: HasTestEnv => InitialAgentServers
+initAgentServersLongConnect = initAgentServers {netCfg = (netCfg initAgentServers) {tcpConnectTimeout = NetworkTimeout 15_000000 15_000000}}
 
 mkVersionRange :: Word16 -> Word16 -> VersionRange v
 mkVersionRange v1 v2 = V.mkVersionRange (Version v1) (Version v2)
@@ -520,6 +523,8 @@ functionalAPITests ps = do
     -- TODO PQ tests for upgrading connection to PQ encryption
     it "should deliver message after client restart" $
       testDeliverClientRestart ps
+    it "should deliver message after client restart while another server does not respond to subscriptions" $
+      testDeliverBeforeSubscriptions ps
     it "should deliver messages to the user once, even if repeat delivery is made by the server (no ACK)" $
       testDuplicateMessage ps
     it "should deliver message again after client restart when a message was sent after it" $
@@ -607,6 +612,10 @@ functionalAPITests ps = do
       testGetConnShortLinkAsync ps
     it "should restore and complete async commands on restart" $
       testAsyncCommandsRestore ps
+    it "should run async commands in the order they were created when the clock is set back" $
+      testAsyncCommandsOrder ps
+    it "should run async commands of a server after its subscriptions while another server does not respond" $
+      testAsyncCommandsAfterServerSubscriptions ps
     describe "accept connection using async command" $
       testBasicMatrix2 ps testAcceptContactAsync
     it "should delete connections using async command when server connection fails" $
@@ -2594,6 +2603,32 @@ testDeliverClientRestart ps = do
   disposeAgentClient alice
   disposeAgentClient bob2
 
+testDeliverBeforeSubscriptions :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testDeliverBeforeSubscriptions ps@(t, _) =
+  withSmpServerConfigOn t cfgS2 testPort3 $ \_ ->
+    withAgent 2 agentCfg initAgentServers testDB2 $ \b -> do
+      (aId, bId) <- withAgent 1 agentCfg aServers testDB $ \a -> do
+        ids@(_, bId) <- withSmpServerStoreLogOn ps testPort $ \_ -> withProxyOn testPort2 testPort3 $ runRight $ makeConnection a b
+        nGet b =##> \case ("", "", DOWN {}) -> True; _ -> False
+        void . runRight $ sendMessage a bId SMP.noMsgFlags "hello"
+        pure ids
+      withSmpServerStoreLogOn ps testPort $ \_ -> do
+        nGet b =##> \case ("", "", UP {}) -> True; _ -> False
+        withAgent 1 agentCfg aServers testDB $ \a ->
+          withPausedProxyOn testPort2 testPort3 $ \accepted resume ->
+            withAsync (runExceptT $ subscribeAllConnections a False Nothing) $ \subscribed -> do
+              timeout 5_000000 (atomically $ takeTMVar accepted) `shouldReturn` Just ()
+              get b =##> \case ("", c, Msg "hello") -> c == aId; _ -> False
+              atomically $ putTMVar resume ()
+              timeout 5_000000 (wait subscribed) `shouldReturn` Just (Right ())
+              getInAnyOrder
+                a
+                [ \case ("", c, AEvt SAEConn (SENT _)) -> c == bId; _ -> False,
+                  \case ("", "", AEvt SAENone (UP _ [c])) -> c == bId; _ -> False
+                ]
+  where
+    aServers = initAgentServersLongConnect {smp = userServers [testSMPServer2]}
+
 testDuplicateMessage :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
 testDuplicateMessage ps = do
   alice <- getSMPAgentClient' 1 agentCfg initAgentServers testDB
@@ -3813,6 +3848,51 @@ testAsyncCommandsRestore ps = do
       subscribeConnection alice' bobId
       get alice' =##> \case ("1", _, INV _) -> True; _ -> False
       pure ()
+
+testAsyncCommandsOrder :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testAsyncCommandsOrder ps = do
+  shortLink <- withSmpServer ps $
+    withAgent 1 agentCfg initAgentServers testDB $ \alice -> runRight $ do
+      (_, CCLink _ (Just shortLink)) <- A.createConnection alice NRMInteractive 1 True True SCMContact (Just linkData) Nothing IKPQOn False SMOnlyCreate
+      pure shortLink
+  connId <- withAgent 2 agentCfg initAgentServers testDB2 $ \bob -> do
+    connId <- runRight $ getConnShortLinkAsync bob 1 "1" Nothing shortLink
+    void . runRight $ getConnShortLinkAsync bob 1 "2" (Just connId) shortLink
+    withTransaction (store $ agentEnv bob) (`DB.execute_` "UPDATE commands SET created_at = '2100-01-01 00:00:00' WHERE command_id = (SELECT MIN(command_id) FROM commands)")
+    pure connId
+  withSmpServer ps $
+    withAgent 2 agentCfg initAgentServers testDB2 $ \bob -> runRight_ $ do
+      subscribeAllConnections bob False Nothing
+      get bob =##> \case ("1", c, LDATA {}) -> c == connId; _ -> False
+      get bob =##> \case ("2", c, LDATA {}) -> c == connId; _ -> False
+  where
+    linkData = UserContactLinkData UserContactData {direct = True, owners = [], relays = [], userData = UserLinkData "link data", ratchetKeys = Nothing}
+
+testAsyncCommandsAfterServerSubscriptions :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
+testAsyncCommandsAfterServerSubscriptions ps@(t, _) =
+  withSmpServerConfigOn t cfgS2 testPort3 $ \_ -> do
+    cId <- withAgent 1 agentCfg initAgentServersLongConnect testDB $ \a -> do
+      cId <- withSmpServer ps $ withProxyOn testPort2 testPort3 $ runRight $ do
+        (cId, CCLink _ (Just _)) <- A.createConnection a NRMInteractive 1 True True SCMContact (Just $ linkData "data 1") Nothing IKPQOn False SMSubscribe
+        liftIO $ setProtocolServers a 1 [noAuthSrvCfg testSMPServer2]
+        void $ A.createConnection a NRMInteractive 1 True True SCMContact Nothing Nothing IKPQOn False SMSubscribe
+        pure cId
+      runRight_ $ setConnShortLinkAsync a "1" cId (linkData "data 2") Nothing
+      pure cId
+    withSmpServer ps $
+      withAgent 1 agentCfg initAgentServersLongConnect testDB $ \a ->
+        withPausedProxyOn testPort2 testPort3 $ \accepted resume ->
+          withAsync (runExceptT $ subscribeAllConnections a False Nothing) $ \subscribed -> do
+            timeout 5_000000 (atomically $ takeTMVar accepted) `shouldReturn` Just ()
+            getInAnyOrder
+              a
+              [ \case ("", "", AEvt SAENone (UP _ [c])) -> c == cId; _ -> False,
+                \case ("1", c, AEvt SAEConn (LINK _ (UserContactLinkData UserContactData {userData = UserLinkData "data 2"}))) -> c == cId; _ -> False
+              ]
+            atomically $ putTMVar resume ()
+            timeout 5_000000 (wait subscribed) `shouldReturn` Just (Right ())
+  where
+    linkData d = UserContactLinkData UserContactData {direct = True, owners = [], relays = [], userData = UserLinkData d, ratchetKeys = Nothing}
 
 testAcceptContactAsync :: AgentClient -> AgentClient -> AgentMsgId -> IO ()
 testAcceptContactAsync alice bob baseId =

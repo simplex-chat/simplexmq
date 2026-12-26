@@ -79,6 +79,7 @@ data ServerStats = ServerStats
     qDeletedNew :: IORef Int,
     qDeletedSecured :: IORef Int,
     qBlocked :: IORef Int,
+    qBlockedDay :: IORef SystemDate,
     qSub :: IORef Int, -- only includes subscriptions when there were pending messages
     -- qSubNoMsg :: IORef Int, -- this stat creates too many STM transactions
     qSubAllB :: IORef Int, -- count of all subscription batches (with and without pending messages)
@@ -152,6 +153,7 @@ data ServerStatsData = ServerStatsData
     _qDeletedNew :: Int,
     _qDeletedSecured :: Int,
     _qBlocked :: Int,
+    _qBlockedDay :: SystemDate,
     _qSub :: Int,
     _qSubAllB :: Int,
     _qSubAuth :: Int,
@@ -224,6 +226,7 @@ newServerStats ts = do
   qDeletedNew <- newIORef 0
   qDeletedSecured <- newIORef 0
   qBlocked <- newIORef 0
+  qBlockedDay <- newIORef $ RoundedSystemTime 0
   qSub <- newIORef 0
   qSubAllB <- newIORef 0
   qSubAuth <- newIORef 0
@@ -293,6 +296,7 @@ newServerStats ts = do
         qDeletedNew,
         qDeletedSecured,
         qBlocked,
+        qBlockedDay,
         qSub,
         qSubAllB,
         qSubAuth,
@@ -364,6 +368,7 @@ getServerStatsData s = do
   _qDeletedNew <- readIORef $ qDeletedNew s
   _qDeletedSecured <- readIORef $ qDeletedSecured s
   _qBlocked <- readIORef $ qBlocked s
+  _qBlockedDay <- readIORef $ qBlockedDay s
   _qSub <- readIORef $ qSub s
   _qSubAllB <- readIORef $ qSubAllB s
   _qSubAuth <- readIORef $ qSubAuth s
@@ -433,6 +438,7 @@ getServerStatsData s = do
         _qDeletedNew,
         _qDeletedSecured,
         _qBlocked,
+        _qBlockedDay,
         _qSub,
         _qSubAllB,
         _qSubAuth,
@@ -505,6 +511,7 @@ setServerStats s d = do
   writeIORef (qDeletedNew s) $! _qDeletedNew d
   writeIORef (qDeletedSecured s) $! _qDeletedSecured d
   writeIORef (qBlocked s) $! _qBlocked d
+  writeIORef (qBlockedDay s) $! _qBlockedDay d
   writeIORef (qSub s) $! _qSub d
   writeIORef (qSubAllB s) $! _qSubAllB d
   writeIORef (qSubAuth s) $! _qSubAuth d
@@ -576,6 +583,7 @@ instance StrEncoding ServerStatsData where
         "qDeletedSecured=" <> strEncode (_qDeletedSecured d),
         "qDeletedAllB=" <> strEncode (_qDeletedAllB d),
         "qBlocked=" <> strEncode (_qBlocked d),
+        "qBlockedDay=" <> strEncode (_qBlockedDay d),
         "qCount=" <> strEncode (_qCount d),
         "qSub=" <> strEncode (_qSub d),
         "qSubAllB=" <> strEncode (_qSubAllB d),
@@ -641,6 +649,7 @@ instance StrEncoding ServerStatsData where
         <|> ((,,) <$> ("qDeletedAll=" *> strP <* A.endOfLine) <*> ("qDeletedNew=" *> strP <* A.endOfLine) <*> ("qDeletedSecured=" *> strP <* A.endOfLine))
     _qDeletedAllB <- opt "qDeletedAllB="
     _qBlocked <- opt "qBlocked="
+    _qBlockedDay <- "qBlockedDay=" *> strP <* A.endOfLine <|> pure (RoundedSystemTime 0)
     _qCount <- opt "qCount="
     _qSub <- opt "qSub="
     _qSubNoMsg <- skipInt "qSubNoMsg=" -- skipping it for backward compatibility
@@ -715,6 +724,7 @@ instance StrEncoding ServerStatsData where
           _qDeletedNew,
           _qDeletedSecured,
           _qBlocked,
+          _qBlockedDay,
           _qSub,
           _qSubAllB,
           _qSubAuth,

@@ -1,11 +1,16 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE DataKinds #-}
+{-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE GADTs #-}
+{-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE KindSignatures #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE StandaloneDeriving #-}
+{-# LANGUAGE TemplateHaskell #-}
 
 module Simplex.Messaging.Server.QueueStore
   ( QueueRec (..),
@@ -13,21 +18,57 @@ module Simplex.Messaging.Server.QueueStore
     ServiceRec (..),
     CertFingerprint,
     ServerEntityStatus (..),
+    QueueReport (..),
+    ReportStatus (..),
+    ReportedQueueId (..),
+    QueueReportId (..),
+    ContactLink,
+    ReportedQueue (..),
+    ReportList (..),
+    ReportCounts (..),
+    noReportCounts,
     isSecuredMsgQueue,
+    checkNotBlocked,
+    newReportedQueue,
+    reportList,
+    isBlockedQueue,
+    subtractReport,
+    addStoredReport,
+    shortLinkId,
+    contactLinkQueueId,
+    isServerLink,
+    maxLinkLength,
+    maxQueueReports,
+    oldReportAge,
   ) where
 
 import Control.Applicative (optional, (<|>))
+import qualified Data.Aeson as J
+import qualified Data.Aeson.Parser as J
+import qualified Data.Aeson.TH as JQ
+import qualified Data.Aeson.Types as JT
+import qualified Data.Attoparsec.ByteString.Char8 as A
 import qualified Data.ByteString.Char8 as B
+import qualified Data.ByteString.Lazy.Char8 as LB
 import Data.Functor (($>))
-import Data.List.NonEmpty (NonEmpty)
-import Data.Maybe (isJust)
+import Data.Int (Int64)
+import Data.List (find)
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.Maybe (isJust, listToMaybe)
+import Data.Text (Text)
+import qualified Data.Text as T
 import qualified Data.X509 as X
 import qualified Data.X509.Validation as XV
+import Simplex.Messaging.Agent.Protocol (ConnReqUriData (..), ConnShortLink (..), ConnectionLink (..), ConnectionMode (..), ConnectionRequestUri (..), SMPQueue (..))
+import qualified Simplex.Messaging.Crypto as C
+import Simplex.Messaging.Crypto.ShortLink (contactShortLinkKdf)
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
+import Simplex.Messaging.Parsers (defaultJSON, dropPrefix, enumJSON, taggedObjectJSON)
 import Simplex.Messaging.Protocol
 import Simplex.Messaging.SystemTime
 import Simplex.Messaging.Transport (SMPServiceRole)
+import Simplex.Messaging.Util ((<$?>))
 #if defined(dbServerPostgres)
 import Data.Text.Encoding (decodeLatin1, encodeUtf8)
 import Database.PostgreSQL.Simple.FromField (FromField (..))
@@ -117,7 +158,203 @@ instance StrEncoding ServerEntityStatus where
       <|> "blocked," *> (EntityBlocked <$> strP)
       <|> "off" $> EntityOff
 
+data QueueReport = QueueReport
+  { reason :: Maybe BlockingReason,
+    comment :: Text,
+    reportedAt :: SystemSeconds
+  }
+  deriving (Eq, Show)
+
+data ReportStatus
+  = RSNew
+  | RSReview
+  | RSBlocked BlockingReason
+  | RSDismissed
+  | RSUnblocked
+  deriving (Eq, Show)
+
+newtype ReportedQueueId = ReportedQueueId Int64
+  deriving (Eq, Ord, Show)
+  deriving newtype (Num, StrEncoding, J.FromJSON, J.ToJSON)
+
+newtype QueueReportId = QueueReportId Int64
+  deriving (Eq, Ord, Show)
+  deriving newtype (Num, StrEncoding, J.FromJSON, J.ToJSON)
+
+type ContactLink = ConnectionLink 'CMContact
+
+data ReportedQueue = ReportedQueue
+  { reportedQueueId :: ReportedQueueId,
+    queueRecipientId :: Maybe RecipientId,
+    queueSenderId :: SenderId,
+    queueLinkId :: Maybe LinkId,
+    link :: ContactLink,
+    reportStatus :: ReportStatus,
+    statusAt :: SystemSeconds,
+    statusReportId :: QueueReportId,
+    reportCount :: Int,
+    newReportCount :: Int
+  }
+  deriving (Eq, Show)
+
+data ReportList = RLNew | RLReview | RLReported | RLBlocked | RLProcessed
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+data ReportCounts = ReportCounts
+  { countNew :: Int,
+    countReview :: Int,
+    countReported :: Int,
+    countBlocked :: Int,
+    countProcessed :: Int
+  }
+  deriving (Eq, Show)
+
+noReportCounts :: ReportCounts
+noReportCounts = ReportCounts 0 0 0 0 0
+
+reportList :: ReportedQueue -> ReportList
+reportList ReportedQueue {reportStatus, newReportCount} = case reportStatus of
+  RSNew -> RLNew
+  RSReview -> RLReview
+  RSBlocked _ -> RLBlocked
+  RSDismissed -> reviewed
+  RSUnblocked -> reviewed
+  where
+    reviewed = if newReportCount > 0 then RLReported else RLProcessed
+
+checkNotBlocked :: ServerEntityStatus -> Either ErrorType ()
+checkNotBlocked = \case
+  EntityBlocked info -> Left $ BLOCKED info
+  _ -> Right ()
+
+newReportedQueue :: ReportedQueueId -> RecipientId -> QueueRec -> ContactLink -> ReportStatus -> SystemSeconds -> ReportedQueue
+newReportedQueue reportedQueueId rId QueueRec {senderId, queueData} link reportStatus statusAt =
+  ReportedQueue {reportedQueueId, queueRecipientId = Just rId, queueSenderId = senderId, queueLinkId = fst <$> queueData, link, reportStatus, statusAt, statusReportId = 0, reportCount = 0, newReportCount = 0}
+
+isNewReport :: ReportedQueue -> QueueReportId -> Bool
+isNewReport ReportedQueue {statusReportId} rId = rId > statusReportId
+
+isBlockedQueue :: Bool -> ReportedQueue -> Bool
+isBlockedQueue queueExists rq = queueExists && reportList rq == RLBlocked
+
+subtractReport :: QueueReportId -> ReportedQueue -> ReportedQueue
+subtractReport rId rq@ReportedQueue {reportCount, newReportCount} = rq {reportCount = n, newReportCount = min n n'}
+  where
+    n = max 0 $ reportCount - 1
+    n' = if isNewReport rq rId then max 0 $ newReportCount - 1 else newReportCount
+
+addStoredReport :: (QueueReportId, QueueReport) -> [(QueueReportId, QueueReport)] -> [(QueueReportId, QueueReport)]
+addStoredReport r@(_, QueueReport {reportedAt = RoundedSystemTime t}) rs
+  | length rs < maxQueueReports = r : rs
+  | otherwise = case find (isOld . snd) oldestFirst <|> listToMaybe oldestFirst of
+      Just (dropped, _) -> r : filter ((/= dropped) . fst) rs
+      Nothing -> r : rs
+  where
+    oldestFirst = reverse rs
+    isOld QueueReport {comment, reportedAt} = T.null comment && reportedAt < RoundedSystemTime (t - oldReportAge)
+
+shortLinkId :: ConnShortLink 'CMContact -> LinkId
+shortLinkId (CSLContact _ _ _ k) = fst $ contactShortLinkKdf k
+
+contactLinkQueueId :: ContactLink -> Either LinkId SenderId
+contactLinkQueueId = \case
+  CLShort l -> Left $ shortLinkId l
+  CLFull (CRContactUri ConnReqUriData {crSmpQueues = q :| _} _) -> Right $ queueId q
+
+isServerLink :: C.KeyHash -> ContactLink -> Bool
+isServerLink serverIdentity link =
+  B.length s <= maxLinkLength && strDecode s == Right link && case link of
+    CLShort _ -> True
+    CLFull (CRContactUri ConnReqUriData {crSmpQueues = q :| _} _) -> keyHash (qServer q) == serverIdentity
+  where
+    s = strEncode link
+
+maxLinkLength :: Int
+maxLinkLength = 4096
+
+maxQueueReports :: Int
+maxQueueReports = 200
+
+oldReportAge :: Int64
+oldReportAge = 72 * 3600
+
+instance StrEncoding ReportedQueue where
+  strEncode ReportedQueue {reportedQueueId, queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, statusReportId, reportCount, newReportCount} =
+    B.unwords
+      [ strEncode reportedQueueId,
+        strEncode queueRecipientId,
+        strEncode queueSenderId,
+        strEncode queueLinkId,
+        strEncode link,
+        strEncode reportStatus,
+        strEncode statusAt,
+        strEncode statusReportId,
+        strEncode reportCount,
+        strEncode newReportCount
+      ]
+  strP = do
+    reportedQueueId <- strP_
+    queueRecipientId <- strP_
+    queueSenderId <- strP_
+    queueLinkId <- strP_
+    link <- strDecode <$?> A.takeTill (== ' ') <* A.space
+    reportStatus <- strP_
+    statusAt <- strP_
+    statusReportId <- strP_
+    reportCount <- strP_
+    newReportCount <- strP
+    pure ReportedQueue {reportedQueueId, queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, statusReportId, reportCount, newReportCount}
+
+instance StrEncoding QueueReport where
+  strEncode QueueReport {reason, comment, reportedAt} =
+    B.unwords [maybe "other" strEncode reason, strEncode reportedAt, LB.toStrict $ J.encode comment]
+  strP = do
+    reason <- ("other" $> Nothing <|> Just <$> strP) <* A.space
+    reportedAt <- strP <* A.space
+    comment <- JT.parseEither J.parseJSON <$?> J.json'
+    pure QueueReport {reason, comment, reportedAt}
+
+instance StrEncoding ReportStatus where
+  strEncode = \case
+    RSNew -> "new"
+    RSReview -> "review"
+    RSBlocked r -> "blocked=" <> strEncode r
+    RSDismissed -> "dismissed"
+    RSUnblocked -> "unblocked"
+  strP =
+    A.takeTill (\c -> c == ' ' || c == '=') >>= \case
+      "new" -> pure RSNew
+      "review" -> pure RSReview
+      "blocked" -> RSBlocked <$> (A.char '=' *> strP)
+      "dismissed" -> pure RSDismissed
+      "unblocked" -> pure RSUnblocked
+      _ -> fail "bad ReportStatus"
+
+$(JQ.deriveJSON (taggedObjectJSON $ dropPrefix "Entity") ''ServerEntityStatus)
+
+$(JQ.deriveJSON defaultJSON ''QueueReport)
+
+$(JQ.deriveJSON (taggedObjectJSON $ dropPrefix "RS") ''ReportStatus)
+
+$(JQ.deriveJSON defaultJSON ''ReportedQueue)
+
+$(JQ.deriveJSON (enumJSON $ dropPrefix "RL") ''ReportList)
+
+$(JQ.deriveJSON defaultJSON {J.fieldLabelModifier = dropPrefix "count"} ''ReportCounts)
+
 #if defined(dbServerPostgres)
+deriving newtype instance FromField ReportedQueueId
+
+deriving newtype instance ToField ReportedQueueId
+
+deriving newtype instance FromField QueueReportId
+
+deriving newtype instance ToField QueueReportId
+
+instance FromField ReportStatus where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
+
+instance ToField ReportStatus where toField = toField . decodeLatin1 . strEncode
+
 instance FromField ServerEntityStatus where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
 instance ToField ServerEntityStatus where toField = toField . decodeLatin1 . strEncode
