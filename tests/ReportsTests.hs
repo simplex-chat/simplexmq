@@ -340,6 +340,7 @@ testRecordEncoding = do
           RemoveReport 4,
           RemoveFromReports 5,
           LastReportId 7,
+          LastReportedQueueId 5,
           ReportSent 7,
           ReportUnsent 8
         ]
@@ -370,6 +371,7 @@ testRecordEncoding = do
   strEncode (RemoveReport 7) `shouldBe` "RDROP 7"
   strEncode (RemoveFromReports 5) `shouldBe` "RUNLINK 5"
   strEncode (LastReportId 7) `shouldBe` "RLAST 7"
+  strEncode (LastReportedQueueId 5) `shouldBe` "RQLAST 5"
   strEncode (DeleteReport 5 7) `shouldBe` "RREMOVE 5 7"
   strEncode (DeleteReports 5) `shouldBe` "RDELETE 5"
 
@@ -1113,7 +1115,7 @@ testAddedLinks st = do
 testStoreLogRestart :: HasTestEnv => IO ()
 testStoreLogRestart = do
   g <- C.newRandom
-  (expected, storedBefore, rq3, q3, rq9, rId9, deletedId) <- withStoreLog $ \st -> do
+  (expected, storedBefore, rq3, q3, rq9, rId9, rq10, deletedId) <- withStoreLog $ \st -> do
     let qs = queueStore st
         report = addReport_ st
         deleteReport rqId i = do
@@ -1159,7 +1161,9 @@ testStoreLogRestart = do
     reportCounts st rq9 `shouldReturn` Just (RLProcessed, 1, 0)
     (q10, _) <- newQueue st g 10
     deletedId <- addReport st q10 (testLink 10) $ queueReport Nothing "deleted" 2013
+    rq10 <- reportedQueueIdOf st $ recipientId q10
     storeResult $ deleteQueueReport @(StoreQueue STMMsgStore) qs deletedId
+    reportedQueue st rq10 `shouldReturn` Nothing
     reportCounts st rq1 `shouldReturn` Just (RLReported, maxQueueReports + 5, 1)
     length <$> queueReports st rq1 `shouldReturn` maxQueueReports - 1
     reportCounts st rq4 `shouldReturn` Just (RLReview, 1, 0)
@@ -1169,7 +1173,7 @@ testStoreLogRestart = do
     expected <- forM [rq1, rq2, rq4, rq5, rq6, rq7, rq9] $ \rqId -> (rqId,,) <$> reportedQueue st rqId <*> queueReports st rqId
     storedBefore <- readTVarIO $ storedReports qs
     M.size (M.filter (S.null . snd) storedBefore) `shouldBe` 2
-    pure (expected, storedBefore, rq3, recipientId q3, rq9, recipientId q9, deletedId)
+    pure (expected, storedBefore, rq3, recipientId q3, rq9, recipientId q9, rq10, deletedId)
   replicateM_ 3 $ withStoreLog $ \st -> do
     forM_ expected $ \(rqId, rq, rs) -> do
       reportedQueue st rqId `shouldReturn` rq
@@ -1184,7 +1188,7 @@ testStoreLogRestart = do
     (q, _) <- newQueue st g 8
     addReport_ st q (testLink 8) $ queueReport Nothing "after restart" 3000
     rqId <- reportedQueueIdOf st (recipientId q)
-    rqId `shouldSatisfy` (> maximum [rqId' | (rqId', _, _) <- expected])
+    rqId `shouldSatisfy` (> maximum (rq10 : [rqId' | (rqId', _, _) <- expected]))
     map fst <$> queueReports st rqId >>= (`shouldSatisfy` all (> maximum (deletedId : M.keys storedBefore)))
 
 #if defined(dbServerPostgres)
@@ -1195,7 +1199,7 @@ testRemovedQueueReports = withMsgStore testPostgresStoreConfig {queueStoreCfg = 
   addReport_ st q (testLink 1) $ queueReport Nothing "removed queue" 1000
   rqId <- reportedQueueIdOf st $ recipientId q
   void $ storeResult $ deleteQueue st q
-  map (\(ReportedQueue {queueRecipientId}, _) -> queueRecipientId) . (\(_, _, _, rqs) -> rqs) <$> getAllQueueReports (queueStore st) `shouldReturn` [Nothing]
+  map (\(ReportedQueue {queueRecipientId}, _) -> queueRecipientId) . (\(_, _, _, _, rqs) -> rqs) <$> getAllQueueReports (queueStore st) `shouldReturn` [Nothing]
   compactQueues @PostgresQueue (queueStore st) `shouldReturn` 1
   let removedQueue = (newReportedQueue rqId (recipientId q) qr (testLink 1) RSNew $ seconds 1000) {queueRecipientId = Nothing, reportCount = 1, newReportCount = 1}
   reportedQueue st rqId `shouldReturn` Just removedQueue

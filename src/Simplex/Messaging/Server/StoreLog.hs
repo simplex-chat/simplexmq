@@ -39,6 +39,7 @@ module Simplex.Messaging.Server.StoreLog
     logRemoveReport,
     logRemoveFromReports,
     logLastReportId,
+    logLastReportedQueueId,
     logReportSent,
     readWriteStoreLog,
     readLogLines,
@@ -97,6 +98,7 @@ data StoreLogRecord
   | RemoveReport QueueReportId
   | RemoveFromReports ReportedQueueId
   | LastReportId QueueReportId
+  | LastReportedQueueId ReportedQueueId
   | ReportSent QueueReportId
   | ReportUnsent QueueReportId
   deriving (Show)
@@ -126,6 +128,7 @@ data SLRTag
   | RemoveReport_
   | RemoveFromReports_
   | LastReportId_
+  | LastReportedQueueId_
   | ReportSent_
   | ReportUnsent_
 
@@ -209,6 +212,7 @@ instance StrEncoding SLRTag where
     RemoveReport_ -> "RDROP"
     RemoveFromReports_ -> "RUNLINK"
     LastReportId_ -> "RLAST"
+    LastReportedQueueId_ -> "RQLAST"
     ReportSent_ -> "RSENT"
     ReportUnsent_ -> "RUNSENT"
 
@@ -238,6 +242,7 @@ instance StrEncoding SLRTag where
         "RDROP" $> RemoveReport_,
         "RUNLINK" $> RemoveFromReports_,
         "RLAST" $> LastReportId_,
+        "RQLAST" $> LastReportedQueueId_,
         "RSENT" $> ReportSent_,
         "RUNSENT" $> ReportUnsent_
       ]
@@ -268,6 +273,7 @@ instance StrEncoding StoreLogRecord where
     RemoveReport rId -> strEncode (RemoveReport_, rId)
     RemoveFromReports rqId -> strEncode (RemoveFromReports_, rqId)
     LastReportId rId -> strEncode (LastReportId_, rId)
+    LastReportedQueueId rqId -> strEncode (LastReportedQueueId_, rqId)
     ReportSent rId -> strEncode (ReportSent_, rId)
     ReportUnsent rId -> strEncode (ReportUnsent_, rId)
 
@@ -297,6 +303,7 @@ instance StrEncoding StoreLogRecord where
       RemoveReport_ -> RemoveReport <$> strP
       RemoveFromReports_ -> RemoveFromReports <$> strP
       LastReportId_ -> LastReportId <$> strP
+      LastReportedQueueId_ -> LastReportedQueueId <$> strP
       ReportSent_ -> ReportSent <$> strP
       ReportUnsent_ -> ReportUnsent <$> strP
 
@@ -396,6 +403,9 @@ logRemoveFromReports s = writeStoreLogRecord s . RemoveFromReports
 
 logLastReportId :: StoreLog 'WriteMode -> QueueReportId -> IO ()
 logLastReportId s = writeStoreLogRecord s . LastReportId
+
+logLastReportedQueueId :: StoreLog 'WriteMode -> ReportedQueueId -> IO ()
+logLastReportedQueueId s = writeStoreLogRecord s . LastReportedQueueId
 
 logReportSent :: StoreLog 'WriteMode -> QueueReportId -> Bool -> IO ()
 logReportSent s rId sent = writeStoreLogRecord s $ if sent then ReportSent rId else ReportUnsent rId

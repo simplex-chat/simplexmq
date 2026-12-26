@@ -41,17 +41,19 @@ writeQueueStore :: forall q. StoreQueueClass q => StoreLog 'WriteMode -> STMQueu
 writeQueueStore s st = do
   readTVarIO (services st) >>= mapM_ (logNewService s . serviceRec)
   withLoadedQueues st $ writeQueue
+  lastQueueId <- readTVarIO $ lastReportedQueueId st
   lastId <- readTVarIO $ lastQueueReportId st
   unsent <- readTVarIO $ unsentReports st
   rs <- map (second fst) . M.assocs <$> readTVarIO (storedReports st)
-  writeReports s lastId unsent rs . M.elems =<< readTVarIO (reports st)
+  writeReports s lastQueueId lastId unsent rs . M.elems =<< readTVarIO (reports st)
   where
     writeQueue :: q -> IO ()
     writeQueue q = readTVarIO (queueRec q) >>= mapM_ (logCreateQueue s $ recipientId q)
 
-writeReports :: StoreLog 'WriteMode -> QueueReportId -> Set QueueReportId -> [(QueueReportId, QueueReport)] -> [(ReportedQueue, NonEmpty QueueReportId)] -> IO ()
-writeReports s lastId unsent rs rqs = do
+writeReports :: StoreLog 'WriteMode -> ReportedQueueId -> QueueReportId -> Set QueueReportId -> [(QueueReportId, QueueReport)] -> [(ReportedQueue, NonEmpty QueueReportId)] -> IO ()
+writeReports s lastQueueId lastId unsent rs rqs = do
   when (lastId > maximum (0 : map fst rs <> map (\(ReportedQueue {statusReportId}, _) -> statusReportId) rqs)) $ logLastReportId s lastId
+  when (lastQueueId > maximum (0 : map (\(ReportedQueue {reportedQueueId}, _) -> reportedQueueId) rqs)) $ logLastReportedQueueId s lastQueueId
   mapM_ (\(rId, r) -> logCreateReport s rId (S.notMember rId unsent) r) rs
   mapM_ writeQueueReports rqs
   where
@@ -116,6 +118,7 @@ readQueueStore tty mkQ f st = do
           RemoveReport rId -> void $ atomically $ removeReport st rId
           RemoveFromReports rqId -> atomically $ TM.delete rqId pending >> void (unlinkReportedQueue st rqId)
           LastReportId rId -> atomically $ modifyTVar' (lastQueueReportId st) (max rId)
+          LastReportedQueueId rqId -> atomically $ modifyTVar' (lastReportedQueueId st) (max rqId)
           ReportSent rId -> atomically $ modifyTVar' (unsentReports st) (S.delete rId)
           ReportUnsent rId -> atomically $ modifyTVar' (unsentReports st) (S.insert rId)
         linkReport :: ReportedQueueId -> QueueReportId -> STM ()

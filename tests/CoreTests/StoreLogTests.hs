@@ -182,7 +182,7 @@ storeLogTests =
         SLTC
           { name = "delete reports",
             saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, DeleteReports 1],
-            compacted = [CreateQueue rId qr, LastReportId 1],
+            compacted = [CreateQueue rId qr, LastReportId 1, LastReportedQueueId 1],
             state = M.fromList [(rId, qr)]
           },
         SLTC
@@ -254,19 +254,19 @@ storeLogTests =
         SLTC
           { name = "delete reported queue without reports",
             saved = [CreateQueue rId qr, SetReportedQueue rqReview, DeleteReports 1],
-            compacted = [CreateQueue rId qr],
+            compacted = [CreateQueue rId qr, LastReportedQueueId 1],
             state = M.fromList [(rId, qr)]
           },
         SLTC
           { name = "link one report to two queues and delete it",
             saved = [CreateQueue rId qr, CreateQueue rId' qr', CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, SetReportedQueue rq', LinkReport 2 1, CreateReport 2 True r2, LinkReport 1 2, RemoveReport 1],
-            compacted = createQueues <> [CreateReport 2 True r2, SetReportedQueue rq, LinkReport 1 2, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
+            compacted = createQueues <> [LastReportedQueueId 2, CreateReport 2 True r2, SetReportedQueue rq, LinkReport 1 2, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
             state = M.fromList [(rId, qr), (rId', qr')]
           },
         SLTC
           { name = "remove queue from reports and keep its reports",
             saved = [CreateQueue rId qr, CreateQueue rId' qr', CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, SetReportedQueue rq', LinkReport 2 1, RemoveFromReports 2],
-            compacted = createQueues <> [CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
+            compacted = createQueues <> [LastReportedQueueId 2, CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
             state = M.fromList [(rId, qr), (rId', qr')]
           },
         SLTC
@@ -287,7 +287,7 @@ storeLogTests =
         SLTC
           { name = "keep report without queues",
             saved = [CreateQueue rId qr, CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, RemoveFromReports 1],
-            compacted = [CreateQueue rId qr, CreateReport 1 True r1],
+            compacted = [CreateQueue rId qr, LastReportedQueueId 1, CreateReport 1 True r1],
             state = M.fromList [(rId, qr)]
           },
         SLTC
