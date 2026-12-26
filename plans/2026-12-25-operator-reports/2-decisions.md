@@ -44,6 +44,56 @@ Webhook:
 - D36 (R19). Calls about Dismiss, Unblock or deletions, and actions taken from the receiver, are out of scope. 2026-12-25, sh, conversation.
 - D37 (R15, Q39, Q65). The admin page sends all links of Review all, Block all and Block selected in one request; the server creates one report of the operator linked to all of them and returns the result of each link, as the page shows it. The report ID is not passed between requests. A call is due as soon as its report is complete: after all links of a form, or of an admin request, are processed; the worker never reads a report whose links are still being added. 2026-12-26, sh, conversation; the chosen option named Review all, Block all and Block selected.
 
+Details, each with its options and their costs; the decided option is listed first. Lead, 2026-12-26, details are decided:
+
+- D40 (Q29). The commands of the admin JSON are named by their actions: `addLinks` with `[links, reason, comment]` in place of `addLink`; `block` with `[links, info, comment]` in place of `block` with a queue ID; `getReport` and `deleteReport` with a report ID; `removeFromReports` with a queue ID in place of `deleteReports`; the responses `linkErrors` and `report`; `reportReason` of a link.
+  - names of the actions in place of the old commands: one name for each action; admin.js and the server are changed together, as admin.js is served by smp-server.
+  - old names with new arguments: `deleteReports` for an action after which the reports are kept, a misleading name for a reader of the JSON.
+  - old commands beside the new ones: a second code path for each action, without a caller on the page.
+  - The others cost more: a misleading name, or code without a caller.
+- D41 (Q30). The report of the operator is dated with the time of the action; with Block, the same time is saved as the time of the status change.
+  - time of the action: one clock reading for the report and the status.
+  - another date, such as that of the earlier reports of the link: a further read, and a report dated before the action of the operator.
+  - The other costs more: a further read for a date unrelated to the action.
+- D42 (Q32). With Review or Block, a report of the operator is added for a link whose queue is found only through its reported queue, as for other links (D11, D14).
+  - report added: the same steps for every link.
+  - report left out: one more branch, and the action is missing from the history of the link.
+  - The other costs more: a branch against D11 and D14.
+- D43 (Q41). Store log records: `RNEW` for a new report, `RLINK` for the link of a report to a queue, `RDROP` for a deleted report, `RUNLINK` for a queue removed from all its reports, `RLAST` for the last report ID, `RQLAST` for the last reported queue number (Q84). `REPORT`, `RREMOVE` and `RDELETE` are read only from old store logs, with their meaning on the old server.
+  - new names for the new records: the meaning of each record is known from its name at the restore.
+  - old names with new contents: the versions told apart by the contents of each record at the restore.
+  - The other costs more: a second parse for each old name.
+- D44 (Q44). The down migration of `20261225_operator_reports` is added to the list of migrations whose down schema is not compared by the schema dump test, without a comment, as code comments need approval; `reported_queue_id` is added back at the end of `queue_reports` by it.
+  - entry in the list: one line of the test, as for two earlier migrations.
+  - down migration that rebuilds `queue_reports` with its old column order: a copy of the table and its keys at every downgrade.
+  - The other costs more: a table copy in the migration.
+- D45 (Q46). The status is kept for each queue (D17). The counts of a queue are the number of reports linked to it and the number of those since its last status change; a report of several links is counted for each of its queues.
+  - status and counts for each queue: two counts of `reported_queues`, changed with each link and each status change.
+  - status for each report: Block or Dismiss of a link applied to every report of the link, and a report of several links shown in several lists at once.
+  - The other costs more: a status write for each report of a link, against D17.
+- D46 (Q70). A report cut off by a restart, mid-form or mid-request, is kept with the links saved before the restart, and no call is made for it, as a report is saved as sent and marked unsent in one step after its last link (D37).
+  - no call: the mark of D37 is kept as saved.
+  - call after the restart: a second mark for incomplete reports, and a search for them at each start.
+  - The other costs more: a second mark and a search at each start.
+- D47 (Q74). In PostgreSQL, a report under the limit of 200 links of a queue is deleted only when it is held by no other transaction (`SKIP LOCKED`); when no queue is linked to such a report by the other action, the report is kept without links and is opened only by its address (D20, Q55).
+  - `SKIP LOCKED`: one clause of the query, and a report without links in rare cases, as D20 allows.
+  - lock and check again: a wait on the other transaction inside the deletion, and a further order of locks across two actions.
+  - The other costs more: a wait and a lock order between two actions.
+- D48 (Q81). The response timeout of D34 is a field of the webhook configuration, set to 10 s by smp-server and to 1 s in the timeout test, without an ini setting.
+  - field of the configuration: one field, and the timeout branch tested in 1 s.
+  - constant: the timeout branch untested, or a test of 10 s.
+  - ini setting: a setting shown to operators, against D34.
+  - The others cost more: a slow or missing test, or a visible setting.
+- D49 (Q83). Both settings checked by `validateUrl`, `resolver_endpoint` and `report_webhook`, are named in its comment in Main.hs.
+  - comment changed: one line, with both checked settings named.
+  - earlier comment: only `resolver_endpoint` named, while `report_webhook` is checked too.
+  - comment removed: a removal of a line not added by this change.
+  - The others cost more: a wrong comment, or a change outside the scope.
+- D50 (Q66). The sent mark of D28 is the column `webhook_sent` of `queue_reports`, added by the migration `20261226_report_webhook`; in the store log, it is the token `unsent` of `RNEW` and the records `RSENT` and `RUNSENT`.
+  - these names: one meaning, sent or unsent, in each name, as used in the migration, the schema dump, the store log and the tests.
+  - other names: the same meanings, with renames in the migration, the schema dump, the store log and the tests.
+  - The other costs more: the renames.
+
 Delivery:
 
 - D5 (Q8). The reports changes and the webhook are delivered in one pull request. 2026-12-25, conversation.

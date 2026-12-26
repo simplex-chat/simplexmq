@@ -419,7 +419,7 @@ At the import from a store log, the identity of `queue_reports` is set above eve
 | R16 | `testWebhookRetries`, `testWebhookReceiverDown`, `testWebhookTimeout`, `testWebhookRestart` in both stores, `testUnsentReports`, `testUnsentReportsRestart` in both stores |
 | Q80 | `testExtraThreadsStop`, `testExtraThreadError`, `testMaintenanceThreads` |
 | Q75 | `testUnsentMarkRetryLog`, `testUnsentMarkRetryDB` |
-| Q84, Q41 | `testStoreLogRestart`, `testRecordEncoding`, `testLastReportedQueueExport`, store log cases of removed reported queues |
+| Q84, D43 | `testStoreLogRestart`, `testRecordEncoding`, `testLastReportedQueueExport`, store log cases of removed reported queues |
 | Q58 | store log case of a reported queue above a removed lower number, imported and exported in PostgreSQL |
 | Queue deleted before the first link of its reported queue | store log cases of a DELETE before `RLINK` and before the old `REPORT` |
 | Q78, D30 | `testReportWebhook` (links typed out of order, a profile that cannot be read) |
@@ -435,7 +435,7 @@ At the import from a store log, the identity of `queue_reports` is set above eve
 | Q61 | `testWebhookCalls` |
 | Q62, D31, D37 | `testReportWebhook`, `testWebhookCalls` |
 | D37, Q69 | `testAddLinks`, `testAdminCommands`, `testBlockQuota`, `testAdminJSON` |
-| Q70 | `testUnsentReports`, `testUnsentReportsRestart` in both stores, store log case of a report without `RUNSENT` |
+| D46 | `testUnsentReports`, `testUnsentReportsRestart` in both stores, store log case of a report without `RUNSENT` |
 
 ## 8. Order of work
 
