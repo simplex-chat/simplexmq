@@ -3,6 +3,10 @@
 !/scripts/resolver/service/uv.lock
 # local overrides of scripts/resolver/.env.example
 /scripts/resolver/.env
+
+!/scripts/oracle/service/uv.lock
+/scripts/oracle/.env
+/scripts/oracle/oracle.key
 *.db
 *.db.bak
 *.session.sql
