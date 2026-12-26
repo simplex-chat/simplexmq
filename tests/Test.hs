@@ -99,6 +99,7 @@ main = do
             describe "Message store tests" msgStoreTests
             describe "SOCKS settings tests" socksSettingsTests
             describe "Store log tests" storeLogTests
+            describe "Store log backups" storeLogBackupTests
             describe "XFTP store log tests" fileStoreLogTests
             fileExpirationTests
             describe "TSessionSubs tests" tSessionSubsTests
