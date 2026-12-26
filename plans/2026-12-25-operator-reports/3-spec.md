@@ -233,7 +233,7 @@ flowchart LR
   A -->|thread ends or fails, other threads cancelled| S[stopServer]
 ```
 
-The worker is not run in maintenance mode, as `raceAny_` is not reached there; the server stops on an exception of the worker, as on an exception of the other threads.
+The worker is not run in maintenance mode; the server stops on an exception of the worker, as on an exception of the other threads.
 
 Store log restore:
 
@@ -263,7 +263,7 @@ flowchart LR
   O --> CR[recipient ID removed from each reported queue whose queue is not restored]
 ```
 
-At the restore of RQUEUE and RSTATUS, the next report number is raised above their status report ID. The recipient ID of a reported queue is removed at the end of the log, as at a deletion of the queue in the running server, also when the DELETE record of the queue was written between RQUEUE and the first link. A report of an old `REPORT` record is counted as new also when its ID is below the status report ID, as on the old server.
+At the restore of RQUEUE and RSTATUS, the next report number is raised above their status report ID. The recipient ID of a reported queue is removed at the end of the log, as at a deletion of the queue in the running server, also when the DELETE record of the queue was written between RQUEUE and the first link. A report of an old `REPORT` record is counted as new also when its ID is below the status report ID.
 
 ## 4. Protocol and API
 
