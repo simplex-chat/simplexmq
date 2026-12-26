@@ -129,7 +129,8 @@ reportsTests = do
     it "should mark reports saved before the migration as sent" testSentMarkMigration
     it "should add a report of the operator to reported queues without reports at the migration" testOldSchemaMigration
     it "should keep unsent reports in database after restart" $ testUnsentReportsRestart withPostgresStore
-    it "should save the unsent mark of a report again in database before its webhook call" testUnsentMarkRetryDB    it "should continue webhook calls after restart with database" $ testWebhookRestart withPostgresStore
+    it "should save the unsent mark of a report again in database before its webhook call" testUnsentMarkRetryDB
+    it "should export the number of the deleted newest reported queue" testLastReportedQueueExport    it "should continue webhook calls after restart with database" $ testWebhookRestart withPostgresStore
     serverTests postgresStoreType
 #endif
   where
@@ -1326,6 +1327,22 @@ testUnsentMarkRetryDB = withMsgStore testPostgresStoreConfig $ \st -> do
   void $ testUnsentMarkRetry st (execute failSentMark) (execute "DROP TRIGGER fail_sent_mark ON queue_reports; DROP FUNCTION fail_sent_mark()")
   where
     failSentMark = "CREATE FUNCTION fail_sent_mark() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'sent mark not saved'; END $$; CREATE TRIGGER fail_sent_mark BEFORE UPDATE ON queue_reports FOR EACH ROW EXECUTE FUNCTION fail_sent_mark()"
+
+testLastReportedQueueExport :: HasTestEnv => IO ()
+testLastReportedQueueExport = withMsgStore testPostgresStoreConfig $ \st -> do
+  g <- C.newRandom
+  (q1, _) <- newQueue st g 1
+  (q2, _) <- newQueue st g 2
+  addReport_ st q1 (testLink 1) $ queueReport Nothing "kept" 1000
+  deletedId <- addReport st q2 (testLink 2) $ queueReport Nothing "deleted" 1001
+  rq1 <- reportedQueueIdOf st $ recipientId q1
+  rq2 <- reportedQueueIdOf st $ recipientId q2
+  rq2 `shouldSatisfy` (> rq1)
+  storeResult $ deleteQueueReport @PostgresQueue (queueStore st) deletedId
+  reportedQueue st rq2 `shouldReturn` Nothing
+  (lastQueueId, _, _, _, rqs) <- getAllQueueReports $ queueStore st
+  lastQueueId `shouldBe` rq2
+  map (\(ReportedQueue {reportedQueueId}, _) -> reportedQueueId) rqs `shouldBe` [rq1]
 
 withPostgresStore :: HasTestEnv => (PostgresMsgStore -> IO a) -> IO a
 withPostgresStore = bracket (newMsgStore testPostgresStoreConfig) closeMsgStore
