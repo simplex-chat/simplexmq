@@ -582,14 +582,13 @@ completeReport st webhook_ rId = forM_ webhook_ $ \ReportWebhook {reportSaved} -
     Left e -> logError $ "report webhook: report " <> safeDecodeUtf8 (strEncode rId) <> " not marked unsent, " <> tshow e
 
 runReportWebhook :: forall s. MsgStoreClass s => ReportWebhook -> s -> IO ()
-runReportWebhook wh@ReportWebhook {retryInterval, reportSaved} st = forever $ unsentReport >>= sendReport
+runReportWebhook wh@ReportWebhook {retryInterval, reportSaved} st = forever $ unsentReport >>= maybe (atomically $ takeTMVar reportSaved) sendReport
   where
     qs = queueStore st
     unsentReport =
       withRetryInterval retryInterval $ \_ loop ->
         getUnsentReport @(StoreQueue s) qs >>= \case
-          Right (Just r) -> pure r
-          Right Nothing -> atomically (takeTMVar reportSaved) >> unsentReport
+          Right r_ -> pure r_
           Left e -> logError ("report webhook: " <> tshow e) >> loop
     sendReport rId =
       withRetryInterval retryInterval $ \_ loop ->
