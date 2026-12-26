@@ -33,6 +33,7 @@ module Simplex.Messaging.Agent.Client
     withInvLock,
     withLockMap,
     withLocksMap,
+    waitRcvMsgHold,
     ipAddressProtected,
     closeAgentClient,
     closeProtocolServerClients,
@@ -95,7 +96,9 @@ module Simplex.Messaging.Agent.Client
     cryptoError,
     sendAck,
     deleteQueue,
+    deleteNewQueue,
     deleteQueues,
+    deleteCreatedQueues,
     logServer,
     logSecret,
     logSecret',
@@ -332,6 +335,10 @@ import UnliftIO.STM
 #if !defined(dbPostgres)
 import qualified Database.SQLite.Simple as SQL
 #endif
+#if defined(conn_lock_checks)
+import qualified Data.Text as T
+import UnliftIO.Concurrent (myThreadId)
+#endif
 
 type ClientVar msg = SessionVar (Either (AgentErrorType, Maybe UTCTime) (Client msg))
 
@@ -386,6 +393,11 @@ data AgentClient = AgentClient
     getMsgLocks :: TMap (SMPServer, SMP.RecipientId) (TMVar ()),
     -- locks to prevent concurrent operations with connection
     connLocks :: TMap ConnId Lock,
+#if defined(conn_lock_checks)
+    connLockHolders :: TMap ThreadId Text,
+    connLockViolations :: TVar [Text],
+    rcvMsgHolds :: TMap ConnId (TMVar (), TMVar ()),
+#endif
     -- locks to prevent concurrent operations with connection request invitations
     invLocks :: TMap ShortByteString Lock,
     -- lock to prevent concurrency between periodic and async connection deletions
@@ -556,6 +568,11 @@ newAgentClient clientId InitialAgentServers {smp, ntf, xftp, entitlements, netCf
   agentState <- newTVarIO ASForeground
   getMsgLocks <- TM.emptyIO
   connLocks <- TM.emptyIO
+#if defined(conn_lock_checks)
+  connLockHolders <- TM.emptyIO
+  connLockViolations <- newTVarIO []
+  rcvMsgHolds <- TM.emptyIO
+#endif
   invLocks <- TM.emptyIO
   deleteLock <- createLockIO
   smpSubWorkers <- TM.emptyIO
@@ -602,6 +619,11 @@ newAgentClient clientId InitialAgentServers {smp, ntf, xftp, entitlements, netCf
         agentState,
         getMsgLocks,
         connLocks,
+#if defined(conn_lock_checks)
+        connLockHolders,
+        connLockViolations,
+        rcvMsgHolds,
+#endif
         invLocks,
         deleteLock,
         smpSubWorkers,
@@ -693,6 +715,7 @@ instance ProtocolServerClient XFTPVersion XFTPErrorType FileResponse where
 getSMPServerClient :: AgentClient -> NetworkRequestMode -> SMPTransportSession -> AM SMPConnectedClient
 getSMPServerClient c@AgentClient {active, smpClients, workerSeq} nm tSess = do
   unlessM (readTVarIO active) $ throwE INACTIVE
+  checkNoConnLock c
   ts <- liftIO getCurrentTime
   withGetSessVar workerSeq tSess smpClients ts newClient (waitForProtocolClient c nm tSess smpClients)
   where
@@ -703,6 +726,7 @@ getSMPServerClient c@AgentClient {active, smpClients, workerSeq} nm tSess = do
 getSMPProxyClient :: AgentClient -> NetworkRequestMode -> Maybe SMPServerWithAuth -> SMPTransportSession -> AM (SMPConnectedClient, Either AgentErrorType ProxiedRelay)
 getSMPProxyClient c@AgentClient {active, smpClients, smpProxiedRelays, workerSeq} nm proxySrv_ destSess@(userId, destSrv, qId) = do
   unlessM (readTVarIO active) $ throwE INACTIVE
+  checkNoConnLock c
   proxySrv <- maybe (getNextServer c userId proxySrvs [destSrv]) pure proxySrv_
   ts <- liftIO getCurrentTime
   (tSess, auth) <- liftIO $ proxiedTransportSession proxySrv
@@ -872,6 +896,7 @@ notifySub c = notifySub' c ""
 getNtfServerClient :: AgentClient -> NetworkRequestMode -> NtfTransportSession -> AM NtfClient
 getNtfServerClient c@AgentClient {active, ntfClients, workerSeq, proxySessTs, presetDomains} nm tSess@(_, srv, _) = do
   unlessM (readTVarIO active) $ throwE INACTIVE
+  checkNoConnLock c
   ts <- liftIO getCurrentTime
   withGetSessVar workerSeq tSess ntfClients ts (newProtocolClient c tSess ntfClients connectClient) (waitForProtocolClient c nm tSess ntfClients)
   where
@@ -893,6 +918,7 @@ getNtfServerClient c@AgentClient {active, ntfClients, workerSeq, proxySessTs, pr
 getXFTPServerClient :: AgentClient -> XFTPTransportSession -> AM XFTPClient
 getXFTPServerClient c@AgentClient {active, xftpClients, userEntitlements, workerSeq, proxySessTs, presetDomains} tSess@(userId, srv, _) = do
   unlessM (readTVarIO active) $ throwE INACTIVE
+  checkNoConnLock c
   ts <- liftIO getCurrentTime
   withGetSessVar workerSeq tSess xftpClients ts (newProtocolClient c tSess xftpClients connectClient) (waitForProtocolClient c NRMBackground tSess xftpClients)
   where
@@ -1096,7 +1122,7 @@ withConnLock c connId name = ExceptT . withConnLock' c connId name . runExceptT
 
 withConnLock' :: AgentClient -> ConnId -> Text -> AM' a -> AM' a
 withConnLock' _ "" _ = id
-withConnLock' AgentClient {connLocks} connId name = withLockMap connLocks connId name
+withConnLock' c@AgentClient {connLocks} connId name = withLockMap connLocks connId name . withLockHolder c name
 {-# INLINE withConnLock' #-}
 
 withInvLock :: AgentClient -> ByteString -> Text -> AM a -> AM a
@@ -1108,7 +1134,7 @@ withInvLock' AgentClient {invLocks} = withLockMap invLocks . SB.toShort
 {-# INLINE withInvLock' #-}
 
 withConnLocks :: AgentClient -> Set ConnId -> Text -> AM' a -> AM' a
-withConnLocks AgentClient {connLocks} = withLocksMap connLocks
+withConnLocks c@AgentClient {connLocks} connIds name = withLocksMap connLocks connIds name . withLockHolder c name
 {-# INLINE withConnLocks #-}
 
 withLockMap :: (Ord k, MonadUnliftIO m) => TMap k Lock -> k -> Text -> m a -> m a
@@ -1121,6 +1147,47 @@ withLocksMap = withGetLocks . getMapLock
 
 getMapLock :: Ord k => TMap k Lock -> k -> IO Lock
 getMapLock locks key = either id id <$> TM.lookupOrInsertIO key createLock locks
+
+#if defined(conn_lock_checks)
+withLockHolder :: MonadUnliftIO m => AgentClient -> Text -> m a -> m a
+withLockHolder AgentClient {connLockHolders} name a = do
+  t <- myThreadId
+  E.bracket
+    (atomically $ TM.lookupInsert t name connLockHolders)
+    (\prev_ -> atomically $ TM.alter (const prev_) t connLockHolders)
+    (const a)
+
+checkNoConnLock :: AgentClient -> AM ()
+checkNoConnLock AgentClient {connLockHolders, connLockViolations} = do
+  t <- myThreadId
+  name_ <- liftIO $ TM.lookupIO t connLockHolders
+  forM_ name_ $ \name -> do
+    atomically $ modifyTVar' connLockViolations (name :)
+    throwE $ INTERNAL $ "server request in connection lock " <> T.unpack name
+
+checkBatchOutsideConnLock :: AgentClient -> [q] -> AM' [(q, Either AgentErrorType r)] -> AM' [(q, Either AgentErrorType r)]
+checkBatchOutsideConnLock c qs batch = tryAllErrors' (checkNoConnLock c) >>= either (\e -> pure $ map (,Left e) qs) (const batch)
+
+waitRcvMsgHold :: AgentClient -> ConnId -> IO ()
+waitRcvMsgHold AgentClient {rcvMsgHolds} connId =
+  atomically (TM.lookupDelete connId rcvMsgHolds) >>= mapM_ (\(held, release) -> atomically (putTMVar held ()) >> atomically (readTMVar release))
+#else
+withLockHolder :: AgentClient -> Text -> m a -> m a
+withLockHolder _ _ = id
+{-# INLINE withLockHolder #-}
+
+checkNoConnLock :: AgentClient -> AM ()
+checkNoConnLock _ = pure ()
+{-# INLINE checkNoConnLock #-}
+
+checkBatchOutsideConnLock :: AgentClient -> [q] -> AM' [(q, Either AgentErrorType r)] -> AM' [(q, Either AgentErrorType r)]
+checkBatchOutsideConnLock _ _ = id
+{-# INLINE checkBatchOutsideConnLock #-}
+
+waitRcvMsgHold :: AgentClient -> ConnId -> IO ()
+waitRcvMsgHold _ _ = pure ()
+{-# INLINE waitRcvMsgHold #-}
+#endif
 
 withClient_ :: forall a v err msg. ProtocolServerClient v err msg => AgentClient -> NetworkRequestMode -> TransportSession msg -> (Client msg -> AM a) -> AM a
 withClient_ c nm tSess@(_, srv, _) action = do
@@ -1470,7 +1537,7 @@ getSessionMode :: AgentClient -> STM TransportSessionMode
 getSessionMode = fmap (sessionMode . snd) . readTVar . useNetworkConfig
 {-# INLINE getSessionMode #-}
 
-newRcvQueue :: AgentClient -> NetworkRequestMode -> UserId -> ConnId -> SMPServerWithAuth -> VersionRangeSMPC -> SConnectionMode c -> Bool -> SubscriptionMode -> AM (NewRcvQueue, SMPQueueUri, SMPTransportSession, SessionId, Maybe ServiceId)
+newRcvQueue :: AgentClient -> NetworkRequestMode -> UserId -> ConnId -> SMPServerWithAuth -> VersionRangeSMPC -> SConnectionMode c -> Bool -> SubscriptionMode -> AM (NewRcvQueue, RcvQueueCreationId, SMPQueueUri, SMPTransportSession, SessionId, Maybe ServiceId)
 newRcvQueue c nm userId connId srv vRange cMode enableNtfs subMode = do
   let qrd = case cMode of SCMInvitation -> CQRMessaging Nothing; SCMContact -> CQRContact Nothing
   e2eKeys <- atomically . C.generateKeyPair =<< asks random
@@ -1491,18 +1558,23 @@ queueReqData = \case
   CQRMessaging d -> QRMessaging $ srvReq <$> d
   CQRContact d -> QRContact $ srvReq <$> d
 
-newRcvQueue_ :: AgentClient -> NetworkRequestMode -> UserId -> ConnId -> SMPServerWithAuth -> VersionRangeSMPC -> ClntQueueReqData -> Bool -> SubscriptionMode -> Maybe C.CbNonce -> C.KeyPairX25519 -> AM (NewRcvQueue, SMPQueueUri, SMPTransportSession, SessionId, Maybe ServiceId)
+newRcvQueue_ :: AgentClient -> NetworkRequestMode -> UserId -> ConnId -> SMPServerWithAuth -> VersionRangeSMPC -> ClntQueueReqData -> Bool -> SubscriptionMode -> Maybe C.CbNonce -> C.KeyPairX25519 -> AM (NewRcvQueue, RcvQueueCreationId, SMPQueueUri, SMPTransportSession, SessionId, Maybe ServiceId)
 newRcvQueue_ c nm userId connId (ProtoServerWithAuth srv auth) vRange cqrd enableNtfs subMode nonce_ (e2eDhKey, e2ePrivKey) = do
   C.AuthAlg a <- asks (rcvAuthAlg . config)
   g <- asks random
-  rKeys@(_, rcvPrivateKey) <- atomically $ C.generateAuthKeyPair a g
+  rKeys@(rcvPublicKey, rcvPrivateKey) <- atomically $ C.generateAuthKeyPair a g
   (dhKey, privDhKey) <- atomically $ C.generateKeyPair g
   logServer "-->" c srv NoEntity "NEW"
   tSess <- mkTransportSession c userId srv connId
-  (thParams', ntfKeys, qik@QIK {rcvId, sndId, rcvPublicDhKey, queueMode, serviceId, serverNtfCreds}) <-
-    withClient c nm tSess $ \(SMPConnectedClient smp _) -> do
+  (thParams', ntfKeys, creationId, qik@QIK {rcvId, sndId, rcvPublicDhKey, queueMode, serviceId, serverNtfCreds}) <-
+    withClient_ c nm tSess $ \(SMPConnectedClient smp _) -> do
       (ntfKeys, ntfCreds) <- liftIO $ mkNtfCreds a g smp
-      (thParams smp,ntfKeys,) <$> createSMPQueue smp nm nonce_ rKeys dhKey auth subMode (queueReqData cqrd) ntfCreds
+      creationId <- withStore' c $ \db -> createRcvQueueCreation db srv rcvPublicKey rcvPrivateKey
+      (thParams smp,ntfKeys,creationId,) <$> liftClient SMP (clientServer smp) (createSMPQueue smp nm nonce_ rKeys dhKey auth subMode (queueReqData cqrd) ntfCreds)
+        `catchAllErrors` \e -> do
+          let noResponse = case e of SMP {} -> False; _ -> temporaryOrHostError e
+          unless noResponse $ withStore' c (`deleteRcvQueueCreation` creationId)
+          throwE e
   let sessServiceId = (\THClientService {serviceId = sId} -> sId) <$> (clientService =<< thAuth thParams')
   when (isJust serviceId && serviceId /= sessServiceId) $ logError "incorrect service ID in NEW response"
   liftIO . logServer "<--" c srv NoEntity $ B.unwords ["IDS", logSecret rcvId, logSecret sndId]
@@ -1533,7 +1605,7 @@ newRcvQueue_ c nm userId connId (ProtoServerWithAuth srv auth) vRange cqrd enabl
             deleteErrors = 0
           }
       qUri = SMPQueueUri vRange $ SMPQueueAddress srv sndId e2eDhKey queueMode
-  pure (rq, qUri, tSess, sessionId thParams', sessServiceId)
+  pure (rq, creationId, qUri, tSess, sessionId thParams', sessServiceId)
   where
     mkNtfCreds :: (C.AlgorithmI a, C.AuthAlgorithm a) => C.SAlgorithm a -> TVar ChaChaDRG -> SMPClient -> IO (Maybe (C.AAuthKeyPair, C.PrivateKeyX25519), Maybe NewNtfCreds)
     mkNtfCreds a g smp
@@ -1643,7 +1715,7 @@ serverHostError = \case
 -- | Batch by transport session and subscribe queues. The list of results can have a different order.
 subscribeQueues :: AgentClient -> [RcvQueueSub] -> AM' [(RcvQueueSub, Either AgentErrorType (Maybe ServiceId))]
 subscribeQueues _ [] = pure []
-subscribeQueues c qs = do
+subscribeQueues c qs = checkBatchOutsideConnLock c qs $ do
   (errs, qs') <- checkQueues c qs
   atomically $ modifyTVar' (subscrConns c) (`S.union` S.fromList (map qConnId qs'))
   qss <- batchQueues mkSMPTSession qs' <$> getSessionModeIO c
@@ -1837,7 +1909,7 @@ type BatchResponses q e r = NonEmpty (q, Either e r)
 -- Please note: this function does not preserve order of results to be the same as the order of arguments,
 -- it includes arguments in the results instead.
 sendTSessionBatches :: forall q r. ByteString -> (q -> TransportSessionMode -> SMPTransportSession) -> (SMPClient -> NonEmpty q -> IO (BatchResponses q SMPClientError r)) -> AgentClient -> NetworkRequestMode -> [q] -> AM' [(q, Either AgentErrorType r)]
-sendTSessionBatches statCmd mkSession action c nm qs = do
+sendTSessionBatches statCmd mkSession action c nm qs = checkBatchOutsideConnLock c qs $ do
   qs' <- batchQueues mkSession qs <$> getSessionModeIO c
   concatMap L.toList <$> mapConcurrently (sendClientBatch statCmd action c nm) qs'
 
@@ -2105,6 +2177,11 @@ deleteQueue c nm rq@RcvQueue {rcvId, rcvPrivateKey} = do
   withSMPClient c nm rq "DEL" $ \smp ->
     deleteSMPQueue smp nm rcvPrivateKey rcvId
 
+deleteNewQueue :: AgentClient -> SMPTransportSession -> NewRcvQueue -> AM ()
+deleteNewQueue c tSess RcvQueue {rcvId, rcvPrivateKey} =
+  withLogClient c NRMBackground tSess (unEntityId rcvId) "DEL" $ \smp ->
+    deleteSMPQueue (connectedClient smp) NRMBackground rcvPrivateKey rcvId
+
 deleteQueues :: AgentClient -> NetworkRequestMode -> [RcvQueue] -> AM' [(RcvQueue, Either AgentErrorType ())]
 deleteQueues c nm = sendTSessionBatches "DEL" mkSMPTSession deleteQueues_ c nm
   where
@@ -2115,6 +2192,17 @@ deleteQueues c nm = sendTSessionBatches "DEL" mkSMPTSession deleteQueues_ c nm
       let successes = foldl' (\n (_, r) -> if isRight r then n + 1 else n) 0 rs
       incSMPServerStat' c userId srv connDeleted successes
       pure rs
+
+deleteCreatedQueues :: AgentClient -> SMPTransportSession -> NonEmpty (SMP.RcvPublicAuthKey, SMP.RecipientId) -> AM ()
+deleteCreatedQueues c tSess@(_, srv, _) qs = do
+  qs' <- withStore' c $ \db -> forM qs $ \(rcvKey, rcvId) -> (rcvId,) <$> getRcvQueueCreation db srv rcvKey
+  forM_ qs' $ \(rcvId, creation_) -> when (isNothing creation_) $ logServer "<--" c srv rcvId "IDS without queue creation record"
+  forM_ (L.nonEmpty [(rcvId, creation) | (rcvId, Just creation) <- L.toList qs']) $ \delQs -> do
+    rs <- lift $ sendClientBatch "DEL" deleteQueues_ c NRMBackground (tSess, delQs)
+    withStore' c $ \db -> forM_ delQs $ deleteRcvQueueCreation db . fst . snd
+    forM_ rs $ \((rcvId, _), r) -> logServer "<--" c srv rcvId $ either (("DEL error: " <>) . bshow) (const "DEL OK") r
+  where
+    deleteQueues_ smp delQs = L.zip delQs <$> deleteSMPQueues smp NRMBackground (L.map (\(rcvId, (_, pk)) -> (rcvId, pk)) delQs)
 
 -- This is only used in background
 sendAgentMessage :: AgentClient -> SndQueue -> MsgFlags -> ByteString -> AM (Maybe SMPServer)
