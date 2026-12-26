@@ -75,7 +75,7 @@ import Simplex.Messaging.Server.QueueStore.STM (STMQueueStore (..), setStoreLog)
 import Simplex.Messaging.Server.QueueStore.Types
 import Simplex.Messaging.Server.Reports
 import Simplex.Messaging.Server.Stats (ServerStats (fromTime, qBlockedDay), ServerStatsData (_fromTime, _qBlockedDay), getServerStatsData, setServerStats)
-import Simplex.Messaging.Server.StoreLog (StoreLogRecord (..), closeStoreLog)
+import Simplex.Messaging.Server.StoreLog (StoreLogRecord (..), closeStoreLog, openWriteStoreLog, storeLogFilePath)
 import Simplex.Messaging.Server.Web (EmbeddedContent (..))
 import Simplex.Messaging.Server.Web.Reports
 import Simplex.Messaging.SystemTime
@@ -116,6 +116,7 @@ reportsTests = do
   it "should retry webhook calls until they are accepted" $ withMsgStore testSMTStoreConfig testWebhookRetries
   it "should retry webhook calls while the receiver is down" $ withMsgStore testSMTStoreConfig testWebhookReceiverDown
   it "should retry webhook calls that time out" $ withMsgStore testSMTStoreConfig testWebhookTimeout
+  it "should save the unsent mark of a report again before its webhook call" testUnsentMarkRetry
   it "should continue webhook calls after restart with store log" $ testWebhookRestart withStoreLog
   describe "memory store" $ do
     storeTests testSMTStoreConfig
@@ -918,6 +919,28 @@ testWebhookTimeout st = do
       nextCall calls `shouldReturn` call
       noMoreCalls calls
   unsentReport st `shouldReturn` Nothing
+
+testUnsentMarkRetry :: HasTestEnv => IO ()
+testUnsentMarkRetry = withStoreLog $ \st -> do
+  g <- C.newRandom
+  (q, _) <- newQueue st g 1
+  reportId <- addReport st q (testLink 1) $ queueReport Nothing "mark saved again" 1000
+  Just sl <- readTVarIO $ storeLog $ queueStore st
+  closeStoreLog sl
+  withWebhookReceiver [] $ \cfg calls -> do
+    wh@ReportWebhook {unmarkedReports} <- newReportWebhook cfg
+    completeReport st (Just wh) reportId
+    readTVarIO unmarkedReports `shouldReturn` S.singleton reportId
+    withAsync (runReportWebhook wh st) $ \_ -> do
+      noMoreCalls calls
+      readTVarIO unmarkedReports `shouldReturn` S.singleton reportId
+      openWriteStoreLog True (storeLogFilePath sl) >>= setStoreLog (queueStore st)
+      nextCall calls `shouldReturn` webhookCall (reportJson reportId "other" "mark saved again" False "1970-01-01T00:16:40Z" [linkJson $ testLink 1])
+      noMoreCalls calls
+    readTVarIO unmarkedReports `shouldReturn` S.empty
+  unsentReport st `shouldReturn` Nothing
+  logLines <- B.lines <$> B.readFile (storeLogFilePath sl)
+  drop (length logLines - 2) logLines `shouldBe` ["RUNSENT " <> strEncode reportId, "RSENT " <> strEncode reportId]
 
 testWebhookRestart :: forall s. (HasTestEnv, MsgStoreClass s) => (forall a. (s -> IO a) -> IO a) -> IO ()
 testWebhookRestart withStore = do

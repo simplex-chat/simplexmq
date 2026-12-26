@@ -33,6 +33,7 @@ module Simplex.Messaging.Server.Web.Reports
     reportsMiddleware,
     processAdminCommand,
     processReport,
+    completeReport,
     allowRequest,
     maxShownQueues,
     maxReportLinks,
@@ -71,6 +72,8 @@ import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
 import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, fromMaybe, isJust)
+import Data.Set (Set)
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeUtf8', encodeUtf8)
@@ -129,7 +132,8 @@ data ReportWebhook = ReportWebhook
     webhookManager :: HC.Manager,
     retryInterval :: RetryInterval,
     webhookTimeout :: Int,
-    reportSaved :: TMVar ()
+    reportSaved :: TMVar (),
+    unmarkedReports :: TVar (Set QueueReportId)
   }
 
 newtype SessionToken = SessionToken ByteString
@@ -257,7 +261,8 @@ newReportWebhook ReportWebhookConfig {webhookUrl, webhookAuth, retryInterval, we
           }
   webhookManager <- HC.newManager tlsManagerSettings
   reportSaved <- newEmptyTMVarIO
-  pure ReportWebhook {webhookRequest, webhookManager, retryInterval, webhookTimeout, reportSaved}
+  unmarkedReports <- newTVarIO S.empty
+  pure ReportWebhook {webhookRequest, webhookManager, retryInterval, webhookTimeout, reportSaved, unmarkedReports}
 
 sessionTTL :: Int64
 sessionTTL = 43200
@@ -585,18 +590,31 @@ processReport srvIdentity st webhook_ ReportRequest {links, reason, comment} = d
         Left _ -> pure RRBusy
 
 completeReport :: forall s. MsgStoreClass s => s -> Maybe ReportWebhook -> QueueReportId -> IO ()
-completeReport st webhook_ rId = forM_ webhook_ $ \ReportWebhook {reportSaved} ->
+completeReport st webhook_ rId = forM_ webhook_ $ \ReportWebhook {reportSaved, unmarkedReports} -> do
   setReportSent @(StoreQueue s) (queueStore st) rId False >>= \case
-    Right () -> atomically $ void $ tryPutTMVar reportSaved ()
-    Left e -> logError $ "report webhook: report " <> safeDecodeUtf8 (strEncode rId) <> " not marked unsent, " <> tshow e
+    Right () -> pure ()
+    Left e -> do
+      logUnmarkedReport rId e
+      atomically $ modifyTVar' unmarkedReports $ S.insert rId
+  atomically $ void $ tryPutTMVar reportSaved ()
+
+logUnmarkedReport :: QueueReportId -> ErrorType -> IO ()
+logUnmarkedReport rId e = logError $ "report webhook: report " <> safeDecodeUtf8 (strEncode rId) <> " not marked unsent, " <> tshow e
 
 reportsWebThreads :: MsgStoreClass s => ReportsWeb -> s -> [IO ()]
 reportsWebThreads w st = maybe [] (\wh -> [runReportWebhook wh st]) $ reportWebhook w
 
 runReportWebhook :: forall s. MsgStoreClass s => ReportWebhook -> s -> IO ()
-runReportWebhook wh@ReportWebhook {retryInterval, reportSaved} st = forever $ unsentReport >>= maybe (atomically $ takeTMVar reportSaved) sendReport
+runReportWebhook wh@ReportWebhook {retryInterval, reportSaved, unmarkedReports} st = forever $ do
+  readTVarIO unmarkedReports >>= mapM_ markUnsent
+  unsentReport >>= maybe (atomically $ takeTMVar reportSaved) sendReport
   where
     qs = queueStore st
+    markUnsent rId =
+      withRetryInterval retryInterval $ \_ loop ->
+        setReportSent @(StoreQueue s) qs rId False >>= \case
+          Right () -> atomically $ modifyTVar' unmarkedReports $ S.delete rId
+          Left e -> logUnmarkedReport rId e >> loop
     unsentReport =
       withRetryInterval retryInterval $ \_ loop ->
         getUnsentReport @(StoreQueue s) qs >>= \case
