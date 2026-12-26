@@ -26,6 +26,10 @@ data SessionCommand
   | ACRemoveFromReports ReportedQueueId
   | ...
 
+data LinkAction
+  = LAReview (Maybe BlockingReason)
+  | LABlock BlockingInfo
+
 data AdminResponse
   = ...
   | ARReport (QueueReportId, QueueReport) [AdminLink] (Maybe Int)
@@ -123,14 +127,18 @@ stateDiagram-v2
   Saving --> Unsent: last link saved, report_webhook set, mark saved; reportSaved filled
   Saving --> Done: last link saved, report_webhook unset
   Saving --> Done: restart before the last link
-  Saving --> Done: mark not saved, error logged
+  Saving --> Done: database write of the mark failed, error logged
+  Saving --> Waking: store log write of the mark failed, error logged
+  Waking --> Unsent: next pass of the worker, after another report
+  Waking --> Unsent: restart, PostgreSQL
+  Waking --> Done: restart, memory store
   Unsent --> Done: call accepted, mark saved
   Unsent --> Unsent: call accepted, mark not saved; the call is sent again
   Unsent --> [*]: report deleted
   Done --> [*]: report deleted
 ```
 
-`Saving` and `Done` are stored as sent; only `Unsent` is stored as unsent.
+`Saving` and `Done` are stored as sent. `Unsent` is stored as unsent. In `Waking`, the report is unsent in memory or in the database, the store log lacks `RUNSENT`, and the worker is not woken for it.
 
 Worker:
 
@@ -213,18 +221,21 @@ Server start, with `report_webhook` set:
 ```mermaid
 flowchart LR
   M[Main.hs] -->|ReportWebhook| W[newReportsWeb]
-  M -->|runReportWebhook| R[runSMPServerEnv further threads]
+  W -->|reportsWebThreads: runReportWebhook| R[runSMPServerEnv further threads]
   R --> A[raceAny_ with the server threads]
-  A -->|thread ends or fails| S[stopServer]
+  A -->|thread ends or fails, other threads cancelled| S[stopServer]
 ```
 
-The worker is not run in maintenance mode, as `raceAny_` is not reached there; an exception of the worker stops the server, as for the other threads.
+The worker is not run in maintenance mode, as `raceAny_` is not reached there; the server stops on an exception of the worker, as on an exception of the other threads.
 
 Store log restore:
 
 ```mermaid
 flowchart LR
   RN[RNEW] --> S[(reports)]
+  RN -->|unsent| US[(unsent reports)]
+  RSE[RSENT] -->|removed| US
+  RUS[RUNSENT] -->|added| US
   RQ[RQUEUE] -->|stored queue| U[update, keep links]
   RQ -->|new queue| P[(pending queues)]
   RL[RLINK] -->|pending queue| F[queue with its first link]
@@ -238,7 +249,8 @@ flowchart LR
   OR --> F
   OR --> A
   OR --> C[counted as new]
-  OD[old RREMOVE, RDELETE] -->|queue left without reports, kept by the old server| P
+  OD[old RREMOVE, RDELETE] --> OX[reports of the queue removed]
+  OX -->|queue left without reports, kept by the old server| P
   E[end of log] -->|each pending queue| O[report of the operator dated statusAt]
 ```
 
@@ -299,7 +311,7 @@ RSENT <rId>
 RUNSENT <rId>
 ```
 
-An `RNEW` record without `admin` is a report of a person. A new report is logged as `RNEW` without `unsent`; `RUNSENT` follows its last link. A report of `RNEW` without `unsent`, or of the old `REPORT`, is restored as sent. Compaction writes `unsent` for unsent reports, and `RLAST` with the last report ID of the server when that ID is above all written report and status IDs; at the restore, the next report ID is raised above it. The export from PostgreSQL writes the last value of the sequence the same way, and at the import the sequence is set above it. `REPORT`, `RREMOVE` and `RDELETE` are read from old store logs only, with the meaning they had on the old server.
+An `RNEW` record without `admin` is a report of a person. A new report is logged as `RNEW` without `unsent`; `RUNSENT` follows its last link. A report of `RNEW` without `unsent`, or of the old `REPORT`, is restored as sent. At compaction, `unsent` is written for unsent reports, and `RLAST` with the last report ID of the server when that ID is above all written report and status IDs; at the restore, the next report ID is raised above it. At the export from PostgreSQL, the last value of the sequence is written the same way, and at the import the sequence is set above it. `REPORT`, `RREMOVE` and `RDELETE` are read from old store logs only, with the meaning they had on the old server.
 
 ## 5. Database
 
@@ -329,7 +341,7 @@ Migration `20261225_operator_reports`:
 
 ```mermaid
 flowchart TD
-  A[add from_admin] --> B[report of the operator for each reported queue without reports]
+  A[add from_admin] --> B[report of the operator for each reported queue without reports, dated status_at; its status_report_id set to that report, report_count + 1]
   B --> C[create queue_report_queues, one link for each row of queue_reports]
   C --> D[drop queue_reports.reported_queue_id]
   D --> E[add last_report_id, set to the newest link, add the foreign key]
@@ -353,7 +365,7 @@ Migration `20261226_report_webhook` adds `webhook_sent` and its index; existing 
 
 A new reported queue is inserted with `last_report_id` 0, and it is set by its first link in the same transaction. With each added link, `last_report_id` is set; with the deletion of a report, it is set to the newest remaining link of each of its queues, or a queue left without links is deleted.
 
-Locks, in this order: the row of `queue_reports` (`FOR UPDATE`) when a report is linked to a further queue or deleted, then the rows of `reported_queues`. With the deletion of a report, only the queues whose links were deleted are adjusted. Under the limit of 200 links, a report left without links is deleted only when no other transaction holds that report (`SKIP LOCKED`).
+Locks, in this order: the row of `msg_queues` of the queue when a report is added to it or linked to it; the row of `queue_reports` (`FOR UPDATE`) when a report is linked to a further queue or deleted; then the rows of `reported_queues`. With the deletion of a report, only the queues whose links were deleted are adjusted. Under the limit of 200 links, a report left without links is deleted only when no other transaction holds that report (`SKIP LOCKED`).
 
 At the import from a store log, the identity of `queue_reports` is set above every report ID and every `status_report_id`.
 
@@ -361,7 +373,7 @@ At the import from a store log, the identity of `queue_reports` is set above eve
 
 | Module | Change |
 |---|---|
-| `QueueStore.hs` | `fromAdmin`, its store log encoding, `checkAdminReport`; `addStoredReport` returns `NonEmpty`; `isBlockedQueue` removed |
+| `QueueStore.hs` | `fromAdmin`, its store log encoding, `checkAdminReport`; `droppedReport` in place of `addStoredReport`; `isNewReport` exported; `isBlockedQueue` removed |
 | `QueueStore/Types.hs` | `addQueueReport`, `addAdminReport`, `getReport`, `getReportReason`, `deleteQueueReport`, `removeFromReports`, `getUnsentReport`, `setReportSent`; `addReviewedQueue` and `deleteQueueReports` removed |
 | `QueueStore/STM.hs` | reports and links, deletion rules, restore of pending queues, next report number, `unsentReports` |
 | `QueueStore/Postgres.hs` | `queue_report_queues`, `from_admin`, `last_report_id`, `webhook_sent`, deletion rules, import and export |
@@ -369,10 +381,10 @@ At the import from a store log, the identity of `queue_reports` is set above eve
 | `StoreLog.hs` | `RNEW` with `unsent`, `RLINK`, `RDROP`, `RUNLINK`, `RLAST`, `RSENT` and `RUNSENT` records |
 | `StoreLog/ReadWrite.hs` | reports and links, pending queues during restore, old `REPORT` counted as new |
 | `Server.hs` | further threads of `runSMPServerEnv` |
-| `Server/Main.hs` | import and export of reports and links; webhook settings, the worker as a further thread; empty port |
+| `Server/Main.hs` | import and export of reports and links; webhook settings, the threads of the reports page as further threads; empty port |
 | `Main/Init.hs` | webhook settings as comments |
 | `Names/HttpResolver.hs` | `authHeader` exported |
-| `Web/Reports.hs` | one report for each form, `getReport`, `addLinks` and `block` with links and comment, `deleteReport` with a report ID, `removeFromReports`, `reportReason`, comment length, limit of 20 links; `ReportWebhook`, `completeReport`, worker, request, `reportedLinkState` |
+| `Web/Reports.hs` | one report for each form, `getReport`, `addLinks` and `block` with links and comment, `deleteReport` with a report ID, `removeFromReports`, `reportReason`, comment length, limit of 20 links; `ReportWebhook`, `completeReport`, worker, `reportsWebThreads`, request, `reportedLinkState`; `LinkAction` for Review and Block of admin links |
 | `admin.js` | Reason and Comment fields on Add links, Comment in the Block dialog, preselected Block reason, one request and one report for Review all, Block all and Block selected, report page with Delete report, "Open report" on a queue's page, "Remove from all reports", "Operator" in reports |
 
 ## 7. Tests
@@ -395,13 +407,16 @@ At the import from a store log, the identity of `queue_reports` is set above eve
 | R14 | `testReportLimit`, `testStoreLogRestart`, store log cases of the oldest link above the limit |
 | R15 | `testWebhookCalls`, `testReportWebhook`, `smpServerTestStatic` |
 | R16 | `testWebhookRetries`, `testWebhookReceiverDown`, `testWebhookTimeout`, `testWebhookRestart` in both stores, `testUnsentReports`, `testUnsentReportsRestart` in both stores |
+| Q80 | `testServerThreads` |
+| Q78, D30 | `testReportWebhook` (links typed out of order, a profile that cannot be read) |
 | R17, Q59, Q60 | `testSentMarkMigration`, `testRecordEncoding`, store log cases of old and unsent reports, `testReportWebhook` |
 | R18, Q63 | `testStartInvalidAdminSettings`, `validateUrlSpec` |
 | R19 | `testReportWebhook` |
 | R20 | `testAddLinks`, `testAdminCommands` |
-| R21 | `testWebhookCalls`, `testReportWebhook`, `testWebhookReceiverDown` |
+| R21 | `testWebhookCalls`, `testReportWebhook`, `testWebhookReceiverDown`, `testStartInvalidAdminSettings` (authorization over http), `testWebhookRetries` (redirect) |
+| R22 | `testOldSchemaMigration`, store log cases of old logs |
+| R23 | `testAddLinks`, `testAdminCommands` |
 | Q31 | `testDownMigration` |
-| D9 | `testOldSchemaMigration`, store log cases of old logs |
 | D17, old store logs | store log case of an old report after a status change |
 | Q61 | `testWebhookCalls` |
 | Q62, D31, D37 | `testReportWebhook`, `testWebhookCalls` |
@@ -410,4 +425,4 @@ At the import from a store log, the identity of `queue_reports` is set above eve
 
 ## 8. Order of work
 
-One pull request with these changes and the webhook (D5); the reports changes are committed first, then the numbering fix of D15 and the limit of D16, each in its own commit, then the webhook.
+One pull request with these changes and the webhook (D5): the reports changes, with the numbering fix of D15 and the limit of D16 in commits of their own, then the webhook, then the fixes of the review rounds.

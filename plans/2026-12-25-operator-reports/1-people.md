@@ -103,30 +103,59 @@ sequenceDiagram
 ## 5. Rules
 
 - R1 (U1, U3; D1, D6). A reported queue always has at least one report.
-- R2 (U2; D2). The Block dialog takes its preselected reason from the reports of the link.
+- R2 (U2; D2, D10). In the Block dialog, the reason is preselected from the reports of the link.
 - R3 (U3; D3). Each report has a flag "submitted by operator", `fromAdmin` in the admin JSON.
 - R4 (U1; D4). A link added by the operator gets a report of the operator, dated at the addition.
 - R5 (D13). A report is one submission: one form on `/report`, or one action of the operator; it is linked to every queue it names.
 - R6 (D14). Every block on the admin page adds a report of the operator.
 - R7 (D15). A report added after a restore is new for every queue whose status changed before it.
 - R8 (U4; D17, D18). A report has one or more queues, and a queue can be in several reports; `#report=<id>` shows a report and its links.
-- R9 (D21, D22). "Remove from all reports" on a queue's page removes the queue from all its reports; the reports stay, and a blocked queue stays blocked.
-- R10 (D21, D23). A report is deleted only on its page, for all its queues; a queue left without reports leaves the lists.
+- R9 (D21, D22). With "Remove from all reports" on a queue's page, the queue is removed from all its reports; the reports stay, and a blocked queue stays blocked.
+- R10 (D7, D21, D23). A report is deleted only on its page, for all its queues; a queue left without reports leaves the lists.
 - R11 (D20). A report left without queues by "Remove from all reports" is kept.
 - R12 (D16, D39; Q72). A report has up to 20 links, counted as typed; the links field of Add links has the same limit.
 - R13 (D24). Visible texts call a submission a "report" and mark a report of the operator "Operator".
 - R14 (D25). A report whose last link is removed under the limit of 200 links of a queue is deleted.
-- R15 (U5; D26, D29, D33, D37). Each report gets one webhook call with all its saved links, once all its links are saved; a form without a saved link gets none.
+- R15 (U5; D26, D29, D31, D33, D37). Each report gets one webhook call with all its saved links, once all its links are saved; a form without a saved link gets none.
 - R16 (U6; D27, D28). A call is retried until the receiver accepts it, also after a restart.
 - R17 (U7), pending the answers to Q59 and Q60. Reports saved before the upgrade, or while `report_webhook` is unset, get no call.
 - R18 (D35). Without `report_webhook`, nothing is sent; smp-server does not start with an invalid webhook setting.
-- R19 (D36). Dismiss, Unblock and deletions cause no call.
+- R19 (D36). No call is made for Review in the lists, Dismiss, Unblock or deletions.
 - R20 (U1, U3; D8, D14, D38). A report of the operator has the reason chosen by the operator and an optional comment.
 - R21 (U5; D29, D30, D32, D35). A call holds only the report number, the saved links with their profiles without images, the reason, the comment, the operator mark and the time of the report. The address of the receiver and its authorization are set only by the operator, in the server settings; authorization over http is accepted only to localhost, and redirects are not followed.
+- R22 (U1, U3; D9). At the upgrade, each reported queue without reports gets a report of the operator with the reason Other, dated at its last status change.
+- R23 (U3; D12). A report of the operator is not counted as new.
 
 Behaviour that follows from the recommended answers, built and awaiting confirmation, is in questions.md.
 
-## 6. Core types
+## 6. System design
+
+```mermaid
+flowchart LR
+  P[Person] -->|form| RP["/report page"]
+  O[Operator] -->|actions| AP[admin page]
+  RP --> S[smp-server]
+  AP --> S
+  S --> ST[(reports and reported queues: memory store with store log, or PostgreSQL)]
+  S -->|report complete, report_webhook set| W[webhook worker]
+  W -->|oldest unsent report| ST
+  W -->|POST| R[receiver of the operator]
+  W -->|sent mark| ST
+```
+
+Reports and reported queues depend on each other:
+
+```mermaid
+flowchart LR
+  DR[Delete report] --> RD[report and its links deleted]
+  RD -->|queue left without reports| QD[reported queue deleted, a blocked queue stays blocked]
+  RF[Remove from all reports] --> QR[queue removed from its reports, reported queue deleted]
+  QR -->|report left without links| RK[report kept]
+  LIM[limit of 200 links of a queue] --> LD[one older link of the queue removed]
+  LD -->|report left without links| RD2[report deleted]
+```
+
+## 7. Core types
 
 ```haskell
 data QueueReport = QueueReport
