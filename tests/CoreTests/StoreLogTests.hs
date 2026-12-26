@@ -18,6 +18,8 @@ import qualified Data.ByteString.Char8 as B
 import Data.Either (partitionEithers)
 import qualified Data.List.NonEmpty as L
 import qualified Data.Map.Strict as M
+import Data.Time.Clock (addUTCTime, getCurrentTime, nominalDay)
+import Data.Time.Format (defaultTimeLocale, formatTime)
 import qualified Data.X509 as X
 import qualified Data.X509.Validation as XV
 import SMPClient
@@ -38,6 +40,7 @@ import Simplex.Messaging.Server.StoreLog
 import Simplex.Messaging.SystemTime
 import Simplex.Messaging.Transport (SMPServiceRole (..))
 import Simplex.Messaging.Transport.Credentials (genCredentials)
+import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import Test.Hspec hiding (fit, it)
 import Util
@@ -187,6 +190,20 @@ storeLogTests =
             state = M.fromList [(rId, qr {recipientKeys = newKeys})]
           }
       ]
+
+storeLogBackupTests :: Spec
+storeLogBackupTests =
+  it "should remove old backups by their file names, with and without Z" $ do
+    closeStoreLog =<< openWriteStoreLog False testStoreLogFile
+    ts <- getCurrentTime
+    let backup days z = testStoreLogFile <> "." <> formatTime defaultTimeLocale ("%Y-%m-%dT%H:%M:%S%Q" <> z) (addUTCTime (- days * nominalDay) ts)
+        kept = [backup 30 "", backup 31 "Z", backup 32 ""]
+        removed = [backup 33 "", backup 34 "Z", backup 40 "", backup 41 "Z"]
+    forM_ (kept <> removed) $ \p -> writeFile p ""
+    st <- newMsgStore testSMTStoreConfig
+    closeStoreLog =<< readWriteQueueStore True (mkQueue st) testStoreLogFile (queueStore st)
+    forM_ kept $ \p -> doesFileExist p `shouldReturn` True
+    forM_ removed $ \p -> doesFileExist p `shouldReturn` False
 
 newTestServiceRec :: TVar ChaChaDRG -> IO ServiceRec
 newTestServiceRec g = do

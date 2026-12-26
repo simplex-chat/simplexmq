@@ -50,7 +50,7 @@ import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.Functor (($>))
-import Data.List (sort, stripPrefix)
+import Data.List (sortOn, stripPrefix)
 import Data.List.NonEmpty (NonEmpty)
 import Data.Maybe (mapMaybe)
 import qualified Data.Text as T
@@ -378,21 +378,22 @@ readWriteStoreLog readStore writeStore f st =
 removeStoreLogBackups :: FilePath -> IO ()
 removeStoreLogBackups f = do
   ts <- getCurrentTime
-  times <- sort . mapMaybe backupPathTime <$> listDirectory (takeDirectory f)
+  backups <- sortOn fst . mapMaybe backupPathTime <$> listDirectory (takeDirectory f)
   let new = addUTCTime (- nominalDay) ts
       old = addUTCTime (- oldBackupTTL) ts
-      times1 = filter (< new) times -- exclude backups newer than 24 hours
-      times2 = take (length times1 - minOldBackups) times1 -- keep 3 backups older than 24 hours
-      toDelete = filter (< old) times2 -- remove all backups older than 21 day
-  mapM_ (removeFile . backupPath) toDelete
+      backups1 = filter ((< new) . fst) backups -- exclude backups newer than 24 hours
+      backups2 = take (length backups1 - minOldBackups) backups1 -- keep 3 backups older than 24 hours
+      toDelete = map snd $ filter ((< old) . fst) backups2 -- remove all backups older than 21 day
+  mapM_ removeFile toDelete
   when (length toDelete > 0) $ do
     putStrLn $ "Removed " <> show (length toDelete) <> " backups:"
-    mapM_ (putStrLn . backupPath) toDelete
+    mapM_ putStrLn toDelete
   where
-    backupPathTime :: FilePath -> Maybe UTCTime
-    backupPathTime = iso8601ParseM <=< stripPrefix backupPathPfx
-    backupPath :: UTCTime -> FilePath
-    backupPath ts = f <> "." <> iso8601Show ts
+    backupPathTime :: FilePath -> Maybe (UTCTime, FilePath)
+    backupPathTime p = do
+      s <- stripPrefix backupPathPfx p
+      t <- iso8601ParseM s
+      pure (t, f <> "." <> s)
     backupPathPfx = takeFileName f <> "."
     minOldBackups = 3
     oldBackupTTL = 21 * nominalDay
