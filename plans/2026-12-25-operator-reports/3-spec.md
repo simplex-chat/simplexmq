@@ -138,7 +138,7 @@ stateDiagram-v2
   Done --> [*]: report deleted
 ```
 
-`Saving` and `Done` are stored as sent. `Unsent` is stored as unsent. In `Marking`, the report ID is in `unmarkedReports`, and the worker saves the mark before its next call. A mark that `setReportSent` returns as `Left` is saved in neither store: in the memory store, the set of unsent reports is changed only after the store log write; in PostgreSQL, the transaction is rolled back, and a failed write of its store log is only logged.
+`Saving` and `Done` are stored as sent. `Unsent` is stored as unsent. In `Marking`, the report ID is in `unmarkedReports`, and the worker saves the mark before its next call. A mark that `setReportSent` returns as `Left` is saved in neither the memory store nor PostgreSQL: in the memory store, the set of unsent reports is changed only after the store log write; in PostgreSQL, the transaction is rolled back, and a failed write of its store log is only logged.
 
 Worker:
 
@@ -321,7 +321,7 @@ RSENT <rId>
 RUNSENT <rId>
 ```
 
-An `RNEW` record without `admin` is a report of a person. A new report is logged as `RNEW` without `unsent`; `RUNSENT` follows its last link. A report of `RNEW` without `unsent`, or of the old `REPORT`, is restored as sent. At compaction, `unsent` is written for unsent reports, `RLAST` with the last report ID of the server when that ID is above all written report and status IDs, and `RQLAST` with the last reported queue number when it is above all written reported queue numbers; at the restore, the next report ID and the next reported queue number are raised above them. At the export from PostgreSQL, the last values of the sequences of `queue_reports` and `reported_queues` are written the same way. At the import, reports keep their IDs and reported queues keep their numbers; the sequence of `queue_reports` is set above the last report ID, and the sequence of `reported_queues` above the last reported queue number. `REPORT`, `RREMOVE` and `RDELETE` are read from old store logs only, with the meaning they had on the old server.
+An `RNEW` record without `admin` is a report of a person. A new report is logged as `RNEW` without `unsent`; `RUNSENT` follows its last link. A report of `RNEW` without `unsent`, or of the old `REPORT`, is restored as sent. At compaction, `unsent` is written for unsent reports, `RLAST` with the last report ID of the server when that ID is above all written report and status IDs, and `RQLAST` with the last reported queue number when it is above all written reported queue numbers; at the restore, the next report ID and the next reported queue number are raised above them. At the export from PostgreSQL, the last values of the sequences of `queue_reports` and `reported_queues` are written the same way. At the import, the IDs of reports and the numbers of reported queues are kept; the sequence of `queue_reports` is set above the last report ID, and the sequence of `reported_queues` above the last reported queue number. `REPORT`, `RREMOVE` and `RDELETE` are read from old store logs only, with the meaning they had on the old server.
 
 ## 5. Database
 
@@ -377,7 +377,7 @@ A new reported queue is inserted with `last_report_id` 0, and it is set by its f
 
 Locks, in this order: the row of `msg_queues` of the queue when a report is added to it or linked to it; the row of `queue_reports` (`FOR UPDATE`) when a report is linked to a further queue or deleted; then the rows of `reported_queues`. With the deletion of a report, only the queues whose links were deleted are adjusted. Under the limit of 200 links, a report left without links is deleted only when no other transaction holds that report (`SKIP LOCKED`).
 
-At the import from a store log, the identity of `queue_reports` is set above every report ID and every `status_report_id`, and reported queues are inserted with their numbers (`OVERRIDING SYSTEM VALUE`), with the identity of `reported_queues` set above every number and the `RQLAST` number.
+At the import from a store log, the identity of `queue_reports` is set above every report ID and every `status_report_id`, and reported queues are inserted with their numbers (`OVERRIDING SYSTEM VALUE`) and with `last_report_id` of their newest link, with the identity of `reported_queues` set above every number and the `RQLAST` number.
 
 ## 6. Changes by module
 
@@ -395,7 +395,7 @@ At the import from a store log, the identity of `queue_reports` is set above eve
 | `Main/Init.hs` | webhook settings as comments |
 | `Names/HttpResolver.hs` | `authHeader` exported |
 | `Web/Reports.hs` | one report for each form, `getReport`, `addLinks` and `block` with links and comment, `deleteReport` with a report ID, `removeFromReports`, `reportReason`, comment length, limit of 20 links; `ReportWebhook`, `completeReport`, worker with the retry of unsent marks, `reportsWebThreads`, request, `reportedLinkState`; `LinkAction` for Review and Block of admin links |
-| `admin.js` | Reason and Comment fields on Add links, Comment in the Block dialog, preselected Block reason, one request and one report for Review all, Block all and Block selected, report page with Delete report, "Open report" on a queue's page, "Remove from all reports", "Operator" in reports |
+| `admin.js` | Reason and Comment fields on Add links, Comment in the Block dialog, preselected Block reason, one request and one report for Review all, Block all and Block selected, report page with the heading "Report" and Delete report, "Open report" on a queue's page, "Remove from all reports", "Operator" in reports |
 
 ## 7. Tests
 
@@ -418,7 +418,7 @@ At the import from a store log, the identity of `queue_reports` is set above eve
 | R15 | `testWebhookCalls`, `testReportWebhook`, `smpServerTestStatic` |
 | R16 | `testWebhookRetries`, `testWebhookReceiverDown`, `testWebhookTimeout`, `testWebhookRestart` in both stores, `testUnsentReports`, `testUnsentReportsRestart` in both stores |
 | Q80 | `testExtraThreadsStop`, `testExtraThreadError`, `testMaintenanceThreads` |
-| Q75 | `testUnsentMarkRetry` in both stores |
+| Q75 | `testUnsentMarkRetryLog`, `testUnsentMarkRetryDB` |
 | Q84, Q41 | `testStoreLogRestart`, `testRecordEncoding`, `testLastReportedQueueExport`, store log cases of removed reported queues |
 | Q58 | store log case of a reported queue above a removed lower number, imported and exported in PostgreSQL |
 | Queue deleted before the first link of its reported queue | store log cases of a DELETE before `RLINK` and before the old `REPORT` |
