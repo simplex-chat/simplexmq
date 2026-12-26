@@ -274,13 +274,19 @@ storeLogTests =
           },
         SLTC
           { name = "keep unsent reports until they are sent",
-            saved = [CreateQueue rId qr, CreateReport 1 False r1, SetReportedQueue rq, LinkReport 1 1, CreateReport 2 False r2, LinkReport 1 2, ReportSent 1],
+            saved = [CreateQueue rId qr, CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, ReportUnsent 1, CreateReport 2 True r2, LinkReport 1 2, ReportUnsent 2, ReportSent 1],
             compacted = [CreateQueue rId qr, CreateReport 1 True r1, CreateReport 2 False r2, SetReportedQueue rq, LinkReport 1 1, LinkReport 1 2, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 2 2],
             state = M.fromList [(rId, qr)]
           },
         SLTC
-          { name = "delete unsent report",
-            saved = [CreateQueue rId qr, CreateReport 1 False r1, SetReportedQueue rq, LinkReport 1 1, CreateReport 2 False r2, LinkReport 1 2, RemoveReport 2],
+          { name = "keep report without unsent mark as sent",
+            saved = [CreateQueue rId qr, CreateQueue rId' qr', CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, SetReportedQueue rq', LinkReport 2 1],
+            compacted = createQueues <> [CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1, SetReportedQueue rq', LinkReport 2 1, SetReportStatus 2 RSNew (RoundedSystemTime 1000) 0 1 1],
+            state = M.fromList [(rId, qr), (rId', qr')]
+          },
+        SLTC
+          { name = "delete report before its unsent mark",
+            saved = [CreateQueue rId qr, CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, ReportUnsent 1, CreateReport 2 True r2, LinkReport 1 2, RemoveReport 2, ReportUnsent 2],
             compacted = [CreateQueue rId qr, LastReportId 2, CreateReport 1 False r1, SetReportedQueue rq, LinkReport 1 1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
             state = M.fromList [(rId, qr)]
           },

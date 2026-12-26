@@ -27,7 +27,6 @@ module Simplex.Messaging.Server.Web.Reports
     newReportsWeb,
     newReportWebhook,
     runReportWebhook,
-    reportWebhookDelay,
     reportWebhookRetryInterval,
     reportsMiddleware,
     processAdminCommand,
@@ -69,11 +68,10 @@ import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
 import qualified Data.Map.Strict as M
-import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
+import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeUtf8', encodeUtf8)
-import Data.Time.Clock.System (SystemTime (..), getSystemTime)
 import Data.Word (Word16, Word8)
 import GHC.TypeLits (KnownNat)
 import qualified Network.HTTP.Client as HC
@@ -100,7 +98,7 @@ import Simplex.Messaging.Server.Web (render)
 import Simplex.Messaging.SystemTime
 import Simplex.Messaging.TMap (TMap)
 import qualified Simplex.Messaging.TMap as TM
-import Simplex.Messaging.Util (bshow, catchOwn', eitherToMaybe, safeDecodeUtf8, threadDelay', tshow, ($>>=))
+import Simplex.Messaging.Util (bshow, catchOwn', eitherToMaybe, safeDecodeUtf8, tshow, ($>>=))
 import System.Timeout (timeout)
 
 data ReportsWeb = ReportsWeb
@@ -120,7 +118,6 @@ data ReportsWeb = ReportsWeb
 data ReportWebhookConfig = ReportWebhookConfig
   { webhookUrl :: String,
     webhookAuth :: Maybe RpcAuth,
-    sendDelay :: Int64,
     retryInterval :: RetryInterval
   }
 
@@ -280,9 +277,6 @@ maxNetworkReports = 30
 
 maxCountedClients :: Int
 maxCountedClients = 32768
-
-reportWebhookDelay :: Int64
-reportWebhookDelay = 60
 
 reportWebhookRetryInterval :: RetryInterval
 reportWebhookRetryInterval = RetryInterval {initialInterval = 5000000, increaseAfter = 0, maxInterval = 600000000}
@@ -457,7 +451,9 @@ processAdminCommand w env addr token_ = \case
                 Left e@(AEQuota _) -> pure (reportId_, [(link, e)])
                 Left e -> second ((link, e) :) <$> addLinks reportId_ ls
       when (T.length comment' > maxCommentLength) $ throwE $ AEComment maxCommentLength
-      ARLinkErrors . snd <$> liftIO (addLinks Nothing $ L.toList links)
+      (reportId_, errors) <- liftIO $ addLinks Nothing $ L.toList links
+      liftIO $ mapM_ (completeReport st $ reportWebhook w) reportId_
+      pure $ ARLinkErrors errors
     addLinkReport link reason comment reportId_ status check =
       liftIO (getContactQueue srvIdentity st link) >>= \case
         Right qr@(q, _) -> do
@@ -474,9 +470,7 @@ processAdminCommand w env addr token_ = \case
         Left e -> throwE $ AEStore e
     addOperatorReport q link reason comment reportId_ status = do
       ts <- liftIO getSystemSeconds
-      let report = QueueReport {reason, comment, reportedAt = ts, fromAdmin = True}
-      reportId <- storeResult $ addAdminReport qs q link (maybe (Left (report, isNothing $ reportWebhook w)) Right reportId_) status ts
-      reportId <$ when (isNothing reportId_) (liftIO $ notifyWebhook $ reportWebhook w)
+      storeResult $ addAdminReport qs q link (maybe (Left QueueReport {reason, comment, reportedAt = ts, fromAdmin = True}) Right reportId_) status ts
     checkReviewed (q, _) = do
       list_ <- fmap reportList <$> recipientReportedQueue (recipientId q)
       forM_ list_ $ \l -> when (l `elem` [RLBlocked, RLReview]) $ throwE $ AEList l
@@ -560,7 +554,7 @@ processReport srvIdentity st webhook_ ReportRequest {links, reason, comment} = d
   reportedAt <- getSystemSeconds
   let report = QueueReport {reason, comment, reportedAt, fromAdmin = False}
   (responses, (_, reportId_)) <- runStateT (forM links $ \l -> (l,) <$> reportLink report l) (M.empty, Nothing)
-  when (isJust reportId_) $ notifyWebhook webhook_
+  mapM_ (completeReport st webhook_) reportId_
   pure responses
   where
     reportLink report l =
@@ -572,17 +566,20 @@ processReport srvIdentity st webhook_ ReportRequest {links, reason, comment} = d
           modify' $ first $ M.insert rId response
           lift $ updateReportedLink st q l $> response
     addReport report q l =
-      gets snd >>= lift . addQueueReport (queueStore st) q l . maybe (Left (report, isNothing webhook_)) Right >>= \case
+      gets snd >>= lift . addQueueReport (queueStore st) q l . maybe (Left report) Right >>= \case
         Right reportId -> modify' (second $ const $ Just reportId) $> RRAccepted
         Left AUTH -> pure RRNotHosted
         Left (BLOCKED BlockingInfo {reason = blockingReason}) -> pure $ RRBlocked blockingReason
         Left _ -> pure RRBusy
 
-notifyWebhook :: Maybe ReportWebhook -> IO ()
-notifyWebhook = mapM_ $ \ReportWebhook {reportSaved} -> atomically $ void $ tryPutTMVar reportSaved ()
+completeReport :: forall s. MsgStoreClass s => s -> Maybe ReportWebhook -> QueueReportId -> IO ()
+completeReport st webhook_ rId = forM_ webhook_ $ \ReportWebhook {reportSaved} ->
+  setReportSent @(StoreQueue s) (queueStore st) rId False >>= \case
+    Right () -> atomically $ void $ tryPutTMVar reportSaved ()
+    Left e -> logError $ "report webhook: report " <> safeDecodeUtf8 (strEncode rId) <> " not marked unsent, " <> tshow e
 
 runReportWebhook :: forall s. MsgStoreClass s => ReportWebhook -> s -> IO ()
-runReportWebhook wh@ReportWebhook {webhookConfig = ReportWebhookConfig {sendDelay, retryInterval}, reportSaved} st = forever $ unsentReport >>= sendReport
+runReportWebhook wh@ReportWebhook {webhookConfig = ReportWebhookConfig {retryInterval}, reportSaved} st = forever $ unsentReport >>= sendReport
   where
     qs = queueStore st
     unsentReport =
@@ -591,9 +588,7 @@ runReportWebhook wh@ReportWebhook {webhookConfig = ReportWebhookConfig {sendDela
           Right (Just r) -> pure r
           Right Nothing -> atomically (takeTMVar reportSaved) >> unsentReport
           Left e -> logError ("report webhook: " <> tshow e) >> loop
-    sendReport (rId, RoundedSystemTime t) = do
-      MkSystemTime now ns <- getSystemTime
-      threadDelay' $ (t + sendDelay - now) * 1000000 - fromIntegral ns `div` 1000
+    sendReport rId =
       withRetryInterval retryInterval $ \_ loop ->
         (runExceptT (callWebhook rId) `catchOwn'` (pure . Left . tshow)) >>= \case
           Right () -> pure ()
@@ -602,7 +597,7 @@ runReportWebhook wh@ReportWebhook {webhookConfig = ReportWebhookConfig {sendDela
     sendCall rId (r, rqs) = do
       queues <- mapM (storeResult . webhookQueue st) rqs
       ExceptT $ postWebhook wh $ webhookBody rId r queues
-      storeResult $ setReportSent @(StoreQueue s) qs rId
+      storeResult $ setReportSent @(StoreQueue s) qs rId True
     storeResult :: IO (Either ErrorType a) -> ExceptT Text IO a
     storeResult = withExceptT tshow . ExceptT
 

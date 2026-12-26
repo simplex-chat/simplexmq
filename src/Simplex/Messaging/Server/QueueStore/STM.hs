@@ -403,13 +403,13 @@ instance StoreQueueClass q => QueueStoreClass q (STMQueueStore q) where
         SRecipientService -> serviceRcvQueues
         SNotifierService -> serviceNtfQueues
 
-  addQueueReport :: STMQueueStore q -> q -> ContactLink -> Either (QueueReport, Bool) QueueReportId -> IO (Either ErrorType QueueReportId)
+  addQueueReport :: STMQueueStore q -> q -> ContactLink -> Either QueueReport QueueReportId -> IO (Either ErrorType QueueReportId)
   addQueueReport st sq link r_ =
     withLock' (reportsLock st) "addQueueReport" $
       withQueueStatus checkNotBlocked (queueRec sq) (\qr -> storeReport st sq qr link r_)
         $>>= \(created_, rqId, rq_, rId) -> rId <$$ withLog "addQueueReport" st (\s -> logAddedReport s created_ rq_ rqId rId)
 
-  addAdminReport :: STMQueueStore q -> q -> ContactLink -> Either (QueueReport, Bool) QueueReportId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType QueueReportId)
+  addAdminReport :: STMQueueStore q -> q -> ContactLink -> Either QueueReport QueueReportId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType QueueReportId)
   addAdminReport st sq link r_ status ts =
     withLock' (reportsLock st) "addAdminReport" $
       withQueueStatus (checkAdminReport status) (queueRec sq) add
@@ -493,29 +493,29 @@ instance StoreQueueClass q => QueueStoreClass q (STMQueueStore q) where
       atomically (unlinkReportedQueue st rqId)
         $>> withLog "removeFromReports" st (`logRemoveFromReports` rqId)
 
-  getUnsentReport :: STMQueueStore q -> IO (Either ErrorType (Maybe (QueueReportId, SystemSeconds)))
+  getUnsentReport :: STMQueueStore q -> IO (Either ErrorType (Maybe QueueReportId))
   getUnsentReport st = Right <$> atomically oldestUnsent
     where
       oldestUnsent =
         S.minView <$> readTVar (unsentReports st) >>= \case
           Nothing -> pure Nothing
           Just (rId, rIds) ->
-            TM.lookup rId (storedReports st) >>= \case
-              Just (QueueReport {reportedAt}, _) -> pure $ Just (rId, reportedAt)
-              Nothing -> writeTVar (unsentReports st) rIds >> oldestUnsent
+            TM.member rId (storedReports st) >>= \case
+              True -> pure $ Just rId
+              False -> writeTVar (unsentReports st) rIds >> oldestUnsent
 
-  setReportSent :: STMQueueStore q -> QueueReportId -> IO (Either ErrorType ())
-  setReportSent st rId =
+  setReportSent :: STMQueueStore q -> QueueReportId -> Bool -> IO (Either ErrorType ())
+  setReportSent st rId sent =
     withLock' (reportsLock st) "setReportSent" $ do
-      atomically $ modifyTVar' (unsentReports st) $ S.delete rId
-      withLog "setReportSent" st (`logReportSent` rId)
+      atomically $ modifyTVar' (unsentReports st) $ if sent then S.delete rId else S.insert rId
+      withLog "setReportSent" st $ \s -> logReportSent s rId sent
 
-storeReport :: StoreQueueClass q => STMQueueStore q -> q -> QueueRec -> ContactLink -> Either (QueueReport, Bool) QueueReportId -> STM (Either ErrorType (Maybe (QueueReport, Bool), ReportedQueueId, Maybe ReportedQueue, QueueReportId))
+storeReport :: StoreQueueClass q => STMQueueStore q -> q -> QueueRec -> ContactLink -> Either QueueReport QueueReportId -> STM (Either ErrorType (Maybe QueueReport, ReportedQueueId, Maybe ReportedQueue, QueueReportId))
 storeReport st sq qr link = \case
-  Left created@(r, sent) -> do
+  Left r -> do
     rId <- (+ 1) <$> readTVar (lastQueueReportId st)
-    restoreReport st rId sent r
-    Right <$> linkQueue (Just created) rId r
+    restoreReport st rId True r
+    Right <$> linkQueue (Just r) rId r
   Right rId ->
     TM.lookup rId (storedReports st) >>= \case
       Just (r, _) -> Right <$> linkQueue Nothing rId r

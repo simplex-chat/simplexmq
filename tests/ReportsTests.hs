@@ -245,16 +245,16 @@ reportQueues :: forall s. MsgStoreClass s => s -> QueueReportId -> IO (Maybe (Qu
 reportQueues st reportId = fmap (fmap (map (\ReportedQueue {reportedQueueId} -> reportedQueueId))) <$> storeResult (getReport @(StoreQueue s) (queueStore st) reportId)
 
 addReport :: MsgStoreClass s => s -> StoreQueue s -> ContactLink -> QueueReport -> IO QueueReportId
-addReport st q l = addNewReport st q l True
+addReport st q l = storeResult . addQueueReport (queueStore st) q l . Left
 
-addNewReport :: MsgStoreClass s => s -> StoreQueue s -> ContactLink -> Bool -> QueueReport -> IO QueueReportId
-addNewReport st q l sent r = storeResult $ addQueueReport (queueStore st) q l $ Left (r, sent)
+addUnsentReport :: MsgStoreClass s => s -> StoreQueue s -> ContactLink -> QueueReport -> IO QueueReportId
+addUnsentReport st q l r = addReport st q l r >>= \rId -> rId <$ markSent st rId False
 
-unsentReport :: forall s. MsgStoreClass s => s -> IO (Maybe (QueueReportId, SystemSeconds))
+unsentReport :: forall s. MsgStoreClass s => s -> IO (Maybe QueueReportId)
 unsentReport st = storeResult $ getUnsentReport @(StoreQueue s) (queueStore st)
 
-markSent :: forall s. MsgStoreClass s => s -> QueueReportId -> IO ()
-markSent st = storeResult . setReportSent @(StoreQueue s) (queueStore st)
+markSent :: forall s. MsgStoreClass s => s -> QueueReportId -> Bool -> IO ()
+markSent st rId = storeResult . setReportSent @(StoreQueue s) (queueStore st) rId
 
 addReport_ :: MsgStoreClass s => s -> StoreQueue s -> ContactLink -> QueueReport -> IO ()
 addReport_ st q l = void . addReport st q l
@@ -263,7 +263,7 @@ linkReport :: MsgStoreClass s => s -> StoreQueue s -> ContactLink -> QueueReport
 linkReport st q l reportId = storeResult (addQueueReport (queueStore st) q l $ Right reportId) `shouldReturn` reportId
 
 addOperatorReport :: MsgStoreClass s => s -> StoreQueue s -> ContactLink -> Maybe BlockingReason -> ReportStatus -> Int64 -> IO QueueReportId
-addOperatorReport st q l reason status t = storeResult $ addAdminReport (queueStore st) q l (Left (adminReport reason t, True)) status (seconds t)
+addOperatorReport st q l reason status t = storeResult $ addAdminReport (queueStore st) q l (Left $ adminReport reason t) status (seconds t)
 
 addLink :: ContactLink -> Maybe BlockingReason -> Text -> SessionCommand
 addLink l = ACAddLinks (l :| [])
@@ -333,7 +333,8 @@ testRecordEncoding = do
           RemoveReport 4,
           RemoveFromReports 5,
           LastReportId 7,
-          ReportSent 7
+          ReportSent 7,
+          ReportUnsent 8
         ]
   forM_ records $ \r -> do
     let s = strEncode r
@@ -357,6 +358,7 @@ testRecordEncoding = do
         Right (CreateReport rId sent' r) -> (rId, sent', r) `shouldBe` (reportId, sent, report)
         r -> expectationFailure $ "unexpected record " <> either id (B.unpack . strEncode) r
   strEncode (ReportSent 9) `shouldBe` "RSENT 9"
+  strEncode (ReportUnsent 9) `shouldBe` "RUNSENT 9"
   strEncode (LinkReport 5 7) `shouldBe` "RLINK 5 7"
   strEncode (RemoveReport 7) `shouldBe` "RDROP 7"
   strEncode (RemoveFromReports 5) `shouldBe` "RUNLINK 5"
@@ -534,16 +536,16 @@ testReportLists st = do
   (q3, _) <- newQueue st g 3
   (sameQueue, _) <- storeResult $ getQueueRec st SRecipient $ recipientId q3
   void $ storeResult $ deleteQueue st sameQueue
-  addQueueReport qs q3 (testLink 3) (Left (queueReport Nothing "deleted queue" 1070, True)) `shouldReturn` Left AUTH
-  addAdminReport qs q3 (testLink 3) (Left (adminReport Nothing 1070, True)) RSReview (seconds 1070) `shouldReturn` Left AUTH
-  addAdminReport qs q3 (testLink 3) (Left (adminReport (Just BRSpam) 1070, True)) (RSBlocked BRSpam) (seconds 1070) `shouldReturn` Left AUTH
+  addQueueReport qs q3 (testLink 3) (Left $ queueReport Nothing "deleted queue" 1070) `shouldReturn` Left AUTH
+  addAdminReport qs q3 (testLink 3) (Left $ adminReport Nothing 1070) RSReview (seconds 1070) `shouldReturn` Left AUTH
+  addAdminReport qs q3 (testLink 3) (Left $ adminReport (Just BRSpam) 1070) (RSBlocked BRSpam) (seconds 1070) `shouldReturn` Left AUTH
   recipientReportedQueue st (recipientId q3) `shouldReturn` Nothing
   (q4, qr4) <- newQueue st g 4
   let info = withoutNotice BRSpam
       rId4 = recipientId q4
   storeResult $ blockQueue qs q4 info
-  addQueueReport qs q4 (testLink 4) (Left (queueReport Nothing "blocked queue" 1080, True)) `shouldReturn` Left (BLOCKED info)
-  addAdminReport qs q4 (testLink 4) (Left (adminReport Nothing 1080, True)) RSReview (seconds 1080) `shouldReturn` Left (BLOCKED info)
+  addQueueReport qs q4 (testLink 4) (Left $ queueReport Nothing "blocked queue" 1080) `shouldReturn` Left (BLOCKED info)
+  addAdminReport qs q4 (testLink 4) (Left $ adminReport Nothing 1080) RSReview (seconds 1080) `shouldReturn` Left (BLOCKED info)
   recipientReportedQueue st rId4 `shouldReturn` Nothing
   void $ addOperatorReport st q4 (testLink 4) (Just BRSpam) (RSBlocked BRSpam) 1090
   rq4 <- reportedQueueIdOf st rId4
@@ -732,21 +734,24 @@ testUnsentReports st = do
   (q3, _) <- newQueue st g 3
   let qs = queueStore st
   unsentReport st `shouldReturn` Nothing
-  sentId <- addNewReport st q1 (testLink 1) True $ queueReport Nothing "sent" 1000
+  sentId <- addReport st q1 (testLink 1) $ queueReport Nothing "sent" 1000
   unsentReport st `shouldReturn` Nothing
-  formId <- addNewReport st q1 (testLink 1) False $ queueReport (Just BRSpam) "form" 1001
+  formId <- addReport st q1 (testLink 1) $ queueReport (Just BRSpam) "form" 1001
+  unsentReport st `shouldReturn` Nothing
   linkReport st q2 (testLink 2) formId
-  operatorId <- storeResult $ addAdminReport qs q3 (testLink 3) (Left (adminReport Nothing 1002, False)) RSReview (seconds 1002)
-  deletedId <- addNewReport st q2 (testLink 2) False $ queueReport Nothing "deleted" 1003
-  laterId <- addNewReport st q1 (testLink 1) False $ queueReport Nothing "later" 1004
+  markSent st formId False
+  operatorId <- addOperatorReport st q3 (testLink 3) Nothing RSReview 1002
+  markSent st operatorId False
+  deletedId <- addUnsentReport st q2 (testLink 2) $ queueReport Nothing "deleted" 1003
+  laterId <- addUnsentReport st q1 (testLink 1) $ queueReport Nothing "later" 1004
   sentId `shouldSatisfy` (< formId)
-  unsentReport st `shouldReturn` Just (formId, seconds 1001)
-  markSent st formId
-  unsentReport st `shouldReturn` Just (operatorId, seconds 1002)
-  markSent st operatorId
+  unsentReport st `shouldReturn` Just formId
+  markSent st formId True
+  unsentReport st `shouldReturn` Just operatorId
+  markSent st operatorId True
   storeResult $ deleteQueueReport @(StoreQueue s) qs deletedId
-  unsentReport st `shouldReturn` Just (laterId, seconds 1004)
-  markSent st laterId
+  unsentReport st `shouldReturn` Just laterId
+  markSent st laterId True
   unsentReport st `shouldReturn` Nothing
   rq1 <- reportedQueueIdOf st $ recipientId q1
   rq2 <- reportedQueueIdOf st $ recipientId q2
@@ -781,7 +786,6 @@ testWebhookConfig port =
   ReportWebhookConfig
     { webhookUrl = "http://127.0.0.1:" <> show port <> "/hook",
       webhookAuth = Just $ AuthBasic "user" "password",
-      sendDelay = 0,
       retryInterval = RetryInterval {initialInterval = 100000, increaseAfter = 0, maxInterval = 200000}
     }
 
@@ -820,13 +824,15 @@ testWebhookCalls st = do
   (q4, _) <- newQueue st g 4
   let qs = queueStore st
   addReport_ st q1 (testLink 1) $ queueReport Nothing "sent" 999
-  formId <- addNewReport st q1 (testLink 1) False $ queueReport (Just BRSpam) "form" 1000
+  formId <- addReport st q1 (testLink 1) $ queueReport (Just BRSpam) "form" 1000
   linkReport st q2 (testLink 2) formId
-  deletedId <- addNewReport st q3 (testLink 3) False $ queueReport Nothing "deleted" 1001
+  markSent st formId False
+  deletedId <- addUnsentReport st q3 (testLink 3) $ queueReport Nothing "deleted" 1001
   storeResult $ deleteQueueReport @(StoreQueue s) qs deletedId
-  removedId <- addNewReport st q4 (testLink 4) False $ queueReport (Just BRContent) "removed" 1002
+  removedId <- addUnsentReport st q4 (testLink 4) $ queueReport (Just BRContent) "removed" 1002
   storeResult . removeFromReports @(StoreQueue s) qs =<< reportedQueueIdOf st (recipientId q4)
-  operatorId <- storeResult $ addAdminReport qs q3 (testLink 3) (Left (adminReport Nothing 1003, False)) RSReview (seconds 1003)
+  operatorId <- addOperatorReport st q3 (testLink 3) Nothing RSReview 1003
+  markSent st operatorId False
   withWebhookWorker st [] $ \calls -> do
     nextCall calls `shouldReturn` webhookCall (reportJson formId "spam" "form" False "1970-01-01T00:16:40Z" [linkJson $ testLink 1, linkJson $ testLink 2])
     nextCall calls `shouldReturn` webhookCall (reportJson removedId "content" "removed" False "1970-01-01T00:16:42Z" [])
@@ -838,8 +844,8 @@ testWebhookRetries :: HasTestEnv => STMMsgStore -> IO ()
 testWebhookRetries st = do
   g <- C.newRandom
   (q, _) <- newQueue st g 1
-  firstId <- addNewReport st q (testLink 1) False $ queueReport Nothing "first" 1000
-  secondId <- addNewReport st q (testLink 1) False $ queueReport Nothing "second" 1001
+  firstId <- addUnsentReport st q (testLink 1) $ queueReport Nothing "first" 1000
+  secondId <- addUnsentReport st q (testLink 1) $ queueReport Nothing "second" 1001
   withWebhookWorker st [N.internalServerError500, N.notFound404, N.found302] $ \calls -> do
     replicateM_ 4 $ nextCall calls `shouldReturn` webhookCall (reportJson firstId "other" "first" False "1970-01-01T00:16:40Z" [linkJson $ testLink 1])
     nextCall calls `shouldReturn` webhookCall (reportJson secondId "other" "second" False "1970-01-01T00:16:41Z" [linkJson $ testLink 1])
@@ -852,14 +858,14 @@ testWebhookRestart withStore = do
   let call rId comment reportedAt = webhookCall $ reportJson rId "other" comment False reportedAt [linkJson $ testLink 1]
   (firstId, secondId) <- withStore $ \st -> do
     (q, _) <- newQueue st g 1
-    firstId <- addNewReport st q (testLink 1) False $ queueReport Nothing "first" 1000
-    secondId <- addNewReport st q (testLink 1) False $ queueReport Nothing "second" 1001
+    firstId <- addUnsentReport st q (testLink 1) $ queueReport Nothing "first" 1000
+    secondId <- addUnsentReport st q (testLink 1) $ queueReport Nothing "second" 1001
     withWebhookWorker st (N.ok200 : repeat N.serviceUnavailable503) $ \calls -> do
       nextCall calls `shouldReturn` call firstId "first" "1970-01-01T00:16:40Z"
       nextCall calls `shouldReturn` call secondId "second" "1970-01-01T00:16:41Z"
     pure (firstId, secondId)
   withStore $ \st -> do
-    unsentReport st `shouldReturn` Just (secondId, seconds 1001)
+    unsentReport st `shouldReturn` Just secondId
     withWebhookWorker st [] $ \calls -> do
       nextCall calls `shouldReturn` call secondId "second" "1970-01-01T00:16:41Z"
       noMoreCalls calls
@@ -881,7 +887,7 @@ testReportWebhook msType = withReportsServer msType $ \env w -> withLinkAgent $ 
   cmd (addLink (CLShort notSentGroup) (Just BRSpam) "") `shouldReturn` linksAdded
   unsentReport st `shouldReturn` Nothing
   withWebhookReceiver [] $ \cfg calls -> do
-    wh <- newReportWebhook cfg {sendDelay = 2}
+    wh <- newReportWebhook cfg
     let w' = w {reportWebhook = Just wh}
     cmd' <- adminLogin w' env
     withAsync (runReportWebhook wh st) $ \_ -> withReportsApp env w' $ \_ request -> do
@@ -893,7 +899,6 @@ testReportWebhook msType = withReportsServer msType $ \env w -> withLinkAgent $ 
       [(formId, _)] <- queueReports st contactRq
       map fst <$> queueReports st groupRq `shouldReturn` [formId]
       formTime <- reportTime formId
-      noMoreCalls calls
       nextCall calls `shouldReturn` webhookCall (reportJson formId "spam" "Sends ads" False formTime [contactJson, groupJson])
       fullSent <- post [full]
       H1.responseStatus fullSent `shouldBe` N.ok200
@@ -1123,8 +1128,8 @@ testSentMarkMigration :: HasTestEnv => IO ()
 testSentMarkMigration = withMsgStore testPostgresStoreConfig $ \st -> do
   g <- C.newRandom
   (q, _) <- newQueue st g 1
-  reportId <- addNewReport st q (testLink 1) False $ queueReport Nothing "before the upgrade" 1000
-  unsentReport st `shouldReturn` Just (reportId, seconds 1000)
+  reportId <- addUnsentReport st q (testLink 1) $ queueReport Nothing "before the upgrade" 1000
+  unsentReport st `shouldReturn` Just reportId
   let db = dbStore $ queueStore st
   [m] <- pure $ filter (\Migration {name} -> name == "20261226_report_webhook") serverMigrations
   Just downMigration <- pure $ toDownMigration m
@@ -1147,16 +1152,16 @@ testUnsentReportsRestart withStore = do
   g <- C.newRandom
   (firstId, secondId) <- withStore $ \st -> do
     (q, _) <- newQueue st g 1
-    sentId <- addNewReport st q (testLink 1) True $ queueReport Nothing "sent" 1000
-    firstId <- addNewReport st q (testLink 1) False $ queueReport Nothing "first" 1001
-    secondId <- addNewReport st q (testLink 1) False $ queueReport (Just BRContent) "second" 1002
-    sentId `shouldSatisfy` (< firstId)
+    cutOffId <- addReport st q (testLink 1) $ queueReport Nothing "cut off" 1000
+    firstId <- addUnsentReport st q (testLink 1) $ queueReport Nothing "first" 1001
+    secondId <- addUnsentReport st q (testLink 1) $ queueReport (Just BRContent) "second" 1002
+    cutOffId `shouldSatisfy` (< firstId)
     pure (firstId, secondId)
   withStore $ \st -> do
-    unsentReport st `shouldReturn` Just (firstId, seconds 1001)
-    markSent st firstId
+    unsentReport st `shouldReturn` Just firstId
+    markSent st firstId True
   withStore $ \st -> do
-    unsentReport st `shouldReturn` Just (secondId, seconds 1002)
+    unsentReport st `shouldReturn` Just secondId
     reportQueues st secondId `shouldReturn` Just (queueReport (Just BRContent) "second" 1002, [1])
 
 testConcurrentReports :: HasTestEnv => IO ()

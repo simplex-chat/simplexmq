@@ -98,6 +98,7 @@ data StoreLogRecord
   | RemoveFromReports ReportedQueueId
   | LastReportId QueueReportId
   | ReportSent QueueReportId
+  | ReportUnsent QueueReportId
   deriving (Show)
 
 data SLRTag
@@ -126,6 +127,7 @@ data SLRTag
   | RemoveFromReports_
   | LastReportId_
   | ReportSent_
+  | ReportUnsent_
 
 instance StrEncoding QueueRec where
   strEncode QueueRec {recipientKeys, rcvDhSecret, rcvServiceId, senderId, senderKey, queueMode, queueData, notifier, status, updatedAt} =
@@ -208,6 +210,7 @@ instance StrEncoding SLRTag where
     RemoveFromReports_ -> "RUNLINK"
     LastReportId_ -> "RLAST"
     ReportSent_ -> "RSENT"
+    ReportUnsent_ -> "RUNSENT"
 
   strP =
     A.choice
@@ -235,7 +238,8 @@ instance StrEncoding SLRTag where
         "RDROP" $> RemoveReport_,
         "RUNLINK" $> RemoveFromReports_,
         "RLAST" $> LastReportId_,
-        "RSENT" $> ReportSent_
+        "RSENT" $> ReportSent_,
+        "RUNSENT" $> ReportUnsent_
       ]
 
 instance StrEncoding StoreLogRecord where
@@ -265,6 +269,7 @@ instance StrEncoding StoreLogRecord where
     RemoveFromReports rqId -> strEncode (RemoveFromReports_, rqId)
     LastReportId rId -> strEncode (LastReportId_, rId)
     ReportSent rId -> strEncode (ReportSent_, rId)
+    ReportUnsent rId -> strEncode (ReportUnsent_, rId)
 
   strP =
     strP_ >>= \case
@@ -293,6 +298,7 @@ instance StrEncoding StoreLogRecord where
       RemoveFromReports_ -> RemoveFromReports <$> strP
       LastReportId_ -> LastReportId <$> strP
       ReportSent_ -> ReportSent <$> strP
+      ReportUnsent_ -> ReportUnsent <$> strP
 
 openWriteStoreLog :: Bool -> FilePath -> IO (StoreLog 'WriteMode)
 openWriteStoreLog append f = do
@@ -376,9 +382,9 @@ logCreateReport s rId sent r = writeStoreLogRecord s $ CreateReport rId sent r
 logLinkReport :: StoreLog 'WriteMode -> ReportedQueueId -> QueueReportId -> IO ()
 logLinkReport s rqId rId = writeStoreLogRecord s $ LinkReport rqId rId
 
-logAddedReport :: StoreLog 'WriteMode -> Maybe (QueueReport, Bool) -> Maybe ReportedQueue -> ReportedQueueId -> QueueReportId -> IO ()
+logAddedReport :: StoreLog 'WriteMode -> Maybe QueueReport -> Maybe ReportedQueue -> ReportedQueueId -> QueueReportId -> IO ()
 logAddedReport s r_ rq_ rqId rId = do
-  forM_ r_ $ \(r, sent) -> logCreateReport s rId sent r
+  mapM_ (logCreateReport s rId True) r_
   mapM_ (logReportedQueue s) rq_
   logLinkReport s rqId rId
 
@@ -391,8 +397,8 @@ logRemoveFromReports s = writeStoreLogRecord s . RemoveFromReports
 logLastReportId :: StoreLog 'WriteMode -> QueueReportId -> IO ()
 logLastReportId s = writeStoreLogRecord s . LastReportId
 
-logReportSent :: StoreLog 'WriteMode -> QueueReportId -> IO ()
-logReportSent s = writeStoreLogRecord s . ReportSent
+logReportSent :: StoreLog 'WriteMode -> QueueReportId -> Bool -> IO ()
+logReportSent s rId sent = writeStoreLogRecord s $ if sent then ReportSent rId else ReportUnsent rId
 
 readWriteStoreLog :: (FilePath -> s -> IO ()) -> (StoreLog 'WriteMode -> s -> IO ()) -> FilePath -> s -> IO (StoreLog 'WriteMode)
 readWriteStoreLog readStore writeStore f st =

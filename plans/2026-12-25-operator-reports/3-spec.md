@@ -388,5 +388,5 @@ Tests:
 | R18, Q63 | `testStartInvalidAdminSettings`, `validateUrlSpec` |
 | Q61 | `testWebhookCalls` |
 | Q62, D31, D37 | `testReportWebhook` |
-| D37, Q69 | `testAddLinks`, `testBlockQuota`, `testAdminJSON` |
-| Q70 | `testUnsentReports`, store log case of a report without `RUNSENT` |
+| D37, Q69 | `testAddLinks`, `testAdminCommands`, `testBlockQuota`, `testAdminJSON` |
+| Q70 | `testUnsentReports`, `testUnsentReportsRestart` in both stores, store log case of a report without `RUNSENT` |

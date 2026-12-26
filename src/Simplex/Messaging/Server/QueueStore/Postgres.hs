@@ -450,14 +450,14 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
       maybeFirstRow' (0, mempty) id $
         DB.query db ("SELECT queue_count, queue_ids_hash FROM services WHERE service_id = ? AND service_role = ?") (serviceId, partyServiceRole party)
 
-  addQueueReport :: PostgresQueueStore q -> q -> ContactLink -> Either (QueueReport, Bool) QueueReportId -> IO (Either ErrorType QueueReportId)
+  addQueueReport :: PostgresQueueStore q -> q -> ContactLink -> Either QueueReport QueueReportId -> IO (Either ErrorType QueueReportId)
   addQueueReport st sq link r_ =
     withQueueRec sq $ \qr -> do
       (created_, rqId, rq_, rId) <- withQueueStatusDB "addQueueReport" st sq checkNotBlocked $ \db -> insertQueueReport db (recipientId sq) qr link r_
       withLog "addQueueReport" st $ \s -> logAddedReport s created_ rq_ rqId rId
       pure rId
 
-  addAdminReport :: PostgresQueueStore q -> q -> ContactLink -> Either (QueueReport, Bool) QueueReportId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType QueueReportId)
+  addAdminReport :: PostgresQueueStore q -> q -> ContactLink -> Either QueueReport QueueReportId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType QueueReportId)
   addAdminReport st sq link r_ status ts =
     withQueueRec sq $ \qr -> do
       ((created_, rqId, rq_, rId), (statusId, n)) <- withQueueStatusDB "addAdminReport" st sq (checkAdminReport status) $ \db ->
@@ -595,16 +595,16 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
         lockReportedQueue db rqId $>> (Right <$> deleteReportedQueue db rqId)
       withLog "removeFromReports" st (`logRemoveFromReports` rqId)
 
-  getUnsentReport :: PostgresQueueStore q -> IO (Either ErrorType (Maybe (QueueReportId, SystemSeconds)))
+  getUnsentReport :: PostgresQueueStore q -> IO (Either ErrorType (Maybe QueueReportId))
   getUnsentReport st =
     E.uninterruptibleMask_ $ runExceptT $ withDB' "getUnsentReport" st $ \db ->
-      maybeFirstRow id $ DB.query_ db "SELECT queue_report_id, reported_at FROM queue_reports WHERE NOT webhook_sent ORDER BY queue_report_id LIMIT 1"
+      maybeFirstRow fromOnly $ DB.query_ db "SELECT queue_report_id FROM queue_reports WHERE NOT webhook_sent ORDER BY queue_report_id LIMIT 1"
 
-  setReportSent :: PostgresQueueStore q -> QueueReportId -> IO (Either ErrorType ())
-  setReportSent st rId =
+  setReportSent :: PostgresQueueStore q -> QueueReportId -> Bool -> IO (Either ErrorType ())
+  setReportSent st rId sent =
     E.uninterruptibleMask_ $ runExceptT $ do
-      withDB' "setReportSent" st $ \db -> void $ DB.execute db "UPDATE queue_reports SET webhook_sent = TRUE WHERE queue_report_id = ?" (Only rId)
-      withLog "setReportSent" st (`logReportSent` rId)
+      withDB' "setReportSent" st $ \db -> void $ DB.execute db "UPDATE queue_reports SET webhook_sent = ? WHERE queue_report_id = ?" (sent, rId)
+      withLog "setReportSent" st $ \s -> logReportSent s rId sent
 
 insertReportedQueue :: DB.Connection -> RecipientId -> QueueRec -> ContactLink -> ReportStatus -> SystemSeconds -> IO (ReportedQueueId, Maybe ReportedQueue)
 insertReportedQueue db rId qr link status ts =
@@ -616,11 +616,11 @@ insertReportedQueue db rId qr link status ts =
   where
     rq = newReportedQueue 0 rId qr link status ts
 
-insertQueueReport :: DB.Connection -> RecipientId -> QueueRec -> ContactLink -> Either (QueueReport, Bool) QueueReportId -> IO (Either ErrorType (Maybe (QueueReport, Bool), ReportedQueueId, Maybe ReportedQueue, QueueReportId))
+insertQueueReport :: DB.Connection -> RecipientId -> QueueRec -> ContactLink -> Either QueueReport QueueReportId -> IO (Either ErrorType (Maybe QueueReport, ReportedQueueId, Maybe ReportedQueue, QueueReportId))
 insertQueueReport db rId qr link = \case
-  Left created@(QueueReport {reason, comment, reportedAt, fromAdmin}, sent) -> do
-    [Only reportId] <- DB.query db "INSERT INTO queue_reports (reason, comment, reported_at, from_admin, webhook_sent) VALUES (?, ?, ?, ?, ?) RETURNING queue_report_id" (reason, comment, reportedAt, fromAdmin, sent)
-    Right <$> linkQueue (Just created) reportId reportedAt
+  Left r@QueueReport {reason, comment, reportedAt, fromAdmin} -> do
+    [Only reportId] <- DB.query db "INSERT INTO queue_reports (reason, comment, reported_at, from_admin) VALUES (?, ?, ?, ?) RETURNING queue_report_id" (reason, comment, reportedAt, fromAdmin)
+    Right <$> linkQueue (Just r) reportId reportedAt
   Right reportId -> lockQueueReport db reportId $>>= fmap Right . linkQueue Nothing reportId
   where
     linkQueue created_ reportId reportedAt@(RoundedSystemTime t) = do

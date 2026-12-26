@@ -113,6 +113,7 @@ readQueueStore tty mkQ f st = do
           RemoveFromReports rqId -> atomically $ TM.delete rqId pending >> void (unlinkReportedQueue st rqId)
           LastReportId rId -> atomically $ modifyTVar' (lastQueueReportId st) (max rId)
           ReportSent rId -> atomically $ modifyTVar' (unsentReports st) (S.delete rId)
+          ReportUnsent rId -> atomically $ modifyTVar' (unsentReports st) (S.insert rId)
         linkReport :: ReportedQueueId -> QueueReportId -> STM ()
         linkReport rqId rId =
           TM.lookup rqId pending >>= \case
