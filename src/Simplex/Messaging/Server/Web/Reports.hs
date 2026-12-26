@@ -122,9 +122,9 @@ data ReportWebhookConfig = ReportWebhookConfig
   }
 
 data ReportWebhook = ReportWebhook
-  { webhookConfig :: ReportWebhookConfig,
-    webhookRequest :: HC.Request,
+  { webhookRequest :: HC.Request,
     webhookManager :: HC.Manager,
+    retryInterval :: RetryInterval,
     reportSaved :: TMVar ()
   }
 
@@ -239,7 +239,7 @@ newReportsWeb serverStarted pageHtml contacts adminPassword adminPageToken repor
   pure ReportsWeb {serverStarted, pageHtml, contacts, adminPassword, adminPageToken, sessions, failedLogins, recentReports, recentLinkChecks, reportsSalt, reportWebhook}
 
 newReportWebhook :: ReportWebhookConfig -> IO ReportWebhook
-newReportWebhook webhookConfig@ReportWebhookConfig {webhookUrl, webhookAuth} = do
+newReportWebhook ReportWebhookConfig {webhookUrl, webhookAuth, retryInterval} = do
   request <- HC.parseRequest webhookUrl
   let webhookRequest =
         request
@@ -249,7 +249,7 @@ newReportWebhook webhookConfig@ReportWebhookConfig {webhookUrl, webhookAuth} = d
           }
   webhookManager <- HC.newManager tlsManagerSettings
   reportSaved <- newEmptyTMVarIO
-  pure ReportWebhook {webhookConfig, webhookRequest, webhookManager, reportSaved}
+  pure ReportWebhook {webhookRequest, webhookManager, retryInterval, reportSaved}
 
 sessionTTL :: Int64
 sessionTTL = 43200
@@ -582,7 +582,7 @@ completeReport st webhook_ rId = forM_ webhook_ $ \ReportWebhook {reportSaved} -
     Left e -> logError $ "report webhook: report " <> safeDecodeUtf8 (strEncode rId) <> " not marked unsent, " <> tshow e
 
 runReportWebhook :: forall s. MsgStoreClass s => ReportWebhook -> s -> IO ()
-runReportWebhook wh@ReportWebhook {webhookConfig = ReportWebhookConfig {retryInterval}, reportSaved} st = forever $ unsentReport >>= sendReport
+runReportWebhook wh@ReportWebhook {retryInterval, reportSaved} st = forever $ unsentReport >>= sendReport
   where
     qs = queueStore st
     unsentReport =
