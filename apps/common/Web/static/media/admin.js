@@ -16,7 +16,6 @@
   const DOUBLE_CLICK_MS = 500
   const MAX_SHOWN_TEXT = 1000
   const LIST_PAGE = 100
-  const REPORT_VIEW = /^report=\d+$/
   const MISSING_LINK = "This link does not exist on this server."
   const IMAGE_NOT_SHOWN = "The profile picture is not shown: it is too large, or its format is not supported."
   const CONTACT_LINKS_ONLY = "Only links of SimpleX addresses, groups and channels are accepted"
@@ -524,10 +523,10 @@
 
   const currentView = () => {
     const view = location.hash.slice(1)
-    if (view === "add") return addView()
-    if (/^reports=\d+$/.test(view)) return reportsView(Number(view.slice("reports=".length)))
-    if (REPORT_VIEW.test(view)) return reportPageView(Number(view.slice("report=".length)))
-    return listView(LISTS.includes(view) ? view : "new")
+    if (view === "add") return ["Reports", addView()]
+    if (/^reports=\d+$/.test(view)) return ["Reports", reportsView(Number(view.slice("reports=".length)))]
+    if (/^report=\d+$/.test(view)) return ["Report", reportPageView(Number(view.slice("report=".length)))]
+    return ["Reports", listView(LISTS.includes(view) ? view : "new")]
   }
 
   const failedView = ({type}) =>
@@ -536,10 +535,13 @@
   const show = async () => {
     const view = ++shownView
     let viewError = null
+    let viewHeading
     let content = null
     if (session()) {
+      const [currentHeading, viewContent] = currentView()
+      viewHeading = currentHeading
       try {
-        content = await currentView()
+        content = await viewContent
       } catch (e) {
         viewError = e
         content = failedView(e)
@@ -548,7 +550,7 @@
     if (view !== shownView) return false
     const errors = new Set([commandError, viewError].filter(Boolean).map((e) => e.message))
     commandError = null
-    const heading = !session() ? "Log in" : REPORT_VIEW.test(location.hash.slice(1)) ? "Report" : "Reports"
+    const heading = session() ? viewHeading : "Log in"
     title.textContent = heading
     document.title = "SimpleX Chat - " + heading
     admin.replaceChildren(...[...errors].map(errorText), ...(session() ? content : loginView()))
