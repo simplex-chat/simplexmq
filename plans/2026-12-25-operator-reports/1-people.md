@@ -29,6 +29,32 @@ An operator who handles reports in another tool, such as a help desk, learns of 
 | `[WEB]` settings | `report_webhook` and `report_webhook_auth` |
 | Webhook call | a JSON POST request for each report |
 
+Screens of a local server with test data:
+
+`/report`, the result of one form with two links of one queue, a link of another server, a blocked link and one more link:
+
+![/report results](images/1-01-report-form-results.png)
+
+Report page of a report of the operator, with its two links:
+
+![Report page](images/1-02-report-page.png)
+
+Reports of a link, with a report of the operator, "Open report" and "Remove from all reports":
+
+![Reports of a link](images/1-03-link-page-operator-report.png)
+
+Add links with Reason and Comment:
+
+![Add links](images/1-04-add-links-reason-comment.png)
+
+Block dialog with the reason Content preselected from the reports of the link:
+
+![Block dialog](images/1-05-block-dialog-preselected.png)
+
+Confirmation of "Remove from all reports" for a blocked link:
+
+![Remove from all reports](images/1-06-remove-from-all-reports.png)
+
 ## 4. Flows
 
 Add links:
