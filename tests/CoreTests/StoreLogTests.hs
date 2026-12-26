@@ -162,6 +162,18 @@ storeLogTests =
             state = M.fromList []
           },
         SLTC
+          { name = "keep reports without queue ID when queue is deleted before the first link of its reported queue",
+            saved = [CreateQueue rId qr, CreateReport 1 True r1, SetReportedQueue rq, DeleteQueue rId, LinkReport 1 1],
+            compacted = [CreateReport 1 True r1, SetReportedQueue rq {queueRecipientId = Nothing}, LinkReport 1 1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
+            state = M.fromList []
+          },
+        SLTC
+          { name = "keep reports without queue ID when queue is deleted before the first old report of its reported queue",
+            saved = [CreateQueue rId qr, SetReportedQueue rq, DeleteQueue rId, AddReport 1 1 r1],
+            compacted = [CreateReport 1 True r1, SetReportedQueue rq {queueRecipientId = Nothing}, LinkReport 1 1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],
+            state = M.fromList []
+          },
+        SLTC
           { name = "delete one report",
             saved = [CreateQueue rId qr, SetReportedQueue rq, AddReport 1 1 r1, AddReport 1 2 r2, DeleteReport 1 2],
             compacted = [CreateQueue rId qr, LastReportId 2, CreateReport 1 True r1, SetReportedQueue rq, LinkReport 1 1, SetReportStatus 1 RSNew (RoundedSystemTime 1000) 0 1 1],

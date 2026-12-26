@@ -31,6 +31,7 @@ module Simplex.Messaging.Server.QueueStore.STM
     restoreReportStatus,
     restoredStatus,
     restoreAdminReport,
+    clearDeletedRecipients,
     removeReport,
     unlinkReportedQueue,
   )
@@ -63,7 +64,7 @@ import Simplex.Messaging.SystemTime
 import Simplex.Messaging.TMap (TMap)
 import qualified Simplex.Messaging.TMap as TM
 import Simplex.Messaging.Transport (SMPServiceRole (..))
-import Simplex.Messaging.Util (anyM, ifM, stateTVar', tshow, ($>>), ($>>=), (<$$), (<$$>))
+import Simplex.Messaging.Util (anyM, ifM, stateTVar', tshow, unlessM, ($>>), ($>>=), (<$$), (<$$>))
 import System.IO
 import UnliftIO.STM
 
@@ -601,11 +602,19 @@ restoredStatus :: ReportStatus -> SystemSeconds -> QueueReportId -> Int -> Int -
 restoredStatus status ts rId n n' rq = rq {reportStatus = status, statusAt = ts, statusReportId = rId, reportCount = n, newReportCount = n'}
 
 restoreAdminReport :: STMQueueStore q -> ReportedQueue -> STM ()
-restoreAdminReport st rq@ReportedQueue {queueRecipientId, statusAt} = do
+restoreAdminReport st rq@ReportedQueue {statusAt} = do
   rId <- (+ 1) <$> readTVar (lastQueueReportId st)
-  queueExists <- maybe (pure False) (`TM.member` queues st) queueRecipientId
   restoreReport st rId True QueueReport {reason = Nothing, comment = "", reportedAt = statusAt, fromAdmin = True}
-  void $ restoreFirstLink st rq {queueRecipientId = if queueExists then queueRecipientId else Nothing, statusReportId = rId} rId
+  void $ restoreFirstLink st rq {statusReportId = rId} rId
+
+clearDeletedRecipients :: STMQueueStore q -> STM ()
+clearDeletedRecipients st = readTVar (reports st) >>= mapM_ clear
+  where
+    clear (rq@ReportedQueue {reportedQueueId, queueRecipientId = Just rId}, rIds) =
+      unlessM (TM.member rId $ queues st) $ do
+        TM.delete rId $ reportedQueues st
+        TM.insert reportedQueueId (rq {queueRecipientId = Nothing}, rIds) $ reports st
+    clear _ = pure ()
 
 removeReport :: STMQueueStore q -> QueueReportId -> STM (Either ErrorType ())
 removeReport st rId =

@@ -29,7 +29,7 @@ import Data.Text.Encoding (decodeLatin1)
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Protocol (ASubscriberParty (..), ErrorType, RecipientId, SParty (..))
 import Simplex.Messaging.Server.QueueStore (QueueRec, QueueReport, QueueReportId, ReportList (..), ReportedQueue (..), ReportedQueueId, ServiceRec (..), isNewReport, reportList, subtractReport)
-import Simplex.Messaging.Server.QueueStore.STM (STMQueueStore (..), STMService (..), removeReport, restoreAdminReport, restoreFirstLink, restoreLink, restoreReport, restoreReportStatus, restoredStatus, unlinkReportedQueue, updateReportedQueue, withLoadedQueues)
+import Simplex.Messaging.Server.QueueStore.STM (STMQueueStore (..), STMService (..), clearDeletedRecipients, removeReport, restoreAdminReport, restoreFirstLink, restoreLink, restoreReport, restoreReportStatus, restoredStatus, unlinkReportedQueue, updateReportedQueue, withLoadedQueues)
 import Simplex.Messaging.Server.QueueStore.Types
 import Simplex.Messaging.Server.StoreLog
 import Simplex.Messaging.TMap (TMap)
@@ -65,6 +65,7 @@ readQueueStore tty mkQ f st = do
   pending <- TM.emptyIO
   readLogLines tty f $ \_ -> processLine pending
   readTVarIO pending >>= mapM_ (atomically . restoreAdminReport st)
+  atomically $ clearDeletedRecipients st
   where
     processLine :: TMap ReportedQueueId ReportedQueue -> B.ByteString -> IO ()
     processLine pending s = either printError procLogRecord (strDecode s)
