@@ -355,7 +355,7 @@ testRecordEncoding = do
     ]
     $ \(s, reportId, sent, report) ->
       case strDecode s of
-        Right (CreateReport rId sent' r) -> (rId, sent', r) `shouldBe` (reportId, sent, report)
+        Right (CreateReport reportId' sent' r) -> (reportId', sent', r) `shouldBe` (reportId, sent, report)
         r -> expectationFailure $ "unexpected record " <> either id (B.unpack . strEncode) r
   strEncode (ReportSent 9) `shouldBe` "RSENT 9"
   strEncode (ReportUnsent 9) `shouldBe` "RUNSENT 9"

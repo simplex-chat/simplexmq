@@ -408,13 +408,13 @@ processAdminCommand w env addr token_ = \case
           Just (r, rqs) -> ARReport (reportId, r) <$> mapM (storeResult . reportedLink st) rqs <*> blocksLeft
           Nothing -> throwE AENotFound
       ACGetLinks ls -> linksResponse =<< mapM adminLink ls
-      ACAddLinks links reason comment -> addLinksReport links reason comment RSReview checkReviewed
+      ACAddLinks links reason comment -> addLinksReport links reason comment Nothing
       ACReview rqId -> do
         rq <- reportedQueue rqId
         checkQueueExists rq
         transition rq [RLNew] RSReview
       ACDismiss rqId -> reportedQueue rqId >>= \rq -> transition rq [RLNew, RLReview, RLReported] RSDismissed
-      ACBlock links info@BlockingInfo {reason} comment -> addLinksReport links (Just reason) comment (RSBlocked reason) (blockQueueRec info)
+      ACBlock links info@BlockingInfo {reason} comment -> addLinksReport links (Just reason) comment (Just info)
       ACUnblock rId -> do
         qr@(_, QueueRec {status}) <- storeResult $ getQueueRec st SRecipient rId
         rq_ <- recipientReportedQueue rId
@@ -441,12 +441,12 @@ processAdminCommand w env addr token_ = \case
               pure AdminLink {link, linkState, reported, reportReason}
             Nothing -> pure AdminLink {link, linkState = Nothing, reported = Nothing, reportReason = Nothing}
         Left e -> throwE $ AEStore e
-    addLinksReport links reason comment status check = do
+    addLinksReport links reason comment block_ = do
       let comment' = cleanComment comment
           addLinks reportId_ = \case
             [] -> pure (reportId_, [])
             link : ls ->
-              runExceptT (addLinkReport link reason comment' reportId_ status check) >>= \case
+              runExceptT (addLinkReport link reason comment' reportId_ block_) >>= \case
                 Right reportId -> addLinks (Just reportId) ls
                 Left e@(AEQuota _) -> pure (reportId_, [(link, e)])
                 Left e -> second ((link, e) :) <$> addLinks reportId_ ls
@@ -454,20 +454,23 @@ processAdminCommand w env addr token_ = \case
       (reportId_, errors) <- liftIO $ addLinks Nothing $ L.toList links
       liftIO $ mapM_ (completeReport st $ reportWebhook w) reportId_
       pure $ ARLinkErrors errors
-    addLinkReport link reason comment reportId_ status check =
+    addLinkReport link reason comment reportId_ block_ =
       liftIO (getContactQueue srvIdentity st link) >>= \case
         Right qr@(q, _) -> do
-          check qr
+          checkQueue qr
           reportId <- addOperatorReport q link reason comment reportId_ status
           reportId <$ storeResult (updateReportedLink st q link)
         Left AUTH ->
           linkReportedQueue link >>= \case
             Just ReportedQueue {queueRecipientId = Just rId, link = rqLink} -> do
               qr@(q, _) <- storeResult $ getQueueRec st SRecipient rId
-              check qr
+              checkQueue qr
               addOperatorReport q rqLink reason comment reportId_ status
             _ -> throwE AENotFound
         Left e -> throwE $ AEStore e
+      where
+        checkQueue = maybe checkReviewed blockQueueRec block_
+        status = maybe RSReview (\BlockingInfo {reason = blockReason} -> RSBlocked blockReason) block_
     addOperatorReport q link reason comment reportId_ status = do
       ts <- liftIO getSystemSeconds
       storeResult $ addAdminReport qs q link (maybe (Left QueueReport {reason, comment, reportedAt = ts, fromAdmin = True}) Right reportId_) status ts
