@@ -459,7 +459,7 @@ processAdminCommand w env addr token_ = \case
         Right qr@(q, _) -> do
           checkQueue qr
           reportId <- addOperatorReport q link reason comment reportId_ status
-          reportId <$ storeResult (updateReportedLink st q link)
+          reportId <$ liftIO (updateReportedLink st q link)
         Left AUTH ->
           linkReportedQueue link >>= \case
             Just ReportedQueue {queueRecipientId = Just rId, link = rqLink} -> do
