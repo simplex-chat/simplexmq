@@ -256,7 +256,7 @@ data ReportWebhook = ReportWebhook
   { webhookConfig :: ReportWebhookConfig,
     webhookRequest :: HC.Request,
     webhookManager :: HC.Manager,
-    reportAdded :: TMVar ()
+    reportSaved :: TMVar ()
   }
 
 data ReportsWeb = ReportsWeb
@@ -286,7 +286,7 @@ Worker:
 ```mermaid
 stateDiagram-v2
   [*] --> Idle
-  Idle --> Idle: no unsent report, wait for reportAdded
+  Idle --> Idle: no unsent report, wait for reportSaved
   Idle --> Due: oldest unsent report
   Due --> Sending: sendDelay after reportedAt
   Sending --> Sending: store error, HTTP error, timeout or non-2xx, after the retry interval
@@ -296,7 +296,7 @@ stateDiagram-v2
 
 ```
 loop
-  (rId, reportedAt) <- getUnsentReport, or wait for reportAdded
+  (rId, reportedAt) <- getUnsentReport, or wait for reportSaved
   wait until reportedAt + sendDelay
   withRetryInterval retryInterval
     getReport rId: Nothing -> stop
@@ -304,7 +304,7 @@ loop
     POST, 10 s timeout: 2xx -> setReportSent rId, other -> retry
 ```
 
-`reportAdded` is filled after every saved report of `/report` and of the admin page. `sendDelay` is 60 s on the server, so that the further links of a report are saved before its call.
+`reportSaved` is filled after each new report of `/report` and of the admin page. `sendDelay` is 60 s on the server, so that the further links of a report are saved before its call.
 
 Request:
 
@@ -360,7 +360,7 @@ Changes by module:
 | `QueueStore/Postgres.hs` | `webhook_sent`, import and export |
 | `QueueStore/Postgres/Migrations.hs`, `server_schema.sql` | migration above |
 | `StoreLog.hs`, `StoreLog/ReadWrite.hs` | `unsent` in `RNEW`, `RSENT` |
-| `Web/Reports.hs` | `ReportWebhook`, sent mark and `reportAdded` of new reports, worker, request |
+| `Web/Reports.hs` | `ReportWebhook`, sent mark and `reportSaved` of new reports, worker, request |
 | `Names/HttpResolver.hs` | `authHeader` exported |
 | `Server/Main.hs` | settings, worker thread, empty port |
 | `Main/Init.hs` | settings as comments |
@@ -370,7 +370,8 @@ Tests:
 | Rule or answer | Test |
 |---|---|
 | R15 | `testWebhookCalls`, `testReportWebhook` |
-| R16 | `testWebhookRetries`, `testWebhookRestart`, `testWebhookStoreLogRestart` |
-| R17, Q59, Q60 | `testWebhookMigration`, `testRecordEncoding`, store log case of old reports, `testReportWebhook` |
+| R16 | `testWebhookRetries`, `testWebhookRestart` in both stores, `testUnsentReports`, `testUnsentReportsRestart` in both stores |
+| R17, Q59, Q60 | `testSentMarkMigration`, `testRecordEncoding`, store log cases of old and unsent reports, `testReportWebhook` |
 | R18, Q63 | `testStartInvalidAdminSettings`, `validateUrlSpec` |
 | Q61 | `testWebhookCalls` |
+| Q62, Q64 | `testReportWebhook` |
