@@ -156,10 +156,10 @@ import Simplex.Messaging.Server.MsgStore.Postgres (getDbMessageStats)
 -- This function uses passed TMVar to signal when the server is ready to accept TCP requests (True)
 -- and when it is disconnected from the TCP socket once the server thread is killed (False).
 runSMPServerBlocking :: MsgStoreClass s => TMVar Bool -> ServerConfig s -> Maybe AttachHTTP -> IO ()
-runSMPServerBlocking started cfg attachHTTP_ = newEnv cfg >>= \env -> runSMPServerEnv started env attachHTTP_
+runSMPServerBlocking started cfg attachHTTP_ = newEnv cfg >>= \env -> runSMPServerEnv started env attachHTTP_ []
 
-runSMPServerEnv :: MsgStoreClass s => TMVar Bool -> Env s -> Maybe AttachHTTP -> IO ()
-runSMPServerEnv started env attachHTTP_ = runReaderT (smpServer started (config env) attachHTTP_) env
+runSMPServerEnv :: MsgStoreClass s => TMVar Bool -> Env s -> Maybe AttachHTTP -> [IO ()] -> IO ()
+runSMPServerEnv started env attachHTTP_ extraThreads = runReaderT (smpServer started (config env) attachHTTP_ extraThreads) env
 
 type AttachHTTP = Socket -> TLS.Context -> IO ()
 
@@ -171,8 +171,8 @@ data ClientSubAction
 
 type PrevClientSub s = (Client s, ClientSubAction, (EntityId, BrokerMsg))
 
-smpServer :: forall s. MsgStoreClass s => TMVar Bool -> ServerConfig s -> Maybe AttachHTTP -> M s ()
-smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOptions} attachHTTP_ = do
+smpServer :: forall s. MsgStoreClass s => TMVar Bool -> ServerConfig s -> Maybe AttachHTTP -> [IO ()] -> M s ()
+smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOptions} attachHTTP_ extraThreads = do
   s <- asks server
   pa <- asks proxyAgent
   msgStats_ <- processServerMessages startOptions
@@ -195,6 +195,7 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
             <> serverStatsThread_ cfg
             <> prometheusMetricsThread_ cfg
             <> controlPortThread_ cfg
+            <> map liftIO extraThreads
     )
     `finally` stopServer s
   where

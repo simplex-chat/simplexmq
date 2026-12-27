@@ -30,6 +30,7 @@ module Simplex.Messaging.Server.Names.HttpResolver
     closeResolverEnv,
     resolveHttp,
     healthHttp,
+    authHeader,
   )
 where
 

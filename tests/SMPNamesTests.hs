@@ -351,6 +351,8 @@ validateUrlSpec = do
     validateUrl "ftp://gw.example.com:21" Nothing `shouldSatisfy` isLeft
   it "rejects an empty host" $
     validateUrl "http://" Nothing `shouldSatisfy` isLeft
+  it "rejects an empty port" $
+    validateUrl "https://gw.example.com:/snrc" Nothing `shouldBe` Left "empty port"
   it "accepts https with auth (Authorization is TLS-protected)" $
     validateUrl "https://gw.example.com" (Just auth) `shouldSatisfy` isRight
   it "accepts loopback http with auth (no cleartext exposure)" $
