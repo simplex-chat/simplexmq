@@ -74,7 +74,7 @@ import Simplex.Messaging.Server.Expiration
 import Simplex.Messaging.Server.Information
 import Simplex.Messaging.Server.Main.Init
 import Simplex.Messaging.Server.Web (EmbeddedWebParams (..), WebHttpsParams (..))
-import Simplex.Messaging.Server.Web.Reports (ReportWebhookConfig (..), newReportWebhook, newReportsWeb, reportWebhookRetryInterval, reportWebhookTimeout, reportsMiddleware, reportsWebThreads)
+import Simplex.Messaging.Server.Web.Reports (ReportWebhookConfig (..), defaultReportConfirmation, newReportWebhook, newReportsWeb, reportWebhookRetryInterval, reportWebhookTimeout, reportsMiddleware, reportsWebThreads)
 import Simplex.Messaging.Server.MsgStore.Types (MsgStoreClass, SQSType (..), SMSType (..))
 import Simplex.Messaging.Server.Names (NamesConfig (..), RpcAuth (..))
 import Simplex.Messaging.Transport (supportedProxyClientSMPRelayVRange, alpnSupportedSMPHandshakes, supportedServerSMPRelayVRange)
@@ -453,8 +453,9 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
                 then exitError $ "Error: [WEB] admin_page_token must have " <> show minAdminPageTokenLength <> " characters or more, only letters, digits, - and _"
                 else pure $ encodeUtf8 t
             reportWebhook <- mapM newReportWebhook =<< reportWebhookConfig
-            w <- newReportsWeb started pageHtml (operatorContacts =<< information) adminPassword adminPageToken reportWebhook
+            w <- newReportsWeb started pageHtml (operatorContacts =<< information) reportConfirmation adminPassword adminPageToken reportWebhook
             pure (reportsMiddleware w env, reportsWebThreads w $ msgStore env)
+        reportConfirmation = fromMaybe defaultReportConfirmation $ mfilter (not . T.null) $ eitherToMaybe $ lookupValue "WEB" "report_confirmation" ini
         reportWebhookConfig = case (eitherToMaybe $ lookupValue "WEB" "report_webhook" ini, eitherToMaybe $ lookupValue "WEB" "report_webhook_auth" ini) of
           (Just url, auth_) -> do
             webhookAuth <- forM auth_ $ either (exitError . ("Error: [WEB] report_webhook_auth: " <>)) pure . parseRpcAuth

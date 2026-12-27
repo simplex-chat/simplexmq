@@ -24,6 +24,7 @@ module Simplex.Messaging.Server.Web.Reports
     LinkState (..),
     ReportWebhook (..),
     ReportWebhookConfig (..),
+    defaultReportConfirmation,
     newReportsWeb,
     newReportWebhook,
     runReportWebhook,
@@ -113,6 +114,7 @@ data ReportsWeb = ReportsWeb
   { serverStarted :: TMVar Bool,
     pageHtml :: ByteString,
     contacts :: Maybe ServerContactAddress,
+    reportConfirmation :: Text,
     adminPassword :: Maybe ByteString,
     adminPageToken :: Maybe ByteString,
     sessions :: TMap SessionToken SystemSeconds,
@@ -246,14 +248,17 @@ $(JQ.deriveJSON (taggedObjectJSON $ dropPrefix "AE") ''AdminError)
 
 $(JQ.deriveJSON (taggedObjectJSON $ dropPrefix "AR") ''AdminResponse)
 
-newReportsWeb :: TMVar Bool -> ByteString -> Maybe ServerContactAddress -> Maybe ByteString -> Maybe ByteString -> Maybe ReportWebhook -> IO ReportsWeb
-newReportsWeb serverStarted pageHtml contacts adminPassword adminPageToken reportWebhook = do
+defaultReportConfirmation :: Text
+defaultReportConfirmation = "Thank you for your report."
+
+newReportsWeb :: TMVar Bool -> ByteString -> Maybe ServerContactAddress -> Text -> Maybe ByteString -> Maybe ByteString -> Maybe ReportWebhook -> IO ReportsWeb
+newReportsWeb serverStarted pageHtml contacts reportConfirmation adminPassword adminPageToken reportWebhook = do
   sessions <- TM.emptyIO
   failedLogins <- newTVarIO (RoundedSystemTime 0, M.empty)
   recentReports <- newTVarIO (RoundedSystemTime 0, M.empty)
   recentLinkChecks <- newTVarIO (RoundedSystemTime 0, M.empty)
   reportsSalt <- atomically . C.randomBytes 32 =<< C.newRandom
-  pure ReportsWeb {serverStarted, pageHtml, contacts, adminPassword, adminPageToken, sessions, failedLogins, recentReports, recentLinkChecks, reportsSalt, reportWebhook}
+  pure ReportsWeb {serverStarted, pageHtml, contacts, reportConfirmation, adminPassword, adminPageToken, sessions, failedLogins, recentReports, recentLinkChecks, reportsSalt, reportWebhook}
 
 newReportWebhook :: ReportWebhookConfig -> IO ReportWebhook
 newReportWebhook ReportWebhookConfig {webhookUrl, webhookAuth, retryInterval, webhookTimeout} = do
@@ -347,12 +352,12 @@ reportRoute w env req = case routeMethod req of
     pageHost = T.toLower . safeDecodeUtf8 <$> requestHeaderHost req
     formPage status err_ form = page w status "Report a link" $ maybe "" errorText err_ <> reportForm form <> contactsView pageHost (contacts w)
     responsePage form = \case
-      RRAccepted -> page w N.ok200 reportSent $ par thanksText
+      RRAccepted -> page w N.ok200 reportSent $ par (reportConfirmation w)
       RRBlocked reason -> page w N.ok200 "Connection blocked" $ par (blockedText reason) <> el "p" "reports-text" (anchor pageHost blockedPostLink "How it works")
       RRNotHosted -> page w N.notFound404 "Report a link" $ par notHostedText
       RRBusy -> formPage N.serviceUnavailable503 (Just busyText) form
     responsesPage responses
-      | RRAccepted `elem` L.map snd responses = page w N.ok200 reportSent $ par thanksText <> results
+      | RRAccepted `elem` L.map snd responses = page w N.ok200 reportSent $ par (reportConfirmation w) <> results
       | otherwise = page w N.ok200 "Report not sent" results
       where
         results = el "ul" "reports-list" $ T.concat $ map result $ L.toList responses
@@ -363,7 +368,6 @@ reportRoute w env req = case routeMethod req of
       RRNotHosted -> notHostedText
       RRBusy -> busyText
     reportSent = "Report sent"
-    thanksText = "Thank you for your report, we will review it and act as appropriate."
     notHostedText = "This link does not exist on this server."
     busyText = "Reports are not accepted now, please try again later."
     tooManyReportsText = "Too many reports were sent from your network, please try again in a minute."

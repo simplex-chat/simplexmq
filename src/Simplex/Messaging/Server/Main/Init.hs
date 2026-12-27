@@ -29,6 +29,7 @@ import Simplex.Messaging.Server.CLI (SignAlgorithm, onOff)
 import Simplex.Messaging.Server.Env.STM
 import Simplex.Messaging.Server.Expiration (ExpirationConfig (..))
 import Simplex.Messaging.Server.Information (Entity (..), ServerPublicInfo (..))
+import Simplex.Messaging.Server.Web.Reports (defaultReportConfirmation)
 import Simplex.Messaging.Transport.Client (SocksProxy, TransportHost)
 import Simplex.Messaging.Util (safeDecodeUtf8, tshow)
 import System.FilePath ((</>))
@@ -205,7 +206,9 @@ iniFileContent cfgPath logPath opts host basicAuth controlPortPwds =
         \# report_webhook = https://hooks.example.com/smp\n\
         \# Authorization of these requests: basic <user>:<password> or bearer <token>.\n\
         \# http is allowed with it only to localhost.\n\
-        \# report_webhook_auth = basic <user>:<password>\n"
+        \# report_webhook_auth = basic <user>:<password>\n\n\
+        \# Text shown on the page /report after a report is sent.\n"
+    <> ("# report_confirmation = " <> defaultReportConfirmation <> "\n")
   where
     InitOptions {enableStoreLog, dbOptions, socksProxy, ownDomains, controlPort, webStaticPath, disableWeb, logStats} = opts
     defaultServerPorts = "5223,443"

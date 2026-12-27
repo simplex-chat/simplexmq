@@ -169,6 +169,7 @@ reportsTests = do
       it "should limit wrong passwords per network" $ testLoginLimit msType
       it "should limit reports per address and network" $ testReportsPerMinute msType
       it "should serve report page" $ testReportPage msType
+      it "should show the confirmation text of the settings after a report" $ testReportConfirmation msType
       it "should serve admin page and commands" $ testAdminPage msType
       it "should apply control port blocks to reports and keep reports of deleted queues" $ testControlPort msType
       it "should save the number of reported queues in each list as a metric" $ testReportMetric msType
@@ -1499,7 +1500,7 @@ withReportsServerCfg msType changeCfg test = case cfgMS msType of
   ASrvCfg _ _ cfg' -> do
     env <- newEnv $ changeCfg cfg' {transports = [(testPort, transport @TLS, False)], dailyBlockQueueQuota = 3, prometheusInterval = Just 1}
     serverStarted <- newTMVarIO True
-    w <- newReportsWeb serverStarted (reportsHtml embeddedContent) (Just testContacts) (Just $ encodeUtf8 testAdminPassword) (Just testPageToken) Nothing
+    w <- newReportsWeb serverStarted (reportsHtml embeddedContent) (Just testContacts) defaultReportConfirmation (Just $ encodeUtf8 testAdminPassword) (Just testPageToken) Nothing
     serverBracket (\started -> runSMPServerEnv started env Nothing []) (threadDelay 10000) $ \_ -> test env w
 
 testContacts :: ServerContactAddress
@@ -2286,7 +2287,7 @@ testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
 
     sent <- post $ reportParams [linkStr, linkStr]
     H1.responseStatus sent `shouldBe` N.ok200
-    sent `bodyContains` "Thank you for your report, we will review it and act as appropriate."
+    sent `bodyContains` "<p class=\"reports-text\">Thank you for your report.</p>"
     sent `bodyLacks` html linkStr
     rqId <- reportedQueueIdOf st contactId
     reportCounts st rqId `shouldReturn` Just (RLNew, 1, 1)
@@ -2309,6 +2310,7 @@ testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
     results <- post $ reportParams $ [linkStr, fullStr, groupStr, missingStr] <> map (strEncode . testLink) [2 .. 7]
     H1.responseStatus results `shouldBe` N.ok200
     results `bodyContains` ">Report sent</h1>"
+    results `bodyContains` "<p class=\"reports-text\">Thank you for your report.</p>"
     results `bodyContains` (html fullStr <> "</span><span class=\"reports-meta\">Report sent</span>")
     results `bodyContains` (html groupStr <> "</span><span class=\"reports-meta\">Connection is already blocked by server operator: Content violates conditions of use.</span>")
     results `bodyContains` (html missingStr <> "</span><span class=\"reports-meta\">This link does not exist on this server.</span>")
@@ -2319,6 +2321,19 @@ testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
     noneSent `bodyLacks` "Thank you"
   withReportsApp env w {contacts = Nothing} $ \_ request ->
     request "/report" [] id >>= (`bodyLacks` "Contact the operator")
+
+testReportConfirmation :: HasTestEnv => AStoreType -> IO ()
+testReportConfirmation msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do
+  contact <- createContactLink a contactData
+  let confirmation = "<p class=\"reports-text\">Received &amp; queued: &lt;b&gt;1&lt;/b&gt;</p>"
+      reportParams ls = [("links", B.intercalate "\r\n" ls), ("reason", "spam")]
+  withReportsApp env w {reportConfirmation = "Received & queued: <b>1</b>"} $ \port request -> do
+    let post params = request "/report" [("Origin", "http://127.0.0.1:" <> B.pack (show port))] $ H1.urlEncodedBody params
+    one <- post $ reportParams [strEncode contact]
+    one `bodyContains` confirmation
+    several <- post $ reportParams [strEncode contact, strEncode $ testLink 1]
+    several `bodyContains` (confirmation <> "<ul class=\"reports-list\">")
+    forM_ [one, several] (`bodyLacks` "Thank you")
 
 testAdminPage :: HasTestEnv => AStoreType -> IO ()
 testAdminPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do
