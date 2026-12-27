@@ -98,7 +98,7 @@ Details. Lead, 2026-12-26; accepted by sh, decision page, 2026-12-26:
 - D47 (Q74). In PostgreSQL, a report under the limit of 200 links of a queue is deleted only when it is held by no other transaction (`SKIP LOCKED`); when no queue is linked to such a report by the other action, the report is kept without links and is listed on the tab "Without links" (D20, D68).
 - D48 (Q81). The response timeout of D34 is a field of the webhook configuration, set to 10 s by smp-server and to 1 s in the timeout test, without an ini setting.
 - D49 (Q83). Both settings checked by `validateUrl`, `resolver_endpoint` and `report_webhook`, are named in its comment in Main.hs.
-- D50 (Q66). The sent mark of D28 is the column `webhook_sent` of `queue_reports`, added by the migration `20261226_report_webhook`; in the store log, it is the token `unsent` of `RNEW` and the records `RSENT` and `RUNSENT`.
+- D50 (Q66). The sent mark of D28 is the column `webhook_sent` of `queue_reports`, added by the migration `20261225_operator_reports` (ep, 2026-12-27, message 55936); in the store log, it is the token `unsent` of `RNEW` and the records `RSENT` and `RUNSENT`.
 
 Delivery:
 

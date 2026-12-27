@@ -424,12 +424,14 @@ flowchart TD
   B --> C[create queue_report_queues, one link for each row of queue_reports]
   C --> D[drop queue_reports.reported_queue_id]
   D --> E[add last_report_id, set to the newest link, add the foreign key]
+  E --> F[add webhook_sent, true for existing reports, and its index]
 ```
 
 Its down migration:
 
 ```mermaid
 flowchart TD
+  W[drop the index of webhook_sent and webhook_sent] --> A
   A[drop the foreign key and last_report_id] --> B[add queue_reports.reported_queue_id]
   B --> C[one new row of queue_reports for each link, IDs above all report IDs, in the order of report ID]
   C --> D[status_report_id: the newest new row of the queue whose report ID is not above the old status_report_id, or 0]
@@ -440,7 +442,7 @@ flowchart TD
 
 `report_count` and `new_report_count` are kept by the down migration.
 
-Migration `20261226_report_webhook` adds `webhook_sent` and its index; existing reports are sent. The import from a store log and the export to it keep the marks.
+The import from a store log and the export to it keep the marks.
 
 A new reported queue is inserted with `last_report_id` 0, and it is set by its first link in the same transaction. With each added link, `last_report_id` is set; with the deletion of a report, it is set to the newest remaining link of each of its queues, or a queue left without links is deleted.
 
