@@ -168,16 +168,21 @@ smpServerTestAcceptReports = do
     captureProcessResult . withArgs ["init", "-y", "--no-password"] $ smpServerCLI cfgPath logPath
   (prExitCode, show <$> prException) `shouldBe` (ExitFailure 1, Nothing)
   prStdout `shouldSatisfy` B.isInfixOf "Error: non-interactive initialization requires --accept-reports on or --accept-reports off\n"
+  doesFileExist iniFile `shouldReturn` False
   void $ capture_ $ withArgs ["init", "-y", "--accept-reports", "off", "--no-password"] $ smpServerCLI cfgPath logPath
   acceptReports `shouldReturn` Right "off"
   r <- lines <$> capture_ (withArgs ["start"] $ (100000 `timeout` smpServerCLI cfgPath logPath) `catchAll_` pure (Just ()))
   r `shouldContain` ["reports about links NOT accepted"]
+  deleteServer
   void $ capture_ $ withStdin "\n\n\n\n\n\n\n\n" $ withArgs ["init"] $ smpServerCLI cfgPath logPath
   acceptReports `shouldReturn` Right "on"
+  deleteServer
   void $ capture_ $ withStdin "\n\n\n\n\n\n\nn\n" $ withArgs ["init"] $ smpServerCLI cfgPath logPath
   acceptReports `shouldReturn` Right "off"
   where
-    acceptReports = (lookupValue "WEB" "accept_reports" =<<) <$> readIniFile (cfgPath <> "/smp-server.ini")
+    iniFile = cfgPath <> "/smp-server.ini"
+    acceptReports = (lookupValue "WEB" "accept_reports" =<<) <$> readIniFile iniFile
+    deleteServer = void $ capture_ $ withStdin "Y" . withArgs ["delete"] $ smpServerCLI cfgPath logPath
 
 smpServerTestStatic :: (HasCallStack, HasTestEnv) => IO ()
 smpServerTestStatic = do

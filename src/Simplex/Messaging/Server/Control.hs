@@ -51,7 +51,7 @@ instance StrEncoding ControlProtocol where
     CPStatus sId -> "status " <> strEncode sId
     CPBlock sId info -> "block " <> strEncode sId <> " " <> strEncode info
     CPUnblock sId -> "unblock " <> strEncode sId
-    CPReports on -> "reports " <> if on then "on" else "off"
+    CPReports accept -> "reports " <> if accept then "on" else "off"
     CPSave -> "save"
     CPHelp -> "help"
     CPQuit -> "quit"

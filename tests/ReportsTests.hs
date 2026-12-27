@@ -171,7 +171,7 @@ reportsTests = do
       it "should limit reports per address and network" $ testReportsPerMinute msType
       it "should serve report page" $ testReportPage msType
       it "should show the confirmation text of the settings after a report" $ testReportConfirmation msType
-      it "should accept reports as set and as changed via control port until restart" $ testAcceptReports msType
+      it "should accept reports as set and as changed via control port" $ testAcceptReports msType
       it "should serve admin page and commands" $ testAdminPage msType
       it "should apply control port blocks to reports and keep reports of deleted queues" $ testControlPort msType
       it "should save the number of reported queues in each list as a metric" $ testReportMetric msType
