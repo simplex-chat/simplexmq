@@ -76,6 +76,7 @@ data ReportWebhook = ReportWebhook
 
 data ReportsWeb = ReportsWeb
   { ...,
+    reportConfirmation :: Text,
     reportWebhook :: Maybe ReportWebhook
   }
 ```
@@ -360,6 +361,22 @@ Settings:
 
 An empty port is refused by `validateUrl` also for `resolver_endpoint`.
 
+`report_confirmation` is read in Main.hs and passed to `newReportsWeb` as `reportConfirmation`; it is shown escaped, in one paragraph, on the page of one link and above the results on the page of several links, when a link of the form is accepted. `defaultReportConfirmation` of Web/Reports.hs is "Thank you for your report.", also written by Init.hs into the generated ini file:
+
+```
+# Text shown on the page /report after a report is sent.
+# report_confirmation = Thank you for your report.
+```
+
+```mermaid
+flowchart LR
+  I["[WEB] report_confirmation"] -->|missing or empty| D[defaultReportConfirmation]
+  I -->|text| T[that text]
+  D --> R[reportConfirmation]
+  T --> R
+  R -->|a report accepted for one link or more| P["/report: paragraph of the text, then the results of each link"]
+```
+
 Store log records:
 
 ```
@@ -445,10 +462,10 @@ At the import from a store log, the identity of `queue_reports` is set above eve
 | `StoreLog.hs` | `RNEW` with `unsent`, `RLINK`, `RDROP`, `RUNLINK`, `RLAST`, `RQLAST`, `RSENT` and `RUNSENT` records |
 | `StoreLog/ReadWrite.hs` | reports and links, pending queues during restore, recipient IDs of deleted queues removed at the end of the restore, old `REPORT` counted as new |
 | `Server.hs` | further threads of `runSMPServerEnv` |
-| `Server/Main.hs` | import and export of reports and links; webhook settings, `report_webhook_auth` refused without `report_webhook`, the threads of the reports page as further threads; empty port |
-| `Main/Init.hs` | webhook settings as comments |
+| `Server/Main.hs` | import and export of reports and links; webhook settings, `report_webhook_auth` refused without `report_webhook`, the threads of the reports page as further threads; empty port; `report_confirmation` |
+| `Main/Init.hs` | webhook settings and `report_confirmation` as comments |
 | `Names/HttpResolver.hs` | `authHeader` exported |
-| `Web/Reports.hs` | one report for each form, `getReport`, `addLinks` and `block` with links and comment, `deleteReport` with a report ID, `removeFromReports`, `reportReason`, comment length, limit of 20 links; `ReportWebhook`, `completeReport`, worker with the retry of unsent marks, `reportsWebThreads`, request, `reportedLinkState`; `LinkAction` for Review and Block of admin links; the error of the saved link in `linkErrors`; `getUnlinkedReports`; the size of the body of a call |
+| `Web/Reports.hs` | one report for each form, `getReport`, `addLinks` and `block` with links and comment, `deleteReport` with a report ID, `removeFromReports`, `reportReason`, comment length, limit of 20 links; `ReportWebhook`, `completeReport`, worker with the retry of unsent marks, `reportsWebThreads`, request, `reportedLinkState`; `LinkAction` for Review and Block of admin links; the error of the saved link in `linkErrors`; `getUnlinkedReports`; the size of the body of a call; `reportConfirmation` and `defaultReportConfirmation` |
 | `admin.js` | Reason and Comment fields on Add links, Comment in the Block dialog, preselected Block reason, one request and one report for Review all, Block all and Block selected, report page with the heading "Report" and Delete report, "Open report" on a queue's page, "Remove from all reports", "Operator" in reports, the tab Without links |
 
 ## 7. Tests
@@ -493,6 +510,7 @@ At the import from a store log, the identity of `queue_reports` is set above eve
 | R11, D68, D47 | `testSharedReports` and `testUnlinkedReports` in both stores, `testKeptDroppedReport`, `testAdminJSON`, the counts of `reportLists` |
 | R25, D71 | `testSavedLinkError` |
 | R24, D87 | `testWebhookBodySize` |
+| R26, D92 | `testReportPage` (default text), `testReportConfirmation` (text of the setting, escaped) |
 
 ## 8. Order of work
 

@@ -25,9 +25,9 @@ An operator who handles reports in another tool, such as a help desk, learns of 
 | Reports of a link | a report of the operator is marked "Operator"; each report has the link "Open report" in place of Delete; "Remove from all reports" in place of "Delete all reports" |
 | Report page `#report=<id>` | the heading "Report" and the tab title "SimpleX Chat - Report"; the report, "Delete report", and every link of the report with its actions; "Back to the list" and "Delete report" lead to the tab "Without links" for a report opened from it, and to New otherwise |
 | Block dialog | the reason of the reports is preselected; a Comment field; every block adds a report of the operator |
-| `/report` | up to 20 links in one report |
+| `/report` | up to 20 links in one report; the text after a sent report is "Thank you for your report." or the text of `report_confirmation` |
 | Admin JSON | `fromAdmin` in each report; one request with all links of Review all, Block all or Block selected |
-| `[WEB]` settings | `report_webhook` and `report_webhook_auth`; smp-server does not start with `report_webhook_auth` set and `report_webhook` unset |
+| `[WEB]` settings | `report_webhook`, `report_webhook_auth` and `report_confirmation`; smp-server does not start with `report_webhook_auth` set and `report_webhook` unset |
 | Webhook call | a JSON POST request for each report; the body of a call is at most 60 KB, and the profiles of the further links are left out |
 
 Screens of a local server with test data:
@@ -163,6 +163,7 @@ sequenceDiagram
 - R23 (U3; D12). A report of the operator is not counted as new.
 - R24 (U5; D87). The body of a call is at most 60 KB; the profiles of the further links are left out.
 - R25 (D71). When the saved link of a queue is not updated after Review or Block, the link is shown with the error; the action and its report of the operator are kept.
+- R26 (D92). After a sent report, `/report` shows "Thank you for your report.", or the text of `report_confirmation` set by the operator.
 
 Further behaviour is decided in 2-decisions.md.
 

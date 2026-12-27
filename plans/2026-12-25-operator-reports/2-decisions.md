@@ -55,6 +55,7 @@ Reports:
 - D89. When `#unlinked` is opened or shown without reports, the New list is opened in its place, and the address is replaced by `#new`. sh, conversation, 2026-12-26.
 - D90. The tab row wraps with "Without links (n)": at 1280 px, "Add links" is on a second line. sh, conversation, 2026-12-26.
 - D91. A saved link that is not updated after Review or Block is shown with the store error text, as other store errors of the admin page (D71). sh, conversation, 2026-12-26.
+- D92. The text shown on `/report` after a sent report, on the page of one link and on the page of several links, is the setting `report_confirmation` of `[WEB]`, as plain text on one line, escaped as the other texts of the page. With an empty or missing value, the text is "Thank you for your report." The generated ini file has the setting as a comment with that text. ep, 2026-12-27, messages 55919 and 55928.
 
 Webhook:
 
