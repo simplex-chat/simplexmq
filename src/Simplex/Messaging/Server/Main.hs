@@ -312,8 +312,8 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
 #endif
     defaultStaticPath = combine logPath "www"
     enableStoreLog' = settingIsOn "STORE_LOG" "enable"
-    initializeServer opts
-      | scripted opts = initialize opts
+    initializeServer opts@InitOptions {acceptReports}
+      | scripted opts = initialize opts =<< maybe (exitError "Error: non-interactive initialization requires --accept-reports on or --accept-reports off") pure acceptReports
       | otherwise = do
           let InitOptions {ip, fqdn, sourceCode = src', webStaticPath = sp', disableWeb = noWeb'} = opts
           putStrLn "Use `smp-server init -h` for available options."
@@ -327,6 +327,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
           host' <- withPrompt ("Enter server FQDN or IP address for certificate (" <> host <> "): ") getLine
           sourceCode' <- withPrompt ("Enter server source code URI (" <> maybe simplexmqSource T.unpack src' <> "): ") getServerSourceCode
           staticPath' <- withPrompt ("Enter path to store generated server pages to show connection links (" <> fromMaybe defaultStaticPath sp' <> "): ") getLine
+          reports <- onOffPrompt "Accept reports about links on the page /report" $ fromMaybe True acceptReports
           initialize
             opts
               { enableStoreLog,
@@ -337,6 +338,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
                 webStaticPath = if null staticPath' then sp' else Just staticPath',
                 disableWeb = noWeb'
               }
+            reports
       where
         serverPassword =
           getLine >>= \case
@@ -357,7 +359,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
                     Just "Error: passing --hosting-country requires passing --hosting"
                 | otherwise = Nothing
           forM_ err_ $ \err -> putStrLn err >> exitFailure
-        initialize opts'@InitOptions {ip, fqdn, signAlgorithm, password, controlPort, sourceCode} = do
+        initialize opts'@InitOptions {ip, fqdn, signAlgorithm, password, controlPort, sourceCode} reports = do
           checkInitOptions opts'
           clearDirIfExists cfgPath
           clearDirIfExists logPath
@@ -369,7 +371,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
           controlPortPwds <- forM controlPort $ \_ -> let pwd = decodeLatin1 <$> randomBase64 18 in (,) <$> pwd <*> pwd
           let host = fromMaybe (if ip == "127.0.0.1" then "<hostnames>" else ip) fqdn
               srv = ProtoServerWithAuth (SMPServer [THDomainName host] "" fp) basicAuth
-          T.writeFile iniFile $ iniFileContent cfgPath logPath opts' host basicAuth controlPortPwds
+          T.writeFile iniFile $ iniFileContent cfgPath logPath opts' reports host basicAuth controlPortPwds
           putStrLn $ "Server initialized, please provide additional server information in " <> iniFile <> "."
           putStrLn $ "Run `" <> executableName <> " start` to start server."
           warnCAPrivateKeyFile cfgPath x509cfg
@@ -392,7 +394,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
           let host = either (const "<hostnames>") T.unpack $ lookupValue "TRANSPORT" "host" ini
               port = T.unpack $ strictIni "TRANSPORT" "port" ini
               serverStoreCfg = iniStoreCfg qs ms
-              cfg@ServerConfig {information, newQueueBasicAuth, messageExpiration, inactiveClientExpiration} = serverConfig serverStoreCfg
+              cfg@ServerConfig {information, newQueueBasicAuth, messageExpiration, inactiveClientExpiration, acceptReports} = serverConfig serverStoreCfg
               sourceCode' = (\ServerPublicInfo {sourceCode} -> sourceCode) <$> information
               srv = ProtoServerWithAuth (SMPServer [THDomainName host] (if port == "5223" then "" else port) fp) newQueueBasicAuth
           printServiceInfo serverVersion srv
@@ -410,6 +412,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
               <> if allowNewQueues cfg
                 then maybe "allowed" (const "requires password") newQueueBasicAuth
                 else "NOT allowed"
+          putStrLn $ "reports about links " <> if acceptReports then "accepted" else "NOT accepted"
           -- print information
           let persistence = case serverStoreCfg of
                 SSCMemory Nothing -> SPMMemoryOnly
@@ -509,6 +512,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
               controlPortAdminAuth = either error id <$!> strDecodeIni "AUTH" "control_port_admin_password" ini,
               controlPortUserAuth = either error id <$!> strDecodeIni "AUTH" "control_port_user_password" ini,
               dailyBlockQueueQuota = readIniDefault 20 "AUTH" "daily_block_queue_quota" ini,
+              acceptReports = fromMaybe True $ iniOnOff "WEB" "accept_reports" ini,
               messageExpiration =
                 Just
                   defaultMessageExpiration
@@ -963,6 +967,12 @@ cliCommandP cfgPath logPath iniFile =
           ( long "disable-web"
               <> help "Disable starting static web server with server information"
           )
+      acceptReports <-
+        (optional . option onOffReader)
+          ( long "accept-reports"
+              <> help "Accept reports about links on the page /report: on or off (required with --yes)"
+              <> metavar "ON_OFF"
+          )
       scripted <-
         switch
           ( long "yes"
@@ -998,6 +1008,7 @@ cliCommandP cfgPath logPath iniFile =
             hostingCountry = snd hosting_,
             webStaticPath,
             disableWeb,
+            acceptReports,
             scripted
           }
     databaseCmdP = storeCmdP "queue store log file" "PostgreSQL database schema"
@@ -1017,6 +1028,11 @@ cliCommandP cfgPath logPath iniFile =
         )
     parseBasicAuth :: ReadM ServerPassword
     parseBasicAuth = eitherReader $ fmap ServerPassword . strDecode . B.pack
+    onOffReader :: ReadM Bool
+    onOffReader = eitherReader $ \case
+      "on" -> Right True
+      "off" -> Right False
+      _ -> Left "expected on or off"
     entityP :: String -> String -> String -> Parser (Maybe Entity, Maybe Text)
     entityP opt' metavar' help' = do
       name_ <-

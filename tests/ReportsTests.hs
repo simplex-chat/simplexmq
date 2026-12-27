@@ -52,6 +52,7 @@ import Network.Wai (Application, rawPathInfo, requestHeaders, requestMethod, res
 import Network.Wai.Handler.Warp (defaultSettings, runSettingsSocket, testWithApplication)
 import SMPAgentClient (agentCfg, initAgentServers, testDB, testSMPServer)
 import SMPClient (AServerConfig (..), cfgMS, serverBracket, testKeyHash, testPort, testPrometheusMetricsFile)
+import ServerTests (controlPortCommands)
 import Simplex.Messaging.Agent (AgentClient, createConnection)
 import Simplex.Messaging.Agent.Protocol (ConnReqUriData (..), ConnShortLink (..), ConnectionLink (..), ConnectionMode (..), ConnectionRequestUri (..), ContactConnType (..), CreatedConnLink (..), LinkKey (..), SConnectionMode (..), SMPQueueAddress (..), SMPQueueUri (..), ShortLinkScheme (..), UserConnLinkData (..), UserContactData (..), UserLinkData (..), supportedSMPAgentVRange)
 import Simplex.Messaging.Agent.RetryInterval (RetryInterval (..))
@@ -170,6 +171,7 @@ reportsTests = do
       it "should limit reports per address and network" $ testReportsPerMinute msType
       it "should serve report page" $ testReportPage msType
       it "should show the confirmation text of the settings after a report" $ testReportConfirmation msType
+      it "should accept reports as set and as changed via control port until restart" $ testAcceptReports msType
       it "should serve admin page and commands" $ testAdminPage msType
       it "should apply control port blocks to reports and keep reports of deleted queues" $ testControlPort msType
       it "should save the number of reported queues in each list as a metric" $ testReportMetric msType
@@ -2333,6 +2335,24 @@ testReportConfirmation msType = withReportsServer msType $ \env w -> withLinkAge
     several <- post $ reportParams [strEncode contact, strEncode $ testLink 1]
     several `bodyContains` (confirmation <> "<ul class=\"reports-list\">")
     forM_ [one, several] (`bodyLacks` "Thank you")
+
+testAcceptReports :: HasTestEnv => AStoreType -> IO ()
+testAcceptReports msType =
+  withReportsServerCfg msType (\cfg' -> cfg' {acceptReports = False, controlPort = Just cpPort, controlPortUserAuth = Just "user"}) $ \env w -> withReportsApp env w $ \port request -> do
+    let status path changeRequest = H1.responseStatus <$> request path [("Origin", "http://127.0.0.1:" <> B.pack (show port))] changeRequest
+        reportStatuses = mapM (status "/report") [id, \req -> req {H1.method = "HEAD"}, H1.urlEncodedBody [("reason", "spam")]]
+        adminStatus = status ("/admin?token=" <> testPageToken) id
+        setReports cmd = controlPortCommands cpPort ["auth user", cmd]
+    reportStatuses `shouldReturn` replicate 3 N.notFound404
+    responseText <$> request "/report" [] id `shouldReturn` "static file"
+    adminStatus `shouldReturn` N.ok200
+    setReports "reports on" `shouldReturn` ["Current role is CPRUser", "ok, reports about links are accepted until restart"]
+    reportStatuses `shouldReturn` [N.ok200, N.ok200, N.badRequest400]
+    setReports "reports off" `shouldReturn` ["Current role is CPRUser", "ok, reports about links are not accepted until restart"]
+    reportStatuses `shouldReturn` replicate 3 N.notFound404
+    adminStatus `shouldReturn` N.ok200
+  where
+    cpPort = testServerPort 8
 
 testAdminPage :: HasTestEnv => AStoreType -> IO ()
 testAdminPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do

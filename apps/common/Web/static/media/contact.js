@@ -48,7 +48,9 @@
       }
     }
 
-    function showReportLinks(reportURI) {
+    async function showReportLinks(reportURI) {
+      const response = await fetch("/report", {method: "HEAD", cache: "no-store"}).catch(() => null)
+      if (!response?.ok) return
       const warning = document.getElementById("report_warning")
       warning.addEventListener("close", () => {
         if (warning.returnValue === "continue") document.location.href = reportURI

@@ -6,6 +6,7 @@ services:
     environment:
       WEB_MANUAL: ${WEB_MANUAL:-1}
       ADDR: ${ADDR?"Please specify the domain."}
+      REPORTS: ${REPORTS:-}
       PASS: ${PASS:-}
     volumes:
       - ./smp_configs:/etc/opt/simplex

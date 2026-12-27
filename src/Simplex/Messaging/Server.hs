@@ -990,11 +990,15 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
                   Left e -> "error: " <> show e
                   Right (Right info) -> "ok, queue unblocked, reason to block was: " <> show info
                   Right (Left unblocked) -> if unblocked then "ok, queue was active" else "error, queue is inactive"
+              CPReports on -> withUserRole $ do
+                accepted <- unliftIO u $ asks reportsAccepted
+                atomically $ writeTVar accepted on
+                hPutStrLn h $ "ok, reports about links are " <> (if on then "" else "not ") <> "accepted until restart"
               CPSave -> withAdminRole $ withLock' (savingLock srv) "control" $ do
                 hPutStrLn h "saving server state..."
                 unliftIO u $ saveServer False
                 hPutStrLn h "server state saved!"
-              CPHelp -> hPutStrLn h "commands: stats, stats-rts, clients, sockets, socket-threads, threads, server-info, delete, save, help, quit"
+              CPHelp -> hPutStrLn h "commands: stats, stats-rts, clients, sockets, socket-threads, threads, server-info, delete, reports, save, help, quit"
               CPQuit -> pure ()
               CPSkip -> pure ()
               where

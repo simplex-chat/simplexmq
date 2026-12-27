@@ -255,6 +255,7 @@ cfgMS msType = withStoreCfg (testServerStoreConfig msType) $ \serverStoreCfg ->
       controlPortUserAuth = Nothing,
       controlPortAdminAuth = Nothing,
       dailyBlockQueueQuota = 20,
+      acceptReports = True,
       messageExpiration = Just defaultMessageExpiration,
       expireMessagesOnStart = True,
       expireMessagesOnSend = False,

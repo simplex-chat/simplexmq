@@ -99,6 +99,7 @@ cliTests = do
       it "no store log, no password" $ smpServerTest False False
       it "with store log, no password" $ smpServerTest True False
       it "static files" smpServerTestStatic
+      it "accept reports about links as chosen at initialization" smpServerTestAcceptReports
       it "cloud scripts disable embedded web without certificates" smpCloudScriptsDisableWeb
 #if defined(dbServerPostgres)
   around_ (postgressBracket ntfTestServerDBConnectInfo) $ before_ (createNtfSchema ntfTestServerDBConnectInfo ntfTestServerDBOpts) $
@@ -121,7 +122,7 @@ cliTests = do
 smpServerTest :: HasTestEnv => Bool -> Bool -> IO ()
 smpServerTest storeLog basicAuth = do
   -- init
-  capture_ (withArgs (["init", "-y"] <> ["--disable-store-log" | not storeLog] <> ["--no-password" | not basicAuth]) $ smpServerCLI cfgPath logPath)
+  capture_ (withArgs (["init", "-y", "--accept-reports", "on"] <> ["--disable-store-log" | not storeLog] <> ["--no-password" | not basicAuth]) $ smpServerCLI cfgPath logPath)
     >>= (`shouldSatisfy` (("Server initialized, please provide additional server information in " <> cfgPath <> "/smp-server.ini") `isPrefixOf`))
   Right ini <- readIniFile $ cfgPath <> "/smp-server.ini"
   lookupValue "STORE_LOG" "enable" ini `shouldBe` Right (if storeLog then "on" else "off")
@@ -130,6 +131,7 @@ smpServerTest storeLog basicAuth = do
   lookupValue "TRANSPORT" "websockets" ini `shouldBe` Right "off"
   lookupValue "AUTH" "new_queues" ini `shouldBe` Right "on"
   lookupValue "INACTIVE_CLIENTS" "disconnect" ini `shouldBe` Right "on"
+  lookupValue "WEB" "accept_reports" ini `shouldBe` Right "on"
   doesFileExist (cfgPath <> "/ca.key") `shouldReturn` True
   -- start
   r <- lines <$> capture_ (withArgs ["start"] $ (100000 `timeout` smpServerCLI cfgPath logPath) `catchAll_` pure (Just ()))
@@ -138,6 +140,7 @@ smpServerTest storeLog basicAuth = do
   r `shouldContain` ["Serving SMP protocol on port 5223 (TLS)...", "Serving SMP protocol on port 443 (TLS)...", "Serving static site on port 443 (TLS)..."]
   r `shouldContain` ["expiring clients inactive for 21600 seconds every 3600 seconds"]
   r `shouldContain` (if basicAuth then ["creating new queues requires password"] else ["creating new queues allowed"])
+  r `shouldContain` ["reports about links accepted"]
   -- cert
   let certPath = cfgPath </> "server.crt"
   oldCrt@X.Certificate {} <-
@@ -159,10 +162,27 @@ smpServerTest storeLog basicAuth = do
     >>= (`shouldSatisfy` ("WARNING: deleting the server will make all queues inaccessible" `isPrefixOf`))
   doesFileExist (cfgPath <> "/ca.key") `shouldReturn` False
 
+smpServerTestAcceptReports :: (HasCallStack, HasTestEnv) => IO ()
+smpServerTestAcceptReports = do
+  ProcessResult {prStdout, prExitCode, prException} <-
+    captureProcessResult . withArgs ["init", "-y", "--no-password"] $ smpServerCLI cfgPath logPath
+  (prExitCode, show <$> prException) `shouldBe` (ExitFailure 1, Nothing)
+  prStdout `shouldSatisfy` B.isInfixOf "Error: non-interactive initialization requires --accept-reports on or --accept-reports off\n"
+  void $ capture_ $ withArgs ["init", "-y", "--accept-reports", "off", "--no-password"] $ smpServerCLI cfgPath logPath
+  acceptReports `shouldReturn` Right "off"
+  r <- lines <$> capture_ (withArgs ["start"] $ (100000 `timeout` smpServerCLI cfgPath logPath) `catchAll_` pure (Just ()))
+  r `shouldContain` ["reports about links NOT accepted"]
+  void $ capture_ $ withStdin "\n\n\n\n\n\n\n\n" $ withArgs ["init"] $ smpServerCLI cfgPath logPath
+  acceptReports `shouldReturn` Right "on"
+  void $ capture_ $ withStdin "\n\n\n\n\n\n\nn\n" $ withArgs ["init"] $ smpServerCLI cfgPath logPath
+  acceptReports `shouldReturn` Right "off"
+  where
+    acceptReports = (lookupValue "WEB" "accept_reports" =<<) <$> readIniFile (cfgPath <> "/smp-server.ini")
+
 smpServerTestStatic :: (HasCallStack, HasTestEnv) => IO ()
 smpServerTestStatic = do
   let iniFile = cfgPath <> "/smp-server.ini"
-  capture_ (withArgs ["init", "-y", "--no-password", "--web-path", webPath] $ smpServerCLI cfgPath logPath)
+  capture_ (withArgs ["init", "-y", "--accept-reports", "on", "--no-password", "--web-path", webPath] $ smpServerCLI cfgPath logPath)
     >>= (`shouldSatisfy` (("Server initialized, please provide additional server information in " <> iniFile) `isPrefixOf`))
   doesFileExist (cfgPath <> "/ca.key") `shouldReturn` True
   Right ini <- readIniFile iniFile
@@ -343,7 +363,7 @@ testStartInvalidAdminSettings :: (HasCallStack, HasTestEnv) => IO ()
 testStartInvalidAdminSettings = do
   let iniFile = cfgPath <> "/smp-server.ini"
       tokenError = "Error: [WEB] admin_page_token must have 16 characters or more, only letters, digits, - and _\n"
-  void $ capture_ $ withArgs ["init", "-y", "--no-password", "--disable-store-log", "--web-path", webPath] $ smpServerCLI cfgPath logPath
+  void $ capture_ $ withArgs ["init", "-y", "--accept-reports", "on", "--no-password", "--disable-store-log", "--web-path", webPath] $ smpServerCLI cfgPath logPath
   Right ini <- readIniFile iniFile
   forM_
     [ ([("admin_password", "15 characters..")], "Error: [WEB] admin_password must have 16 characters or more\n"),

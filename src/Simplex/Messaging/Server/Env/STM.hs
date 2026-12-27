@@ -154,6 +154,7 @@ data ServerConfig s = ServerConfig
     controlPortUserAuth :: Maybe BasicAuth,
     controlPortAdminAuth :: Maybe BasicAuth,
     dailyBlockQueueQuota :: Int,
+    acceptReports :: Bool,
     -- | time after which the messages can be removed from the queues and check interval, seconds
     messageExpiration :: Maybe ExpirationConfig,
     expireMessagesOnStart :: Bool,
@@ -263,6 +264,7 @@ defaultMsgQueueQuota = 128
 data Env s = Env
   { config :: ServerConfig s,
     serverActive :: TVar Bool,
+    reportsAccepted :: TVar Bool,
     serverInfo :: ServerInformation,
     server :: Server s,
     serverIdentity :: KeyHash,
@@ -558,6 +560,7 @@ newEnv config@ServerConfig {smpCredentials, httpCredentials, serverStoreCfg, smp
     logError "Error: msgIdBytes must be at least 24"
     exitFailure
   serverActive <- newTVarIO True
+  reportsAccepted <- newTVarIO $ acceptReports config
   server <- newServer
   msgStore_ <- case serverStoreCfg of
     SSCMemory storePaths_ -> do
@@ -597,6 +600,7 @@ newEnv config@ServerConfig {smpCredentials, httpCredentials, serverStoreCfg, smp
   pure
     Env
       { serverActive,
+        reportsAccepted,
         config,
         serverInfo,
         server,
