@@ -68,10 +68,11 @@ sequenceDiagram
 
 ## Tests
 
+- R1 with the setting missing: `SMP server CLI`, static files: the `[WEB]` section is written without `accept_reports`, and `/report` returns the page.
 - R1, R5: `SMP server CLI`: `accept_reports = on` after `init -y --accept-reports on` and the start line "reports about links accepted"; `off` and "reports about links NOT accepted" after `--accept-reports off`.
 - R2: `SMP server CLI`: interactive init with the default answer writes `on`, with `n` writes `off`.
 - R3: `SMP server CLI`: `init -y` without the option exits with 1 and the error, and writes no ini file.
-- R4, R6: `Abuse reports`: with `acceptReports = False`, `GET /report` and `POST /report` are answered by the next application (404); the control port command `reports on` makes `GET /report` return the page; `reports off` returns 404 again; `/admin` returns the page in both states.
+- R4, R6: `Abuse reports`: with `acceptReports = False`, `GET`, `HEAD` and `POST /report` are passed to the next application (in the test, an application that answers 404; on the server, the static files, which answer 404 to GET and HEAD and 405 to POST); the control port command `reports on` makes `GET /report` return the page; `reports off` returns 404 again; `/admin` returns the page in both states.
 - R6 (link page): browser check of a link page of a local server with reports on and off.
 
 ## Order of work

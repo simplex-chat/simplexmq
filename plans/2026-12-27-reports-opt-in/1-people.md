@@ -43,7 +43,8 @@ Setting in `smp-server.ini`:
 
 ```
 [WEB]
-# Accept reports about links on the page /report.
+# Accept reports about links on the page /report: on or off.
+# Reports are accepted when this setting is missing.
 accept_reports = on
 ```
 
@@ -65,7 +66,7 @@ ok, reports about links are accepted until restart
 
 With reports off:
 
-- `/report` is a page that does not exist (404);
+- `/report` is answered as a page that does not exist: 404 to GET and HEAD, and 405 "Only GET or HEAD is supported" to POST, as for any other missing page;
 - link pages show no "Report this link to the server operator";
 - `/admin` works as before, with the reports received earlier.
 
