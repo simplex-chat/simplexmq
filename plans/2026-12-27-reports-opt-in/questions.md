@@ -1,7 +1,7 @@
 # Questions
 
 - Q1. The Docker image runs `smp-server init --yes` at its first start (scripts/docker/entrypoint-smp-server). With D5, it needs the choice too. Options:
-  - the variable `REPORTS=on` or `REPORTS=off` is required at the first start, and the container exits with an error without it, as without `ADDR`; the compose files require it, as `ADDR`;
+  - the variable `REPORTS=on` or `REPORTS=off` is required at the first start, and the container exits with an error without it, as without `ADDR`; a container set up earlier starts without it; the compose files and README pass `REPORTS`;
   - the image passes `on` itself: Docker setups keep working unchanged, and the choice of D5 is not asked there.
   Recommendation: the required variable, as D5 states for setup by a script. Built as recommended.
 - Q2. Names, built as proposed in the conversation: the setting `accept_reports` in `[WEB]`, the option `--accept-reports on|off`, the control port commands `reports on` and `reports off`, and the texts of the product surface in part 1. Recommendation: these names.

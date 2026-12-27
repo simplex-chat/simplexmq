@@ -35,7 +35,7 @@ sequenceDiagram
   O->>S: control port: reports off
   S->>S: reportsAccepted := False
   B->>S: GET /c (link page)
-  B->>S: GET /report
+  B->>S: HEAD /report
   S-->>B: 404 (static files)
   B->>B: report link stays hidden
 ```
@@ -61,9 +61,9 @@ sequenceDiagram
 - `Server/Control.hs`: `CPReports Bool`, `reports on` and `reports off`.
 - `Server.hs`: `CPReports on` with the user role sets `reportsAccepted` and answers `ok, reports about links are accepted until restart` or `ok, reports about links are not accepted until restart`; `help` lists `reports`.
 - `Server/Web/Reports.hs`: `reportsMiddleware` passes `/report` to the next application when `reportsAccepted` is `False`.
-- `apps/common/Web/static/media/contact.js`: `showReportLinks` requests `GET /report` with `cache: "no-store"` and shows the links only for a successful response.
+- `apps/common/Web/static/media/contact.js`: `showReportLinks` requests `HEAD /report` with `cache: "no-store"` and shows the links only for a successful response.
 - `scripts/docker/entrypoint-smp-server`: `REPORTS` is `on` or `off` and is passed as `--accept-reports`; otherwise the script prints `Please specify $REPORTS environment variable: on or off.` and exits with 1 (Q1).
-- `scripts/docker/docker-compose-smp-*.yml`, `docker-compose-smp.env`, `README.md`: `REPORTS`, as `ADDR`.
+- `scripts/docker/docker-compose-smp-*.yml`: `REPORTS: ${REPORTS:-}`, so that a container set up earlier starts without it; `docker-compose-smp.env`: `REPORTS=on` under the mandatory variables; `README.md`: `-e "REPORTS=on"` in the `docker run` of smp-server.
 - `tests/`: `--accept-reports on` in every `init -y` of smp-server; `acceptReports = True` in the test config.
 
 ## Tests

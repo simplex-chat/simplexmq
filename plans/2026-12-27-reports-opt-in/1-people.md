@@ -105,7 +105,7 @@ flowchart TB
   env --> mw["reportsMiddleware: /report"]
   mw -->|on| route["report page and form"]
   mw -->|off| static["static files: 404"]
-  js["contact.js on a link page"] -->|"GET /report"| mw
+  js["contact.js on a link page"] -->|"HEAD /report"| mw
   js -->|"200"| shown["report link shown"]
   js -->|"other"| hidden["report link hidden"]
 ```
