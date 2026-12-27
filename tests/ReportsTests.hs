@@ -1331,7 +1331,7 @@ testSentMarkMigration = withMsgStore testPostgresStoreConfig $ \st -> do
   reportId <- addUnsentReport st q (testLink 1) $ queueReport Nothing "before the upgrade" 1000
   unsentReport st `shouldReturn` Just reportId
   let db = dbStore $ queueStore st
-  [m] <- pure $ filter (\Migration {name} -> name == "20261226_report_webhook") serverMigrations
+  [m] <- pure $ filter (\Migration {name} -> name == "20261225_operator_reports") serverMigrations
   Just downMigration <- pure $ toDownMigration m
   Migrations.run db Nothing $ MTRDown [downMigration]
   Migrations.run db Nothing $ MTRUp [m]
@@ -1350,15 +1350,14 @@ testOldSchemaMigration = withMsgStore testPostgresStoreConfig $ \st -> do
   setStatus st rq4 RSDismissed 1012
   addReport_ st q4 (testLink 4) $ queueReport Nothing "after dismiss" 1013
   let db = dbStore $ queueStore st
-      ms = filter (\Migration {name} -> name `elem` ["20261225_operator_reports", "20261226_report_webhook"]) serverMigrations
-  map (\Migration {name} -> name) ms `shouldBe` ["20261225_operator_reports", "20261226_report_webhook"]
-  Just downMigrations <- pure $ mapM toDownMigration ms
-  Migrations.run db Nothing $ MTRDown downMigrations
+  [m] <- pure $ filter (\Migration {name} -> name == "20261225_operator_reports") serverMigrations
+  Just downMigration <- pure $ toDownMigration m
+  Migrations.run db Nothing $ MTRDown [downMigration]
   withTransaction db $ \c -> do
     void $ DB.execute c "DELETE FROM queue_reports WHERE reported_queue_id IN (?, ?)" (rq2, rq3)
     void $ DB.execute c "UPDATE reported_queues SET report_count = 0, new_report_count = 0 WHERE reported_queue_id = ?" (Only rq2)
     void $ DB.execute c "UPDATE reported_queues SET status_report_id = 0, report_count = 0, new_report_count = 0 WHERE reported_queue_id = ?" (Only rq3)
-  Migrations.run db Nothing $ MTRUp ms
+  Migrations.run db Nothing $ MTRUp [m]
   map snd <$> queueReports st rq1 `shouldReturn` [queueReport (Just BRSpam) "second" 1005, queueReport Nothing "1" 1001]
   reportCounts st rq1 `shouldReturn` Just (RLNew, 2, 2)
   forM_ [(rq2, RLBlocked, 1010), (rq3, RLReview, 1011)] $ \(rqId, list, t) -> do
