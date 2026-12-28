@@ -8,3 +8,4 @@
 - D6 (R6). With reports off, `/report` is answered as a page that does not exist. ep, conversation, 2026-12-27.
 - D7 (R4). A change through the control port lasts until the next start of the server. ep, conversation, 2026-12-27.
 - D8 (R5). The server logs at each start whether reports are on or off. ep, conversation, 2026-12-27.
+- D9 (R3). In Docker, the variable is `ACCEPT_REPORTS`, commented out in `docker-compose-smp.env`, so that it is set explicitly and the container refuses its first start without it. sh, conversation, 2026-12-28.

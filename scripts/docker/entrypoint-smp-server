@@ -58,13 +58,13 @@ if [ ! -f "${confd}/smp-server.ini" ]; then
       ;;
   esac
 
-  case "${REPORTS}" in
+  case "${ACCEPT_REPORTS}" in
     on|off)
-      set -- "$@" --accept-reports "${REPORTS}"
+      set -- "$@" --accept-reports "${ACCEPT_REPORTS}"
       ;;
 
     *)
-      printf 'Please specify $REPORTS environment variable: on or off.\n'
+      printf 'Please specify $ACCEPT_REPORTS environment variable: on or off.\n'
       exit 1
       ;;
   esac

@@ -36,7 +36,7 @@ Error: non-interactive initialization requires --accept-reports on or --accept-r
 Docker, first start:
 
 ```
-docker run -e "ADDR=..." -e "REPORTS=on" ... simplexchat/smp-server:latest
+docker run -e "ADDR=..." -e "ACCEPT_REPORTS=on" ... simplexchat/smp-server:latest
 ```
 
 Setting in `smp-server.ini`:

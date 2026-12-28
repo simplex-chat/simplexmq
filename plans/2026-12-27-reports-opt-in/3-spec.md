@@ -62,8 +62,8 @@ sequenceDiagram
 - `Server.hs`: `CPReports on` with the user role sets `reportsAccepted` and answers `ok, reports about links are accepted until restart` or `ok, reports about links are not accepted until restart`; `help` lists `reports`.
 - `Server/Web/Reports.hs`: `reportsMiddleware` passes `/report` to the next application when `reportsAccepted` is `False`.
 - `apps/common/Web/static/media/contact.js`: `showReportLinks` requests `HEAD /report` with `cache: "no-store"` and shows the links only for a successful response.
-- `scripts/docker/entrypoint-smp-server`: `REPORTS` is `on` or `off` and is passed as `--accept-reports`; otherwise the script prints `Please specify $REPORTS environment variable: on or off.` and exits with 1 (Q1).
-- `scripts/docker/docker-compose-smp-*.yml`: `REPORTS: ${REPORTS:-}`, so that a container set up earlier starts without it; `docker-compose-smp.env`: `REPORTS=on` under the mandatory variables; `README.md`: `-e "REPORTS=on"` in the `docker run` of smp-server.
+- `scripts/docker/entrypoint-smp-server`: `ACCEPT_REPORTS` is `on` or `off` and is passed as `--accept-reports`; otherwise the script prints `Please specify $ACCEPT_REPORTS environment variable: on or off.` and exits with 1 (Q1, D9).
+- `scripts/docker/docker-compose-smp-*.yml`: `ACCEPT_REPORTS: ${ACCEPT_REPORTS:-}`, so that a container set up earlier starts without it; `docker-compose-smp.env`: `#ACCEPT_REPORTS=on`, commented out under the mandatory variables (D9); `README.md`: `-e "ACCEPT_REPORTS=on_or_off"` in the `docker run` of smp-server.
 - `tests/`: `--accept-reports on` in every `init -y` of smp-server; `acceptReports = True` in the test config.
 
 ## Tests
