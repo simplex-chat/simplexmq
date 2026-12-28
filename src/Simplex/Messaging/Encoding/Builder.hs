@@ -26,6 +26,7 @@ module Simplex.Messaging.Encoding.Builder
   )
 where
 
+import Control.Monad (when)
 import Data.ByteArray (ByteArrayAccess)
 import qualified Data.ByteArray as BA
 import Data.ByteString (ByteString)
@@ -50,6 +51,7 @@ import Data.Text.Foreign (lengthWord8)
 import Data.Word (Word16, Word32, Word64, Word8)
 import Foreign.Marshal.Utils (copyBytes, fillBytes)
 import Foreign.Ptr (plusPtr)
+import Foreign.Storable (poke)
 import GHC.Exts (Int (I#), build, cstringLength#, unpackCString#, unpackFoldrCString#)
 
 data SizedBuilder = SizedBuilder Int Builder
@@ -132,36 +134,38 @@ int64 = SizedBuilder 8 . BLD.int64BE
 {-# INLINE int64 #-}
 
 word8Dec :: Word8 -> SizedBuilder
-word8Dec n = SizedBuilder (decLength $ fromIntegral n) (BLD.word8Dec n)
+word8Dec = word64Dec . fromIntegral
 {-# INLINE word8Dec #-}
 
 word16Dec :: Word16 -> SizedBuilder
-word16Dec n = SizedBuilder (decLength $ fromIntegral n) (BLD.word16Dec n)
+word16Dec = word64Dec . fromIntegral
 {-# INLINE word16Dec #-}
 
 word32Dec :: Word32 -> SizedBuilder
-word32Dec n = SizedBuilder (decLength $ fromIntegral n) (BLD.word32Dec n)
+word32Dec = word64Dec . fromIntegral
 {-# INLINE word32Dec #-}
 
 intDec :: Int -> SizedBuilder
-intDec n = SizedBuilder (signedDecLength $ fromIntegral n) (BLD.intDec n)
+intDec = int64Dec . fromIntegral
 {-# INLINE intDec #-}
 
 int64Dec :: Int64 -> SizedBuilder
-int64Dec n = SizedBuilder (signedDecLength n) (BLD.int64Dec n)
-{-# INLINE int64Dec #-}
+int64Dec n
+  | n < 0 = char '-' <> word64Dec (fromIntegral (negate (n + 1)) + 1)
+  | otherwise = word64Dec (fromIntegral n)
 
-signedDecLength :: Int64 -> Int
-signedDecLength n
-  | n < 0 = 1 + decLength (fromIntegral (negate (n + 1)) + 1)
-  | otherwise = decLength (fromIntegral n)
-
-decLength :: Word64 -> Int
-decLength = go 1
+word64Dec :: Word64 -> SizedBuilder
+word64Dec n = SizedBuilder len $ primBounded (boundedPrim len write) n
   where
-    go l n
-      | n < 10 = l
-      | otherwise = go (l + 1) (n `quot` 10)
+    len = digits 1 n
+    digits l x
+      | x < 10 = l
+      | otherwise = digits (l + 1) (x `quot` 10)
+    write x p = writeDigits x (p `plusPtr` (len - 1)) $> p `plusPtr` len
+    writeDigits x p = do
+      let (q, r) = x `quotRem` 10
+      poke p (fromIntegral r + 48 :: Word8)
+      when (q /= 0) $ writeDigits q (p `plusPtr` (-1))
 
 fill :: Int -> Char -> SizedBuilder
 fill n c = SizedBuilder n' $ primBounded (boundedPrim n' set) (c2w c)
