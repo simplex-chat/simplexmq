@@ -77,7 +77,7 @@ connLinkData vr = \case
   UserContactLinkData d -> ContactLinkData vr d
 
 encodeSign :: C.PrivateKeyEd25519 -> ByteString -> ByteString
-encodeSign pk s = buildBytes $ smpEncode (C.sign' pk s) <> BB.bytes s
+encodeSign pk s = buildBytes $ smpEncode (C.sign' pk s, Tail s)
 
 -- | Generate a new owner key pair and create OwnerAuth signed by the authorizing key.
 -- ownerId is application-specific (e.g., MemberId in chat).
@@ -100,7 +100,7 @@ encryptData :: TVar ChaChaDRG -> C.SbKey -> Int -> ByteString -> ExceptT AgentEr
 encryptData g k len s = do
   nonce <- liftIO $ atomically $ C.randomCbNonce g
   ct <- liftEitherWith cryptoError $ C.sbEncrypt k nonce (BB.bytes s) len
-  pure . EncDataBytes . buildBytes $ smpEncode nonce <> BB.bytes ct
+  pure . EncDataBytes . buildBytes $ smpEncode (nonce, Tail ct)
 
 decryptLinkData :: forall c. ConnectionModeI c => LinkKey -> C.SbKey -> QueueLinkData -> Either AgentErrorType (FixedLinkData c, ConnLinkData c)
 decryptLinkData linkKey k (encFD, encMD) = do

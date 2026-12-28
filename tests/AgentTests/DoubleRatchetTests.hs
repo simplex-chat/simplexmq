@@ -637,10 +637,10 @@ encryptV70 (_, rc@Ratchet {rcVersion = RatchetVersions {current}, rcDHRs, rcPN, 
       then buildBytes <$> rcEncryptMsg mek paddedMsgLen (BB.bytes msg)
       else do
         Just SndRatchet {rcHKs} <- pure rcSnd
-        Right (_ :: VersionE2E, iv, _ :: C.AuthTag, Large _) <- pure $ smpDecode msgEncHeader
+        Right (_ :: VersionE2E, iv, _ :: C.AuthTag, Large (_ :: ByteString)) <- pure $ smpDecode msgEncHeader
         (tag, hdr) <- C.encryptAEAD rcHKs iv 88 msgRcAD $ smpEncode (maxSupported, C.publicKey rcDHRs, rcPN, rcNs)
         let emHeader = buildBytes $ smpEncode (current, iv, tag) <> smpEncode hdr
-        Right (Large _, emAuthTag :: C.AuthTag, Tail (emBody :: ByteString)) <- smpDecode . buildBytes <$> rcEncryptMsg (mek {msgEncHeader = emHeader} :: MsgEncryptKey a) paddedMsgLen (BB.bytes msg)
+        Right (Large (_ :: ByteString), emAuthTag :: C.AuthTag, Tail (emBody :: ByteString)) <- smpDecode . buildBytes <$> rcEncryptMsg (mek {msgEncHeader = emHeader} :: MsgEncryptKey a) paddedMsgLen (BB.bytes msg)
         pure . buildBytes $ smpEncode (emHeader, emAuthTag, Tail emBody)
   pure (msg', rc', SMDNoChange)
 

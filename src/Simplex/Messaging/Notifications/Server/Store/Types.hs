@@ -20,6 +20,7 @@ import Control.Concurrent.STM
 import Data.Maybe (fromMaybe)
 import Data.Word (Word16)
 import qualified Simplex.Messaging.Crypto as C
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Notifications.Protocol (DeviceToken, NtfRegCode, NtfSubStatus, NtfSubscriptionId, NtfTokenId, NtfTknStatus, SMPQueueNtf)
 import Simplex.Messaging.Notifications.Server.Store (NtfSubData (..), NtfTknData (..))
@@ -56,14 +57,17 @@ mkTknRec NtfTknData {ntfTknId, token, tknStatus = status, tknVerifyKey, tknDhKey
 
 instance StrEncoding NtfTknRec where
   strEncode NtfTknRec {ntfTknId, token, tknStatus, tknVerifyKey, tknDhPrivKey = pk, tknDhSecret, tknRegCode, tknCronInterval, tknUpdatedAt} =
-    "tknId=" <> strEncode ntfTknId
-      <> " token=" <> strEncode token
-      <> " tokenStatus=" <> strEncode tknStatus
-      <> " verifyKey=" <> strEncode tknVerifyKey
-      <> " dhKeys=" <> strEncode (C.publicKey pk, pk)
-      <> " dhSecret=" <> strEncode tknDhSecret
-      <> " regCode=" <> strEncode tknRegCode
-      <> " cron=" <> strEncode tknCronInterval
+    BB.joinWith
+      " "
+      [ "tknId=" <> strEncode ntfTknId,
+        "token=" <> strEncode token,
+        "tokenStatus=" <> strEncode tknStatus,
+        "verifyKey=" <> strEncode tknVerifyKey,
+        "dhKeys=" <> strEncode (C.publicKey pk, pk),
+        "dhSecret=" <> strEncode tknDhSecret,
+        "regCode=" <> strEncode tknRegCode,
+        "cron=" <> strEncode tknCronInterval
+      ]
       <> maybe "" updatedAtStr tknUpdatedAt
     where
       updatedAtStr t = " updatedAt=" <> strEncode t
@@ -107,12 +111,15 @@ mkSubRec NtfSubData {ntfSubId, smpQueue, notifierKey, tokenId, subStatus = statu
 
 instance StrEncoding NtfSubRec where
   strEncode NtfSubRec {ntfSubId, smpQueue, notifierKey, tokenId, subStatus, ntfServiceAssoc} =
-    "subId=" <> strEncode ntfSubId
-      <> " smpQueue=" <> strEncode smpQueue
-      <> " notifierKey=" <> strEncode notifierKey
-      <> " tknId=" <> strEncode tokenId
-      <> " subStatus=" <> strEncode subStatus
-      <> " serviceAssoc=" <> strEncode ntfServiceAssoc
+    BB.joinWith
+      " "
+      [ "subId=" <> strEncode ntfSubId,
+        "smpQueue=" <> strEncode smpQueue,
+        "notifierKey=" <> strEncode notifierKey,
+        "tknId=" <> strEncode tokenId,
+        "subStatus=" <> strEncode subStatus,
+        "serviceAssoc=" <> strEncode ntfServiceAssoc
+      ]
   strP = do
     ntfSubId <- "subId=" *> strP_
     smpQueue <- "smpQueue=" *> strP_

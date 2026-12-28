@@ -75,7 +75,7 @@ data EntitlementVerification = EVValid | EVInvalid | EVUnknownIssuer
 
 instance Encoding Entitlement where
   smpEncode Entitlement {expiresAt, entitlementName, extraInfo} =
-    lenPrefixed (strEncode expiresAt) <> smpEncode entitlementName <> largePrefixed (BB.text extraInfo)
+    lenPrefixed (strEncode expiresAt) <> smpEncode (entitlementName, Large $ BB.text extraInfo)
   smpP = do
     (expBs, entitlementName, Large extraBs) <- smpP
     expiresAt <- either fail pure $ strDecode (expBs :: ByteString)

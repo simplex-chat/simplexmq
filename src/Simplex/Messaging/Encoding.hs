@@ -11,14 +11,12 @@ module Simplex.Messaging.Encoding
   ( Encoding (..),
     Tail (..),
     Large (..),
-    LargeBuilder (..),
     EncList (..),
     _smpP,
     smpEncodeList,
     smpListP,
     lenEncode,
     lenPrefixed,
-    largePrefixed,
     SizedBuilder,
     builderLength,
     buildBytes,
@@ -132,10 +130,6 @@ lenPrefixed :: SizedBuilder -> SizedBuilder
 lenPrefixed b = lenEncode (builderLength b) <> b
 {-# INLINE lenPrefixed #-}
 
-largePrefixed :: SizedBuilder -> SizedBuilder
-largePrefixed b = BB.word16 (fromIntegral $ builderLength b) <> b
-{-# INLINE largePrefixed #-}
-
 instance Encoding a => Encoding (Maybe a) where
   smpEncode = maybe (smpEncode '0') ((smpEncode '1' <>) . smpEncode)
   {-# INLINE smpEncode #-}
@@ -161,22 +155,20 @@ instance Encoding (Tail SizedBuilder) where
   {-# INLINE smpP #-}
 
 -- newtype for encoding/decoding ByteStrings over 255 bytes with 2-bytes length prefix
-newtype Large = Large {unLarge :: ByteString}
+newtype Large a = Large {unLarge :: a}
 
-instance Encoding Large where
-  smpEncode (Large s) = largePrefixed $ BB.bytes s
+instance Encoding (Large ByteString) where
+  smpEncode (Large s) = smpEncode @Word16 (fromIntegral $ B.length s) <> BB.bytes s
   {-# INLINE smpEncode #-}
   smpP = do
     len <- fromIntegral <$> smpP @Word16
     Large <$> A.take len
   {-# INLINE smpP #-}
 
-newtype LargeBuilder = LargeBuilder SizedBuilder
-
-instance Encoding LargeBuilder where
-  smpEncode (LargeBuilder b) = largePrefixed b
+instance Encoding (Large SizedBuilder) where
+  smpEncode (Large b) = smpEncode @Word16 (fromIntegral $ builderLength b) <> b
   {-# INLINE smpEncode #-}
-  smpP = LargeBuilder . BB.bytes . unLarge <$> smpP
+  smpP = Large . BB.bytes . unLarge @ByteString <$> smpP
   {-# INLINE smpP #-}
 
 instance Encoding SystemTime where
@@ -227,37 +219,37 @@ instance (Encoding a, Encoding b) => Encoding (a, b) where
   {-# INLINE smpP #-}
 
 instance (Encoding a, Encoding b, Encoding c) => Encoding (a, b, c) where
-  smpEncode (a, b, c) = smpEncode a <> smpEncode b <> smpEncode c
+  smpEncode (a, b, c) = mconcat [smpEncode a, smpEncode b, smpEncode c]
   {-# INLINE smpEncode #-}
   smpP = (,,) <$> smpP <*> smpP <*> smpP
   {-# INLINE smpP #-}
 
 instance (Encoding a, Encoding b, Encoding c, Encoding d) => Encoding (a, b, c, d) where
-  smpEncode (a, b, c, d) = smpEncode a <> smpEncode b <> smpEncode c <> smpEncode d
+  smpEncode (a, b, c, d) = mconcat [smpEncode a, smpEncode b, smpEncode c, smpEncode d]
   {-# INLINE smpEncode #-}
   smpP = (,,,) <$> smpP <*> smpP <*> smpP <*> smpP
   {-# INLINE smpP #-}
 
 instance (Encoding a, Encoding b, Encoding c, Encoding d, Encoding e) => Encoding (a, b, c, d, e) where
-  smpEncode (a, b, c, d, e) = smpEncode a <> smpEncode b <> smpEncode c <> smpEncode d <> smpEncode e
+  smpEncode (a, b, c, d, e) = mconcat [smpEncode a, smpEncode b, smpEncode c, smpEncode d, smpEncode e]
   {-# INLINE smpEncode #-}
   smpP = (,,,,) <$> smpP <*> smpP <*> smpP <*> smpP <*> smpP
   {-# INLINE smpP #-}
 
 instance (Encoding a, Encoding b, Encoding c, Encoding d, Encoding e, Encoding f) => Encoding (a, b, c, d, e, f) where
-  smpEncode (a, b, c, d, e, f) = smpEncode a <> smpEncode b <> smpEncode c <> smpEncode d <> smpEncode e <> smpEncode f
+  smpEncode (a, b, c, d, e, f) = mconcat [smpEncode a, smpEncode b, smpEncode c, smpEncode d, smpEncode e, smpEncode f]
   {-# INLINE smpEncode #-}
   smpP = (,,,,,) <$> smpP <*> smpP <*> smpP <*> smpP <*> smpP <*> smpP
   {-# INLINE smpP #-}
 
 instance (Encoding a, Encoding b, Encoding c, Encoding d, Encoding e, Encoding f, Encoding g) => Encoding (a, b, c, d, e, f, g) where
-  smpEncode (a, b, c, d, e, f, g) = smpEncode a <> smpEncode b <> smpEncode c <> smpEncode d <> smpEncode e <> smpEncode f <> smpEncode g
+  smpEncode (a, b, c, d, e, f, g) = mconcat [smpEncode a, smpEncode b, smpEncode c, smpEncode d, smpEncode e, smpEncode f, smpEncode g]
   {-# INLINE smpEncode #-}
   smpP = (,,,,,,) <$> smpP <*> smpP <*> smpP <*> smpP <*> smpP <*> smpP <*> smpP
   {-# INLINE smpP #-}
 
 instance (Encoding a, Encoding b, Encoding c, Encoding d, Encoding e, Encoding f, Encoding g, Encoding h) => Encoding (a, b, c, d, e, f, g, h) where
-  smpEncode (a, b, c, d, e, f, g, h) = smpEncode a <> smpEncode b <> smpEncode c <> smpEncode d <> smpEncode e <> smpEncode f <> smpEncode g <> smpEncode h
+  smpEncode (a, b, c, d, e, f, g, h) = mconcat [smpEncode a, smpEncode b, smpEncode c, smpEncode d, smpEncode e, smpEncode f, smpEncode g, smpEncode h]
   {-# INLINE smpEncode #-}
   smpP = (,,,,,,,) <$> smpP <*> smpP <*> smpP <*> smpP <*> smpP <*> smpP <*> smpP <*> smpP
   {-# INLINE smpP #-}

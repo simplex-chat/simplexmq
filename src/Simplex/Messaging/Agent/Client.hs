@@ -227,6 +227,7 @@ import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Set (Set)
 import qualified Data.Set as S
+import Data.String (fromString)
 import Data.Text (Text)
 import Data.Text.Encoding
 import Data.Time (UTCTime, addUTCTime, getCurrentTime)
@@ -308,7 +309,6 @@ import Simplex.Messaging.Protocol
     data NoEntity,
     senderCanSecure,
     serviceSubResult,
-    showServer,
   )
 import qualified Simplex.Messaging.Protocol as SMP
 import Simplex.Messaging.Protocol.Types
@@ -1134,10 +1134,10 @@ withClient_ c nm tSess@(_, srv, _) action = do
       logServer "<--" c srv NoEntity $ bshow e
       throwE e
 
-withProxySession :: AgentClient -> NetworkRequestMode -> Maybe SMPServerWithAuth -> SMPTransportSession -> SMP.SenderId -> ByteString -> ((SMPConnectedClient, ProxiedRelay) -> AM a) -> AM a
+withProxySession :: AgentClient -> NetworkRequestMode -> Maybe SMPServerWithAuth -> SMPTransportSession -> SMP.SenderId -> SizedBuilder -> ((SMPConnectedClient, ProxiedRelay) -> AM a) -> AM a
 withProxySession c nm proxySrv_ destSess@(_, destSrv, _) entId cmdStr action = do
   (cl, sess_) <- getSMPProxyClient c nm proxySrv_ destSess
-  logServer ("--> " <> proxySrv cl <> " >") c destSrv entId $ BB.bytes cmdStr
+  logServer ("--> " <> proxySrv cl <> " >") c destSrv entId cmdStr
   case sess_ of
     Right sess -> do
       r <- action (cl, sess) `catchAllErrors` logServerError cl
@@ -1151,27 +1151,27 @@ withProxySession c nm proxySrv_ destSess@(_, destSrv, _) entId cmdStr action = d
       logServer ("<-- " <> proxySrv cl <> " <") c destSrv NoEntity $ bshow e
       throwE e
 
-withLogClient_ :: ProtocolServerClient v err msg => AgentClient -> NetworkRequestMode -> TransportSession msg -> ShortByteString -> ByteString -> (Client msg -> AM a) -> AM a
+withLogClient_ :: ProtocolServerClient v err msg => AgentClient -> NetworkRequestMode -> TransportSession msg -> ShortByteString -> SizedBuilder -> (Client msg -> AM a) -> AM a
 withLogClient_ c nm tSess@(_, srv, _) entId cmdStr action = do
-  logServer' "-->" c srv (BB.bytes $ logSecret' entId) (BB.bytes cmdStr)
+  logServer' "-->" c srv (logSecret' entId) cmdStr
   res <- withClient_ c nm tSess action
-  logServer' "<--" c srv (BB.bytes $ logSecret' entId) "OK"
+  logServer' "<--" c srv (logSecret' entId) "OK"
   return res
 
 withClient :: forall v err msg a. ProtocolServerClient v err msg => AgentClient -> NetworkRequestMode -> TransportSession msg -> (Client msg -> ExceptT (ProtocolClientError err) IO a) -> AM a
 withClient c nm tSess action = withClient_ c nm tSess $ \client -> liftClient (clientProtocolError @v @err @msg) (clientServer $ protocolClient client) $ action client
 {-# INLINE withClient #-}
 
-withLogClient :: forall v err msg a. ProtocolServerClient v err msg => AgentClient -> NetworkRequestMode -> TransportSession msg -> ShortByteString -> ByteString -> (Client msg -> ExceptT (ProtocolClientError err) IO a) -> AM a
+withLogClient :: forall v err msg a. ProtocolServerClient v err msg => AgentClient -> NetworkRequestMode -> TransportSession msg -> ShortByteString -> SizedBuilder -> (Client msg -> ExceptT (ProtocolClientError err) IO a) -> AM a
 withLogClient c nm tSess entId cmdStr action = withLogClient_ c nm tSess entId cmdStr $ \client -> liftClient (clientProtocolError @v @err @msg) (clientServer $ protocolClient client) $ action client
 {-# INLINE withLogClient #-}
 
-withSMPClient :: SMPQueueRec q => AgentClient -> NetworkRequestMode -> q -> ByteString -> (SMPClient -> ExceptT SMPClientError IO a) -> AM a
+withSMPClient :: SMPQueueRec q => AgentClient -> NetworkRequestMode -> q -> SizedBuilder -> (SMPClient -> ExceptT SMPClientError IO a) -> AM a
 withSMPClient c nm q cmdStr action = do
   tSess <- mkSMPTransportSessionIO c q
   withLogClient c nm tSess (unEntityId $ queueId q) cmdStr $ action . connectedClient
 
-sendOrProxySMPMessage :: AgentClient -> NetworkRequestMode -> UserId -> SMPServer -> ConnId -> ByteString -> Maybe SMP.SndPrivateAuthKey -> SMP.SenderId -> MsgFlags -> SMP.MsgBody -> AM (Maybe SMPServer)
+sendOrProxySMPMessage :: AgentClient -> NetworkRequestMode -> UserId -> SMPServer -> ConnId -> SizedBuilder -> Maybe SMP.SndPrivateAuthKey -> SMP.SenderId -> MsgFlags -> SMP.MsgBody -> AM (Maybe SMPServer)
 sendOrProxySMPMessage c nm userId destSrv connId cmdStr spKey_ senderId msgFlags msg =
   fst <$> sendOrProxySMPCommand c nm userId destSrv False connId cmdStr senderId sendViaProxy sendDirectly
   where
@@ -1191,7 +1191,7 @@ sendOrProxySMPCommand ::
   SMPServer ->
   Bool ->
   ConnId -> -- session entity ID, for short links LinkId is used
-  ByteString ->
+  SizedBuilder ->
   SMP.EntityId -> -- sender or link ID
   (SMPClient -> ProxiedRelay -> ExceptT SMPClientError IO (Either ProxyClientError a)) ->
   (SMPClient -> ExceptT SMPClientError IO a) ->
@@ -1278,14 +1278,14 @@ ipAddressProtected NetworkConfig {socksProxy, socksMode, hostMode} (ProtocolServ
     allOnion = all isOnionHost hosts
     isOnionHost = \case THOnionHost _ -> True; _ -> False
 
-withNtfClient :: AgentClient -> NetworkRequestMode -> NtfServer -> EntityId -> ByteString -> (NtfClient -> ExceptT NtfClientError IO a) -> AM a
+withNtfClient :: AgentClient -> NetworkRequestMode -> NtfServer -> EntityId -> SizedBuilder -> (NtfClient -> ExceptT NtfClientError IO a) -> AM a
 withNtfClient c nm srv (EntityId entId) = withLogClient c nm (0, srv, Nothing) entId
 
 withXFTPClient ::
   ProtocolServerClient v err msg =>
   AgentClient ->
   (UserId, ProtoServer msg, ShortByteString) ->
-  ByteString ->
+  SizedBuilder ->
   (Client msg -> ExceptT (ProtocolClientError err) IO b) ->
   AM b
 withXFTPClient c (userId, srv, sessEntId) cmdStr action = do
@@ -1507,7 +1507,7 @@ newRcvQueue_ c nm userId connId (ProtoServerWithAuth srv auth) vRange cqrd enabl
       (thParams smp,ntfKeys,) <$> createSMPQueue smp nm nonce_ rKeys dhKey auth subMode (queueReqData cqrd) ntfCreds
   let sessServiceId = (\THClientService {serviceId = sId} -> sId) <$> (clientService =<< thAuth thParams')
   when (isJust serviceId && serviceId /= sessServiceId) $ logError "incorrect service ID in NEW response"
-  liftIO . logServer "<--" c srv NoEntity $ "IDS " <> BB.bytes (logSecret rcvId) <> " " <> BB.bytes (logSecret sndId)
+  liftIO . logServer "<--" c srv NoEntity $ BB.joinWith " " ["IDS", logSecret rcvId, logSecret sndId]
   shortLink <- mkShortLinkCreds qik
   let rq =
         RcvQueue
@@ -1838,7 +1838,7 @@ type BatchResponses q e r = NonEmpty (q, Either e r)
 
 -- Please note: this function does not preserve order of results to be the same as the order of arguments,
 -- it includes arguments in the results instead.
-sendTSessionBatches :: forall q r. ByteString -> (q -> TransportSessionMode -> SMPTransportSession) -> (SMPClient -> NonEmpty q -> IO (BatchResponses q SMPClientError r)) -> AgentClient -> NetworkRequestMode -> [q] -> AM' [(q, Either AgentErrorType r)]
+sendTSessionBatches :: forall q r. SizedBuilder -> (q -> TransportSessionMode -> SMPTransportSession) -> (SMPClient -> NonEmpty q -> IO (BatchResponses q SMPClientError r)) -> AgentClient -> NetworkRequestMode -> [q] -> AM' [(q, Either AgentErrorType r)]
 sendTSessionBatches statCmd mkSession action c nm qs = do
   qs' <- batchQueues mkSession qs <$> getSessionModeIO c
   concatMap L.toList <$> mapConcurrently (sendClientBatch statCmd action c nm) qs'
@@ -1850,16 +1850,16 @@ batchQueues mkSession qs mode = M.assocs $ foldr batch M.empty qs
       let tSess = mkSession q mode
        in M.alter (Just . maybe [q] (q <|)) tSess m
 
-sendClientBatch :: ByteString -> (SMPClient -> NonEmpty q -> IO (BatchResponses q SMPClientError r)) -> AgentClient -> NetworkRequestMode -> (SMPTransportSession, NonEmpty q) -> AM' (BatchResponses q AgentErrorType r)
+sendClientBatch :: SizedBuilder -> (SMPClient -> NonEmpty q -> IO (BatchResponses q SMPClientError r)) -> AgentClient -> NetworkRequestMode -> (SMPTransportSession, NonEmpty q) -> AM' (BatchResponses q AgentErrorType r)
 sendClientBatch statCmd action = fmap fst .:. sendClientBatch_ statCmd () (fmap (,()) .: action)
 {-# INLINE sendClientBatch #-}
 
-sendClientBatch_ :: ByteString -> res -> (SMPClient -> NonEmpty q -> IO (BatchResponses q SMPClientError r, res)) -> AgentClient -> NetworkRequestMode -> (SMPTransportSession, NonEmpty q) -> AM' (BatchResponses q AgentErrorType r, res)
+sendClientBatch_ :: SizedBuilder -> res -> (SMPClient -> NonEmpty q -> IO (BatchResponses q SMPClientError r, res)) -> AgentClient -> NetworkRequestMode -> (SMPTransportSession, NonEmpty q) -> AM' (BatchResponses q AgentErrorType r, res)
 sendClientBatch_ statCmd errRes action c nm (tSess@(_, srv, _), qs') =
   tryAllErrors' (getSMPServerClient c nm tSess) >>= \case
     Left e -> pure (L.map (,Left e) qs', errRes)
     Right (SMPConnectedClient smp _) -> liftIO $ do
-      logServer' "-->" c srv (BB.intDec (length qs') <> " queues") (BB.bytes statCmd)
+      logServer' "-->" c srv (BB.intDec (length qs') <> " queues") statCmd
       first (L.map agentError) <$> action smp qs'
       where
         agentError = second . first $ protocolClientError SMP $ B.unpack (buildBytes $ strEncode srv)
@@ -1932,19 +1932,24 @@ getSubscriptions = readTVarIO . subscrConns
 {-# INLINE getSubscriptions #-}
 
 logServer :: MonadIO m => SizedBuilder -> AgentClient -> ProtocolServer s -> EntityId -> SizedBuilder -> m ()
-logServer dir c srv = logServer' dir c srv . BB.bytes . logSecret
+logServer dir c srv = logServer' dir c srv . logSecret
 {-# INLINE logServer #-}
 
 logServer' :: MonadIO m => SizedBuilder -> AgentClient -> ProtocolServer s -> SizedBuilder -> SizedBuilder -> m ()
 logServer' dir AgentClient {clientId} srv qStr cmdStr =
-  logInfo . decodeUtf8 . buildBytes $ "A (" <> BB.intDec clientId <> ") " <> dir <> " " <> showServer srv <> " : " <> qStr <> " " <> cmdStr
+  logInfo . decodeUtf8 . buildBytes $ BB.joinWith " " ["A", "(" <> BB.intDec clientId <> ")", dir, showServer srv, ":", qStr, cmdStr]
 
-logSecret :: EntityId -> ByteString
+showServer :: ProtocolServer s -> SizedBuilder
+showServer ProtocolServer {host, port} =
+  strEncode host <> fromString (if null port then "" else ':' : port)
+{-# INLINE showServer #-}
+
+logSecret :: EntityId -> SizedBuilder
 logSecret = logSecret' . unEntityId
 {-# INLINE logSecret #-}
 
-logSecret' :: ShortByteString -> ByteString
-logSecret' = B64.encode . SB.fromShort . SB.take 3
+logSecret' :: ShortByteString -> SizedBuilder
+logSecret' = BB.bytes . B64.encode . SB.fromShort . SB.take 3
 {-# INLINE logSecret' #-}
 
 sendConfirmation :: AgentClient -> NetworkRequestMode -> SndQueue -> ByteString -> AM (Maybe SMPServer)
@@ -2180,7 +2185,7 @@ agentNtfCheckSubscriptions = withNtfBatch "SCHK" ntfCheckSubscriptions
 
 -- This batch sends all commands to one ntf server (client can only use one server at a time)
 withNtfBatch ::
-  ByteString ->
+  SizedBuilder ->
   (NtfClient -> C.APrivateAuthKey -> NonEmpty a -> IO (NonEmpty (Either NtfClientError r))) ->
   AgentClient ->
   NtfToken ->
@@ -2191,7 +2196,7 @@ withNtfBatch cmdStr action c NtfToken {ntfServer, ntfPrivKey} subs = do
   tryAllErrors' (getNtfServerClient c NRMBackground tSess) >>= \case
     Left e -> pure $ L.map (\_ -> Left e) subs
     Right ntf -> liftIO $ do
-      logServer' "-->" c ntfServer (BB.intDec (length subs) <> " subscriptions") (BB.bytes cmdStr)
+      logServer' "-->" c ntfServer (BB.intDec (length subs) <> " subscriptions") cmdStr
       L.map agentError <$> action ntf ntfPrivKey subs
       where
         agentError = first $ protocolClientError NTF $ B.unpack (buildBytes $ strEncode ntfServer)
@@ -2214,7 +2219,7 @@ agentXFTPNewChunk c SndFileChunk {userId, chunkSpec = XFTPChunkSpec {chunkSize},
   tSess <- mkTransportSession c userId srv chunkDigest
   (sndId, rIds, expiresAt) <- withClient c NRMBackground tSess $ \xftp ->
     X.createXFTPChunk xftp replicaKey fileInfo (L.map fst rKeys) auth storageHours
-  logServer "<--" c srv NoEntity $ "SIDS " <> BB.bytes (logSecret sndId)
+  logServer "<--" c srv NoEntity $ BB.joinWith " " ["SIDS", logSecret sndId]
   pure NewSndChunkReplica {server = srv, replicaId = ChunkReplicaId sndId, replicaKey, rcvIdsKeys = L.toList $ xftpRcvIdsKeys rIds rKeys, expiresAt}
 
 agentXFTPUploadChunk :: AgentClient -> UserId -> FileDigest -> SndFileChunkReplica -> XFTPChunkSpec -> AM ()

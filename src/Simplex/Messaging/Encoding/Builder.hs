@@ -22,7 +22,7 @@ module Simplex.Messaging.Encoding.Builder
     int64Dec,
     fill,
     base64Url,
-    intercalate,
+    joinWith,
   )
 where
 
@@ -43,7 +43,6 @@ import Data.ByteString.Short (ShortByteString)
 import qualified Data.ByteString.Short as SB
 import Data.Functor (($>))
 import Data.Int (Int64)
-import Data.List (intersperse)
 import Data.String (IsString (..))
 import Data.Text (Text)
 import Data.Text.Encoding (encodeUtf8Builder)
@@ -179,6 +178,8 @@ base64Url s = SizedBuilder n $ primBounded (boundedPrim n encode) s
     n = U.encodedLength $ B.length s
     encode x p = (p `plusPtr`) <$> U.encodeInto x p
 
-intercalate :: SizedBuilder -> [SizedBuilder] -> SizedBuilder
-intercalate sep = mconcat . intersperse sep
-{-# INLINE intercalate #-}
+joinWith :: SizedBuilder -> [SizedBuilder] -> SizedBuilder
+joinWith sep xs = foldr add (const mempty) xs True
+  where
+    add x rest first = (if first then x else sep <> x) <> rest False
+{-# INLINE joinWith #-}

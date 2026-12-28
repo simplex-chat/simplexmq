@@ -21,7 +21,7 @@ data Compressed
   = -- | Short messages are left intact to skip copying and FFI festivities.
     Passthrough ByteString
   | -- | Generic compression using no extra context.
-    Compressed Large
+    Compressed (Large ByteString)
 
 -- | Messages below this length are not encoded to avoid compression overhead.
 maxLengthPassthrough :: Int

@@ -208,7 +208,6 @@ module Simplex.Messaging.Protocol
     legacyEncodeServer,
     legacyServerP,
     legacyStrEncodeServer,
-    showServer,
     srvHostnamesSMPClientVersion,
     sndAuthKeySMPClientVersion,
     shortLinksSMPClientVersion,
@@ -886,9 +885,20 @@ clientRcvMsgBodyP = msgQuotaP <|> msgBodyP
 instance StrEncoding Message where
   strEncode = \case
     Message {msgId, msgTs, msgFlags, msgBody} ->
-      strEncode msgId <> " " <> strEncode msgTs <> " flags=" <> strEncode msgFlags <> " " <> strEncode msgBody
+      BB.joinWith
+        " "
+        [ strEncode msgId,
+          strEncode msgTs,
+          "flags=" <> strEncode msgFlags,
+          strEncode msgBody
+        ]
     MessageQuota {msgId, msgTs} ->
-      strEncode msgId <> " " <> strEncode msgTs <> " quota"
+      BB.joinWith
+        " "
+        [ strEncode msgId,
+          strEncode msgTs,
+          "quota"
+        ]
   strP = do
     msgId <- strP_
     msgTs <- strP_
@@ -1174,7 +1184,7 @@ instance Encoding PrivHeader where
       _ -> fail "invalid PrivHeader"
 
 instance Encoding (Tail b) => Encoding (ClientMessage b) where
-  smpEncode (ClientMessage h msg) = smpEncode h <> smpEncode (Tail msg)
+  smpEncode (ClientMessage h msg) = smpEncode (h, Tail msg)
   smpP = ClientMessage <$> smpP <*> (unTail <$> smpP)
 
 type SMPServer = ProtocolServer 'PSMP
@@ -1426,9 +1436,6 @@ strEncodeServer scheme host port keyHash auth_ =
   strEncode scheme <> "://" <> strEncode keyHash <> maybe "" ((":" <>) . strEncode) auth_ <> "@" <> host <> portStr
   where
     portStr = fromString $ if null port then "" else ':' : port
-
-showServer :: ProtocolServer p -> SizedBuilder
-showServer ProtocolServer {host, port} = strEncode host <> fromString (if null port then "" else ':' : port)
 
 serverStrP :: Parser (AProtocolServer, Maybe BasicAuth)
 serverStrP = do
@@ -2403,7 +2410,7 @@ tEncode serviceAuth (auth, t) = tEncodeAuth serviceAuth auth <> t
 {-# INLINE tEncode #-}
 
 tEncodeForBatch :: Bool -> SentRawTransmission -> SizedBuilder
-tEncodeForBatch serviceAuth = largePrefixed . tEncode serviceAuth
+tEncodeForBatch serviceAuth = smpEncode . Large . tEncode serviceAuth
 {-# INLINE tEncodeForBatch #-}
 
 tEncodeBatch1 :: Bool -> SentRawTransmission -> SizedBuilder

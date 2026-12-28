@@ -249,7 +249,7 @@ instance StrEncoding SLRTag where
 
 instance StrEncoding StoreLogRecord where
   strEncode = \case
-    CreateQueue rId q -> strEncode CreateQueue_ <> " rid=" <> strEncode rId <> " " <> strEncode q
+    CreateQueue rId q -> BB.joinWith " " [strEncode CreateQueue_, "rid=" <> strEncode rId, strEncode q]
     CreateLink rId lnkId d -> strEncode (CreateLink_, rId, lnkId, d)
     DeleteLink rId -> strEncode (DeleteLink_, rId)
     SecureQueue rId sKey -> strEncode (SecureQueue_, rId, sKey)
@@ -268,7 +268,7 @@ instance StrEncoding StoreLogRecord where
     SetReportStatus rqId status ts rId n n' -> strEncode (SetReportStatus_, rqId, status, ts, rId, n, n')
     DeleteReport rqId rId -> strEncode (DeleteReport_, rqId, rId)
     DeleteReports rqId -> strEncode (DeleteReports_, rqId)
-    CreateReport rId sent r -> strEncode CreateReport_ <> " " <> strEncode rId <> (if sent then " " else " unsent ") <> strEncode r
+    CreateReport rId sent r -> BB.joinWith " " $ [strEncode CreateReport_, strEncode rId] <> ["unsent" | not sent] <> [strEncode r]
     LinkReport rqId rId -> strEncode (LinkReport_, rqId, rId)
     RemoveReport rId -> strEncode (RemoveReport_, rId)
     RemoveFromReports rqId -> strEncode (RemoveFromReports_, rqId)

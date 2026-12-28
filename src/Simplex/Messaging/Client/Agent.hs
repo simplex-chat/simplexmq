@@ -54,6 +54,7 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust, isNothing)
 import qualified Data.Set as S
+import Data.String (fromString)
 import Data.Text.Encoding
 import Data.Time.Clock (NominalDiffTime, UTCTime, addUTCTime, getCurrentTime)
 import Numeric.Natural
@@ -77,7 +78,6 @@ import Simplex.Messaging.Protocol
     serviceParty,
     partyServiceRole,
     queueIdsHash,
-    showServer,
   )
 import Simplex.Messaging.Session
 import Simplex.Messaging.TMap (TMap)
@@ -523,6 +523,10 @@ activeClientSession' ca sessId srv = sameSess <$> tryReadSessVar srv (smpClients
 
 activeClientSession :: SMPClientAgent p -> SMPClient -> SMPServer -> STM Bool
 activeClientSession ca = activeClientSession' ca . sessionId . thParams
+
+showServer :: SMPServer -> SizedBuilder
+showServer ProtocolServer {host, port} =
+  strEncode host <> fromString (if null port then "" else ':' : port)
 
 addActiveSubs :: SMPClientAgent p -> SMPServer -> [(QueueId, (SessionId, C.APrivateAuthKey))] -> STM ()
 addActiveSubs = addSubsList_ . activeQueueSubs

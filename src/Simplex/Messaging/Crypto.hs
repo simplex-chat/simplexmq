@@ -1307,7 +1307,7 @@ instance (Eq a, Show a, ASN1Object a) => Encoding (SignedObject a) where
   smpEncode (SignedObject exact) = smpEncode . Large $ X.encodeSignedObject exact
   smpP = fmap SignedObject . X.decodeSignedObject . unLarge <$?> smpP
 
-encodeCertChain :: X.CertificateChain -> L.NonEmpty Large
+encodeCertChain :: X.CertificateChain -> L.NonEmpty (Large ByteString)
 encodeCertChain cc = L.fromList $ map Large blobs
   where
     X.CertificateChainRaw blobs = X.encodeCertificateChain cc

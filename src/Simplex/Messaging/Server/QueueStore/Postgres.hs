@@ -45,7 +45,7 @@ import Control.Monad.Except
 import Control.Monad.IO.Class
 import Control.Monad.Trans.Except
 import Data.ByteString.Builder (Builder)
-import qualified Data.ByteString.Builder as BLD
+import qualified Data.ByteString.Builder as BB
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy as LB
@@ -889,9 +889,9 @@ queueRecToRow (rId, QueueRec {recipientKeys, rcvDhSecret, senderId, senderKey, q
 
 queueRecToText :: (RecipientId, QueueRec) -> ByteString
 queueRecToText (rId, QueueRec {recipientKeys, rcvDhSecret, senderId, senderKey, queueMode, queueData, notifier = n, status, updatedAt, rcvServiceId}) =
-  LB.toStrict $ BLD.toLazyByteString $ mconcat tabFields <> BLD.char7 '\n'
+  LB.toStrict $ BB.toLazyByteString $ mconcat tabFields <> BB.char7 '\n'
   where
-    tabFields = BLD.char7 ',' `intersperse` fields
+    tabFields = BB.char7 ',' `intersperse` fields
     fields =
       [ renderField (toField rId),
         renderField (toField recipientKeys),
@@ -917,17 +917,17 @@ queueRecToText (rId, QueueRec {recipientKeys, rcvDhSecret, senderId, senderKey, 
 renderField :: Action -> Builder
 renderField = \case
   Plain bld -> bld
-  Escape s -> BLD.byteString s
-  EscapeByteA s -> BLD.string7 "\\x" <> BLD.byteStringHex s
-  EscapeIdentifier s -> BLD.byteString s -- Not used in COPY data
+  Escape s -> BB.byteString s
+  EscapeByteA s -> BB.string7 "\\x" <> BB.byteStringHex s
+  EscapeIdentifier s -> BB.byteString s -- Not used in COPY data
   Many as -> mconcat (map renderField as)
 
 quotedField :: Action -> Builder
-quotedField a = BLD.char7 '"' <> escapeQuotes (renderField a) <> BLD.char7 '"'
+quotedField a = BB.char7 '"' <> escapeQuotes (renderField a) <> BB.char7 '"'
   where
     escapeQuotes bld =
-      let bs = LB.toStrict $ BLD.toLazyByteString bld
-       in BLD.byteString $ B.concatMap (\c -> if c == '"' then "\"\"" else B.singleton c) bs
+      let bs = LB.toStrict $ BB.toLazyByteString bld
+       in BB.byteString $ B.concatMap (\c -> if c == '"' then "\"\"" else B.singleton c) bs
 
 queueDataColumns :: Maybe (LinkId, QueueLinkData) -> (Maybe LinkId, Maybe QueueLinkData)
 queueDataColumns = \case

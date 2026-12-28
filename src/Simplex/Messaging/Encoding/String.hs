@@ -192,7 +192,7 @@ instance StrEncoding XV.Fingerprint where
 
 -- lists encode/parse as comma-separated strings
 strEncodeList :: StrEncoding a => [a] -> SizedBuilder
-strEncodeList = BB.intercalate "," . map strEncode
+strEncodeList = BB.joinWith "," . map strEncode
 
 strListP :: StrEncoding a => Parser [a]
 strListP = listItem `A.sepBy'` A.char ','
@@ -214,37 +214,37 @@ listItem :: StrEncoding a => Parser a
 listItem = parseAll strP <$?> A.takeTill (\c -> c == ',' || c == ' ' || c == '\n')
 
 instance (StrEncoding a, StrEncoding b) => StrEncoding (a, b) where
-  strEncode (a, b) = strEncode a <> " " <> strEncode b
+  strEncode (a, b) = BB.joinWith " " [strEncode a, strEncode b]
   {-# INLINE strEncode #-}
   strP = (,) <$> strP_ <*> strP
   {-# INLINE strP #-}
 
 instance (StrEncoding a, StrEncoding b, StrEncoding c) => StrEncoding (a, b, c) where
-  strEncode (a, b, c) = strEncode a <> " " <> strEncode b <> " " <> strEncode c
+  strEncode (a, b, c) = BB.joinWith " " [strEncode a, strEncode b, strEncode c]
   {-# INLINE strEncode #-}
   strP = (,,) <$> strP_ <*> strP_ <*> strP
   {-# INLINE strP #-}
 
 instance (StrEncoding a, StrEncoding b, StrEncoding c, StrEncoding d) => StrEncoding (a, b, c, d) where
-  strEncode (a, b, c, d) = strEncode a <> " " <> strEncode b <> " " <> strEncode c <> " " <> strEncode d
+  strEncode (a, b, c, d) = BB.joinWith " " [strEncode a, strEncode b, strEncode c, strEncode d]
   {-# INLINE strEncode #-}
   strP = (,,,) <$> strP_ <*> strP_ <*> strP_ <*> strP
   {-# INLINE strP #-}
 
 instance (StrEncoding a, StrEncoding b, StrEncoding c, StrEncoding d, StrEncoding e) => StrEncoding (a, b, c, d, e) where
-  strEncode (a, b, c, d, e) = strEncode a <> " " <> strEncode b <> " " <> strEncode c <> " " <> strEncode d <> " " <> strEncode e
+  strEncode (a, b, c, d, e) = BB.joinWith " " [strEncode a, strEncode b, strEncode c, strEncode d, strEncode e]
   {-# INLINE strEncode #-}
   strP = (,,,,) <$> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP
   {-# INLINE strP #-}
 
 instance (StrEncoding a, StrEncoding b, StrEncoding c, StrEncoding d, StrEncoding e, StrEncoding f) => StrEncoding (a, b, c, d, e, f) where
-  strEncode (a, b, c, d, e, f) = strEncode a <> " " <> strEncode b <> " " <> strEncode c <> " " <> strEncode d <> " " <> strEncode e <> " " <> strEncode f
+  strEncode (a, b, c, d, e, f) = BB.joinWith " " [strEncode a, strEncode b, strEncode c, strEncode d, strEncode e, strEncode f]
   {-# INLINE strEncode #-}
   strP = (,,,,,) <$> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP
   {-# INLINE strP #-}
 
 instance (StrEncoding a, StrEncoding b, StrEncoding c, StrEncoding d, StrEncoding e, StrEncoding f, StrEncoding g) => StrEncoding (a, b, c, d, e, f, g) where
-  strEncode (a, b, c, d, e, f, g) = strEncode a <> " " <> strEncode b <> " " <> strEncode c <> " " <> strEncode d <> " " <> strEncode e <> " " <> strEncode f <> " " <> strEncode g
+  strEncode (a, b, c, d, e, f, g) = BB.joinWith " " [strEncode a, strEncode b, strEncode c, strEncode d, strEncode e, strEncode f, strEncode g]
   {-# INLINE strEncode #-}
   strP = (,,,,,,) <$> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP
   {-# INLINE strP #-}

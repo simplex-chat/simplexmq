@@ -902,7 +902,7 @@ instance Encoding (Tail b) => Encoding (AgentMsgEnvelope b) where
     AgentMsgEnvelope {agentVersion, encAgentMessage} ->
       smpEncode (agentVersion, 'M', Tail encAgentMessage)
     AgentInvitation {agentVersion, connReq, connInfo} ->
-      smpEncode (agentVersion, 'I') <> largePrefixed (strEncode connReq) <> smpEncode (Tail connInfo)
+      smpEncode (agentVersion, 'I', Large $ strEncode connReq, Tail connInfo)
     AgentContactRequest {agentVersion, e2eSndParams, ratchetKeyId, encConnInfo} ->
       smpEncode (agentVersion, 'A', e2eSndParams, ratchetKeyId, Tail encConnInfo)
     AgentRatchetKey {agentVersion, e2eEncryption, info} ->
@@ -1242,7 +1242,7 @@ instance ConnectionModeI m => StrEncoding (ConnectionRequestUri m) where
           queryStr =
             strEncode . QSP QEscape $
               -- semicolon is used to separate SMP queues because comma is used to separate server address hostnames
-              [("v", buildBytes $ strEncode crAgentVRange), ("smp", buildBytes . BB.intercalate ";" $ map strEncode $ L.toList crSmpQueues)]
+              [("v", buildBytes $ strEncode crAgentVRange), ("smp", buildBytes . BB.joinWith ";" $ map strEncode $ L.toList crSmpQueues)]
                 <> maybe [] (\e2e -> [("e2e", buildBytes $ strEncode e2e)]) e2eParams
                 <> maybe [] (\k -> [("rk", buildBytes $ strEncode k)]) rk
                 <> maybe [] (\cd -> [("data", encodeUtf8 cd)]) crClientData
@@ -1265,7 +1265,7 @@ instance Encoding ABinaryConnectionRequestUri where
 
 instance Encoding ConnReqUriData where
   smpEncode ConnReqUriData {crAgentVRange, crSmpQueues, crClientData} =
-    smpEncode (crAgentVRange, crSmpQueues, LargeBuilder . BB.text <$> crClientData)
+    smpEncode (crAgentVRange, crSmpQueues, Large . BB.text <$> crClientData)
   smpP = do
     (crAgentVRange, smpQueues, clientData) <- smpP
     -- This patch to compensate for the fact that queueMode QMContact won't be included in queue encoding,
@@ -2155,7 +2155,7 @@ instance StrEncoding MsgErrorType where
       <|> "DUPLICATE" $> MsgDuplicate
   strEncode = \case
     MsgSkipped fromMsgId toMsgId ->
-      "NO_ID " <> BB.int64Dec fromMsgId <> " " <> BB.int64Dec toMsgId
+      BB.joinWith " " ["NO_ID", BB.int64Dec fromMsgId, BB.int64Dec toMsgId]
     MsgBadId aMsgId -> "ID " <> BB.int64Dec aMsgId
     MsgBadHash -> "HASH"
     MsgDuplicate -> "DUPLICATE"
@@ -2352,7 +2352,7 @@ serializeCommand =
     LSET uld cd_ -> s (LSET_, uld) <> maybe "" ((" " <>) . s) cd_
     LGET sl -> s (LGET_, sl)
     JOIN joinReq subMode cInfo -> s (JOIN_, joinReq, subMode) <> " " <> serializeBinary (BB.bytes cInfo)
-    LET confId cInfo -> s LET_ <> " " <> BB.shortBytes confId <> " " <> serializeBinary (BB.bytes cInfo)
+    LET confId cInfo -> BB.joinWith " " [s LET_, BB.shortBytes confId, serializeBinary (BB.bytes cInfo)]
     ACK mId rcptInfo_ -> s (ACK_, mId) <> maybe "" ((" " <>) . serializeBinary . BB.bytes) rcptInfo_
     SWCH -> s SWCH_
     DEL -> s DEL_

@@ -103,8 +103,8 @@ parseKey kCon name expected s
     len = BA.length s    
 
 instance Encoding KEMSecretKey where
-  smpEncode (KEMSecretKey c) = largePrefixed $ BB.byteArray c
-  smpP = parseKey KEMSecretKey "SNTRUP761 secret key" c_SNTRUP761_SECRETKEY_SIZE . BA.convert . unLarge <$?> smpP
+  smpEncode (KEMSecretKey c) = smpEncode . Large $ BB.byteArray c
+  smpP = parseKey KEMSecretKey "SNTRUP761 secret key" c_SNTRUP761_SECRETKEY_SIZE . BA.convert . unLarge @ByteString <$?> smpP
 
 instance StrEncoding KEMSecretKey where
   strEncode (KEMSecretKey pk) = strEncode (BA.convert pk :: ByteString)

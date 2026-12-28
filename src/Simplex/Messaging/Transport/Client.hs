@@ -82,7 +82,7 @@ instance Encoding TransportHost where
 
 instance StrEncoding TransportHost where
   strEncode = \case
-    THIPv4 (a1, a2, a3, a4) -> BB.word8Dec a1 <> "." <> BB.word8Dec a2 <> "." <> BB.word8Dec a3 <> "." <> BB.word8Dec a4
+    THIPv4 (a1, a2, a3, a4) -> BB.joinWith "." $ map BB.word8Dec [a1, a2, a3, a4]
     THIPv6 addr -> bshow $ toIPv6w addr
     THOnionHost host -> BB.shortBytes host
     THDomainName host -> fromString host

@@ -384,7 +384,7 @@ tsEncodingTests = describe "protocol/encoding" $ do
       actual `shouldBe` encoded
 
     it "decodeLarge" $ do
-      let encoded = smpBytes (Large "large data")
+      let encoded = smpBytes (Large ("large data" :: B.ByteString))
       actual <-
         callNode $
           impEnc

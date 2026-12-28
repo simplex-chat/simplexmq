@@ -366,7 +366,7 @@ testRecordEncoding = do
     let s = buildBytes $ strEncode r
     buildBytes . strEncode <$> (strDecode s :: Either String StoreLogRecord) `shouldBe` Right s
     s `shouldSatisfy` B.notElem '\n'
-  strEncode (SetReportedQueue rq) `shouldBe` "RQUEUE 5 " <> strEncode rId <> " " <> strEncode senderId <> "  " <> strEncode l <> " new 1000 0 0 0"
+  strEncode (SetReportedQueue rq) `shouldBe` BB.joinWith " " ["RQUEUE 5", strEncode rId, strEncode senderId, "", strEncode l, "new 1000 0 0 0"]
   strEncode (SetReportStatus 5 (RSBlocked BRContent) (seconds 1006) 3 4 2) `shouldBe` "RSTATUS 5 blocked=content 1006 3 4 2"
   strEncode (AddReport 5 7 $ queueReport Nothing "a \"b\"" 1002) `shouldBe` "REPORT 5 7 other 1002 \"a \\\"b\\\"\""
   strEncode (CreateReport 7 True $ queueReport Nothing "a \"b\"" 1002) `shouldBe` "RNEW 7 other 1002 \"a \\\"b\\\"\""
