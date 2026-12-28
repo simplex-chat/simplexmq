@@ -71,8 +71,8 @@ instance Encoding Char where
 
 instance Encoding Bool where
   smpEncode = \case
-    True -> "T"
-    False -> "F"
+    True -> smpEncode 'T'
+    False -> smpEncode 'F'
   {-# INLINE smpEncode #-}
   smpP =
     smpP >>= \case
@@ -132,7 +132,7 @@ largePrefixed b = BB.word16 (fromIntegral $ builderLength b) <> b
 {-# INLINE largePrefixed #-}
 
 instance Encoding a => Encoding (Maybe a) where
-  smpEncode = maybe "0" (("1" <>) . smpEncode)
+  smpEncode = maybe (smpEncode '0') ((smpEncode '1' <>) . smpEncode)
   {-# INLINE smpEncode #-}
   smpP =
     smpP >>= \case

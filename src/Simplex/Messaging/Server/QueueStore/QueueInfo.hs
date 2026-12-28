@@ -56,8 +56,8 @@ data QueueMode = QMMessaging | QMContact deriving (Eq, Show)
 
 instance Encoding QueueMode where
   smpEncode = \case
-    QMMessaging -> "M"
-    QMContact -> "C"
+    QMMessaging -> smpEncode 'M'
+    QMContact -> smpEncode 'C'
   smpP =
     A.anyChar >>= \case
       'M' -> pure QMMessaging

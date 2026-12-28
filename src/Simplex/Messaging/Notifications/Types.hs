@@ -39,10 +39,10 @@ data NtfTknAction
 
 instance Encoding NtfTknAction where
   smpEncode = \case
-    NTARegister -> "R"
+    NTARegister -> smpEncode 'R'
     NTAVerify code -> smpEncode ('V', code)
-    NTACheck -> "C"
-    NTADelete -> "D"
+    NTACheck -> smpEncode 'C'
+    NTADelete -> smpEncode 'D'
   smpP =
     A.anyChar >>= \case
       'R' -> pure NTARegister

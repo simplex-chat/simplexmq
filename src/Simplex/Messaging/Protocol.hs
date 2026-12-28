@@ -488,8 +488,8 @@ instance Eq ASubscriberParty where
 
 instance Encoding ASubscriberParty where
   smpEncode = \case
-    ASP SRecipientService -> "R"
-    ASP SNotifierService -> "N"
+    ASP SRecipientService -> smpEncode 'R'
+    ASP SNotifierService -> smpEncode 'N'
   smpP =
     A.anyChar >>= \case
       'R' -> pure $ ASP SRecipientService
@@ -705,8 +705,8 @@ instance StrEncoding SubscriptionMode where
 
 instance Encoding SubscriptionMode where
   smpEncode = \case
-    SMSubscribe -> "S"
-    SMOnlyCreate -> "C"
+    SMSubscribe -> smpEncode 'S'
+    SMOnlyCreate -> smpEncode 'C'
   smpP =
     A.anyChar >>= \case
       'S' -> pure SMSubscribe
@@ -1165,8 +1165,8 @@ data PrivHeader
 
 instance Encoding PrivHeader where
   smpEncode = \case
-    PHConfirmation k -> "K" <> smpEncode k
-    PHEmpty -> "_"
+    PHConfirmation k -> smpEncode ('K', k)
+    PHEmpty -> smpEncode '_'
   smpP =
     A.anyChar >>= \case
       'K' -> PHConfirmation <$> smpP

@@ -32,8 +32,8 @@ compressionLevel = 3
 
 instance Encoding Compressed where
   smpEncode = \case
-    Passthrough bytes -> "0" <> smpEncode bytes
-    Compressed bytes -> "1" <> smpEncode bytes
+    Passthrough bytes -> smpEncode ('0', bytes)
+    Compressed bytes -> smpEncode ('1', bytes)
   smpP =
     smpP >>= \case
       '0' -> Passthrough <$> smpP

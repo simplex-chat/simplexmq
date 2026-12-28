@@ -1004,22 +1004,22 @@ data AgentMessageType
 
 instance Encoding AgentMessageType where
   smpEncode = \case
-    AM_CONN_INFO -> "C"
-    AM_CONN_INFO_REPLY -> "D"
-    AM_RATCHET_INFO -> "S"
-    AM_HELLO_ -> "H"
-    AM_A_MSG_ -> "M"
-    AM_A_RCVD_ -> "V"
+    AM_CONN_INFO -> smpEncode 'C'
+    AM_CONN_INFO_REPLY -> smpEncode 'D'
+    AM_RATCHET_INFO -> smpEncode 'S'
+    AM_HELLO_ -> smpEncode 'H'
+    AM_A_MSG_ -> smpEncode 'M'
+    AM_A_RCVD_ -> smpEncode 'V'
     AM_QCONT_ -> "QC"
     AM_QADD_ -> "QA"
     AM_QKEY_ -> "QK"
     AM_QUSE_ -> "QU"
     AM_QTEST_ -> "QT"
     AM_QEND_ -> "QE"
-    AM_EREADY_ -> "E"
-    AM_SRV_REQ -> "A"
-    AM_SRV_RESP -> "P"
-    AM_RJCT -> "J"
+    AM_EREADY_ -> smpEncode 'E'
+    AM_SRV_REQ -> smpEncode 'A'
+    AM_SRV_RESP -> smpEncode 'P'
+    AM_RJCT -> smpEncode 'J'
   smpP =
     A.anyChar >>= \case
       'C' -> pure AM_CONN_INFO
@@ -1081,16 +1081,16 @@ data AMsgType
 
 instance Encoding AMsgType where
   smpEncode = \case
-    HELLO_ -> "H"
-    A_MSG_ -> "M"
-    A_RCVD_ -> "V"
+    HELLO_ -> smpEncode 'H'
+    A_MSG_ -> smpEncode 'M'
+    A_RCVD_ -> smpEncode 'V'
     A_QCONT_ -> "QC"
     QADD_ -> "QA"
     QKEY_ -> "QK"
     QUSE_ -> "QU"
     QTEST_ -> "QT"
     QEND_ -> "QE"
-    EREADY_ -> "E"
+    EREADY_ -> smpEncode 'E'
   smpP =
     A.anyChar >>= \case
       'H' -> pure HELLO_
@@ -1370,8 +1370,8 @@ instance StrEncoding AConnectionMode where
 
 instance Encoding ConnectionMode where
   smpEncode = \case
-    CMInvitation -> "I"
-    CMContact -> "C"
+    CMInvitation -> smpEncode 'I'
+    CMContact -> smpEncode 'C'
   smpP =
     A.anyChar >>= \case
       'I' -> pure CMInvitation

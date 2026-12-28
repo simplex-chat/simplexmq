@@ -630,9 +630,9 @@ instance Encoding SMPClientHandshakeService where
 
 instance Encoding SMPServiceRole where
   smpEncode = \case
-    SRMessaging -> "M"
-    SRNotifier -> "N"
-    SRProxy -> "P"
+    SRMessaging -> smpEncode 'M'
+    SRNotifier -> smpEncode 'N'
+    SRProxy -> smpEncode 'P'
   smpP =
     A.anyChar >>= \case
       'M' -> pure SRMessaging
