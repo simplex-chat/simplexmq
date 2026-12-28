@@ -5,6 +5,7 @@
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE StrictData #-}
 {-# LANGUAGE TemplateHaskell #-}
+{-# LANGUAGE TupleSections #-}
 
 module Simplex.Messaging.Agent.Store.SQLite.DB
   ( BoolInt (..),
@@ -29,11 +30,12 @@ where
 
 import Control.Concurrent.STM
 import Control.Exception
-import Control.Monad (when, (<$!>))
+import Control.Monad (forM_, void, when, (<$!>))
 import qualified Data.Aeson.TH as J
 import Data.ByteString (ByteString)
 import Data.ByteString.Short (ShortByteString)
 import qualified Data.ByteString.Short as SB
+import Data.IORef
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
@@ -47,6 +49,7 @@ import Database.SQLite.Simple.FromField (FieldParser, FromField (..), returnErro
 import Database.SQLite.Simple.Internal (Field (..))
 import Database.SQLite.Simple.Ok (Ok (Ok))
 import Database.SQLite.Simple.ToField (ToField (..))
+import qualified Database.SQLite3 as SQLite3
 import Simplex.Messaging.Parsers (defaultJSON)
 import Simplex.Messaging.TMap (TMap)
 import qualified Simplex.Messaging.TMap as TM
@@ -65,7 +68,8 @@ instance FromField ShortByteString where fromField f = SB.toShort <$!> fromField
 data Connection = Connection
   { conn :: SQL.Connection,
     track :: TrackQueries,
-    slow :: TMap Query SlowQueryStats
+    slow :: TMap Query SlowQueryStats,
+    statements :: IORef (Map Query SQL.Statement)
   }
 
 data TrackQueries = TQAll | TQSlow Int64 | TQOff
@@ -117,29 +121,50 @@ open :: String -> TrackQueries -> IO Connection
 open f track = do
   conn <- SQL.open f
   slow <- TM.emptyIO
-  pure Connection {conn, slow, track}
+  statements <- newIORef M.empty
+  pure Connection {conn, slow, track, statements}
 
 close :: Connection -> IO ()
-close = SQL.close . conn
+close Connection {conn, statements} = mask_ $ do
+  mapM_ SQL.closeStatement =<< atomicModifyIORef' statements (M.empty,)
+  SQL.close conn
+
+withCachedStatement :: Connection -> Query -> (SQL.Statement -> IO a) -> IO a
+withCachedStatement Connection {conn, statements} sql = bracket statement resetStatement
+  where
+    statement = readIORef statements >>= maybe prepare pure . M.lookup sql
+    prepare = do
+      stmt <- SQL.openStatement conn sql
+      modifyIORef' statements $ M.insert sql stmt
+      pure stmt
+    resetStatement (SQL.Statement stmt) = SQLite3.reset stmt >> SQLite3.clearBindings stmt
+
+step :: SQL.Statement -> IO ()
+step = void . SQLite3.step . SQL.unStatement
+
+readRows :: FromRow r => SQL.Statement -> IO [r]
+readRows stmt = go []
+  where
+    go rs = SQL.nextRow stmt >>= maybe (pure $ reverse rs) (go . (: rs))
 
 execute :: ToRow q => Connection -> Query -> q -> IO ()
-execute c sql = timeIt c sql . SQL.execute (conn c) sql
+execute c sql q = timeIt c sql $ withCachedStatement c sql $ \stmt -> SQL.bind stmt q >> step stmt
 {-# INLINE execute #-}
 
 execute_ :: Connection -> Query -> IO ()
-execute_ c sql = timeIt c sql $ SQL.execute_ (conn c) sql
+execute_ c sql = timeIt c sql $ withCachedStatement c sql step
 {-# INLINE execute_ #-}
 
 executeMany :: ToRow q => Connection -> Query -> [q] -> IO ()
-executeMany c sql = timeIt c sql . SQL.executeMany (conn c) sql
+executeMany c sql qs = timeIt c sql $ withCachedStatement c sql $ \stmt -> forM_ qs $ \q -> SQL.withBind stmt q $ step stmt
 {-# INLINE executeMany #-}
 
 query :: (ToRow q, FromRow r) => Connection -> Query -> q -> IO [r]
-query c sql = timeIt c sql . SQL.query (conn c) sql
+query c sql q = timeIt c sql $ withCachedStatement c sql $ \stmt -> SQL.bind stmt q >> readRows stmt
 {-# INLINE query #-}
 
 query_ :: FromRow r => Connection -> Query -> IO [r]
-query_ c sql = timeIt c sql $ SQL.query_ (conn c) sql
+query_ c sql = timeIt c sql $ withCachedStatement c sql readRows
 {-# INLINE query_ #-}
 
 blobFieldDecoder :: Typeable k => (ByteString -> Either String k) -> FieldParser k

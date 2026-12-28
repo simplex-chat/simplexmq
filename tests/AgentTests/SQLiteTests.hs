@@ -27,6 +27,7 @@ import Data.ByteArray (ScrubbedBytes)
 import Data.ByteString.Char8 (ByteString)
 import Data.ByteString.Short (ShortByteString)
 import qualified Data.ByteString.Short as SB
+import Data.IORef (readIORef)
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
@@ -36,6 +37,10 @@ import Data.Word (Word32)
 import Database.SQLite.Simple (Only (..))
 import qualified Database.SQLite.Simple as SQL
 import Database.SQLite.Simple.QQ (sql)
+import Database.SQLite3.Bindings (CStatement)
+import qualified Database.SQLite3.Direct as SQLite3
+import Foreign.C.Types (CInt (..))
+import Foreign.Ptr (Ptr)
 import SMPClient (testKeyHash)
 import Simplex.FileTransfer.Client (XFTPChunkSpec (..))
 import Simplex.FileTransfer.Description
@@ -107,11 +112,16 @@ storeTests = do
     describe "busy commit" $ do
       testBusyCommit
       testBusyCommitBudget
+    describe "statement cache" testStatementResetAfterError
   withStore $ do
     describe "db setup" $ do
       testCompiledThreadsafe
       testForeignKeysEnabled
       testShortByteStringField
+    describe "statement cache" $ do
+      testStatementReuse
+      testStatementBindingsCleared
+      testStatementSchemaChange
     describe "execSQL" $ do
       testExecSQL
       testExecSQLInvalidUtf8
@@ -165,6 +175,7 @@ storeTests = do
     it "should close and re-open" testCloseReopenStore
     it "should close and re-open encrypted store" testCloseReopenEncryptedStore
     it "should close and re-open encrypted store (keep key)" testReopenEncryptedStoreKeepKey
+    it "should finalize cached statements on close, also after re-open" testCloseFinalizesStatements
 
 testConcurrentWrites :: SpecWith (DBStore, DBStore)
 testConcurrentWrites =
@@ -221,6 +232,15 @@ testBusyCommitBudget =
     withTransaction' s1 insert
     withConnection' s2 (`SQL.query_` "SELECT user_id FROM users") `shouldReturn` [Only (1 :: Int), Only 2]
 
+testStatementResetAfterError :: SpecWith (DBStore, DBStore)
+testStatementResetAfterError =
+  it "should reset a statement after a failed use, so that it can be used again and keeps no read lock" $ \(s1, s2) -> do
+    let q = "SELECT user_id FROM users WHERE user_id > ?"
+    withConnection s1 (\db -> DB.query db q (Only (0 :: Int)) :: IO [Only T.Text])
+      `shouldThrow` (\(_ :: SQL.ResultError) -> True)
+    withTransaction s2 (`DB.execute_` "INSERT INTO users (user_id) VALUES (2)")
+    withConnection s1 (\db -> DB.query db q (Only (0 :: Int))) `shouldReturn` [Only (1 :: Int), Only 2]
+
 testCompiledThreadsafe :: SpecWith DBStore
 testCompiledThreadsafe =
   it "compiled sqlite library should be threadsafe" . withStoreTransaction $ \db -> do
@@ -263,6 +283,42 @@ testExecSQLInvalidUtf8 :: SpecWith DBStore
 testExecSQLInvalidUtf8 =
   it "should replace bytes that are not UTF-8 with ?" . withStoreTransaction $ \db ->
     execSQL db "SELECT x'ff' AS b" `shouldReturn` ["b", "?"]
+
+testStatementReuse :: SpecWith DBStore
+testStatementReuse =
+  it "should prepare a statement once and reuse it" . withStoreTransaction $ \db -> do
+    let q = "SELECT user_id FROM users WHERE user_id = ?"
+    replicateM_ 3 $ DB.query db q (Only (1 :: Int)) `shouldReturn` [Only (1 :: Int)]
+    statementRuns db q `shouldReturn` Just 3
+
+foreign import ccall unsafe "sqlite3_stmt_status" c_sqlite3_stmt_status :: Ptr CStatement -> CInt -> CInt -> IO CInt
+
+statementRuns :: DB.Connection -> SQL.Query -> IO (Maybe CInt)
+statementRuns db q = readIORef (DB.statements db) >>= mapM runs . M.lookup q
+  where
+    runs (SQL.Statement (SQLite3.Statement stmt)) = c_sqlite3_stmt_status stmt sqliteStmtStatusRun 0
+    sqliteStmtStatusRun = 6
+
+testStatementBindingsCleared :: SpecWith DBStore
+testStatementBindingsCleared =
+  it "should clear bound values after each use, also after a failed use" . withStoreTransaction $ \db -> do
+    let q = "SELECT ?"
+        secret = "secret" :: T.Text
+    DB.query db q (Only secret) `shouldReturn` [Only secret]
+    DB.query_ db q `shouldReturn` [Only (Nothing :: Maybe T.Text)]
+    (DB.query db q (Only secret) :: IO [Only Int]) `shouldThrow` (\(_ :: SQL.ResultError) -> True)
+    DB.query_ db q `shouldReturn` [Only (Nothing :: Maybe T.Text)]
+
+testStatementSchemaChange :: SpecWith DBStore
+testStatementSchemaChange =
+  it "should prepare a cached statement again when its table is replaced" . withStoreTransaction $ \db -> do
+    let insertRow = DB.execute db "INSERT INTO test_cache (a, b) VALUES (?, ?)" (1 :: Int, 2 :: Int)
+        selectRows = DB.query_ db "SELECT a, b FROM test_cache" `shouldReturn` [(1 :: Int, 2 :: Int)]
+    DB.execute_ db "CREATE TABLE test_cache (a INTEGER, b INTEGER)"
+    insertRow >> selectRows
+    DB.execute_ db "DROP TABLE test_cache"
+    DB.execute_ db "CREATE TABLE test_cache (b INTEGER, a INTEGER)"
+    insertRow >> selectRows
 
 cData1 :: ConnData
 cData1 =
@@ -771,6 +827,20 @@ testReopenEncryptedStoreKeepKey = do
   errorGettingMigrations st
   reopenDBStore st
   hasMigrations st
+
+testCloseFinalizesStatements :: IO ()
+testCloseFinalizesStatements = do
+  st <- createStore'
+  let getUsers = withTransaction st (`DB.query_` "SELECT user_id FROM users") `shouldReturn` [Only (1 :: Int)]
+      cachedStatements = withConnection st $ fmap M.size . readIORef . DB.statements
+  getUsers
+  cachedStatements `shouldReturn` 1
+  closeDBStore st
+  cachedStatements `shouldReturn` 0
+  reopenDBStore st
+  getUsers
+  cachedStatements `shouldReturn` 1
+  closeDBStore st
 
 getMigrations :: DBStore -> IO Bool
 getMigrations st = not . null <$> withTransaction st (getCurrentMigrations Nothing)

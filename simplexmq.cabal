@@ -721,7 +721,8 @@ test-suite simplexmq-test
     cpp-options: -DdbPostgres
   else
     build-depends:
-        sqlcipher-simple
+        direct-sqlcipher
+      , sqlcipher-simple
   if !flag(client_postgres) || flag(client_postgres) || flag(server_postgres)
     build-depends:
         deepseq ==1.5.*
