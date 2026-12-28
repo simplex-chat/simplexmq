@@ -48,7 +48,7 @@ services:
         condition: service_healthy
     environment:
       ADDR: ${ADDR?"Please specify the domain."}
-      REPORTS: ${REPORTS:-}
+      ACCEPT_REPORTS: ${ACCEPT_REPORTS:-}
       PASS: ${PASS:-}
     volumes:
       - ./smp_configs:/etc/opt/simplex
