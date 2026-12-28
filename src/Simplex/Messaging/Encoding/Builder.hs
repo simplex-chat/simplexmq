@@ -22,7 +22,7 @@ module Simplex.Messaging.Encoding.Builder
     int64Dec,
     fill,
     base64Url,
-    joinWith,
+    intercalate,
   )
 where
 
@@ -179,6 +179,6 @@ base64Url s = SizedBuilder n $ primBounded (boundedPrim n encode) s
     n = U.encodedLength $ B.length s
     encode x p = (p `plusPtr`) <$> U.encodeInto x p
 
-joinWith :: SizedBuilder -> [SizedBuilder] -> SizedBuilder
-joinWith sep = mconcat . intersperse sep
-{-# INLINE joinWith #-}
+intercalate :: SizedBuilder -> [SizedBuilder] -> SizedBuilder
+intercalate sep = mconcat . intersperse sep
+{-# INLINE intercalate #-}

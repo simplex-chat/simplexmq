@@ -128,14 +128,11 @@ type CertFingerprint = B.ByteString
 
 instance StrEncoding ServiceRec where
   strEncode ServiceRec {serviceId, serviceRole, serviceCert, serviceCertHash, serviceCreatedAt} =
-    BB.joinWith
-      " "
-      [ "service_id=" <> strEncode serviceId,
-        "role=" <> smpEncode serviceRole,
-        "cert=" <> strEncode serviceCert,
-        "cert_hash=" <> strEncode serviceCertHash,
-        "created_at=" <> strEncode serviceCreatedAt
-      ]
+    "service_id=" <> strEncode serviceId
+      <> " role=" <> smpEncode serviceRole
+      <> " cert=" <> strEncode serviceCert
+      <> " cert_hash=" <> strEncode serviceCertHash
+      <> " created_at=" <> strEncode serviceCreatedAt
   strP = do
     serviceId <- "service_id=" *> strP
     serviceRole <- " role=" *> smpP
@@ -282,19 +279,16 @@ oldReportAge = 72 * 3600
 
 instance StrEncoding ReportedQueue where
   strEncode ReportedQueue {reportedQueueId, queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, statusReportId, reportCount, newReportCount} =
-    BB.joinWith
-      " "
-      [ strEncode reportedQueueId,
-        strEncode queueRecipientId,
-        strEncode queueSenderId,
-        strEncode queueLinkId,
-        strEncode link,
-        strEncode reportStatus,
-        strEncode statusAt,
-        strEncode statusReportId,
-        strEncode reportCount,
-        strEncode newReportCount
-      ]
+    strEncode reportedQueueId
+      <> " " <> strEncode queueRecipientId
+      <> " " <> strEncode queueSenderId
+      <> " " <> strEncode queueLinkId
+      <> " " <> strEncode link
+      <> " " <> strEncode reportStatus
+      <> " " <> strEncode statusAt
+      <> " " <> strEncode statusReportId
+      <> " " <> strEncode reportCount
+      <> " " <> strEncode newReportCount
   strP = do
     reportedQueueId <- strP_
     queueRecipientId <- strP_
@@ -310,7 +304,7 @@ instance StrEncoding ReportedQueue where
 
 instance StrEncoding QueueReport where
   strEncode QueueReport {reason, comment, reportedAt, fromAdmin} =
-    BB.joinWith " " $ [maybe "other" strEncode reason, strEncode reportedAt] <> ["admin" | fromAdmin] <> [BB.lazyBytes $ J.encode comment]
+    maybe "other" strEncode reason <> " " <> strEncode reportedAt <> (if fromAdmin then " admin " else " ") <> BB.lazyBytes (J.encode comment)
   strP = do
     reason <- ("other" $> Nothing <|> Just <$> strP) <* A.space
     reportedAt <- strP <* A.space

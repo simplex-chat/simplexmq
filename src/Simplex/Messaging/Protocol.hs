@@ -886,20 +886,9 @@ clientRcvMsgBodyP = msgQuotaP <|> msgBodyP
 instance StrEncoding Message where
   strEncode = \case
     Message {msgId, msgTs, msgFlags, msgBody} ->
-      BB.joinWith
-        " "
-        [ strEncode msgId,
-          strEncode msgTs,
-          "flags=" <> strEncode msgFlags,
-          strEncode msgBody
-        ]
+      strEncode msgId <> " " <> strEncode msgTs <> " flags=" <> strEncode msgFlags <> " " <> strEncode msgBody
     MessageQuota {msgId, msgTs} ->
-      BB.joinWith
-        " "
-        [ strEncode msgId,
-          strEncode msgTs,
-          "quota"
-        ]
+      strEncode msgId <> " " <> strEncode msgTs <> " quota"
   strP = do
     msgId <- strP_
     msgTs <- strP_
