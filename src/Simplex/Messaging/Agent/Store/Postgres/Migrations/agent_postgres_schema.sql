@@ -561,6 +561,28 @@ CREATE TABLE smp_agent_test_protocol_schema.rcv_messages (
 
 
 
+CREATE TABLE smp_agent_test_protocol_schema.rcv_queue_creations (
+    rcv_queue_creation_id bigint NOT NULL,
+    host text NOT NULL,
+    port text NOT NULL,
+    rcv_public_key bytea NOT NULL,
+    rcv_private_key bytea NOT NULL,
+    created_at timestamp with time zone NOT NULL
+);
+
+
+
+ALTER TABLE smp_agent_test_protocol_schema.rcv_queue_creations ALTER COLUMN rcv_queue_creation_id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME smp_agent_test_protocol_schema.rcv_queue_creations_rcv_queue_creation_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+
 CREATE TABLE smp_agent_test_protocol_schema.rcv_queues (
     host text NOT NULL,
     port text NOT NULL,
@@ -991,6 +1013,11 @@ ALTER TABLE ONLY smp_agent_test_protocol_schema.rcv_messages
 
 
 
+ALTER TABLE ONLY smp_agent_test_protocol_schema.rcv_queue_creations
+    ADD CONSTRAINT rcv_queue_creations_pkey PRIMARY KEY (rcv_queue_creation_id);
+
+
+
 ALTER TABLE ONLY smp_agent_test_protocol_schema.rcv_queues
     ADD CONSTRAINT rcv_queues_host_port_snd_id_key UNIQUE (host, port, snd_id);
 
@@ -1212,6 +1239,14 @@ CREATE INDEX idx_rcv_files_user_id ON smp_agent_test_protocol_schema.rcv_files U
 
 
 CREATE INDEX idx_rcv_messages_conn_id_internal_id ON smp_agent_test_protocol_schema.rcv_messages USING btree (conn_id, internal_id);
+
+
+
+CREATE INDEX idx_rcv_queue_creations_created_at ON smp_agent_test_protocol_schema.rcv_queue_creations USING btree (created_at);
+
+
+
+CREATE UNIQUE INDEX idx_rcv_queue_creations_rcv_public_key ON smp_agent_test_protocol_schema.rcv_queue_creations USING btree (host, port, rcv_public_key);
 
 
 

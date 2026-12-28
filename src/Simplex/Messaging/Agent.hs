@@ -1,4 +1,5 @@
 {-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE ConstraintKinds #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DuplicateRecordFields #-}
@@ -75,13 +76,11 @@ module Simplex.Messaging.Agent
     prepareConnectionToJoin,
     prepareConnectionToAccept,
     joinConnection,
-    acceptContact,
     rejectContact,
     rejectContactAsync,
     deleteRequestInvitation,
     sendServiceRequestAsync,
     sendServiceReplyAsync,
-    rejectServiceRequest,
     rejectServiceRequestAsync,
     DatabaseDiff (..),
     compareConnections,
@@ -166,7 +165,6 @@ import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Short as SB
 import Data.Composition
 import Data.Either (fromRight, isRight, partitionEithers, rights)
-import Data.Foldable (toList)
 import Data.Functor (($>))
 import Data.Functor.Identity
 import Data.Int (Int64)
@@ -347,6 +345,10 @@ disposeAgentClient c@AgentClient {acThread, agentEnv = Env {store}} = do
   disconnectAgentClient c
   mapM_ killThread t_
   liftIO $ closeDBStore store
+#if defined(conn_lock_checks)
+  violations <- readTVarIO $ connLockViolations c
+  unless (null violations) $ E.throwIO $ INTERNAL $ "server requests in connection locks " <> show violations
+#endif
 
 resumeAgentClient :: AgentClient -> IO ()
 resumeAgentClient c = atomically $ writeTVar (active c) True
@@ -388,7 +390,7 @@ getConnShortLinkAsync c = withAgentEnv c .:: getConnShortLinkAsync' c
 
 -- | Enqueue JOIN command for a prepared connection.
 joinConnectionAsync :: AgentClient -> ACorrId -> Bool -> ConnId -> Bool -> ConnectionRequestUri c -> ConnInfo -> PQSupport -> SubscriptionMode -> AE ()
-joinConnectionAsync c aCorrId updateConn connId enableNtfs = withAgentEnv c .:: joinConnAsync c aCorrId updateConn connId enableNtfs
+joinConnectionAsync c aCorrId updateConn connId enableNtfs = withAgentEnv c .:: joinConnAsync c aCorrId updateConn connId enableNtfs Nothing
 {-# INLINE joinConnectionAsync #-}
 
 -- | Allow connection to continue after CONF notification (LET command), no synchronous response
@@ -397,8 +399,8 @@ allowConnectionAsync c = withAgentEnv c .:: allowConnectionAsync' c
 {-# INLINE allowConnectionAsync #-}
 
 -- | Accept contact after REQ notification (ACPT command) asynchronously, for a prepared connection.
-acceptContactAsync :: AgentClient -> ACorrId -> ConnId -> Bool -> ConfirmationId -> ConnInfo -> PQSupport -> SubscriptionMode -> AE ()
-acceptContactAsync c aCorrId connId enableNtfs = withAgentEnv c .:: acceptContactAsync' c aCorrId connId enableNtfs
+acceptContactAsync :: AgentClient -> ACorrId -> Bool -> ConnId -> Bool -> ConfirmationId -> ConnInfo -> PQSupport -> SubscriptionMode -> AE ()
+acceptContactAsync c aCorrId manualAccept connId enableNtfs = withAgentEnv c .:: acceptContactAsync' c aCorrId manualAccept connId enableNtfs
 {-# INLINE acceptContactAsync #-}
 
 -- | Acknowledge message (ACK command) asynchronously, no synchronous response
@@ -498,7 +500,7 @@ prepareConnectionToJoin :: AgentClient -> UserId -> Bool -> ConnectionRequestUri
 prepareConnectionToJoin c userId enableNtfs = withAgentEnv c .: newConnToJoin c userId "" enableNtfs Nothing
 {-# INLINE prepareConnectionToJoin #-}
 
--- | Create SMP agent connection without queue (to be joined with acceptContact passing invitation ID).
+-- | Create SMP agent connection without queue (to be joined with acceptContactAsync passing invitation ID).
 prepareConnectionToAccept :: AgentClient -> UserId -> Bool -> InvitationId -> PQSupport -> AE (ConnId, ContactRequestBinding)
 prepareConnectionToAccept c userId enableNtfs = withAgentEnv c .: newConnToAccept c userId "" enableNtfs
 {-# INLINE prepareConnectionToAccept #-}
@@ -508,14 +510,9 @@ joinConnection :: AgentClient -> NetworkRequestMode -> UserId -> ConnId -> Bool 
 joinConnection c nm userId connId enableNtfs = withAgentEnv c .:: joinConn c nm userId connId enableNtfs
 {-# INLINE joinConnection #-}
 
--- | Accept contact after REQ notification (ACPT command)
-acceptContact :: AgentClient -> NetworkRequestMode -> UserId -> ConnId -> Bool -> ConfirmationId -> ConnInfo -> PQSupport -> SubscriptionMode -> AE SndQueueSecured
-acceptContact c userId connId enableNtfs = withAgentEnv c .::. acceptContact' c userId connId enableNtfs
-{-# INLINE acceptContact #-}
-
 -- | Reject contact (RJCT command)
-rejectContact :: AgentClient -> NetworkRequestMode -> UserId -> ConfirmationId -> Maybe ByteString -> AE ()
-rejectContact c = withAgentEnv c .:: rejectContact' c
+rejectContact :: AgentClient -> ConfirmationId -> AE ()
+rejectContact c = withAgentEnv c . rejectContact' c
 {-# INLINE rejectContact #-}
 
 rejectContactAsync :: AgentClient -> ACorrId -> UserId -> ConfirmationId -> Maybe ByteString -> AE ()
@@ -528,10 +525,6 @@ deleteRequestInvitation c invId = withAgentEnv c $ withStore' c (`deleteInvitati
 sendServiceReplyAsync :: AgentClient -> ACorrId -> UserId -> InvitationId -> MsgBody -> AE ConnId
 sendServiceReplyAsync c = withAgentEnv c .:: sendServiceReplyAsync' c
 {-# INLINE sendServiceReplyAsync #-}
-
-rejectServiceRequest :: AgentClient -> NetworkRequestMode -> UserId -> InvitationId -> Maybe ByteString -> AE ()
-rejectServiceRequest c = withAgentEnv c .:: rejectServiceRequest' c
-{-# INLINE rejectServiceRequest #-}
 
 rejectServiceRequestAsync :: AgentClient -> ACorrId -> UserId -> InvitationId -> Maybe ByteString -> AE ()
 rejectServiceRequestAsync c = withAgentEnv c .:: rejectServiceRequestAsync' c
@@ -882,19 +875,19 @@ newConnNoQueues c userId enableNtfs cMode pqSupport = do
 
 -- TODO [short links] TBC, but probably we will need async join for contact addresses as the contact will be created after user confirming the connection,
 -- and join should retry, the same as 1-time invitation joins.
-joinConnAsync :: AgentClient -> ACorrId -> Bool -> ConnId -> Bool -> ConnectionRequestUri c -> ConnInfo -> PQSupport -> SubscriptionMode -> AM ()
-joinConnAsync c corrId updateConn connId enableNtfs cReqUri@CRInvitationUri {} cInfo pqSupport subMode = do
+joinConnAsync :: AgentClient -> ACorrId -> Bool -> ConnId -> Bool -> Maybe InvitationId -> ConnectionRequestUri c -> ConnInfo -> PQSupport -> SubscriptionMode -> AM ()
+joinConnAsync c corrId updateConn connId enableNtfs invId_ cReqUri@CRInvitationUri {} cInfo pqSupport subMode = do
   when updateConn $ throwE $ CMD PROHIBITED "joinConnAsync: updateConn not allowed for invitation URI"
   withInvLock c (strEncode cReqUri) "joinConnAsync" $
     lift (compatibleInvitationUri cReqUri) >>= \case
       Just _ ->
-        enqueueCommand c corrId connId Nothing $ AClientCommand $ JOIN (JRConnReq enableNtfs (ACR sConnectionMode cReqUri) pqSupport) subMode cInfo
+        enqueueCommand c corrId connId Nothing $ AClientCommand $ JOIN (JRConnReq enableNtfs (ACR sConnectionMode cReqUri) pqSupport) subMode cInfo invId_
       Nothing -> throwE $ AGENT A_VERSION
-joinConnAsync c corrId updateConn connId enableNtfs cReqUri@CRContactUri {} cInfo pqSupport subMode =
+joinConnAsync c corrId updateConn connId enableNtfs invId_ cReqUri@CRContactUri {} cInfo pqSupport subMode =
   lift (compatibleContactUri cReqUri) >>= \case
     Just (_, _, Compatible connAgentVersion) -> do
       when updateConn $ withStore' c $ \db -> updateNewConnJoin db connId connAgentVersion pqSupport enableNtfs
-      enqueueCommand c corrId connId Nothing $ AClientCommand $ JOIN (JRConnReq enableNtfs (ACR sConnectionMode cReqUri) pqSupport) subMode cInfo
+      enqueueCommand c corrId connId Nothing $ AClientCommand $ JOIN (JRConnReq enableNtfs (ACR sConnectionMode cReqUri) pqSupport) subMode cInfo invId_
     Nothing -> throwE $ AGENT A_VERSION
 
 allowConnectionAsync' :: AgentClient -> ACorrId -> ConnId -> ConfirmationId -> ConnInfo -> AM ()
@@ -904,23 +897,18 @@ allowConnectionAsync' c corrId connId confId ownConnInfo =
       enqueueCommand c corrId connId (Just server) $ AClientCommand $ LET confId ownConnInfo
     _ -> throwE $ CMD PROHIBITED "allowConnectionAsync"
 
--- TODO
--- Unlike `acceptContact` (synchronous version), `acceptContactAsync` uses `unacceptInvitation` in case of error,
--- because we're not taking lock here. In practice it is less likely to fail because it doesn't involve network IO,
--- and also it can't be triggered by user concurrently several times in a row. It could be improved similarly to
--- `acceptContact` by creating a new map for invitation locks and taking lock here, and removing `unacceptInvitation`
--- while marking invitation as accepted inside "lock level transaction" after successful `joinConnAsync`.
-acceptContactAsync' :: AgentClient -> ACorrId -> ConnId -> Bool -> InvitationId -> ConnInfo -> PQSupport -> SubscriptionMode -> AM ()
-acceptContactAsync' c corrId connId enableNtfs invId ownConnInfo pqSupport subMode = do
+acceptContactAsync' :: AgentClient -> ACorrId -> Bool -> ConnId -> Bool -> InvitationId -> ConnInfo -> PQSupport -> SubscriptionMode -> AM ()
+acceptContactAsync' c corrId manualAccept connId enableNtfs invId ownConnInfo pqSupport subMode = do
   Invitation {connReq} <- withStore c $ \db -> getInvitation db "acceptContactAsync'" invId
   withStore' c $ \db -> acceptInvitation db invId ownConnInfo
-  let joinCmd = case connReq of
-        CRInvitationDR dr -> enqueueCommand c corrId connId Nothing $ AClientCommand $ JOIN (JRInvitationDR dr) subMode ownConnInfo
-        CRInvitation cReq -> joinConnAsync c corrId False connId enableNtfs cReq ownConnInfo pqSupport subMode
+  let invId_ = if manualAccept then Just invId else Nothing
+      joinCmd = case connReq of
+        CRInvitationDR dr -> enqueueCommand c corrId connId Nothing $ AClientCommand $ JOIN (JRInvitationDR dr) subMode ownConnInfo invId_
+        CRInvitation cReq -> joinConnAsync c corrId False connId enableNtfs invId_ cReq ownConnInfo pqSupport subMode
   joinCmd `catchAllErrors` \err -> do
     withStore' c (`unacceptInvitation` invId)
     throwE err
-  withStore' c (`deleteInvitation` invId)
+  unless manualAccept $ withStore' c (`deleteInvitation` invId)
 
 ackMessageAsync' :: AgentClient -> ACorrId -> ConnId -> AgentMsgId -> Maybe MsgReceiptInfo -> AM ()
 ackMessageAsync' c corrId connId msgId rcptInfo_ = do
@@ -958,8 +946,7 @@ deleteConnectionsAsync_ :: AM () -> AgentClient -> Bool -> [ConnId] -> AM ()
 deleteConnectionsAsync_ onSuccess c waitDelivery connIds = case connIds of
   [] -> onSuccess
   _ -> do
-    (_, rqs, connIds') <- prepareDeleteConnections_ getConns c waitDelivery connIds
-    withStore' c $ \db -> forM_ connIds' $ setConnDeleted db waitDelivery
+    (_, rqs, _) <- prepareDeleteConnections_ (getConnsSetDeleted waitDelivery) c waitDelivery connIds
     void . lift . forkIO $
       withLock' (deleteLock c) "deleteConnectionsAsync" $
         deleteConnQueues c NRMBackground waitDelivery True rqs >> void (runExceptT onSuccess)
@@ -967,7 +954,7 @@ deleteConnectionsAsync_ onSuccess c waitDelivery connIds = case connIds of
 -- | Add connection to the new receive queue
 switchConnectionAsync' :: AgentClient -> ACorrId -> ConnId -> AM ConnectionStats
 switchConnectionAsync' c corrId connId =
-  withConnLock c connId "switchConnectionAsync" $
+  withStepLock c connId "switchConnectionAsync" . withConnLock c connId "switchConnectionAsync" $
     withStore c (`getConn` connId) >>= \case
       SomeConn _ (DuplexConnection cData rqs@(rq :| _rqs) sqs)
         | isJust (switchingRQ rqs) -> throwE $ CMD PROHIBITED "switchConnectionAsync: already switching"
@@ -1101,14 +1088,23 @@ createRcvQueue :: AgentClient -> NetworkRequestMode -> UserId -> ConnId -> SMPSe
 createRcvQueue c nm userId connId srvWithAuth@(ProtoServerWithAuth srv _) enableNtfs subMode nonce_ qd e2eKeys = do
   AgentConfig {smpClientVRange = vr} <- asks config
   ntfServer_ <- if enableNtfs then newQueueNtfServer else pure Nothing
-  (rq, qUri, tSess, sessId, serviceId_) <-
+  (rq, creationId, qUri, tSess, sessId, serviceId_) <-
     newRcvQueue_ c nm userId connId srvWithAuth vr qd (isJust ntfServer_) subMode nonce_ e2eKeys
       `catchAllErrors` \e -> liftIO (print e) >> throwE e
   incSMPServerStat c userId srv connCreated
-  rq' <- withStore c $ \db -> updateNewConnRcv db connId rq subMode
+  rq' <- recordNewQueue c tSess creationId rq $ \db -> updateNewConnRcv db connId rq subMode
   lift . when (subMode == SMSubscribe) $ addNewQueueSubscription c rq' tSess sessId serviceId_
   mapM_ (newQueueNtfSubscription c rq') ntfServer_
   pure (rq', qUri)
+
+recordNewQueue :: AgentClient -> SMPTransportSession -> RcvQueueCreationId -> NewRcvQueue -> (DB.Connection -> IO (Either StoreError a)) -> AM a
+recordNewQueue c tSess creationId rq record =
+  withStore' c (\db -> deleteRcvQueueCreation db creationId >> record db) >>= \case
+    Right r -> pure r
+    Left SEConnNotFound -> do
+      void . lift . forkIO . void . runExceptT $ deleteNewQueue c tSess rq
+      throwE $ storeError SEConnNotFound
+    Left e -> throwE $ storeError e
 
 checkClientNotices :: AgentClient -> SMPServerWithAuth -> AM ()
 checkClientNotices AgentClient {clientNotices, presetServers} (ProtoServerWithAuth srv@(ProtocolServer {host}) _) = do
@@ -1170,14 +1166,16 @@ getConnShortLinkAsync' c userId corrId connId_ shortLink@(CSLContact _ _ srv _) 
 
 setConnShortLink' :: AgentClient -> NetworkRequestMode -> ConnId -> SConnectionMode c -> UserConnLinkData c -> Maybe CRClientData -> NewRatchetKeys -> Maybe CR.InitialKeys -> AM (ConnShortLink c)
 setConnShortLink' c nm connId cMode userLinkData clientData rotateKeys pqKeys_ =
-  withConnLock c connId "setConnShortLink" $ do
-    SomeConn _ conn <- withStore c (`getConn` connId)
-    (rq, lnkId, sl, d) <- case (conn, cMode, userLinkData) of
-      (ContactConnection cData rq, SCMContact, d@UserContactLinkData {}) -> prepareContactLinkData cData rq d
-      (RcvConnection _ rq, SCMInvitation, d@UserInvLinkData {}) -> prepareInvLinkData rq d
-      _ -> throwE $ CMD PROHIBITED "setConnShortLink: invalid connection or mode"
+  withStepLock c connId "setConnShortLink" $ do
+    (rq, lnkId, sl, d) <- withConnLock c connId "setConnShortLink" $ prepareShortLinkData c connId cMode userLinkData clientData rotateKeys pqKeys_ =<< withStore c (`getConn` connId)
     addQueueLink c nm rq lnkId d
     pure sl
+
+prepareShortLinkData :: AgentClient -> ConnId -> SConnectionMode c -> UserConnLinkData c -> Maybe CRClientData -> NewRatchetKeys -> Maybe CR.InitialKeys -> SomeConn -> AM (RcvQueue, SMP.LinkId, ConnShortLink c, QueueLinkData)
+prepareShortLinkData c connId cMode userLinkData clientData rotateKeys pqKeys_ (SomeConn _ conn) = case (conn, cMode, userLinkData) of
+  (ContactConnection cData rq, SCMContact, d@UserContactLinkData {}) -> prepareContactLinkData cData rq d
+  (RcvConnection _ rq, SCMInvitation, d@UserInvLinkData {}) -> prepareInvLinkData rq d
+  _ -> throwE $ CMD PROHIBITED "setConnShortLink: invalid connection or mode"
   where
     prepareContactLinkData :: ConnData -> RcvQueue -> UserConnLinkData 'CMContact -> AM (RcvQueue, SMP.LinkId, ConnShortLink 'CMContact, QueueLinkData)
     prepareContactLinkData ConnData {} rq@RcvQueue {shortLink} (UserContactLinkData ucd) = do
@@ -1618,8 +1616,8 @@ delInvSL c connId srv lnkId =
   withStore' c (\db -> deleteInvShortLink db (protoServer srv) lnkId) `catchE` \e ->
     liftIO $ nonBlockingWriteTBQueue (subQ c) ("", connId, AEvt SAEConn (ERR $ INTERNAL $ "error deleting short link " <> show e))
 
-joinConnSrvAsync :: AgentClient -> AsyncCmdId -> ConnId -> (ConnData -> Maybe SndQueue -> AM (SndQueue, (Maybe (CR.SndE2ERatchetParams 'C.X448), Maybe SMP.LinkId))) -> ConnInfo -> SubscriptionMode -> SMPServerWithAuth -> AM SndQueueSecured
-joinConnSrvAsync c cmdId connId startJoin cInfo subMode srv = do
+joinConnSrvAsync :: AgentClient -> AsyncCmdId -> Maybe InvitationId -> ConnId -> (ConnData -> Maybe SndQueue -> AM (SndQueue, (Maybe (CR.SndE2ERatchetParams 'C.X448), Maybe SMP.LinkId))) -> ConnInfo -> SubscriptionMode -> SMPServerWithAuth -> AM SndQueueSecured
+joinConnSrvAsync c cmdId invId_ connId startJoin cInfo subMode srv = do
   SomeConn cType conn <- withStore c (`getConn` connId)
   let cData = toConnData conn
   case conn of
@@ -1634,16 +1632,16 @@ joinConnSrvAsync c cmdId connId startJoin cInfo subMode srv = do
     doJoin :: ConnData -> Maybe RcvQueue -> Maybe SndQueue -> AM SndQueueSecured
     doJoin cData rq_ sq_ = do
       (sq, (e2eSndParams, lnkId_)) <- startJoin cData sq_
-      secureConfirmQueueAsync c cmdId cData rq_ sq srv cInfo e2eSndParams subMode
+      secureConfirmQueueAsync c cmdId invId_ cData rq_ sq srv cInfo e2eSndParams subMode
         >>= (mapM_ (delInvSL c connId srv) lnkId_ $>)
 
 createReplyQueue :: AgentClient -> NetworkRequestMode -> ConnData -> SndQueue -> SubscriptionMode -> SMPServerWithAuth -> AM SMPQueueInfo
 createReplyQueue c nm ConnData {userId, connId, enableNtfs} SndQueue {smpClientVersion} subMode srv = do
   ntfServer_ <- if enableNtfs then newQueueNtfServer else pure Nothing
-  (rq, qUri, tSess, sessId, serviceId_) <- newRcvQueue c nm userId connId srv (versionToRange smpClientVersion) SCMInvitation (isJust ntfServer_) subMode
+  (rq, creationId, qUri, tSess, sessId, serviceId_) <- newRcvQueue c nm userId connId srv (versionToRange smpClientVersion) SCMInvitation (isJust ntfServer_) subMode
   incSMPServerStat c userId (qServer rq) connCreated
   let qInfo = toVersionT qUri smpClientVersion
-  rq' <- withStore c $ \db -> upgradeSndConnToDuplex db connId rq subMode
+  rq' <- recordNewQueue c tSess creationId rq $ \db -> upgradeSndConnToDuplex db connId rq subMode
   lift . when (subMode == SMSubscribe) $ addNewQueueSubscription c rq' tSess sessId serviceId_
   mapM_ (newQueueNtfSubscription c rq') ntfServer_
   pure qInfo
@@ -1660,44 +1658,21 @@ allowConnection' c cmdId_ connId confId ownConnInfo = withConnLock c connId "all
       lift . void $ getAsyncCmdWorker True c connId (Just server)
     _ -> throwE $ CMD PROHIBITED "allowConnection"
 
--- | Accept contact (ACPT command) in Reader monad
-acceptContact' :: AgentClient -> NetworkRequestMode -> UserId -> ConnId -> Bool -> InvitationId -> ConnInfo -> PQSupport -> SubscriptionMode -> AM SndQueueSecured
-acceptContact' c nm userId connId enableNtfs invId ownConnInfo pqSupport subMode = withConnLock c connId "acceptContact" $ do
-  Invitation {connReq} <- withStore c $ \db -> getInvitation db "acceptContact'" invId
-  r <- case connReq of
-    CRInvitation cReq -> joinConn c nm userId connId enableNtfs cReq ownConnInfo pqSupport subMode
-    CRInvitationDR dr@DRInvitation {replyQueue} -> do
-      srv <- getNextSMPServer c userId [qServer replyQueue]
-      SomeConn cType conn <- withStore c (`getConn` connId)
-      let cData = toConnData conn
-          doJoin rq_ sq_ = do
-            sq <- maybe (startJoinInvitationDR c userId cData dr) pure sq_
-            secureConfirmQueue c nm cData rq_ sq srv ownConnInfo Nothing subMode
-      case conn of
-        NewConnection _ -> doJoin Nothing Nothing
-        SndConnection _ sq -> doJoin Nothing (Just sq)
-        DuplexConnection _ (rq@RcvQueue {status = New} :| _) (sq@SndQueue {status = sqStatus} :| _)
-          | sqStatus == New || sqStatus == Secured -> doJoin (Just rq) (Just sq)
-        _ -> throwE $ CMD PROHIBITED $ "acceptContact: bad connection " <> show cType
+rejectContact' :: AgentClient -> InvitationId -> AM ()
+rejectContact' c invId = do
+  void $ getRequestInvitation c False invId
   withStore' c (`deleteInvitation` invId)
-  pure r
-
-rejectContact' :: AgentClient -> NetworkRequestMode -> UserId -> InvitationId -> Maybe ByteString -> AM ()
-rejectContact' c = rejectRequest_ c False . sendReplySync c
 
 rejectContactAsync' :: AgentClient -> ACorrId -> UserId -> InvitationId -> Maybe ByteString -> AM ()
 rejectContactAsync' c = rejectRequest_ c False . sendReplyAsync c
 
-rejectServiceRequest' :: AgentClient -> NetworkRequestMode -> UserId -> InvitationId -> Maybe ByteString -> AM ()
-rejectServiceRequest' c = rejectRequest_ c True . sendReplySync c
-
 rejectServiceRequestAsync' :: AgentClient -> ACorrId -> UserId -> InvitationId -> Maybe ByteString -> AM ()
 rejectServiceRequestAsync' c = rejectRequest_ c True . sendReplyAsync c
 
-rejectRequest_ :: AgentClient -> Bool -> ((ConnData, SndQueue) -> AM ()) -> UserId -> InvitationId -> Maybe ByteString -> AM ()
+rejectRequest_ :: AgentClient -> Bool -> (UserId -> Invitation -> AgentMessage -> AM ConnId) -> UserId -> InvitationId -> Maybe ByteString -> AM ()
 rejectRequest_ c serviceRequest sendReply userId invId reason_ = do
   inv <- getRequestInvitation c serviceRequest invId
-  mapM_ ((sendReply =<<) . prepareReply c userId inv . AgentRejection) reason_
+  mapM_ (void . sendReply userId inv . AgentRejection) reason_
   withStore' c (`deleteInvitation` invId)
 
 getRequestInvitation :: AgentClient -> Bool -> InvitationId -> AM Invitation
@@ -1711,24 +1686,47 @@ getRequestInvitation c serviceRequest' invId = do
 sendServiceReplyAsync' :: AgentClient -> ACorrId -> UserId -> InvitationId -> MsgBody -> AM ConnId
 sendServiceReplyAsync' c = replyRequest_ c . sendReplyAsync c
 
-replyRequest_ :: AgentClient -> ((ConnData, SndQueue) -> AM ()) -> UserId -> InvitationId -> MsgBody -> AM ConnId
+replyRequest_ :: AgentClient -> (UserId -> Invitation -> AgentMessage -> AM ConnId) -> UserId -> InvitationId -> MsgBody -> AM ConnId
 replyRequest_ c sendReply userId invId resp = do
   inv <- getRequestInvitation c True invId
-  reply@(ConnData {connId}, _) <- prepareReply c userId inv $ AgentServiceResponse resp
-  sendReply reply
+  connId <- sendReply userId inv $ AgentServiceResponse resp
   withStore' c (`deleteInvitation` invId)
   pure connId
 
-sendReplySync :: AgentClient -> NetworkRequestMode -> (ConnData, SndQueue) -> AM ()
-sendReplySync c nm (cData@ConnData {connId}, sq) =
-  (void (agentSecureSndQueue c nm cData sq) >> lift (submitPendingMsg c sq))
-    `allFinally` deleteConnectionAsync' c True connId
+sendReplyAsync :: AgentClient -> ACorrId -> UserId -> Invitation -> AgentMessage -> AM ConnId
+sendReplyAsync c corrId userId inv innerMsg = do
+  (ConnData {connId}, sq) <- prepareReply c corrId userId inv innerMsg
+  connId <$ lift (getAsyncCmdWorker True c connId (Just $ qServer sq))
 
-sendReplyAsync :: AgentClient -> ACorrId -> (ConnData, SndQueue) -> AM ()
-sendReplyAsync c corrId (ConnData {connId}, sq) = enqueueCommand c corrId connId (Just $ qServer sq) $ AInternalCommand ICReplyDel
+secureReply :: AgentClient -> AsyncCmdId -> ConnId -> AM ()
+secureReply c cmdId connId =
+  prepareStep c connId cmdId "ICReplyDel" replyQueue >>= mapM_ (\sq@SndQueue {queueMode, status} -> do
+    let secure = status == New && senderCanSecure queueMode
+    r <- tryStepRequest $ when secure $ secureSndQueue c NRMBackground sq
+    deliveryTimeout <- asks $ connDeleteDeliveryTimeout . config
+    let notifyDeleted = mapM_ $ \connId' -> liftIO $ nonBlockingWriteTBQueue (subQ c) ("", "", AEvt SAEConn $ DEL_CONNS [connId'])
+    commitStep c connId cmdId "ICReplyDel" $ \db -> case r of
+      Left e -> (\deleted_ -> Right (notifyDeleted deleted_, throwE e)) <$> deleteConn db Nothing connId
+      Right () ->
+        getConn db connId >>= \case
+          Right (SomeConn _ (SndConnection _ sq')) -> do
+            when secure $ setSndQueueStatus db sq' Secured
+            pending <- countSndQueueDeliveries db sq'
+            deleted_ <- deleteConn db (Just deliveryTimeout) connId <* setConnDeleted db True connId
+            let sq'' = if secure then (sq' :: SndQueue) {status = Secured} else sq'
+            pure $ Right (notifyDeleted deleted_, lift $ submitPendingMsgs c sq'' pending)
+          Left SEConnNotFound -> pure $ Right (pure (), pure ())
+          Left e -> pure $ Left e
+          Right _ -> pure $ Left $ SEAgentError $ INTERNAL "ICReplyDel: incorrect connection type")
+  where
+    replyQueue db =
+      getConn db connId >>= \case
+        Right (SomeConn _ (SndConnection _ sq)) -> pure $ Right $ Right sq
+        Right _ -> pure $ Left $ SEAgentError $ INTERNAL "ICReplyDel: incorrect connection type"
+        Left e -> pure $ Left e
 
-prepareReply :: AgentClient -> UserId -> Invitation -> AgentMessage -> AM (ConnData, SndQueue)
-prepareReply c userId Invitation {invitationId, connReq, serviceRequest, createdAt} innerMsg = do
+prepareReply :: AgentClient -> ACorrId -> UserId -> Invitation -> AgentMessage -> AM (ConnData, SndQueue)
+prepareReply c corrId userId Invitation {invitationId, connReq, serviceRequest, createdAt} innerMsg = do
   when serviceRequest $ do
     now <- liftIO getCurrentTime
     responseTimeout <- asks $ serviceResponseTimeout . config
@@ -1738,9 +1736,12 @@ prepareReply c userId Invitation {invitationId, connReq, serviceRequest, created
   case connReq of
     CRInvitation _ -> throwE $ CMD PROHIBITED "prepareReply: connection has no double ratchet to send reply"
     CRInvitationDR dr -> do
-      cData <- newConnToAcceptDR c userId "" dr False
+      cData@ConnData {connId} <- newConnToAcceptDR c userId "" dr False
       sq <- startJoinInvitationDR c userId cData dr
-      storeConfirmation c Nothing cData sq Nothing innerMsg
+      currentE2EVersion <- asks $ maxVersion . e2eEncryptVRange . config
+      withStore c $ \db -> runExceptT $ do
+        void $ storeConfirmation db currentE2EVersion cData sq Nothing innerMsg
+        ExceptT $ createCommand db corrId connId (Just $ qServer sq) $ AInternalCommand ICReplyDel
       pure (cData, sq)
 
 serviceReqBinding :: CR.Ratchet a -> ByteString
@@ -1759,7 +1760,7 @@ verifyServiceReq rc payload (Just (RequestSignature key sig))
 sendServiceRequestAsync' :: AgentClient -> UserId -> ConnectionRequestUri 'CMContact -> Maybe NominalDiffTime -> Maybe C.PrivateKeyEd25519 -> MsgBody -> AM MsgBody
 sendServiceRequestAsync' c userId cReqUri timeout_ signKey_ payload =
   serviceRequest_ c userId cReqUri timeout_ $ \connId ->
-    enqueueCommand c "" connId Nothing $ AClientCommand $ JOIN (JRServiceReq cReqUri PQSupportOn (C.StoredPrivateKey <$> signKey_)) SMSubscribe payload
+    enqueueCommand c "" connId Nothing $ AClientCommand $ JOIN (JRServiceReq cReqUri PQSupportOn (C.StoredPrivateKey <$> signKey_)) SMSubscribe payload Nothing
 
 serviceRequest_ :: AgentClient -> UserId -> ConnectionRequestUri 'CMContact -> Maybe NominalDiffTime -> (ConnId -> AM ()) -> AM MsgBody
 serviceRequest_ c userId cReqUri@(CRContactUri _ addrKeys_) timeout_ doSend = do
@@ -1986,7 +1987,7 @@ sendMessagesB_ c reqs connIds = withConnLocks c connIds "sendMessages" $ do
   reqs' <- withStoreBatch c $ \db -> fmap (mapM $ getConn_ db prev) reqs
   let (toEnable, reqs'') = mapAccumL prepareConn [] reqs'
   void $ withStoreBatch' c $ \db -> map (\connId -> setConnPQSupport db connId PQSupportOn) $ S.toList toEnable
-  enqueueMessagesB c reqs''
+  enqueueMessageB c reqs''
   where
     getConn_ :: DB.Connection -> TVar (Maybe (Either AgentErrorType SomeConn)) -> MsgReq -> IO (MsgReq, Either AgentErrorType SomeConn)
     getConn_ db prev req@(connId, _, _, _) =
@@ -2028,6 +2029,10 @@ resumeSrvCmds :: AgentClient -> ConnId -> Maybe SMPServer -> AM' ()
 resumeSrvCmds = void .:. getAsyncCmdWorker False
 {-# INLINE resumeSrvCmds #-}
 
+resumeConnCmds :: AgentClient -> ConnId -> AM ()
+resumeConnCmds c connId =
+  withStore' c (`getSecureQueueCommandServers` connId) >>= lift . mapM_ (getAsyncCmdWorker True c connId)
+
 getAsyncCmdWorker :: Bool -> AgentClient -> ConnId -> Maybe SMPServer -> AM' Worker
 getAsyncCmdWorker hasWork c connId server =
   getAgentWorker "async_cmd" hasWork c (connId, server) (asyncCmdWorkers c) (runCommandProcessing c connId server)
@@ -2058,37 +2063,41 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
             CCLink cReq _ <- newRcvConnSrv c NRMBackground userId connId enableNtfs cMode Nothing Nothing pqEnc useDR subMode srv
             notify $ INV (ACR cMode cReq)
         LSET userLinkData clientData ->
-          withServer' . tryCommand $ do
-            link <- setConnShortLink' c NRMBackground connId SCMContact userLinkData clientData False Nothing
-            notify $ LINK link userLinkData
+          withServer' . tryAtomicCommand . withStepLock c connId "LSET" $
+            withConnLock c connId "LSET" (withStore c stepConn >>= mapM prepareLink) >>= mapM_ setLink
+          where
+            stepConn db = ifM (checkCommandExists db cmdId) (Just <$$> getConn db connId) (pure $ Right Nothing)
+            prepareLink = prepareShortLinkData c connId SCMContact userLinkData clientData False Nothing
+            setLink (rq, lnkId, link, d) = do
+              r <- tryStepRequest $ addQueueLink c NRMBackground rq lnkId d
+              commitStep c connId cmdId "LSET" $ \_ -> pure $ Right (notify $ either ERR (const $ LINK link userLinkData) r, pure ())
         LGET shortLink ->
           withServer' . tryCommand $ do
             (fixedData, linkData, connReq) <- getConnShortLink' c NRMBackground userId shortLink
             notify $ LDATA fixedData linkData connReq
-        JOIN (JRInvitationDR dr@DRInvitation {replyQueue}) subMode ownCInfo -> noServer $ do
+        JOIN (JRInvitationDR dr@DRInvitation {replyQueue}) subMode ownCInfo invId_ -> noServer $ do
           triedHosts <- newTVarIO S.empty
           tryAtomicCommand . withNextSrv c userId storageSrvs triedHosts [qServer replyQueue] $ \srv -> do
             let startJoin cData sq_ = (,(Nothing, Nothing)) <$> maybe (startJoinInvitationDR c userId cData dr) pure sq_
-            sqSecured <- joinConnSrvAsync c cmdId connId startJoin ownCInfo subMode srv
+            sqSecured <- joinConnSrvAsync c cmdId invId_ connId startJoin ownCInfo subMode srv
             notify $ JOINED sqSecured
-        JOIN (JRConnReq enableNtfs (ACR _ cReq@(CRInvitationUri ConnReqUriData {crSmpQueues = q :| _} _)) pqEnc) subMode connInfo -> noServer $ do
+        JOIN (JRConnReq enableNtfs (ACR _ cReq@(CRInvitationUri ConnReqUriData {crSmpQueues = q :| _} _)) pqEnc) subMode connInfo invId_ -> noServer $ do
           triedHosts <- newTVarIO S.empty
           tryAtomicCommand . withNextSrv c userId storageSrvs triedHosts [qServer q] $ \srv -> do
             let startJoin _ sq_ = first snd <$> startJoinInvitation c userId connId sq_ enableNtfs cReq pqEnc
-            sqSecured <- joinConnSrvAsync c cmdId connId startJoin connInfo subMode srv
+            sqSecured <- joinConnSrvAsync c cmdId invId_ connId startJoin connInfo subMode srv
             notify $ JOINED sqSecured
         -- TODO TBC using joinConnSrvAsync for contact URIs, with receive queue created asynchronously.
         -- Currently joinConnSrv is used because even joinConnSrvAsync for invitation URIs creates receive queue synchronously.
-        JOIN (JRConnReq enableNtfs (ACR _ cReq@(CRContactUri ConnReqUriData {crSmpQueues = q :| _} _)) pqEnc) subMode connInfo -> noServer $ do
+        JOIN (JRConnReq enableNtfs (ACR _ cReq@(CRContactUri ConnReqUriData {crSmpQueues = q :| _} _)) pqEnc) subMode connInfo _ -> noServer $ do
           triedHosts <- newTVarIO S.empty
           tryCommand . withNextSrv c userId storageSrvs triedHosts [qServer q] $ \srv -> do
             sqSecured <- joinConnSrv c NRMBackground userId connId enableNtfs cReq connInfo pqEnc subMode srv
             notify $ JOINED sqSecured
-        JOIN (JRServiceReq cReq@(CRContactUri ConnReqUriData {crSmpQueues = q :| _} _) pqEnc signKey_) subMode connInfo -> noServer $ do
+        JOIN (JRServiceReq cReq@(CRContactUri ConnReqUriData {crSmpQueues = q :| _} _) pqEnc signKey_) subMode connInfo _ -> noServer $ do
           triedHosts <- newTVarIO S.empty
           tryCommand . withNextSrv c userId storageSrvs triedHosts [qServer q] $ \srv ->
-            withConnLock c connId "JOIN service request" $
-              atomically (TM.lookup connId (serviceRequests c)) >>= \case
+            withConnLock c connId "JOIN service request" (atomically $ TM.lookup connId (serviceRequests c)) >>= \case
                 Nothing -> pure ()
                 Just v -> do
                   let mkInner replyQInfo binding = AgentServiceRequest (replyQInfo :| []) (signServiceReq (C.unStored <$> signKey_) binding connInfo) connInfo
@@ -2098,133 +2107,190 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
                         then throwE e
                         else atomically $ void $ tryPutTMVar v $ Left e -- will not overwrite existing result
         LET confId ownCInfo -> withServer' . tryAtomicCommand $ allowConnection' c (Just cmdId) connId confId ownCInfo >> notify OK
-        ACK msgId rcptInfo_ -> withServer' . tryAtomicCommand $ ackMessage' c (Just cmdId) connId msgId rcptInfo_ >> notify OK
+        ACK msgId rcptInfo_ -> withServer' . tryAtomicCommand $ ackMessage' c notify (notify_ "") cmdId connId msgId rcptInfo_
         SWCH ->
-          noServer . tryAtomicWithLock "switchConnection" $
-            withStore c (`getConn` connId) >>= \case
-              SomeConn _ conn@(DuplexConnection _ (replaced :| _rqs) _) ->
-                switchDuplexConnection c NRMBackground (Just cmdId) conn replaced >>= notify . SWITCH QDRcv SPStarted
+          noServer . tryAtomicCommand . withStepLock c connId "switchConnection" $ do
+            (conn, replaced) <- withConnLock c connId "switchConnection" $ withStore c (`getConn` connId) >>= replacedQueue
+            switchDuplexConnection c NRMBackground cmdId conn replaced >>= mapM_ (notify . SWITCH QDRcv SPStarted)
+          where
+            replacedQueue :: SomeConn -> AM (Connection 'CDuplex, RcvQueue)
+            replacedQueue = \case
+              SomeConn _ conn@(DuplexConnection cData (replaced :| _rqs) _) -> do
+                checkRQSwchStatus replaced RSSwitchStarted
+                when (ratchetSyncSendProhibited cData) $ do
+                  void . withStore' c $ \db -> setRcvSwitchStatus db replaced Nothing
+                  throwE $ CMD PROHIBITED "switchConnection: send prohibited"
+                pure (conn, replaced)
               _ -> throwE $ CMD PROHIBITED "SWCH: not duplex"
         DEL -> withServer' . tryAtomicCommand $ deleteConnection' c NRMBackground connId >> notify OK
       AInternalCommand cmd -> case cmd of
         ICAckDel rId srvMsgId msgId -> withServer $ \srv ->
-          tryAtomicCommand $ withConnLockNotify c connId "ICAckDel" $ do
-            t_ <- ack srv rId srvMsgId
-            withStore' c (\db -> deleteMsg db connId msgId >> deleteCommand db cmdId)
-            pure t_
+          tryAtomicCommand $ ackStep "ICAckDel" srv rId srvMsgId (Just msgId)
         ICAck rId srvMsgId -> withServer $ \srv ->
-          tryCommand $ withConnLockNotify c connId "ICAck" $ ack srv rId srvMsgId
+          tryAtomicCommand $ ackStep "ICAck" srv rId srvMsgId Nothing
         ICAllowSecure _rId (Just _) -> cmdError $ AGENT A_VERSION
-        ICAllowSecure _rId Nothing -> withServer' . tryMoveableWithLock "ICAllowSecure" $ do
-          (SomeConn _ conn, AcceptedConfirmation {senderConf, ownConnInfo}) <-
-            withStore c $ \db -> runExceptT $ (,) <$> ExceptT (getConn db connId) <*> ExceptT (getAcceptedConfirmation db connId)
-          let connectReplyQueues_ cData sq_ = case L.nonEmpty $ smpReplyQueues senderConf of
-                Just qs -> connectReplyQueues c cmdId cData ownConnInfo sq_ qs $> CCDeleted
-                Nothing -> pure CCCompleted
-          case conn of
-            RcvConnection cData _ -> connectReplyQueues_ cData Nothing
-            -- duplex connection is matched to handle SKEY retries
-            DuplexConnection cData _ (sq :| _) -> do
-              tryAllErrors (connectReplyQueues_ cData (Just sq)) >>= \case
-                Right cc -> pure cc
+        ICAllowSecure _rId Nothing -> withServer' . tryMoveableCommand $ do
+          env <- ask
+          r_ <- prepareStep c connId cmdId "ICAllowSecure" $ \db -> runExceptT $ do
+            (SomeConn _ conn, AcceptedConfirmation {senderConf, ownConnInfo}) <-
+              (,) <$> ExceptT (getConn db connId) <*> ExceptT (getAcceptedConfirmation db connId)
+            let connectReplyQueues_ cData sq_ = case L.nonEmpty $ smpReplyQueues senderConf of
+                  Just qs -> Right <$> connectReplyQueues db env cData ownConnInfo sq_ qs
+                  Nothing -> Left (pure ()) <$ liftIO (deleteCommand db cmdId)
+            case conn of
+              RcvConnection cData _ -> connectReplyQueues_ cData Nothing
+              -- duplex connection is matched to handle SKEY retries
+              DuplexConnection cData _ (sq :| _) -> connectReplyQueues_ cData (Just sq)
+              _ -> throwE $ SEAgentError $ INTERNAL $ "incorrect connection type " <> show (internalCmdTag cmd)
+          case r_ of
+            Nothing -> pure CCDeleted
+            Just (sq@SndQueue {status}, confMsgId) ->
+              tryAllErrors (when (status == New) $ secureSndQueue c NRMBackground sq) >>= \case
                 Left e
                   | temporaryOrHostError e && Just server /= server_ -> do
                       -- In case the server is different we update server to remove command from this (connId, srv) queue
-                      withStore c $ \db -> updateCommandServer db cmdId server
-                      lift . void $ getAsyncCmdWorker True c connId (Just server)
-                      pure CCMoved
-                  | otherwise -> throwE e
+                      moved <- withConnLock c connId "ICAllowSecure" . withStore c $ \db -> ifM (checkCommandExists db cmdId) (True <$$ updateCommandServer db cmdId server) (pure $ Right False)
+                      if moved then CCMoved <$ lift (getAsyncCmdWorker True c connId (Just server)) else pure CCDeleted
+                  | temporaryOrHostError e -> throwE e
+                r -> CCDeleted <$ commitStep c connId cmdId "ICAllowSecure" (secureConnConfirmation sq confMsgId r)
               where
                 server = qServer sq
-            _ -> throwE $ INTERNAL $ "incorrect connection type " <> show (internalCmdTag cmd)
+          where
+            secureConnConfirmation sq confMsgId r db = case r of
+                  Left e -> Right (notify $ ERR e, pure ()) <$ deleteMsg db connId confMsgId
+                  Right () ->
+                    getConn db connId >>= \case
+                      Right (SomeConn _ (DuplexConnection _ _ sqs)) | Just sq' <- findQ (qAddress sq) sqs -> do
+                        setSndQueueStatus db sq' Secured
+                        setMsgInternalTs db connId confMsgId =<< getCurrentTime
+                        pending <- countSndQueueDeliveries db sq'
+                        pure $ Right (pure (), lift $ submitPendingMsgs c (sq' :: SndQueue) {status = Secured} pending)
+                      Left SEConnNotFound -> pure $ Right (pure (), pure ())
+                      Right (SomeConn _ SndConnection {}) -> pure $ Right (pure (), pure ())
+                      Left e -> pure $ Left e
+                      Right _ -> pure $ Left $ SEAgentError $ INTERNAL "ICAllowSecure: send queue not found"
         ICDuplexSecure {} -> cmdError $ AGENT A_VERSION
-        ICReplyDel -> withServer' . tryWithLock "ICReplyDel" $
-          withStore c (`getConn` connId) >>= \case
-            SomeConn _ (SndConnection cData sq) -> sendReplySync c NRMBackground (cData, sq)
-            _ -> throwE $ INTERNAL "ICReplyDel: incorrect connection type"
+        ICReplyDel -> withServer' . tryAtomicCommand $ secureReply c cmdId connId
         -- ICDeleteConn is no longer used, but it can be present in old client databases
         ICDeleteConn -> withStore' c (`deleteCommand` cmdId)
-        ICDeleteRcvQueue rId -> withServer $ \srv -> tryAtomicWithLock "ICDeleteRcvQueue" $ do
-          rq <- withStore c (\db -> getDeletedRcvQueue db connId srv rId)
-          maxErrs <- asks $ deleteErrorCount . config
-          tryAllErrors (deleteQueue c NRMBackground rq) >>= \case
-            Left e | temporaryOrHostError e && deleteErrors rq + 1 < maxErrs -> do
-              withStore' c (`incRcvDeleteErrors` rq)
-              throwE e
-            _ -> withStore' c $ \db -> deleteConnRcvQueue db rq >> deleteCommand db cmdId
+        ICDeleteRcvQueue rId -> withServer $ \srv -> tryAtomicCommand $
+          prepareStep c connId cmdId "ICDeleteRcvQueue" (deletedQueue srv) >>= mapM_ (\rq -> do
+            maxErrs <- asks $ deleteErrorCount . config
+            tryAllErrors (deleteQueue c NRMBackground rq) >>= \case
+              Left e | temporaryOrHostError e && deleteErrors rq + 1 < maxErrs -> do
+                withConnLock c connId "ICDeleteRcvQueue" . withStore' c $ \db ->
+                  whenM (checkCommandExists db cmdId) $ getDeletedRcvQueue db connId srv rId >>= mapM_ (incRcvDeleteErrors db)
+                throwE e
+              _ -> commitDeleteRcvQueue c connId cmdId srv rId)
+          where
+            deletedQueue srv db =
+              getDeletedRcvQueue db connId srv rId >>= \case
+                Right rq -> pure $ Right $ Right rq
+                Left SEConnNotFound -> Right (Left $ pure ()) <$ deleteCommand db cmdId
+                Left e -> pure $ Left e
         ICQSecure rId senderKey ->
-          withServer $ \srv -> tryAtomicWithLock "ICQSecure" . withDuplexConn $ \(DuplexConnection cData rqs sqs) ->
-            case find (sameQueue (srv, rId)) rqs of
-              Just rq'@RcvQueue {server, sndId, status, dbReplaceQueueId = Just replaceQId} ->
-                case find ((replaceQId ==) . dbQId) rqs of
-                  Just rq1 -> if status /= Confirmed then withStore' c (`deleteCommand` cmdId) else do
-                    secureQueue c NRMBackground rq' senderKey
-                    -- we may add more statistics special to queue rotation later on,
-                    -- not accounting secure during rotation for now:
-                    -- incSMPServerStat c userId server connSecured
-                    rq1' <- withStore' c $ \db -> setRcvQueueStatus db rq' Secured >> setRcvSwitchStatus db rq1 (Just RSSendingQUSE)
-                    void . enqueueMessages c cData sqs SMP.noMsgFlags $ QUSE [((server, sndId), True)]
-                    withStore' c (`deleteCommand` cmdId)
-                    let rqs' = updatedQs rq1' rqs
-                        conn' = DuplexConnection cData rqs' sqs
-                    cStats <- connectionStats c conn'
-                    notify $ SWITCH QDRcv SPSecured cStats
-                  _ -> internalErr "ICQSecure: no switching queue found"
-              _ -> internalErr "ICQSecure: queue address not found in connection"
+          withServer $ \srv -> tryAtomicCommand . withStepLock c connId "ICQSecure" $ do
+            rq_ <- withConnLock c connId "ICQSecure" . withDuplexConn $ \(DuplexConnection cData rqs _) ->
+              case find (sameQueue (srv, rId)) rqs of
+                Just rq'@RcvQueue {status, dbReplaceQueueId = Just replaceQId} ->
+                  case find ((replaceQId ==) . dbQId) rqs of
+                    Just _
+                      | status /= Confirmed -> Nothing <$ withStore' c (`deleteCommand` cmdId)
+                      | ratchetSyncSendProhibited cData -> pure Nothing
+                      | otherwise -> pure $ Just rq'
+                    _ -> Nothing <$ internalErr "ICQSecure: no switching queue found"
+                _ -> Nothing <$ internalErr "ICQSecure: queue address not found in connection"
+            forM_ rq_ $ \rq -> do
+              secureQueue c NRMBackground rq senderKey
+              -- we may add more statistics special to queue rotation later on,
+              -- not accounting secure during rotation for now:
+              -- incSMPServerStat c userId server connSecured
+              withConnLock c connId "ICQSecure" $
+                getDuplexConn c connId >>= \case
+                  Just (DuplexConnection cData rqs sqs)
+                    | Just rq'@RcvQueue {server, sndId, status = Confirmed, dbReplaceQueueId = Just replaceQId} <- find (sameQueue (srv, rId)) rqs,
+                      Just rq1 <- find ((replaceQId ==) . dbQId) rqs -> unless (ratchetSyncSendProhibited cData) $ do
+                        rq1' <- withStore' c $ \db -> setRcvQueueStatus db rq' Secured >> setRcvSwitchStatus db rq1 (Just RSSendingQUSE)
+                        void . enqueueMessages c cData sqs SMP.noMsgFlags $ QUSE [((server, sndId), True)]
+                        withStore' c (`deleteCommand` cmdId)
+                        let rqs' = updatedQs rq1' rqs
+                            conn' = DuplexConnection cData rqs' sqs
+                        cStats <- connectionStats c conn'
+                        notify $ SWITCH QDRcv SPSecured cStats
+                  _ -> withStore' c (`deleteCommand` cmdId)
         ICQSndSecure sId ->
-          withServer $ \srv -> tryWithLock "ICQSndSecure" . withDuplexConn $ \(DuplexConnection cData@ConnData {connAgentVersion} rqs sqs) ->
-            case findQ (srv, sId) sqs of
-              Nothing -> internalErr "ICQSndSecure: queue address not found in connection"
-              Just sq'@SndQueue {dbReplaceQueueId} ->
-                case dbReplaceQueueId >>= \replaceQId -> find ((replaceQId ==) . dbQId) sqs of
-                  Just oldSq -> do
-                    secureSndQueue c NRMBackground sq'
-                    let confMsg = smpEncode $ AgentConfirmation {agentVersion = connAgentVersion, e2eEncryption_ = Nothing, encConnInfo = ""}
-                    void $ sendConfirmation c NRMBackground sq' confMsg
-                    oldSq' <- withStore' c $ \db -> do
-                      setSndQueueStatus db sq' Active
-                      setSndQueuePrimary db connId sq'
-                      setSndSwitchStatus db oldSq $ Just SSSendingQEND
-                    let sq'' = (sq' :: SndQueue) {status = Active, primary = True, dbReplaceQueueId = Nothing}
-                    pending <- withStore' c $ \db -> countSndQueueDeliveries db sq''
-                    atomically $ modifyTVar' (msgDeliveryOp c) $ \s -> s {opsInProgress = opsInProgress s + pending}
-                    lift $ resumeMsgDelivery c sq''
-                    void $ enqueueMessages c cData [oldSq, sq''] SMP.noMsgFlags $ QEND [qAddress oldSq]
-                    let conn' = DuplexConnection cData rqs (updatedQs oldSq' $ updatedQs sq'' sqs)
-                    cStats <- connectionStats c conn'
-                    notify $ SWITCH QDSnd SPSecured cStats
-                  Nothing ->
-                    forM_ (find (\q -> sndSwchStatus q == Just SSSendingQEND) sqs) $ \oldSq ->
-                      void $ enqueueMessages c cData [oldSq, sq'] SMP.noMsgFlags $ QEND [qAddress oldSq]
+          withServer $ \srv -> tryAtomicCommand . withStepLock c connId "ICQSndSecure" $ do
+            sq_ <- withConnLock c connId "ICQSndSecure" . withDuplexConn $ \(DuplexConnection cData _ sqs) ->
+              case findQ (srv, sId) sqs of
+                Nothing -> Nothing <$ internalErr "ICQSndSecure: queue address not found in connection"
+                Just sq'@SndQueue {dbReplaceQueueId}
+                  | ratchetSyncSendProhibited cData -> pure Nothing
+                  | otherwise ->
+                      case dbReplaceQueueId >>= \replaceQId -> find ((replaceQId ==) . dbQId) sqs of
+                        Just _ -> pure $ Just (cData, sq')
+                        Nothing -> do
+                          forM_ (find (\q -> sndSwchStatus q == Just SSSendingQEND) sqs) $ \oldSq ->
+                            void $ enqueueMessages c cData [oldSq, sq'] SMP.noMsgFlags $ QEND [qAddress oldSq]
+                          Nothing <$ withStore' c (`deleteCommand` cmdId)
+            forM_ sq_ $ \(ConnData {connAgentVersion}, sq) -> do
+              secureSndQueue c NRMBackground sq
+              let confMsg = smpEncode $ AgentConfirmation {agentVersion = connAgentVersion, e2eEncryption_ = Nothing, encConnInfo = ""}
+              void $ sendConfirmation c NRMBackground sq confMsg
+              withConnLock c connId "ICQSndSecure" $
+                getDuplexConn c connId >>= \case
+                  Just (DuplexConnection cData rqs sqs)
+                    | Just sq'@SndQueue {dbReplaceQueueId = Just replaceQId} <- findQ (srv, sId) sqs,
+                      Just oldSq <- find ((replaceQId ==) . dbQId) sqs -> unless (ratchetSyncSendProhibited cData) $ do
+                        oldSq' <- withStore' c $ \db -> do
+                          setSndQueueStatus db sq' Active
+                          setSndQueuePrimary db connId sq'
+                          setSndSwitchStatus db oldSq $ Just SSSendingQEND
+                        let sq'' = (sq' :: SndQueue) {status = Active, primary = True, dbReplaceQueueId = Nothing}
+                        pending <- withStore' c $ \db -> countSndQueueDeliveries db sq''
+                        atomically $ modifyTVar' (msgDeliveryOp c) $ \s -> s {opsInProgress = opsInProgress s + pending}
+                        lift $ resumeMsgDelivery c sq''
+                        void $ enqueueMessages c cData [oldSq, sq''] SMP.noMsgFlags $ QEND [qAddress oldSq]
+                        withStore' c (`deleteCommand` cmdId)
+                        let conn' = DuplexConnection cData rqs (updatedQs oldSq' $ updatedQs sq'' sqs)
+                        cStats <- connectionStats c conn'
+                        notify $ SWITCH QDSnd SPSecured cStats
+                  _ -> withStore' c (`deleteCommand` cmdId)
         ICQDelete rId -> do
-          withServer $ \srv -> tryAtomicWithLock "ICQDelete" . withDuplexConn $ \(DuplexConnection cData@ConnData {enableNtfs} rqs sqs) -> do
-            case removeQ (srv, rId) rqs of
-              Nothing -> internalErr "ICQDelete: queue address not found in connection"
-              Just (rq'@RcvQueue {primary}, rq'' : rqs')
-                | primary -> internalErr "ICQDelete: cannot delete primary rcv queue"
-                | otherwise -> do
-                    checkRQSwchStatus rq' RSReceivedMessage
-                    tryAllErrors (deleteQueue c NRMBackground rq') >>= \case
-                      Right () -> finalizeSwitch
-                      Left e
-                        | temporaryOrHostError e -> throwE e
-                        | otherwise -> finalizeSwitch >> notify (ERR e)
-                where
-                  finalizeSwitch = do
-                    withStore' c $ \db -> deleteConnRcvQueue db rq' >> deleteCommand db cmdId
-                    when enableNtfs $ do
-                      ns <- asks ntfSupervisor
-                      liftIO $ sendNtfSubCommand ns (NSCCreate, [connId])
-                    let conn' = DuplexConnection cData (rq'' :| rqs') sqs
-                    cStats <- connectionStats c conn'
-                    notify $ SWITCH QDRcv SPCompleted cStats
-              _ -> internalErr "ICQDelete: cannot delete the only queue in connection"
+          withServer $ \srv -> tryAtomicCommand . withStepLock c connId "ICQDelete" $ do
+            rq_ <- withConnLock c connId "ICQDelete" . withDuplexConn $ \(DuplexConnection _ rqs _) ->
+              case removeQ (srv, rId) rqs of
+                Nothing -> Nothing <$ internalErr "ICQDelete: queue address not found in connection"
+                Just (rq'@RcvQueue {primary}, _ : _)
+                  | primary -> Nothing <$ internalErr "ICQDelete: cannot delete primary rcv queue"
+                  | otherwise -> Just rq' <$ checkRQSwchStatus rq' RSReceivedMessage
+                _ -> Nothing <$ internalErr "ICQDelete: cannot delete the only queue in connection"
+            forM_ rq_ $ \rq -> do
+              r <- tryStepRequest $ deleteQueue c NRMBackground rq
+              withConnLock c connId "ICQDelete" $
+                getDuplexConn c connId >>= \case
+                  Just (DuplexConnection cData@ConnData {enableNtfs} rqs sqs)
+                    | Just (rq'@RcvQueue {primary = False, rcvSwchStatus = Just RSReceivedMessage}, rq'' : rqs') <- removeQ (srv, rId) rqs -> do
+                        withStore' c $ \db -> deleteConnRcvQueue db rq' >> deleteCommand db cmdId
+                        when enableNtfs $ do
+                          ns <- asks ntfSupervisor
+                          liftIO $ sendNtfSubCommand ns (NSCCreate, [connId])
+                        let conn' = DuplexConnection cData (rq'' :| rqs') sqs
+                        cStats <- connectionStats c conn'
+                        notify $ SWITCH QDRcv SPCompleted cStats
+                        either (\case SMP _ SMP.AUTH -> pure (); e -> notify $ ERR e) pure r
+                  _ -> withStore' c (`deleteCommand` cmdId)
         where
-          ack srv rId srvMsgId =
-            withStore' c (\db -> getRcvQueue db connId srv rId) >>= \case
-              Right rq -> ackQueueMessage c rq srvMsgId
-              Left SEConnNotFound -> pure Nothing
-              Left e -> throwE $ storeError e
+          ackStep name srv rId srvMsgId msgId_ =
+            prepareStep c connId cmdId name ackedQueue >>= mapM_ (\(rq, brokerTs_) ->
+              tryStepRequest (ackQueueMessage c rq srvMsgId) >>= commitQueueAck c notify (notify_ "") cmdId name rq srvMsgId msgId_ brokerTs_)
+            where
+              ackedQueue db =
+                getRcvQueue db connId srv rId >>= \case
+                  Right rq -> do
+                    brokerTs_ <- ifM (hasGetLock c rq) (eitherToMaybe <$> getRcvMsgBrokerTs db connId srvMsgId) (pure Nothing)
+                    pure $ Right $ Right (rq, brokerTs_)
+                  Left SEConnNotFound -> Right (Left $ pure ()) <$ (mapM_ (deleteMsg db connId) msgId_ >> deleteCommand db cmdId)
+                  Left e -> pure $ Left e
       where
         withServer a = case server_ of
           Just srv -> a srv
@@ -2233,11 +2299,11 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
         noServer a = case server_ of
           Nothing -> a
           _ -> internalErr "command requires no server"
-        withDuplexConn :: (Connection 'CDuplex -> AM ()) -> AM ()
+        withDuplexConn :: (Connection 'CDuplex -> AM (Maybe a)) -> AM (Maybe a)
         withDuplexConn a =
           withStore c (`getConn` connId) >>= \case
             SomeConn _ conn@DuplexConnection {} -> a conn
-            _ -> internalErr "command requires duplex connection"
+            _ -> Nothing <$ internalErr "command requires duplex connection"
         tryCommand action = tryMoveableCommand (action $> CCCompleted)
         tryAtomicCommand action = tryMoveableCommand (action $> CCDeleted)
         tryMoveableCommand action = withRetryInterval2 ri $ \_ loop -> do
@@ -2251,19 +2317,29 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
                 then cmdError e
                 else retrySndOp c $ loop RISlow
             Left e
-              | temporaryOrHostError e -> retrySndOp c $ loop RIFast
+              | temporaryOrHostError e -> do
+                  AgentConfig {helloTimeout} <- asks config
+                  expireTs <- addUTCTime (-helloTimeout) <$> liftIO getCurrentTime
+                  if isJust acceptInvId_ && createdAt < expireTs
+                    then liftIO (throwWhenInactive c) >> cmdError e
+                    else retrySndOp c $ loop RIFast
               | otherwise -> cmdError e
             Right CCCompleted -> withStore' c (`deleteCommand` cmdId)
             Right CCMoved -> pure () -- command processing moved to another command queue
             Right CCDeleted -> pure ()
-        tryWithLock name = tryCommand . withConnLock c connId name
-        tryAtomicWithLock name = tryAtomicCommand . withConnLock c connId name
-        tryMoveableWithLock name = tryMoveableCommand . withConnLock c connId name
         internalErr s = cmdError $ INTERNAL $ s <> ": " <> show (agentCommandTag command)
-        cmdError e = notify (ERR e) >> withStore' c (`deleteCommand` cmdId)
+        cmdError e = do
+          forM_ acceptInvId_ $ \invId -> withStore' c (`unacceptInvitation` invId)
+          notify (ERR e)
+          withStore' c (`deleteCommand` cmdId)
+        acceptInvId_ = case command of
+          AClientCommand (JOIN _ _ _ invId_) -> invId_
+          _ -> Nothing
         notify :: forall e. AEntityI e => AEvent e -> AM ()
-        notify cmd =
-          let t = (corrId, connId, AEvt (sAEntity @e) cmd)
+        notify = notify_ corrId
+        notify_ :: forall e. AEntityI e => ACorrId -> AEvent e -> AM ()
+        notify_ corrId' cmd =
+          let t = (corrId', connId, AEvt (sAEntity @e) cmd)
            in atomically $ ifM (anyM [not . null <$> readTVar pendingCmds, isFullTBQueue subQ]) (modifyTVar' pendingCmds (t :)) (writeTBQueue subQ t)
 -- ^ ^ ^ async command processing /
 
@@ -2274,73 +2350,58 @@ enqueueMessages c cData sqs msgFlags aMessage = do
 
 enqueueMessages' :: AgentClient -> ConnData -> NonEmpty SndQueue -> MsgFlags -> AMessage -> AM (AgentMsgId, CR.PQEncryption)
 enqueueMessages' c cData sqs msgFlags aMessage =
-  ExceptT $ runIdentity <$> enqueueMessagesB c (Identity (Right (Right (cData, sqs), Nothing, msgFlags, vrValue aMessage)))
+  ExceptT $ runIdentity <$> enqueueMessageB c (Identity (Right (Right (cData, sqs), Nothing, msgFlags, vrValue aMessage)))
 {-# INLINE enqueueMessages' #-}
 
-enqueueMessagesB :: Traversable t => AgentClient -> t (Either AgentErrorType (Either AgentErrorType (ConnData, NonEmpty SndQueue), Maybe PQEncryption, MsgFlags, ValueOrRef AMessage)) -> AM' (t (Either AgentErrorType (AgentMsgId, PQEncryption)))
-enqueueMessagesB c reqs = do
-  reqs' <- enqueueMessageB c reqs
-  enqueueSavedMessageB c $ mapMaybe snd $ rights $ toList reqs'
-  pure $ fst <$$> reqs'
-
 isActiveSndQ :: ConnData -> SndQueue -> Bool
-isActiveSndQ ConnData {connAgentVersion} sq@SndQueue {status, sndSwchStatus} =
+isActiveSndQ ConnData {connAgentVersion} SndQueue {status, sndSwchStatus, dbReplaceQueueId} =
   sndSwchStatus /= Just SSSendingQEND
-    && (status == Secured || status == Active || (connAgentVersion >= rpcAddressSMPAgentVersion && securingSndQueue sq))
+    && (status == Secured || status == Active || (connAgentVersion >= rpcAddressSMPAgentVersion && status == New && isJust dbReplaceQueueId))
 {-# INLINE isActiveSndQ #-}
 
-enqueueMessage :: AgentClient -> ConnData -> SndQueue -> MsgFlags -> AMessage -> AM (AgentMsgId, PQEncryption)
-enqueueMessage c cData sq msgFlags aMessage =
-  ExceptT $ fmap fst . runIdentity <$> enqueueMessageB c (Identity (Right (Right (cData, [sq]), Nothing, msgFlags, vrValue aMessage)))
-{-# INLINE enqueueMessage #-}
-
--- this function is used only for sending messages in batch, it returns the list of successes to enqueue additional deliveries
-enqueueMessageB :: forall t. Traversable t => AgentClient -> t (Either AgentErrorType (Either AgentErrorType (ConnData, NonEmpty SndQueue), Maybe PQEncryption, MsgFlags, ValueOrRef AMessage)) -> AM' (t (Either AgentErrorType ((AgentMsgId, PQEncryption), Maybe ([SndQueue], AgentMsgId))))
+enqueueMessageB :: forall t. Traversable t => AgentClient -> t (Either AgentErrorType (Either AgentErrorType (ConnData, NonEmpty SndQueue), Maybe PQEncryption, MsgFlags, ValueOrRef AMessage)) -> AM' (t (Either AgentErrorType (AgentMsgId, PQEncryption)))
 enqueueMessageB c reqs = do
   cfg <- asks config
   (_, reqMids) <- unsafeWithStore c $ \db ->
     mapAccumM (\ids r -> storeSentMsg db cfg ids r `E.catchAny` \e -> (ids,) <$> handleInternal e) IM.empty reqs
-  forME reqMids $ submitSentMsg c
+  forM reqMids $ mapM (submitSentMsg c)
   where
     handleInternal :: E.SomeException -> IO (Either AgentErrorType b)
     handleInternal = pure . Left . INTERNAL . show
 
-submitSentMsg :: AgentClient -> ((Either AgentErrorType (ConnData, NonEmpty SndQueue), Maybe PQEncryption, MsgFlags, ValueOrRef AMessage), InternalId, PQEncryption) -> AM' (Either AgentErrorType ((AgentMsgId, PQEncryption), Maybe ([SndQueue], AgentMsgId)))
-submitSentMsg c ((csqs_, _, _, _), InternalId msgId, pqSecr) = forM csqs_ $ \(cData, sq :| sqs) -> do
-  submitPendingMsg c sq
-  let sqs' = filter (isActiveSndQ cData) sqs
-  pure ((msgId, pqSecr), if null sqs' then Nothing else Just (sqs', msgId))
+submitSentMsg :: AgentClient -> ([SndQueue], InternalId, PQEncryption) -> AM' (AgentMsgId, PQEncryption)
+submitSentMsg c (sqs, InternalId msgId, pqSecr) = (msgId, pqSecr) <$ mapM_ (submitPendingMsg c) sqs
 
 storeSentMsg ::
   DB.Connection ->
   AgentConfig ->
   IntMap (Maybe Int64, AMessage) ->
   Either AgentErrorType (Either AgentErrorType (ConnData, NonEmpty SndQueue), Maybe PQEncryption, MsgFlags, ValueOrRef AMessage) ->
-  IO (IntMap (Maybe Int64, AMessage), Either AgentErrorType ((Either AgentErrorType (ConnData, NonEmpty SndQueue), Maybe PQEncryption, MsgFlags, ValueOrRef AMessage), InternalId, PQEncryption))
+  IO (IntMap (Maybe Int64, AMessage), Either AgentErrorType ([SndQueue], InternalId, PQEncryption))
 storeSentMsg db cfg aMessageIds = \case
   Left e -> pure (aMessageIds, Left e)
-  Right req@(csqs_, pqEnc_, msgFlags, mbr) -> case mbr of
+  Right (csqs_, pqEnc_, msgFlags, mbr) -> case mbr of
     VRValue i_ aMessage -> case i_ >>= (`IM.lookup` aMessageIds) of
       Just _ -> pure (aMessageIds, Left $ INTERNAL "enqueueMessageB: storeSentMsg duplicate saved message body")
       Nothing -> do
         (mbId_, r) <- case csqs_ of
           Left e -> pure (Nothing, Left e)
-          Right (cData, sq :| _) -> do
+          Right (cData, sqs) -> do
             mbId <- createSndMsgBody db aMessage
-            (Just mbId,) <$> storeSentMsg_ cData sq mbId aMessage
+            (Just mbId,) <$> storeSentMsg_ cData sqs mbId aMessage
         let aMessageIds' = maybe id (`IM.insert` (mbId_, aMessage)) i_ aMessageIds
         pure (aMessageIds', r)
     VRRef i -> case csqs_ of
       Left e -> pure $ (aMessageIds, Left e)
-      Right (cData, sq :| _) -> case IM.lookup i aMessageIds of
-        Just (Just mbId, aMessage) -> (aMessageIds,) <$> storeSentMsg_ cData sq mbId aMessage
+      Right (cData, sqs) -> case IM.lookup i aMessageIds of
+        Just (Just mbId, aMessage) -> (aMessageIds,) <$> storeSentMsg_ cData sqs mbId aMessage
         Just (Nothing, aMessage) -> do
           mbId <- createSndMsgBody db aMessage
           let aMessageIds' = IM.insert i (Just mbId, aMessage) aMessageIds
-          (aMessageIds',) <$> storeSentMsg_ cData sq mbId aMessage
+          (aMessageIds',) <$> storeSentMsg_ cData sqs mbId aMessage
         Nothing -> pure (aMessageIds, Left $ INTERNAL "enqueueMessageB: storeSentMsg missing saved message body id")
     where
-      storeSentMsg_ cData@ConnData {connId} sq sndMsgBodyId aMessage = fmap (first storeError) $ runExceptT $ do
+      storeSentMsg_ cData@ConnData {connId} sqs sndMsgBodyId aMessage = fmap (first storeError) $ runExceptT $ do
         let AgentConfig {e2eEncryptVRange} = cfg
         internalTs <- liftIO getCurrentTime
         (internalId, internalSndId, prevMsgHash) <- ExceptT $ updateSndIds db connId
@@ -2357,8 +2418,8 @@ storeSentMsg db cfg aMessageIds = \case
             -- msgBody is empty, because snd_messages record is linked to snd_message_bodies
             msgData = SndMsgData {internalId, internalSndId, internalTs, msgType, msgFlags, msgBody = "", pqEncryption = pqEnc, internalHash, prevMsgHash, sndMsgPrepData_ = Just SndMsgPrepData {encryptKey = mek, paddedLen, sndMsgBodyId}}
         liftIO $ createSndMsg db connId msgData
-        liftIO $ createSndMsgDelivery db sq internalId
-        pure (req, internalId, pqEnc)
+        sqs' <- liftIO $ storeDeliveries db cData sqs internalId
+        pure (sqs', internalId, pqEnc)
 
 encodeAgentMsgStr :: AMessage -> InternalSndId -> PrevSndMsgHash -> ByteString
 encodeAgentMsgStr aMessage internalSndId prevMsgHash = do
@@ -2366,21 +2427,11 @@ encodeAgentMsgStr aMessage internalSndId prevMsgHash = do
       agentMsg = AgentMessage privHeader aMessage
    in smpEncode agentMsg
 
-enqueueSavedMessage :: AgentClient -> AgentMsgId -> SndQueue -> AM' ()
-enqueueSavedMessage c msgId sq = enqueueSavedMessageB c $ Identity ([sq], msgId)
-{-# INLINE enqueueSavedMessage #-}
-
-enqueueSavedMessageB :: Foldable t => AgentClient -> t ([SndQueue], AgentMsgId) -> AM' ()
-enqueueSavedMessageB c reqs = do
-  -- saving to the database is in the start to avoid race conditions when delivery is read from queue before it is saved
-  void $ withStoreBatch' c $ \db -> concatMap (storeDeliveries db) reqs
-  -- TODO this needs to be optimized to insert them in one query
-  forM_ reqs $ \(sqs, _) -> forM sqs $ submitPendingMsg c
-  where
-    storeDeliveries :: DB.Connection -> ([SndQueue], AgentMsgId) -> [IO ()]
-    storeDeliveries db (sqs, msgId) = do
-      let mId = InternalId msgId
-       in map (\sq -> createSndMsgDelivery db sq mId) sqs
+storeDeliveries :: DB.Connection -> ConnData -> NonEmpty SndQueue -> InternalId -> IO [SndQueue]
+storeDeliveries db cData (sq :| sqs) internalId = do
+  let sqs' = sq :| filter (isActiveSndQ cData) sqs
+  createSndMsgDeliveries db sqs' internalId
+  pure $ L.toList sqs'
 
 resumeMsgDelivery :: AgentClient -> SndQueue -> AM' ()
 -- hasWork is passed as False to avoid unnecessary write to TMVar:
@@ -2390,7 +2441,7 @@ resumeMsgDelivery c sq = unless (securingSndQueue sq) $ void $ getDeliveryWorker
 {-# INLINE resumeMsgDelivery #-}
 
 securingSndQueue :: SndQueue -> Bool
-securingSndQueue SndQueue {status, dbReplaceQueueId} = status == New && isJust dbReplaceQueueId
+securingSndQueue SndQueue {status, queueMode, dbReplaceQueueId} = status == New && (isJust dbReplaceQueueId || senderCanSecure queueMode)
 {-# INLINE securingSndQueue #-}
 
 getDeliveryWorker :: Bool -> AgentClient -> SndQueue -> AM' (Worker, TMVar ())
@@ -2402,8 +2453,11 @@ getDeliveryWorker hasWork c sq =
       pure (w, retryLock)
 
 submitPendingMsg :: AgentClient -> SndQueue -> AM' ()
-submitPendingMsg c sq = unless (securingSndQueue sq) $ do
-  atomically $ modifyTVar' (msgDeliveryOp c) $ \s -> s {opsInProgress = opsInProgress s + 1}
+submitPendingMsg c sq = submitPendingMsgs c sq 1
+
+submitPendingMsgs :: AgentClient -> SndQueue -> Int -> AM' ()
+submitPendingMsgs c sq n = unless (securingSndQueue sq) $ do
+  atomically $ modifyTVar' (msgDeliveryOp c) $ \s -> s {opsInProgress = opsInProgress s + n}
   void $ getDeliveryWorker True c sq
 
 runSmpQueueMsgDelivery :: AgentClient -> SndQueue -> (Worker, TMVar ()) -> AM ()
@@ -2487,6 +2541,7 @@ runSmpQueueMsgDelivery c@AgentClient {subQ} sq@SndQueue {userId, connId, server,
                             AM_SRV_RESP -> serviceResponseTimeout
                             _ -> messageTimeout
                       expireTs <- addUTCTime (-msgTimeout) <$> liftIO getCurrentTime
+                      -- TODO [bound in time] an acceptance whose confirmation expires here is not shown as failed
                       if internalTs < expireTs
                         then notifyDelMsgs msgId e expireTs
                         else do
@@ -2543,7 +2598,7 @@ runSmpQueueMsgDelivery c@AgentClient {subQ} sq@SndQueue {userId, connId, server,
                       case findQ addr sqs of
                         -- this is the same queue where this loop delivers messages to but with updated state
                         Just SndQueue {dbReplaceQueueId = Just replacedId, primary} ->
-                          -- second part of this condition is a sanity check because dbReplaceQueueId cannot point to the same queue, see switchConnection'
+                          -- second part of this condition is a sanity check because dbReplaceQueueId cannot point to the same queue, see switchDuplexConnection
                           case removeQP (\sq' -> dbQId sq' == replacedId && not (sameQueue addr sq')) sqs of
                             Nothing -> internalErr msgId "sent QTEST: queue not found in connection"
                             Just (sq', sq'' : sqs') -> do
@@ -2625,42 +2680,78 @@ withConnLockNotify c connId name action = do
   t_ <- withConnLock c connId name action
   forM_ t_ $ atomically . writeTBQueue (subQ c)
 
-ackMessage' :: AgentClient -> Maybe AsyncCmdId -> ConnId -> AgentMsgId -> Maybe MsgReceiptInfo -> AM ()
-ackMessage' c cmdId_ connId msgId rcptInfo_ = withConnLockNotify c connId "ackMessage" $ do
-  SomeConn _ conn <- withStore c (`getConn` connId)
-  case conn of
-    DuplexConnection {} -> ack $ sendRcpt conn
-    RcvConnection {} -> ack $ pure ()
-    SndConnection {} -> throwE $ CONN SIMPLEX "ackMessage"
-    ContactConnection {} -> throwE $ CMD PROHIBITED "ackMessage: ContactConnection"
-    NewConnection _ -> throwE $ CMD PROHIBITED "ackMessage: NewConnection"
+withStepLock :: AgentClient -> ConnId -> Text -> AM a -> AM a
+withStepLock c connId = withInvLock c ("step " <> SB.fromShort connId)
+
+getDuplexConn :: AgentClient -> ConnId -> AM (Maybe (Connection 'CDuplex))
+getDuplexConn c connId =
+  withStore' c (`getConn` connId) >>= \case
+    Right (SomeConn _ conn@DuplexConnection {}) -> pure $ Just conn
+    Right _ -> pure Nothing
+    Left SEConnNotFound -> pure Nothing
+    Left e -> throwE $ storeError e
+
+prepareStep :: AgentClient -> ConnId -> AsyncCmdId -> Text -> (DB.Connection -> IO (Either StoreError (Either (AM ()) a))) -> AM (Maybe a)
+prepareStep c connId cmdId name prepare =
+  withConnLock c connId name $
+    withStore c (\db -> ifM (checkCommandExists db cmdId) (prepare db) (pure . Right $ Left $ pure ())) >>= either (Nothing <$) (pure . Just)
+
+tryStepRequest :: AM a -> AM (Either AgentErrorType a)
+tryStepRequest request =
+  tryAllErrors request >>= \case
+    Left e | temporaryOrHostError e -> throwE e
+    r -> pure r
+
+commitStep :: AgentClient -> ConnId -> AsyncCmdId -> Text -> (DB.Connection -> IO (Either StoreError (AM (), AM ()))) -> AM ()
+commitStep c connId cmdId name commit =
+  join . withConnLock c connId name $ do
+    (events, afterLock) <- withStore c $ \db -> ifM (deleteCommandFound db cmdId) (commit db) (pure $ Right (pure (), pure ()))
+    afterLock <$ events
+
+ackMessage' :: AgentClient -> (AEvent 'AEConn -> AM ()) -> (AEvent 'AEConn -> AM ()) -> AsyncCmdId -> ConnId -> AgentMsgId -> Maybe MsgReceiptInfo -> AM ()
+ackMessage' c notify notifyNtf cmdId connId msgId rcptInfo_ =
+  prepareStep c connId cmdId "ackMessage" ackedMsg >>= mapM_ (\(rq, msg@RcvMsg {msgMeta = MsgMeta {broker = (srvMsgId, _)}}) ->
+    tryStepRequest (ackQueueMessage c rq srvMsgId) >>= commitAckMessage c notify notifyNtf cmdId rcptInfo_ rq msg)
   where
-    ack :: AM () -> AM (Maybe ATransmission)
-    ack afterAck =
+    mId = InternalId msgId
+    ackedMsg db =
       -- the stored message was delivered via a specific queue, the rest failed to decrypt and were already acknowledged
-      withStore' c (\db -> setMsgUserAck db connId $ InternalId msgId) >>= \case
-        Right (rq, srvMsgId) -> do
-          t_ <- ackQueueMessage c rq srvMsgId
-          afterAck
-          t_ <$ del
-        Left (SEMsgNotFound _) -> Nothing <$ del
-        Left e -> throwE $ storeError e
-    del :: AM ()
-    del = withStore' c $ \db -> deleteMsg db connId (InternalId msgId) >> mapM_ (deleteCommand db) cmdId_
-    sendRcpt :: Connection 'CDuplex -> AM ()
-    sendRcpt (DuplexConnection cData _ sqs) = do
-      msg@RcvMsg {msgType, msgReceipt} <- withStore c $ \db -> getRcvMsg db connId $ InternalId msgId
-      case rcptInfo_ of
-        Just rcptInfo -> do
-          unless (msgType == AM_A_MSG_) . throwE $ CMD PROHIBITED "ackMessage: receipt not allowed"
-          let RcvMsg {msgMeta = MsgMeta {sndMsgId}, internalHash} = msg
-              rcpt = A_RCVD [AMessageReceipt {agentMsgId = sndMsgId, msgHash = internalHash, rcptInfo}]
-          void $ enqueueMessages c cData sqs SMP.MsgFlags {notification = False} rcpt
-        Nothing -> case (msgType, msgReceipt) of
+      getRcvMsgQueue db connId mId >>= \case
+        Left (SEMsgNotFound _) -> Right (Left $ notify OK) <$ (deleteMsg db connId mId >> deleteCommand db cmdId)
+        Left e -> pure $ Left e
+        Right rq -> Right . (rq,) <$$> getRcvMsg db connId mId
+
+commitAckMessage :: AgentClient -> (AEvent 'AEConn -> AM ()) -> (AEvent 'AEConn -> AM ()) -> AsyncCmdId -> Maybe MsgReceiptInfo -> RcvQueue -> RcvMsg -> Either AgentErrorType Bool -> AM ()
+commitAckMessage c notify notifyNtf cmdId rcptInfo_ rq@RcvQueue {connId} msg@RcvMsg {internalId = mId, msgMeta = MsgMeta {broker = (srvMsgId, brokerTs)}} result = do
+  cfg <- asks config
+  commitStep c connId cmdId "ackMessage" $ \db -> case result of
+    Right drained ->
+      getConn db connId >>= \case
+        Right (SomeConn _ conn) -> runExceptT $ do
+          rcptSqs <- storeReceipt cfg db msg conn
+          liftIO $ deleteMsg db connId mId
+          (events, afterLock) <- ExceptT $ recordQueueAck c notifyNtf db rq srvMsgId (Just brokerTs) drained
+          pure (events >> notify OK, afterLock >> lift (mapM_ (submitPendingMsg c) rcptSqs))
+        Left SEConnNotFound -> pure $ Right (pure (), pure ())
+        Left e -> pure $ Left e
+    Left e -> pure $ Right (notify $ ERR e, pure ())
+  where
+    storeReceipt :: AgentConfig -> DB.Connection -> RcvMsg -> Connection d -> ExceptT StoreError IO [SndQueue]
+    storeReceipt cfg db RcvMsg {msgType, msgReceipt, internalHash, msgMeta = MsgMeta {sndMsgId}} = \case
+      DuplexConnection cData _ sqs -> case rcptInfo_ of
+        Just rcptInfo
+          | ratchetSyncSendProhibited cData -> pure []
+          | otherwise -> do
+              let rcpt = A_RCVD [AMessageReceipt {agentMsgId = sndMsgId, msgHash = internalHash, rcptInfo}]
+              (_, r) <- liftIO $ storeSentMsg db cfg IM.empty $ Right (Right (cData, sqs), Nothing, SMP.MsgFlags {notification = False}, vrValue rcpt)
+              (rcptSqs, _, _) <- liftEither $ first SEAgentError r
+              pure rcptSqs
+        Nothing -> [] <$ case (msgType, msgReceipt) of
           -- only remove sent message if receipt hash was Ok, both to debug and for future redundancy
-          (AM_A_RCVD_, Just MsgReceipt {agentMsgId = sndMsgId, msgRcptStatus = MROk}) ->
-            withStore' c $ \db -> deleteDeliveredSndMsg db connId $ InternalId sndMsgId
+          (AM_A_RCVD_, Just MsgReceipt {agentMsgId = rcvdMsgId, msgRcptStatus = MROk}) ->
+            liftIO $ deleteDeliveredSndMsg db connId $ InternalId rcvdMsgId
           _ -> pure ()
+      _ -> pure []
 
 getConnectionQueueInfo' :: AgentClient -> NetworkRequestMode -> ConnId -> AM ServerQueueInfo
 getConnectionQueueInfo' c nm connId = do
@@ -2672,27 +2763,43 @@ getConnectionQueueInfo' c nm connId = do
     SndConnection {} -> throwE $ CONN SIMPLEX "getConnectionQueueInfo"
     NewConnection _ -> throwE $ CMD PROHIBITED "getConnectionQueueInfo: NewConnection"
 
-switchDuplexConnection :: AgentClient -> NetworkRequestMode -> Maybe AsyncCmdId -> Connection 'CDuplex -> RcvQueue -> AM ConnectionStats
-switchDuplexConnection c nm cmdId_ (DuplexConnection cData@ConnData {connId, userId} rqs sqs) rq@RcvQueue {server, dbQueueId = DBEntityId dbQueueId, sndId} = do
-  checkRQSwchStatus rq RSSwitchStarted
+switchDuplexConnection :: AgentClient -> NetworkRequestMode -> AsyncCmdId -> Connection 'CDuplex -> RcvQueue -> AM (Maybe ConnectionStats)
+switchDuplexConnection c nm cmdId (DuplexConnection ConnData {connId, userId} rqs sqs) rq@RcvQueue {server, sndId} = do
   clientVRange <- asks $ smpClientVRange . config
   -- try to get the server that is different from all queues, or at least from the primary rcv queue
   srvAuth@(ProtoServerWithAuth srv _) <- getNextSMPServer c userId $ map qServer (L.toList rqs) <> map qServer (L.toList sqs)
   srv' <- if srv == server then getNextSMPServer c userId [server] else pure srvAuth
   -- TODO [notications] possible improvement would be to create ntf credentials here, to avoid creating them after rotation completes.
   -- The problem is that currently subscription already exists, and we do not support queues with credentials but without subscriptions.
-  (q, qUri, tSess, sessId, serviceId_) <- newRcvQueue c nm userId connId srv' clientVRange SCMInvitation False SMSubscribe
-  let rq' = (q :: NewRcvQueue) {primary = True, dbReplaceQueueId = Just dbQueueId}
-  rq'' <- withStore c $ \db -> addConnRcvQueue db connId rq' SMSubscribe
-  lift $ addNewQueueSubscription c rq'' tSess sessId serviceId_
-  void . enqueueMessages c cData sqs SMP.noMsgFlags $ QADD [(qUri, Just (server, sndId))]
-  rq1 <- withStore' c $ \db -> setRcvSwitchStatus db rq (Just RSSendingQADD) <* mapM_ (deleteCommand db) cmdId_
-  let rqs' = updatedQs rq1 rqs <> [rq'']
-  connectionStats c $ DuplexConnection cData rqs' sqs
+  (q, creationId, qUri, tSess, sessId, serviceId_) <- newRcvQueue c nm userId connId srv' clientVRange SCMInvitation False SMSubscribe
+  let deleteCreatedQueue = Nothing <$ (void . lift . forkIO . void . runExceptT $ deleteNewQueue c tSess q) <* withStore' c (\db -> deleteCommand db cmdId >> deleteRcvQueueCreation db creationId)
+  withConnLock c connId "switchConnection" $
+    getDuplexConn c connId >>= \case
+      Just (DuplexConnection cData rqs' sqs') | Just rq1@RcvQueue {dbQueueId = DBEntityId dbQueueId, rcvSwchStatus} <- findQ (qAddress rq) rqs' -> do
+        let rq' = (q :: NewRcvQueue) {primary = True, dbReplaceQueueId = Just dbQueueId}
+        withStore' c (\db -> deleteRcvQueueCreation db creationId >> addConnRcvQueue db connId rq' SMSubscribe) >>= \case
+          Right rq''
+            | rcvSwchStatus == Just RSSwitchStarted && not (ratchetSyncSendProhibited cData) -> do
+                lift $ addNewQueueSubscription c rq'' tSess sessId serviceId_
+                void . enqueueMessages c cData sqs' SMP.noMsgFlags $ QADD [(qUri, Just (server, sndId))]
+                rq1' <- withStore' c $ \db -> setRcvSwitchStatus db rq1 (Just RSSendingQADD) <* deleteCommand db cmdId
+                let rqs'' = updatedQs rq1' rqs' <> [rq'']
+                Just <$> connectionStats c (DuplexConnection cData rqs'' sqs')
+            | otherwise -> do
+                withStore c $ \db -> do
+                  setRcvQueueDeleted db rq''
+                  when (rcvSwchStatus == Just RSSwitchStarted) . void $ setRcvSwitchStatus db rq1 Nothing
+                  createCommand db "" connId (Just $ qServer rq'') $ AInternalCommand $ ICDeleteRcvQueue $ queueId rq''
+                lift . void $ getAsyncCmdWorker True c connId (Just $ qServer rq'')
+                checkRQSwchStatus rq1 RSSwitchStarted
+                throwE $ CMD PROHIBITED "switchConnection: send prohibited"
+          Left SEConnNotFound -> deleteCreatedQueue
+          Left e -> throwE $ storeError e
+      _ -> deleteCreatedQueue
 
 abortConnectionSwitch' :: AgentClient -> ConnId -> AM ConnectionStats
 abortConnectionSwitch' c connId =
-  withConnLock c connId "abortConnectionSwitch" $
+  withStepLock c connId "abortConnectionSwitch" . withConnLock c connId "abortConnectionSwitch" $
     withStore c (`getConn` connId) >>= \case
       SomeConn _ (DuplexConnection cData rqs sqs) -> case switchingRQ rqs of
         Just rq
@@ -2724,42 +2831,58 @@ synchronizeRatchet' c connId pqSupport' force = withConnLock c connId "synchroni
           AgentConfig {e2eEncryptVRange, smpAgentVRange} <- asks config
           g <- asks random
           (pks, e2eParams) <- liftIO $ CR.generateRcvE2EParams g (maxVersion e2eEncryptVRange) pqSupport'
-          msgId <- withStore c $ \db -> runExceptT $ do
-            msgId <- storeRatchetKey db (L.head sqs) (maxVersion smpAgentVRange) e2eParams Nothing
+          keySqs <- withStore c $ \db -> runExceptT $ do
+            keySqs <- storeRatchetKey db cData' sqs (maxVersion smpAgentVRange) e2eParams Nothing
             liftIO $ do
               when (pqSupport' /= pqSupport) $ setConnPQSupport db connId pqSupport'
               setConnRatchetSync db connId RSStarted
               setRatchetX3dhKeys db connId pks
-            pure msgId
-          lift $ enqueueRatchetKeyMsgs c cData' sqs msgId
+            pure keySqs
+          lift $ mapM_ (submitPendingMsg c) keySqs
           let cData'' = cData' {ratchetSyncState = RSStarted} :: ConnData
               conn' = DuplexConnection cData'' rqs sqs
           connectionStats c conn'
       | otherwise -> throwE $ CMD PROHIBITED "synchronizeRatchet: not allowed"
     _ -> throwE $ CMD PROHIBITED "synchronizeRatchet: not duplex"
 
-ackQueueMessage :: AgentClient -> RcvQueue -> SMP.MsgId -> AM (Maybe ATransmission)
-ackQueueMessage c rq@RcvQueue {userId, connId, server, rcvSwchStatus} srvMsgId = do
+ackQueueMessage :: AgentClient -> RcvQueue -> SMP.MsgId -> AM Bool
+ackQueueMessage c rq@RcvQueue {userId, server} srvMsgId = do
   incSMPServerStat c userId server ackAttempts
-  tryAllErrors (sendAck c rq srvMsgId) >>= \case
-    Right drained -> sendMsgNtf ackMsgs $ drained && rcvSwchStatus == Just RSReceivedQEND
-    Left (SMP _ SMP.NO_MSG) -> sendMsgNtf ackNoMsgErrs False
-    Left e -> do
-      unless (temporaryOrHostError e) $ incSMPServerStat c userId server ackOtherErrs
-      throwE e
+  ackQueueResult c rq =<< tryAllErrors (sendAck c rq srvMsgId)
+
+ackQueueResult :: AgentClient -> RcvQueue -> Either AgentErrorType Bool -> AM Bool
+ackQueueResult c RcvQueue {userId, server} = \case
+  Right drained -> drained <$ incSMPServerStat c userId server ackMsgs
+  Left (SMP _ SMP.NO_MSG) -> False <$ incSMPServerStat c userId server ackNoMsgErrs
+  Left e -> do
+    unless (temporaryOrHostError e) $ incSMPServerStat c userId server ackOtherErrs
+    throwE e
+
+commitQueueAck :: AgentClient -> (AEvent 'AEConn -> AM ()) -> (AEvent 'AEConn -> AM ()) -> AsyncCmdId -> Text -> RcvQueue -> SMP.MsgId -> Maybe InternalId -> Maybe UTCTime -> Either AgentErrorType Bool -> AM ()
+commitQueueAck c notify notifyNtf cmdId name rq@RcvQueue {connId} srvMsgId msgId_ brokerTs_ result =
+  commitStep c connId cmdId name $ \db -> case result of
+    Right drained -> mapM_ (deleteMsg db connId) msgId_ >> recordQueueAck c notifyNtf db rq srvMsgId brokerTs_ drained
+    Left e -> pure $ Right (notify $ ERR e, pure ())
+
+recordQueueAck :: AgentClient -> (AEvent 'AEConn -> AM ()) -> DB.Connection -> RcvQueue -> SMP.MsgId -> Maybe UTCTime -> Bool -> IO (Either StoreError (AM (), AM ()))
+recordQueueAck c notifyNtf db rq@RcvQueue {connId, server, rcvId, rcvSwchStatus} srvMsgId brokerTs_ drained =
+  hasGetLock c rq >>= \case
+    True -> pure $ Right (atomically (releaseGetLock c rq) >> notifyNtf (MSGNTF srvMsgId brokerTs_), pure ())
+    False
+      | drained && rcvSwchStatus == Just RSReceivedQEND -> ifM (setEndedRcvQueueDeleted db rq) deleteEnded (pure $ Right (pure (), pure ()))
+      | otherwise -> pure $ Right (pure (), pure ())
   where
-    sendMsgNtf stat ended = do
-      incSMPServerStat c userId server stat
-      ifM (liftIO $ hasGetLock c rq)
-        (do atomically $ releaseGetLock c rq
-            brokerTs_ <- eitherToMaybe <$> tryAllErrors (withStore c $ \db -> getRcvMsgBrokerTs db connId srvMsgId)
-            pure $ Just ("", connId, AEvt SAEConn $ MSGNTF srvMsgId brokerTs_))
-        (Nothing <$ when ended (deleteRcvQueueAsync c rq))
+    deleteEnded = (pure (), lift . void $ getAsyncCmdWorker True c connId (Just server)) <$$ createCommand db "" connId (Just server) (AInternalCommand $ ICDeleteRcvQueue rcvId)
 
 deleteRcvQueueAsync :: AgentClient -> RcvQueue -> AM ()
 deleteRcvQueueAsync c rq@RcvQueue {connId, server, rcvId} = do
   withStore' c (`setRcvQueueDeleted` rq)
   enqueueCommand c "" connId (Just server) $ AInternalCommand $ ICDeleteRcvQueue rcvId
+
+commitDeleteRcvQueue :: AgentClient -> ConnId -> AsyncCmdId -> SMPServer -> SMP.RecipientId -> AM ()
+commitDeleteRcvQueue c connId cmdId srv rId =
+  commitStep c connId cmdId "ICDeleteRcvQueue" $ \db ->
+    Right (pure (), pure ()) <$ (getDeletedRcvQueue db connId srv rId >>= mapM_ (deleteConnRcvQueue db))
 
 -- | Delete SMP agent connection (DEL command) in Reader monad
 -- unlike deleteConnectionAsync, this function does not mark connection as deleted in case of deletion failure
@@ -2796,7 +2919,8 @@ prepareDeleteConnections_ ::
   AM (Map ConnId (Either AgentErrorType ()), [RcvQueue], [ConnId])
 prepareDeleteConnections_ getConnections c waitDelivery connIds = do
   conns <- withStore' c (`getConnections` connIds)
-  let res@(delRs, rqs, connIds') = foldr partitionResultsConns (M.empty, [], []) $ zip connIds conns
+  let res@(_, rqs, connIds') = foldr partitionResultsConns (M.empty, [], []) $ zip connIds conns
+      delConnIds = M.keys . M.filter (either (/= SEConnNotFound) (\(SomeConn _ conn) -> null $ connRcvQueues conn)) . M.fromList $ zip connIds conns
   atomically $ removeSubscriptions c connIds' rqs
   lift $ forM_ (L.nonEmpty connIds') unsubNtfConnIds
   -- ! delRs is not used to notify about the result in any of the calling functions,
@@ -2804,7 +2928,7 @@ prepareDeleteConnections_ getConnections c waitDelivery connIds = do
   -- ! if it was used to notify about the result, it might be necessary to differentiate
   -- ! between completed deletions of connections, and deletions delayed due to wait for delivery (see deleteConn)
   deliveryTimeout <- if waitDelivery then asks (Just . connDeleteDeliveryTimeout . config) else pure Nothing
-  cIds_ <- lift $ L.nonEmpty . catMaybes . rights <$> withStoreBatch' c (\db -> map (deleteConn db deliveryTimeout) (M.keys delRs))
+  cIds_ <- lift $ L.nonEmpty . catMaybes . rights <$> withStoreBatch' c (\db -> map (deleteConn db deliveryTimeout) delConnIds)
   forM_ cIds_ $ \cIds -> notify ("", "", AEvt SAEConn $ DEL_CONNS cIds)
   pure res
   where
@@ -3262,7 +3386,7 @@ maxRatchetKeyHashes = 100
 
 cleanupManager :: AgentClient -> AM' ()
 cleanupManager c@AgentClient {subQ} = do
-  AgentConfig {initialCleanupDelay, cleanupInterval = int, storedMsgDataTTL = ttl, cleanupBatchSize = limit} <-
+  AgentConfig {initialCleanupDelay, cleanupInterval = int, storedMsgDataTTL = ttl, cleanupBatchSize = limit, rcvQueueCreationTTL} <-
     asks config
   liftIO $ threadDelay' initialCleanupDelay
   forever $ waitActive $ do
@@ -3280,6 +3404,7 @@ cleanupManager c@AgentClient {subQ} = do
     run SFERR deleteExpiredReplicasForDeletion
     run ERR deleteExpiredServiceReqs
     run ERR expireEndedRcvQueues
+    run ERR $ withStore' c (`deleteRcvQueueCreationsExpired` rcvQueueCreationTTL)
     liftIO $ threadDelay' int
   where
     run :: forall e. AEntityI e => (AgentErrorType -> AEvent e) -> AM () -> AM' ()
@@ -3364,6 +3489,7 @@ processSMPTransmissions :: AgentClient -> ServerTransmissionBatch SMPVersion Err
 processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, srv, _), THandleParams {thAuth, sessionId = sessId}, ts) = do
   upConnIds <- newTVarIO []
   serviceRQs <- newTVarIO ([] :: [RcvQueue])
+  createdQueues <- newTVarIO []
   forM_ ts $ \(entId, t) -> case t of
     STEvent msgOrErr
       | entId == SMP.NoEntity -> case msgOrErr of
@@ -3377,6 +3503,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
           Left e -> lift $ do
             processClientNotice rq e
             notifyErr connId e
+    STResponse (Cmd SRecipient SMP.DEL) respOrErr -> lateDeleteQueue entId respOrErr
     STResponse (Cmd SRecipient cmd) respOrErr ->
       withRcvConn entId $ \rq conn -> case cmd of
         SMP.SUB -> case respOrErr of
@@ -3387,10 +3514,13 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
             runProcessSMP rq conn (toConnData conn) msg
           Right r -> lift $ processSubErr rq $ unexpectedResponse r
           Left e -> lift $ unless (temporaryClientError e) $ processSubErr rq e -- timeout/network was already reported
-        SMP.ACK _ -> case respOrErr of
-          Right msg@SMP.MSG {} -> runProcessSMP rq conn (toConnData conn) msg
-          _ -> pure () -- TODO process OK response to ACK
-        _ -> pure () -- TODO process expired response to DEL
+        SMP.ACK srvMsgId -> case respOrErr of
+          Right msg@SMP.MSG {} -> lateAck rq srvMsgId (Right False) >> runProcessSMP rq conn (toConnData conn) msg
+          Right SMP.OK -> lateAck rq srvMsgId $ Right True
+          r -> lateAck rq srvMsgId $ Left $ agentError $ either id unexpectedResponse r
+        _ -> pure ()
+    STResponse (Cmd SCreator (SMP.NEW SMP.NewQueueReq {rcvAuthKey = rcvKey})) (Right (SMP.IDS SMP.QIK {rcvId})) ->
+      atomically $ modifyTVar' createdQueues ((rcvKey, rcvId) :)
     STResponse {} -> pure () -- TODO process expired responses to sent messages
     STUnexpectedError e -> do
       logServer "<--" c srv entId $ "error: " <> bshow e
@@ -3400,6 +3530,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
     notify' "" $ UP srv connIds
     incSMPServerStat' c userId srv connSubscribed $ length connIds
   readTVarIO serviceRQs >>= processRcvServiceAssocs c srv
+  readTVarIO createdQueues >>= mapM_ (void . forkIO . void . runExceptT . deleteCreatedQueues c tSess) . L.nonEmpty
   where
     withRcvConn :: SMP.RecipientId -> (forall c. RcvQueue -> Connection c -> AM ()) -> AM' ()
     withRcvConn rId a = do
@@ -3440,30 +3571,83 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
     notify' :: forall e m. (AEntityI e, MonadIO m) => ConnId -> AEvent e -> m ()
     notify' connId msg = atomically $ writeTBQueue subQ ("", connId, AEvt (sAEntity @e) msg)
     notifyErr :: ConnId -> SMPClientError -> AM' ()
-    notifyErr connId = notify' connId . ERR . protocolClientError SMP (B.unpack $ strEncode srv)
+    notifyErr connId = notify' connId . ERR . agentError
+    agentError :: SMPClientError -> AgentErrorType
+    agentError = protocolClientError SMP (B.unpack $ strEncode srv)
+    lateAck :: RcvQueue -> SMP.MsgId -> Either AgentErrorType Bool -> AM ()
+    lateAck rq@RcvQueue {connId, rcvId} srvMsgId r_ =
+      unless (either temporaryOrHostError (const False) r_) $
+        commitAck `catchAllErrors` (notify' connId . ERR)
+      where
+        commitAck = do
+          r <- tryAllErrors $ ackQueueResult c rq r_
+          events <- newTVarIO []
+          let notifyLate corrId e = atomically $ modifyTVar' events ((corrId, connId, AEvt SAEConn e) :)
+          (withStore' c (\db -> foldr (ackCommit db notifyLate) (pure Nothing) =<< getConnAckCommands db connId) >>= mapM_ ($ r))
+            `allFinally` (mapM_ (atomically . writeTBQueue subQ) . reverse =<< readTVarIO events)
+        ackCommit db notifyLate (cmdId, corrId, cmd) next = case cmd of
+          AClientCommand (ACK msgId rcptInfo_) ->
+            getRcvMsg db connId (InternalId msgId) >>= \case
+              Right msg@RcvMsg {msgMeta = MsgMeta {broker = (brokerId, _)}}
+                | brokerId == srvMsgId -> pure $ Just $ commitAckMessage c (notifyLate corrId) (notifyLate "") cmdId rcptInfo_ rq msg
+              _ -> next
+          AInternalCommand (ICAck rId msgId) | rId == rcvId && msgId == srvMsgId -> queueCommit "ICAck" Nothing
+          AInternalCommand (ICAckDel rId msgId mId) | rId == rcvId && msgId == srvMsgId -> queueCommit "ICAckDel" (Just mId)
+          _ -> next
+          where
+            queueCommit name msgId_ = do
+              brokerTs_ <- ifM (hasGetLock c rq) (eitherToMaybe <$> getRcvMsgBrokerTs db connId srvMsgId) (pure Nothing)
+              pure $ Just $ commitQueueAck c (notifyLate corrId) (notifyLate "") cmdId name rq srvMsgId msgId_ brokerTs_
+    lateDeleteQueue :: SMP.RecipientId -> Either SMPClientError BrokerMsg -> AM' ()
+    lateDeleteQueue rId respOrErr =
+      unless (either (temporaryOrHostError . agentError) (const False) respOrErr) $
+        tryAllErrors' (withStore' c deleteCmdOrQueue >>= mapM_ (\(connId, cmdId) -> commitDeleteRcvQueue c connId cmdId srv rId))
+          >>= either (notify' "" . ERR) pure
+      where
+        deleteCmdOrQueue db = getRcvQueueDeleteCommand db srv rId >>= maybe (Nothing <$ deleteDeletedConnRcvQueue db srv rId) (pure . Just)
+    getConnAgain :: ConnId -> AM (Either StoreError SomeConn)
+    getConnAgain connId = withStore' c (`getConn` connId)
+    establishedQueue :: RcvQueue -> Bool
+    establishedQueue RcvQueue {status, e2eDhSecret, dbReplaceQueueId} = status == Active && isJust e2eDhSecret && isNothing dbReplaceQueueId
     runProcessSMP :: RcvQueue -> Connection c -> ConnData -> BrokerMsg -> AM ()
-    runProcessSMP rq conn cData msg = do
+    runProcessSMP rq@RcvQueue {connId} conn cData msg = do
       pending <- newTVarIO []
-      processSMP rq conn cData msg pending
+      liftIO $ waitRcvMsgHold c connId
+      ( withConnLock c connId "processSMP" $
+          if readsConnAgain
+            then
+              getConnAgain connId >>= \case
+                Right (SomeConn _ conn') -> processSMP (fromMaybe rq $ find (sameQueue $ qAddress rq) $ connRcvQueues conn') conn' (toConnData conn') msg pending
+                Left e -> atomically $ modifyTVar' pending (("", "", AEvt SAEConn $ ERR $ storeError e) :)
+            else processSMP rq conn cData msg pending
+        )
         `allFinally` (mapM_ (atomically . writeTBQueue subQ) . reverse =<< readTVarIO pending)
+      where
+        readsConnAgain = case (msg, conn) of
+          (SMP.MSG _, DuplexConnection {}) -> not $ establishedQueue rq
+          (SMP.MSG _, RcvConnection {}) -> not $ establishedQueue rq
+          _ -> False
     processSMP :: forall c. RcvQueue -> Connection c -> ConnData -> BrokerMsg -> TVar [ATransmission] -> AM ()
     processSMP
       rq@RcvQueue {rcvId = rId, queueMode, e2ePrivKey, e2eDhSecret, status, smpClientVersion = agreedClientVerion}
       conn
-      cData@ConnData {connId, connAgentVersion = agreedAgentVersion, ratchetSyncState = rss}
+      cData@ConnData {connId, connAgentVersion = agreedAgentVersion}
       smpMsg
       pendingMsgs =
-        withConnLock c connId "processSMP" $ case smpMsg of
+        case smpMsg of
           SMP.MSG msg@SMP.RcvMessage {msgId = srvMsgId} -> do
             incSMPServerStat c userId srv recvMsgs
             void . handleNotifyAck $ do
               msg' <- decryptSMPMessage rq msg
               handleNotifyAck $ case msg' of
                 SMP.ClientRcvMsgBody {msgTs = srvTs, msgFlags, msgBody} -> processClientMsg srvTs msgFlags msgBody
-                SMP.ClientRcvMsgQuota {} -> queueDrained >> ack
+                SMP.ClientRcvMsgQuota {} -> case conn of
+                  DuplexConnection {} | establishedQueue rq -> getConnAgain connId >>= either connReadError (\(SomeConn _ conn') -> queueDrained conn' >> ack)
+                  _ -> queueDrained conn >> ack
             where
-              queueDrained = case conn of
-                DuplexConnection _ _ sqs -> void $ enqueueMessages c cData sqs SMP.noMsgFlags $ A_QCONT (sndAddress rq)
+              queueDrained :: Connection d -> AM ()
+              queueDrained = \case
+                DuplexConnection cData' _ sqs -> void $ enqueueMessages c cData' sqs SMP.noMsgFlags $ A_QCONT (sndAddress rq)
                 _ -> pure ()
               processClientMsg srvTs msgFlags msgBody = do
                 clientMsg@SMP.ClientMsgEnvelope {cmHeader = SMP.PubHeader phVer e2ePubKey_} <-
@@ -3487,7 +3671,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                     decryptClientMessage e2eDh clientMsg >>= \case
                       (SMP.PHEmpty, AgentRatchetKey {agentVersion, e2eEncryption, info}) -> do
                         conn' <- updateConnVersion conn cData agentVersion
-                        qDuplex conn' "AgentRatchetKey" $ \a -> newRatchetKey e2eEncryption info a >> ack
+                        qDuplex conn' "AgentRatchetKey" $ \_ -> newRatchetKey e2eEncryption info >>= either connReadError (const ack)
                       (SMP.PHEmpty, AgentMsgEnvelope {agentVersion, encAgentMessage}) -> do
                         conn' <- updateConnVersion conn cData agentVersion
                         -- primary queue is set as Active in helloMsg, below is to set additional queues Active
@@ -3506,9 +3690,8 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                         let encryptedMsgHash = C.sha256Hash encAgentMessage
                         g <- asks random
                         tryAllErrors (agentClientMsg g encryptedMsgHash) >>= \case
-                          Right (Just (msgId, msgMeta, aMessage, rcPrev)) -> do
-                            conn'' <- resetRatchetSync
-                            case aMessage of
+                          Right (Right (Just (msgId, msgMeta, aMessage, rcPrev, connRead_))) ->
+                            withRatchetSync $ \conn'' -> case aMessage of
                               HELLO -> helloMsg srvMsgId msgMeta conn'' >> ackDel msgId
                               -- note that there is no ACK sent for A_MSG, it is sent with agent's user ACK command
                               A_MSG body -> do
@@ -3526,19 +3709,27 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                               QEND addrs -> qDuplexAckDel conn'' "QEND" $ qEndMsg srvMsgId addrs
                               EREADY _ -> qDuplexAckDel conn'' "EREADY" $ ereadyMsg rcPrev
                             where
-                              qDuplexAckDel :: Connection c -> String -> (Connection 'CDuplex -> AM ()) -> AM ACKd
+                              qDuplexAckDel :: Connection d -> String -> (Connection 'CDuplex -> AM ()) -> AM ACKd
                               qDuplexAckDel conn'' name a = qDuplex conn'' name a >> ackDel msgId
-                              resetRatchetSync :: AM (Connection c)
-                              resetRatchetSync
-                                | rss `notElem` ([RSOk, RSStarted] :: [RatchetSyncState]) = ifM ((RSStarted ==) <$> getRatchetSyncState) (pure conn') $ do
-                                    let cData'' = (toConnData conn') {ratchetSyncState = RSOk} :: ConnData
-                                        conn'' = updateConnection cData'' conn'
+                              withRatchetSync :: (forall d. Connection d -> AM ACKd) -> AM ACKd
+                              withRatchetSync process = case connRead_ of
+                                Just (SomeConn _ connRead) -> process =<< resetRatchetSync connRead pure
+                                Nothing -> process =<< resetRatchetSync conn' (const getRatchetSyncState)
+                              resetRatchetSync :: Connection d -> (RatchetSyncState -> AM RatchetSyncState) -> AM (Connection d)
+                              resetRatchetSync connX currentRss
+                                | rssX `notElem` ([RSOk, RSStarted] :: [RatchetSyncState]) = ifM ((RSStarted ==) <$> currentRss rssX) (pure connX) $ do
+                                    let cData'' = (toConnData connX) {ratchetSyncState = RSOk} :: ConnData
+                                        conn'' = updateConnection cData'' connX
                                     cStats <- connectionStats c conn''
                                     notify $ RSYNC RSOk Nothing cStats
                                     withStore' c $ \db -> setConnRatchetSync db connId RSOk
+                                    resumeConnCmds c connId
                                     pure conn''
-                                | otherwise = pure conn'
-                          Right Nothing -> prohibited "msg: bad agent msg" >> ack
+                                | otherwise = pure connX
+                                where
+                                  ConnData {ratchetSyncState = rssX} = toConnData connX
+                          Right (Right Nothing) -> prohibited "msg: bad agent msg" >> ack
+                          Right (Left e) -> connReadError e
                           Left e@(AGENT A_DUPLICATE {}) -> do
                             incSMPServerStat c userId srv recvDuplicates
                             withStore' c (\db -> getLastMsg db connId srvMsgId) >>= \case
@@ -3578,6 +3769,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                                   cStats <- connectionStats c conn''
                                   notify $ RSYNC rss' (Just e) cStats
                                   withStore' c $ \db -> setConnRatchetSync db connId rss'
+                                  when (rss' == RSAllowed) $ resumeConnCmds c connId
                           Left e -> do
                             incSMPServerStat c userId srv recvErrs
                             checkDuplicateHash e encryptedMsgHash >> ack
@@ -3586,25 +3778,35 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                           checkDuplicateHash e encryptedMsgHash =
                             unlessM (withStore' c $ \db -> checkRcvMsgHashExists db connId encryptedMsgHash) $
                               throwE e
-                          agentClientMsg :: TVar ChaChaDRG -> ByteString -> AM (Maybe (InternalId, MsgMeta, AMessage, CR.RatchetX448))
+                          agentClientMsg :: TVar ChaChaDRG -> ByteString -> AM (Either StoreError (Maybe (InternalId, MsgMeta, AMessage, CR.RatchetX448, Maybe SomeConn)))
                           agentClientMsg g encryptedMsgHash = withStore c $ \db -> runExceptT $ do
                             liftIO $ lockConnForUpdate db connId
                             rc <- ExceptT $ getRatchetForUpdate db connId -- ratchet state pre-decryption - required for processing EREADY
                             (agentMsgBody, pqEncryption) <- agentRatchetDecrypt' g db connId rc encAgentMessage
                             liftEither (parse smpP (SEAgentError $ AGENT $ A_MESSAGE "parse msg body 2") agentMsgBody) >>= \case
                               agentMsg@(AgentMessage APrivHeader {sndMsgId, prevMsgHash} aMessage) -> do
-                                let msgType = agentMessageType agentMsg
-                                    internalHash = C.sha256Hash agentMsgBody
-                                internalTs <- liftIO getCurrentTime
-                                (internalId, internalRcvId, prevExtSndId, prevRcvMsgHash) <- liftIO $ updateRcvIds db connId
-                                let integrity = checkMsgIntegrity prevExtSndId sndMsgId prevRcvMsgHash prevMsgHash
-                                    recipient = (unId internalId, internalTs)
-                                    broker = (srvMsgId, systemToUTCTime srvTs)
-                                    msgMeta = MsgMeta {integrity, recipient, broker, sndMsgId, pqEncryption, redelivered = False}
-                                    rcvMsg = RcvMsgData {msgMeta, msgType, msgFlags, msgBody = agentMsgBody, internalRcvId, internalHash, externalPrevSndHash = prevMsgHash, encryptedMsgHash}
-                                liftIO $ createRcvMsg db connId rq rcvMsg
-                                pure $ Just (internalId, msgMeta, aMessage, rc)
-                              _ -> pure Nothing
+                                connRead <- liftIO $ if establishedQueue rq && readsConn aMessage then fmap Just <$> getConn db connId else pure (Right Nothing)
+                                forM connRead $ \connRead_ -> do
+                                  let msgType = agentMessageType agentMsg
+                                      internalHash = C.sha256Hash agentMsgBody
+                                  internalTs <- liftIO getCurrentTime
+                                  (internalId, internalRcvId, prevExtSndId, prevRcvMsgHash) <- liftIO $ updateRcvIds db connId
+                                  let integrity = checkMsgIntegrity prevExtSndId sndMsgId prevRcvMsgHash prevMsgHash
+                                      recipient = (unId internalId, internalTs)
+                                      broker = (srvMsgId, systemToUTCTime srvTs)
+                                      msgMeta = MsgMeta {integrity, recipient, broker, sndMsgId, pqEncryption, redelivered = False}
+                                      rcvMsg = RcvMsgData {msgMeta, msgType, msgFlags, msgBody = agentMsgBody, internalRcvId, internalHash, externalPrevSndHash = prevMsgHash, encryptedMsgHash}
+                                  liftIO $ createRcvMsg db connId rq rcvMsg
+                                  pure $ Just (internalId, msgMeta, aMessage, rc, connRead_)
+                              _ -> pure $ Right Nothing
+                            where
+                              readsConn = \case
+                                QADD _ -> True
+                                QKEY _ -> True
+                                QUSE _ -> True
+                                QEND _ -> True
+                                EREADY _ -> True
+                                _ -> False
                       _ -> prohibited "msg: bad client msg" >> ack
                   (Just e2eDh, Just _) ->
                     decryptClientMessage e2eDh clientMsg >>= \case
@@ -3631,6 +3833,8 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
               ackDel aId = enqueueCmd (ICAckDel rId srvMsgId aId) $> ACKd
               handleNotifyAck :: AM ACKd -> AM ACKd
               handleNotifyAck m = m `catchAllOwnErrors` \e -> notify (ERR e) >> ack
+              connReadError :: StoreError -> AM ACKd
+              connReadError e = notify_ "" (ERR $ storeError e) $> ACKPending
           SMP.END ->
             atomically (ifM (activeClientSession c tSess sessId) (removeSubscription c tSess connId rq $> True) (pure False))
               >>= notifyEnd
@@ -3812,7 +4016,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
               _ -> logWarn "conf: skipped confirmations"
             pure (agentMsgBody_, rc')
 
-          helloMsg :: SMP.MsgId -> MsgMeta -> Connection c -> AM ()
+          helloMsg :: SMP.MsgId -> MsgMeta -> Connection d -> AM ()
           helloMsg srvMsgId MsgMeta {pqEncryption} conn' = do
             logServer "<--" c srv rId $ "MSG <HELLO>:" <> logSecret' (SMP.unMsgId srvMsgId)
             case status of
@@ -3832,7 +4036,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
               enqueueDuplexHello :: SndQueue -> AM ()
               enqueueDuplexHello sq = do
                 let cData' = toConnData conn'
-                void $ enqueueMessage c cData' sq SMP.MsgFlags {notification = True} HELLO
+                void $ enqueueMessages' c cData' [sq] SMP.MsgFlags {notification = True} HELLO
 
           continueSending :: SMP.MsgId -> (SMPServer, SMP.SenderId) -> Connection 'CDuplex -> AM ()
           continueSending srvMsgId addr (DuplexConnection _ _ sqs) =
@@ -4041,21 +4245,18 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                     unless exists $ addProcessedRatchetKeyHash db connId rkHash
                     pure exists
 
-          qDuplex :: Connection c -> String -> (Connection 'CDuplex -> AM a) -> AM a
+          qDuplex :: Connection d -> String -> (Connection 'CDuplex -> AM a) -> AM a
           qDuplex conn' name action = case conn' of
             DuplexConnection {} -> action conn'
             _ -> qError $ name <> ": message must be sent to duplex connection"
 
-          newRatchetKey :: CR.RcvE2ERatchetParams 'C.X448 -> ByteString -> Connection 'CDuplex -> AM ()
-          newRatchetKey e2eOtherPartyParams@(CR.E2ERatchetParams e2eVersion k1Rcv k2Rcv _) info conn'@(DuplexConnection cData'@ConnData {lastExternalSndId, pqSupport} _ sqs) =
-            unlessM ratchetExists $ do
+          newRatchetKey :: CR.RcvE2ERatchetParams 'C.X448 -> ByteString -> AM (Either StoreError ())
+          newRatchetKey e2eOtherPartyParams@(CR.E2ERatchetParams e2eVersion k1Rcv k2Rcv _) info =
+            ifM ratchetExists (pure $ Right ()) $ do
               AgentConfig {e2eEncryptVRange} <- asks config
               unless (e2eVersion `isCompatible` e2eEncryptVRange) (throwE $ AGENT A_VERSION)
-              keys_ <- getSendRatchetKeys
               let rcVs = CR.RatchetVersions {current = e2eVersion, maxSupported = maxVersion e2eEncryptVRange}
-              case keys_ of
-                Just (keys, replyKey_) -> initRatchet rcVs keys replyKey_ >> notifyAgreed
-                Nothing -> withStore' c $ \db -> addProcessedRatchetKeyHash db connId rkHashRcv
+              getConnAgain connId >>= mapM (\(SomeConn _ conn') -> qDuplex conn' "AgentRatchetKey" $ ratchetKey rcVs)
             where
               rkHashRcv = rkHash k1Rcv k2Rcv
               rkHash k1 k2 = C.sha256Hash $ C.pubKeyBytes k1 <> C.pubKeyBytes k2
@@ -4066,65 +4267,69 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
               ratchetExists = withStore' c $ \db -> do
                 exists <- checkRatchetKeyHashExists db connId rkHashRcv
                 pure exists
-              getSendRatchetKeys :: AM (Maybe (CR.RcvE2EPrivRatchetParams 'C.X448, Maybe (CR.RcvE2ERatchetParams 'C.X448)))
-              getSendRatchetKeys = getRatchetSyncState >>= \rss' -> case (rss', answeredKeyHash_) of
-                (RSStarted, Nothing) -> Just . (,Nothing) <$> withStore c (`getRatchetX3dhKeys` connId) -- initiating client
-                (RSStarted, Just h) -> fmap (,Nothing) . answeredKeys h <$> withStore c (`getRatchetX3dhKeys` connId)
-                (_, Nothing) -> Just <$> sendReplyKey -- receiving client
-                (RSAgreed, Just _) -> do
-                  withStore' c $ \db -> addProcessedRatchetKeyHash db connId rkHashRcv >> setConnRatchetSync db connId RSRequired
-                  notifyRatchetSyncError
-                  -- can communicate for other client to reset to RSRequired
-                  -- - need to add new AgentMsgEnvelope, AgentMessage, AgentMessageType
-                  -- - need to deduplicate on receiving side
-                  throwE $ AGENT (A_CRYPTO RATCHET_SYNC)
-                (_, Just _) -> pure Nothing
+              ratchetKey :: CR.RatchetVersions -> Connection 'CDuplex -> AM ()
+              ratchetKey rcVs conn'@(DuplexConnection cData'@ConnData {lastExternalSndId, pqSupport, ratchetSyncState = rss'} _ sqs) =
+                getSendRatchetKeys >>= \case
+                  Just (keys, replyKey_) -> initRatchet keys replyKey_ >> notifyAgreed
+                  Nothing -> withStore' c $ \db -> addProcessedRatchetKeyHash db connId rkHashRcv
                 where
-                  answeredKeys h keys@(pk1, pk2, _)
-                    | rkHash (C.publicKey pk1) (C.publicKey pk2) == h = Just keys
-                    | otherwise = Nothing
-                  sendReplyKey = do
-                    g <- asks random
-                    (pks, e2eParams) <- liftIO $ CR.generateRcvE2EParams g e2eVersion pqSupport
-                    pure (pks, Just e2eParams)
-                  notifyRatchetSyncError = do
-                    let cData'' = cData' {ratchetSyncState = RSRequired} :: ConnData
+                  getSendRatchetKeys :: AM (Maybe (CR.RcvE2EPrivRatchetParams 'C.X448, Maybe (CR.RcvE2ERatchetParams 'C.X448)))
+                  getSendRatchetKeys = case (rss', answeredKeyHash_) of
+                    (RSStarted, Nothing) -> Just . (,Nothing) <$> withStore c (`getRatchetX3dhKeys` connId) -- initiating client
+                    (RSStarted, Just h) -> fmap (,Nothing) . answeredKeys h <$> withStore c (`getRatchetX3dhKeys` connId)
+                    (_, Nothing) -> Just <$> sendReplyKey -- receiving client
+                    (RSAgreed, Just _) -> do
+                      withStore' c $ \db -> addProcessedRatchetKeyHash db connId rkHashRcv >> setConnRatchetSync db connId RSRequired
+                      notifyRatchetSyncError
+                      -- can communicate for other client to reset to RSRequired
+                      -- - need to add new AgentMsgEnvelope, AgentMessage, AgentMessageType
+                      -- - need to deduplicate on receiving side
+                      throwE $ AGENT (A_CRYPTO RATCHET_SYNC)
+                    (_, Just _) -> pure Nothing
+                    where
+                      answeredKeys h keys@(pk1, pk2, _)
+                        | rkHash (C.publicKey pk1) (C.publicKey pk2) == h = Just keys
+                        | otherwise = Nothing
+                      sendReplyKey = do
+                        g <- asks random
+                        (pks, e2eParams) <- liftIO $ CR.generateRcvE2EParams g e2eVersion pqSupport
+                        pure (pks, Just e2eParams)
+                      notifyRatchetSyncError = do
+                        let cData'' = cData' {ratchetSyncState = RSRequired} :: ConnData
+                            conn'' = updateConnection cData'' conn'
+                        cStats <- connectionStats c conn''
+                        notify $ RSYNC RSRequired (Just RATCHET_SYNC) cStats
+                  notifyAgreed :: AM ()
+                  notifyAgreed = do
+                    let cData'' = cData' {ratchetSyncState = RSAgreed} :: ConnData
                         conn'' = updateConnection cData'' conn'
                     cStats <- connectionStats c conn''
-                    notify $ RSYNC RSRequired (Just RATCHET_SYNC) cStats
-              notifyAgreed :: AM ()
-              notifyAgreed = do
-                let cData'' = cData' {ratchetSyncState = RSAgreed} :: ConnData
-                    conn'' = updateConnection cData'' conn'
-                cStats <- connectionStats c conn''
-                notify $ RSYNC RSAgreed Nothing cStats
-              recreateRatchet :: Maybe (CR.RcvE2ERatchetParams 'C.X448) -> Maybe AMessage -> CR.Ratchet 'C.X448 -> AM ()
-              recreateRatchet replyKey_ eready_ rc = do
-                cfg@AgentConfig {smpAgentVRange} <- asks config
-                (msgId_, r_) <- withStore c $ \db -> runExceptT $ do
-                  msgId_ <- forM replyKey_ $ \e2eParams -> storeRatchetKey db (L.head sqs) (maxVersion smpAgentVRange) e2eParams (Just rkHashRcv)
-                  liftIO $ do
-                    addProcessedRatchetKeyHash db connId rkHashRcv
-                    setConnRatchetSync db connId RSAgreed
-                    deleteRatchet db connId
-                    createRatchet db connId rc
-                  r_ <- forM eready_ $ \msg -> liftIO $ storeSentMsg db cfg IM.empty (Right (Right (cData', sqs), Nothing, SMP.MsgFlags {notification = True}, vrValue msg)) >>= either E.throwIO pure . snd
-                  pure (msgId_, r_)
-                forM_ msgId_ $ lift . enqueueRatchetKeyMsgs c cData' sqs
-                forM_ r_ $ \r -> lift $ do
-                  r' <- submitSentMsg c r
-                  enqueueSavedMessageB c $ mapMaybe snd $ rights [r']
-              -- compare public keys `k1` in AgentRatchetKey messages sent by self and other party
-              -- to determine ratchet initilization ordering
-              initRatchet :: CR.RatchetVersions -> CR.RcvE2EPrivRatchetParams 'C.X448 -> Maybe (CR.RcvE2ERatchetParams 'C.X448) -> AM ()
-              initRatchet rcVs (pk1, pk2, pKem) replyKey_
-                | rkHash (C.publicKey pk1) (C.publicKey pk2) <= rkHashRcv = do
-                    rcParams <- liftError cryptoError $ CR.pqX3dhRcv (pk1, pk2, pKem) e2eOtherPartyParams
-                    recreateRatchet replyKey_ Nothing $ CR.initRcvRatchet rcVs pk2 rcParams pqSupport
-                | otherwise = do
-                    (_, rcDHRs) <- atomically . C.generateKeyPair =<< asks random
-                    rcParams <- liftEitherWith cryptoError $ CR.pqX3dhSnd (pk1, pk2, CR.APRKP CR.SRKSProposed <$> pKem) e2eOtherPartyParams
-                    recreateRatchet replyKey_ (Just $ EREADY lastExternalSndId) $ CR.initSndRatchet rcVs k2Rcv rcDHRs rcParams
+                    notify $ RSYNC RSAgreed Nothing cStats
+                  recreateRatchet :: Maybe (CR.RcvE2ERatchetParams 'C.X448) -> Maybe AMessage -> CR.Ratchet 'C.X448 -> AM ()
+                  recreateRatchet replyKey_ eready_ rc = do
+                    cfg@AgentConfig {smpAgentVRange} <- asks config
+                    (keySqs_, r_) <- withStore c $ \db -> runExceptT $ do
+                      keySqs_ <- forM replyKey_ $ \e2eParams -> storeRatchetKey db cData' sqs (maxVersion smpAgentVRange) e2eParams (Just rkHashRcv)
+                      liftIO $ do
+                        addProcessedRatchetKeyHash db connId rkHashRcv
+                        setConnRatchetSync db connId RSAgreed
+                        deleteRatchet db connId
+                        createRatchet db connId rc
+                      r_ <- forM eready_ $ \msg -> liftIO $ storeSentMsg db cfg IM.empty (Right (Right (cData', sqs), Nothing, SMP.MsgFlags {notification = True}, vrValue msg)) >>= either E.throwIO pure . snd
+                      pure (keySqs_, r_)
+                    forM_ keySqs_ $ lift . mapM_ (submitPendingMsg c)
+                    forM_ r_ $ lift . submitSentMsg c
+                  -- compare public keys `k1` in AgentRatchetKey messages sent by self and other party
+                  -- to determine ratchet initilization ordering
+                  initRatchet :: CR.RcvE2EPrivRatchetParams 'C.X448 -> Maybe (CR.RcvE2ERatchetParams 'C.X448) -> AM ()
+                  initRatchet (pk1, pk2, pKem) replyKey_
+                    | rkHash (C.publicKey pk1) (C.publicKey pk2) <= rkHashRcv = do
+                        rcParams <- liftError cryptoError $ CR.pqX3dhRcv (pk1, pk2, pKem) e2eOtherPartyParams
+                        recreateRatchet replyKey_ Nothing $ CR.initRcvRatchet rcVs pk2 rcParams pqSupport
+                    | otherwise = do
+                        (_, rcDHRs) <- atomically . C.generateKeyPair =<< asks random
+                        rcParams <- liftEitherWith cryptoError $ CR.pqX3dhSnd (pk1, pk2, CR.APRKP CR.SRKSProposed <$> pKem) e2eOtherPartyParams
+                        recreateRatchet replyKey_ (Just $ EREADY lastExternalSndId) $ CR.initSndRatchet rcVs k2Rcv rcDHRs rcParams
 
           checkMsgIntegrity :: PrevExternalSndId -> ExternalSndId -> PrevRcvMsgHash -> ByteString -> MsgIntegrity
           checkMsgIntegrity prevExtSndId extSndId internalPrevMsgHash receivedPrevMsgHash
@@ -4152,33 +4357,37 @@ switchStatusError q expected actual =
       <> (", expected=" <> show expected)
       <> (", actual=" <> show actual)
 
--- used only in background
-connectReplyQueues :: AgentClient -> AsyncCmdId -> ConnData -> ConnInfo -> Maybe SndQueue -> NonEmpty SMPQueueInfo -> AM ()
-connectReplyQueues c cmdId cData@ConnData {userId, connId} ownConnInfo sq_ (qInfo@(SMPQueueInfo _ SMPQueueAddress {queueMode}) :| _) = do
-  clientVRange <- asks $ smpClientVRange . config
+connectReplyQueues :: DB.Connection -> Env -> ConnData -> ConnInfo -> Maybe SndQueue -> NonEmpty SMPQueueInfo -> ExceptT StoreError IO (SndQueue, InternalId)
+connectReplyQueues db env cData@ConnData {userId, connId} ownConnInfo sq_ (qInfo@(SMPQueueInfo _ SMPQueueAddress {queueMode}) :| _) = do
+  let AgentConfig {smpClientVRange = clientVRange, e2eEncryptVRange} = config env
   case qInfo `proveCompatible` clientVRange <* guard (senderCanSecure queueMode) of
-    Nothing -> throwE $ AGENT A_VERSION
-    Just qInfo' -> do
+    Nothing -> throwE $ SEAgentError $ AGENT A_VERSION
+    Just qInfo' -> case sq_ of
+      Nothing -> upgradeConn >>= \sq' -> (sq',) <$> storeConf sq'
       -- in case of SKEY retry the connection is already duplex
-      sq' <- maybe upgradeConn pure sq_
-      void $ agentSecureSndQueue c NRMBackground cData sq'
-      enqueueConfirmation c cmdId cData sq' ownConnInfo Nothing
+      Just sq -> (sq,) <$> (liftIO (getConnInfoDelivery db sq) >>= maybe (storeConf sq) pure)
       where
+        storeConf sq = storeConfirmation db (maxVersion e2eEncryptVRange) cData sq Nothing $ AgentConnInfo ownConnInfo
         upgradeConn = do
-          (sq, _) <- lift $ newSndQueue userId connId qInfo' Nothing
-          withStore c $ \db -> upgradeRcvConnToDuplex db connId sq
+          (sq, _) <- liftIO $ runReaderT (newSndQueue userId connId qInfo' Nothing) env
+          ExceptT $ upgradeRcvConnToDuplex db connId sq
 
-secureConfirmQueueAsync :: AgentClient -> AsyncCmdId -> ConnData -> Maybe RcvQueue -> SndQueue -> SMPServerWithAuth -> ConnInfo -> Maybe (CR.SndE2ERatchetParams 'C.X448) -> SubscriptionMode -> AM SndQueueSecured
-secureConfirmQueueAsync c cmdId cData rq_ sq srv connInfo e2eEncryption_ subMode = do
-  sqSecured <- agentSecureSndQueue c NRMBackground cData sq
+secureConfirmQueueAsync :: AgentClient ->AsyncCmdId -> Maybe InvitationId -> ConnData -> Maybe RcvQueue -> SndQueue -> SMPServerWithAuth -> ConnInfo -> Maybe (CR.SndE2ERatchetParams 'C.X448) -> SubscriptionMode -> AM SndQueueSecured
+secureConfirmQueueAsync c cmdId invId_ cData rq_ sq srv connInfo e2eEncryption_ subMode = do
+  (sqSecured, sq') <- agentSecureSndQueue c NRMBackground cData sq
   qInfo <- mkAgentConfirmation c NRMBackground cData rq_ sq srv connInfo subMode
-  storeConfirmation c (Just cmdId) cData sq e2eEncryption_ qInfo
-  lift $ submitPendingMsg c sq
+  currentE2EVersion <- asks $ maxVersion . e2eEncryptVRange . config
+  pending <- withStore c $ \db -> runExceptT $ do
+    void $ storeConfirmation db currentE2EVersion cData sq e2eEncryption_ qInfo
+    liftIO $ deleteCommand db cmdId
+    liftIO $ mapM_ (deleteInvitation db) invId_
+    liftIO $ if securingSndQueue sq then countSndQueueDeliveries db sq else pure 1
+  lift $ submitPendingMsgs c sq' pending
   pure sqSecured
 
 secureConfirmQueue :: AgentClient -> NetworkRequestMode -> ConnData -> Maybe RcvQueue -> SndQueue -> SMPServerWithAuth -> ConnInfo -> Maybe (CR.SndE2ERatchetParams 'C.X448) -> SubscriptionMode -> AM SndQueueSecured
 secureConfirmQueue c nm cData@ConnData {connId, connAgentVersion, pqSupport} rq_ sq srv connInfo e2eEncryption_ subMode = do
-  sqSecured <- agentSecureSndQueue c nm cData sq
+  (sqSecured, _) <- agentSecureSndQueue c nm cData sq
   qInfo <- mkAgentConfirmation c nm cData rq_ sq srv connInfo subMode
   msg <- mkConfirmation qInfo
   void $ sendConfirmation c nm sq msg
@@ -4196,15 +4405,15 @@ secureConfirmQueue c nm cData@ConnData {connId, connAgentVersion, pqSupport} rq_
         (encConnInfo, _) <- agentRatchetEncrypt db cData agentMsgBody e2eEncConnInfoLength (Just pqEnc) currentE2EVersion
         pure . smpEncode $ AgentConfirmation {agentVersion = connAgentVersion, e2eEncryption_, encConnInfo}
 
-agentSecureSndQueue :: AgentClient -> NetworkRequestMode -> ConnData -> SndQueue -> AM SndQueueSecured
+agentSecureSndQueue :: AgentClient -> NetworkRequestMode -> ConnData -> SndQueue -> AM (SndQueueSecured, SndQueue)
 agentSecureSndQueue c nm ConnData {connAgentVersion} sq@SndQueue {queueMode, status}
   | sndSecure && status == New = do
       secureSndQueue c nm sq
       withStore' c $ \db -> setSndQueueStatus db sq Secured
-      pure initiatorRatchetOnConf
+      pure (initiatorRatchetOnConf, (sq :: SndQueue) {status = Secured})
   -- on repeat JOIN processing (e.g. previous attempt to create reply queue failed)
-  | sndSecure && status == Secured = pure initiatorRatchetOnConf
-  | otherwise = pure False
+  | sndSecure && status == Secured = pure (initiatorRatchetOnConf, sq)
+  | otherwise = pure (False, sq)
   where
     sndSecure = senderCanSecure queueMode
     initiatorRatchetOnConf = connAgentVersion >= ratchetOnConfSMPAgentVersion
@@ -4216,35 +4425,23 @@ mkAgentConfirmation c nm cData rq_ sq srv connInfo subMode = do
     Just rq@RcvQueue {smpClientVersion = v} -> pure $ SMPQueueInfo v $ rcvSMPQueueAddress rq
   pure $ AgentConnInfoReply (qInfo :| []) connInfo
 
-enqueueConfirmation :: AgentClient -> AsyncCmdId -> ConnData -> SndQueue -> ConnInfo -> Maybe (CR.SndE2ERatchetParams 'C.X448) -> AM ()
-enqueueConfirmation c cmdId cData sq connInfo e2eEncryption_ = do
-  storeConfirmation c (Just cmdId) cData sq e2eEncryption_ $ AgentConnInfo connInfo
-  lift $ submitPendingMsg c sq
+storeConfirmation :: DB.Connection -> CR.VersionE2E -> ConnData -> SndQueue -> Maybe (CR.SndE2ERatchetParams 'C.X448) -> AgentMessage -> ExceptT StoreError IO InternalId
+storeConfirmation db currentE2EVersion cData@ConnData {connId, pqSupport, connAgentVersion = v} sq e2eEncryption_ agentMsg = do
+  internalTs <- liftIO getCurrentTime
+  (internalId, internalSndId, prevMsgHash) <- ExceptT $ updateSndIds db connId
+  let agentMsgStr = smpEncode agentMsg
+      internalHash = C.sha256Hash agentMsgStr
+      pqEnc = CR.pqSupportToEnc pqSupport
+  (encConnInfo, pqEncryption) <- agentRatchetEncrypt db cData agentMsgStr e2eEncConnInfoLength (Just pqEnc) currentE2EVersion
+  let msgBody = smpEncode $ AgentConfirmation {agentVersion = v, e2eEncryption_, encConnInfo}
+      msgType = agentMessageType agentMsg
+      msgData = SndMsgData {internalId, internalSndId, internalTs, msgType, msgBody, pqEncryption, msgFlags = SMP.MsgFlags {notification = True}, internalHash, prevMsgHash, sndMsgPrepData_ = Nothing}
+  liftIO $ createSndMsg db connId msgData
+  liftIO $ createSndMsgDelivery db sq internalId
+  pure internalId
 
-storeConfirmation :: AgentClient -> Maybe AsyncCmdId -> ConnData -> SndQueue -> Maybe (CR.SndE2ERatchetParams 'C.X448) -> AgentMessage -> AM ()
-storeConfirmation c cmdId_ cData@ConnData {connId, pqSupport, connAgentVersion = v} sq e2eEncryption_ agentMsg = do
-  currentE2EVersion <- asks $ maxVersion . e2eEncryptVRange . config
-  withStore c $ \db -> runExceptT $ do
-    internalTs <- liftIO getCurrentTime
-    (internalId, internalSndId, prevMsgHash) <- ExceptT $ updateSndIds db connId
-    let agentMsgStr = smpEncode agentMsg
-        internalHash = C.sha256Hash agentMsgStr
-        pqEnc = CR.pqSupportToEnc pqSupport
-    (encConnInfo, pqEncryption) <- agentRatchetEncrypt db cData agentMsgStr e2eEncConnInfoLength (Just pqEnc) currentE2EVersion
-    let msgBody = smpEncode $ AgentConfirmation {agentVersion = v, e2eEncryption_, encConnInfo}
-        msgType = agentMessageType agentMsg
-        msgData = SndMsgData {internalId, internalSndId, internalTs, msgType, msgBody, pqEncryption, msgFlags = SMP.MsgFlags {notification = True}, internalHash, prevMsgHash, sndMsgPrepData_ = Nothing}
-    liftIO $ createSndMsg db connId msgData
-    liftIO $ createSndMsgDelivery db sq internalId
-    liftIO $ mapM_ (deleteCommand db) cmdId_
-
-enqueueRatchetKeyMsgs :: AgentClient -> ConnData -> NonEmpty SndQueue -> InternalId -> AM' ()
-enqueueRatchetKeyMsgs c cData (sq :| sqs) (InternalId msgId) = do
-  submitPendingMsg c sq
-  mapM_ (enqueueSavedMessage c msgId) $ filter (isActiveSndQ cData) sqs
-
-storeRatchetKey :: DB.Connection -> SndQueue -> VersionSMPA -> CR.RcvE2ERatchetParams 'C.X448 -> Maybe ByteString -> ExceptT StoreError IO InternalId
-storeRatchetKey db sq@SndQueue {connId} agentVersion e2eEncryption answeredKeyHash_ = do
+storeRatchetKey :: DB.Connection -> ConnData -> NonEmpty SndQueue -> VersionSMPA -> CR.RcvE2ERatchetParams 'C.X448 -> Maybe ByteString -> ExceptT StoreError IO [SndQueue]
+storeRatchetKey db cData@ConnData {connId} sqs agentVersion e2eEncryption answeredKeyHash_ = do
   internalTs <- liftIO getCurrentTime
   (internalId, internalSndId, prevMsgHash) <- ExceptT $ updateSndIds db connId
   let agentMsg = AgentRatchetInfo RatchetInfo {answeredKeyHash = answeredKeyHash_}
@@ -4255,8 +4452,7 @@ storeRatchetKey db sq@SndQueue {connId} agentVersion e2eEncryption answeredKeyHa
       -- this message is e2e encrypted with queue key, not with double ratchet
       msgData = SndMsgData {internalId, internalSndId, internalTs, msgType, msgBody, pqEncryption = PQEncOff, msgFlags = SMP.MsgFlags {notification = True}, internalHash, prevMsgHash, sndMsgPrepData_ = Nothing}
   liftIO $ createSndMsg db connId msgData
-  liftIO $ createSndMsgDelivery db sq internalId
-  pure internalId
+  liftIO $ storeDeliveries db cData sqs internalId
 
 -- encoded AgentMessage -> encoded EncAgentMessage
 agentRatchetEncrypt :: DB.Connection -> ConnData -> ByteString -> (PQSupport -> Int) -> Maybe PQEncryption -> CR.VersionE2E -> ExceptT StoreError IO (ByteString, PQEncryption)
