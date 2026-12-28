@@ -1570,7 +1570,7 @@ joinConnSrv' c nm userId connId enableNtfs cReqUri@CRContactUri {} cInfo pqSuppo
               NewConnection _ -> newRcvConnSrv c NRMBackground userId connId enableNtfs SCMInvitation Nothing Nothing pqInitKeys False subMode srv
               RcvConnection _ rq -> mkJoinInvitation rq pqInitKeys
               _ -> throwE $ CMD PROHIBITED $ "joinConnSrv: bad connection " <> show cType
-            pure AgentInvitation {agentVersion = v, connReq = cReq, connInfo = TailBuilder $ BB.bytes cInfo}
+            pure AgentInvitation {agentVersion = v, connReq = cReq, connInfo = BB.bytes cInfo}
           Just (ratchetKeyId, Compatible e2eParams@(CR.E2ERatchetParams e2eV _ _ _)) -> do
             g <- asks random
             e2eVR <- asks $ e2eEncryptVRange . config
@@ -1591,7 +1591,7 @@ joinConnSrv' c nm userId connId enableNtfs cReqUri@CRContactUri {} cInfo pqSuppo
               let sndReply = mkInner replyQInfo (serviceReqBinding rc)
               encConnInfo <- fst <$> agentRatchetEncrypt db cData (smpEncode sndReply) e2eEncConnInfoLength (Just $ CR.pqSupportToEnc pqSupport) maxV
               pure (e2eSndParams, encConnInfo)
-            pure AgentContactRequest {agentVersion = v, e2eSndParams, ratchetKeyId, encConnInfo = TailBuilder encConnInfo}
+            pure AgentContactRequest {agentVersion = v, e2eSndParams, ratchetKeyId, encConnInfo}
         void $ sendInvitation c nm userId connId qInfo envelope
         pure False
       where
@@ -2180,7 +2180,7 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
                 case dbReplaceQueueId >>= \replaceQId -> find ((replaceQId ==) . dbQId) sqs of
                   Just oldSq -> do
                     secureSndQueue c NRMBackground sq'
-                    let confMsg = buildBytes $ smpEncode AgentConfirmation {agentVersion = connAgentVersion, e2eEncryption_ = Nothing, encConnInfo = Tail ""}
+                    let confMsg = buildBytes $ smpEncode AgentConfirmation {agentVersion = connAgentVersion, e2eEncryption_ = Nothing, encConnInfo = B.empty}
                     void $ sendConfirmation c NRMBackground sq' confMsg
                     oldSq' <- withStore' c $ \db -> do
                       setSndQueueStatus db sq' Active
@@ -2434,7 +2434,7 @@ runSmpQueueMsgDelivery c@AgentClient {subQ} sq@SndQueue {userId, connId, server,
               Just PendingMsgPrepData {encryptKey, paddedLen, sndMsgBody} -> do
                 let agentMsgStr = encodeAgentMsgStr sndMsgBody internalSndId prevMsgHash
                 AgentConfig {smpAgentVRange} <- asks config
-                encAgentMessage <- liftError cryptoError $ TailBuilder <$> CR.rcEncryptMsg encryptKey paddedLen agentMsgStr
+                encAgentMessage <- liftError cryptoError $ CR.rcEncryptMsg encryptKey paddedLen agentMsgStr
                 let agentVersion = maxVersion smpAgentVRange
                 sendAgentMessage c sq msgFlags $ smpEncode AgentMsgEnvelope {agentVersion, encAgentMessage}
           case resp of
@@ -3475,20 +3475,20 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                     let e2eDh = C.dh' e2ePubKey e2ePrivKey
                     decryptClientMessage e2eDh clientMsg >>= \case
                       (SMP.PHConfirmation _, AgentConfirmation {}) -> throwE $ AGENT A_VERSION
-                      (SMP.PHEmpty, AgentConfirmation {e2eEncryption_, encConnInfo = Tail encConnInfo, agentVersion})
+                      (SMP.PHEmpty, AgentConfirmation {e2eEncryption_, encConnInfo, agentVersion})
                         | senderCanSecure queueMode -> smpConfirmation srvMsgId conn e2ePubKey e2eEncryption_ encConnInfo phVer agentVersion >> ack
                         | otherwise -> prohibited "handshake: missing sender key" >> ack
-                      (SMP.PHEmpty, AgentInvitation {connReq, connInfo = Tail connInfo}) ->
+                      (SMP.PHEmpty, AgentInvitation {connReq, connInfo}) ->
                         smpInvitation srvMsgId conn connReq connInfo >> ack
-                      (SMP.PHEmpty, AgentContactRequest {agentVersion, e2eSndParams, ratchetKeyId, encConnInfo = Tail encConnInfo}) ->
+                      (SMP.PHEmpty, AgentContactRequest {agentVersion, e2eSndParams, ratchetKeyId, encConnInfo}) ->
                         smpContactRequest srvMsgId conn agentVersion e2eSndParams ratchetKeyId encConnInfo phVer >> ack
                       _ -> prohibited "handshake: incorrect state" >> ack
                   (Just e2eDh, Nothing) -> do
                     decryptClientMessage e2eDh clientMsg >>= \case
-                      (SMP.PHEmpty, AgentRatchetKey {agentVersion, e2eEncryption, info = Tail info}) -> do
+                      (SMP.PHEmpty, AgentRatchetKey {agentVersion, e2eEncryption, info}) -> do
                         conn' <- updateConnVersion conn cData agentVersion
                         qDuplex conn' "AgentRatchetKey" $ \a -> newRatchetKey e2eEncryption info a >> ack
-                      (SMP.PHEmpty, AgentMsgEnvelope {agentVersion, encAgentMessage = Tail encAgentMessage}) -> do
+                      (SMP.PHEmpty, AgentMsgEnvelope {agentVersion, encAgentMessage}) -> do
                         conn' <- updateConnVersion conn cData agentVersion
                         -- primary queue is set as Active in helloMsg, below is to set additional queues Active
                         let RcvQueue {primary, dbReplaceQueueId} = rq
@@ -3680,10 +3680,10 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
             -- TODO add extended information about transmission type once UNEXPECTED has string
             notify . ERR $ BROKER (B.unpack . buildBytes $ strEncode srv) $ UNEXPECTED (take 32 $ show r)
 
-          decryptClientMessage :: C.DhSecretX25519 -> SMP.ClientMsgEnvelope -> AM (SMP.PrivHeader, AgentMsgEnvelope Tail)
+          decryptClientMessage :: C.DhSecretX25519 -> SMP.ClientMsgEnvelope -> AM (SMP.PrivHeader, AgentMsgEnvelope ByteString)
           decryptClientMessage e2eDh SMP.ClientMsgEnvelope {cmNonce, cmEncBody} = do
             clientMsg <- liftEither $ agentCbDecrypt e2eDh cmNonce cmEncBody
-            SMP.ClientMessage privHeader (Tail clientBody) <- parseMessage "5" clientMsg
+            SMP.ClientMessage privHeader clientBody <- parseMessage "5" clientMsg
             agentEnvelope <- parseMessage "6" clientBody
             -- Version check is removed here, because when connecting via v1 contact address the agent still sends v2 message,
             -- to allow duplexHandshake mode, in case the receiving agent was updated to v2 after the address was created.
@@ -4194,7 +4194,7 @@ secureConfirmQueue c nm cData@ConnData {connId, connAgentVersion, pqSupport} rq_
         liftIO $ updateSndMsgHash db connId internalSndId (C.sha256Hash $ buildBytes agentMsgBody)
         let pqEnc = CR.pqSupportToEnc pqSupport
         (encConnInfo, _) <- agentRatchetEncrypt db cData agentMsgBody e2eEncConnInfoLength (Just pqEnc) currentE2EVersion
-        pure . buildBytes $ smpEncode AgentConfirmation {agentVersion = connAgentVersion, e2eEncryption_, encConnInfo = TailBuilder encConnInfo}
+        pure . buildBytes $ smpEncode AgentConfirmation {agentVersion = connAgentVersion, e2eEncryption_, encConnInfo}
 
 agentSecureSndQueue :: AgentClient -> NetworkRequestMode -> ConnData -> SndQueue -> AM SndQueueSecured
 agentSecureSndQueue c nm ConnData {connAgentVersion} sq@SndQueue {queueMode, status}
@@ -4231,7 +4231,7 @@ storeConfirmation c cmdId_ cData@ConnData {connId, pqSupport, connAgentVersion =
         internalHash = C.sha256Hash $ buildBytes agentMsgStr
         pqEnc = CR.pqSupportToEnc pqSupport
     (encConnInfo, pqEncryption) <- agentRatchetEncrypt db cData agentMsgStr e2eEncConnInfoLength (Just pqEnc) currentE2EVersion
-    let msgBody = buildBytes $ smpEncode AgentConfirmation {agentVersion = v, e2eEncryption_, encConnInfo = TailBuilder encConnInfo}
+    let msgBody = buildBytes $ smpEncode AgentConfirmation {agentVersion = v, e2eEncryption_, encConnInfo}
         msgType = agentMessageType agentMsg
         msgData = SndMsgData {internalId, internalSndId, internalTs, msgType, msgBody, pqEncryption, msgFlags = SMP.MsgFlags {notification = True}, internalHash, prevMsgHash, sndMsgPrepData_ = Nothing}
     liftIO $ createSndMsg db connId msgData
@@ -4250,7 +4250,7 @@ storeRatchetKey db sq@SndQueue {connId} agentVersion e2eEncryption answeredKeyHa
   let agentMsg = AgentRatchetInfo RatchetInfo {answeredKeyHash = answeredKeyHash_}
       agentMsgStr = buildBytes $ smpEncode agentMsg
       internalHash = C.sha256Hash agentMsgStr
-  let msgBody = buildBytes $ smpEncode AgentRatchetKey {agentVersion, e2eEncryption, info = Tail agentMsgStr}
+  let msgBody = buildBytes $ smpEncode AgentRatchetKey {agentVersion, e2eEncryption, info = agentMsgStr}
       msgType = agentMessageType agentMsg
       -- this message is e2e encrypted with queue key, not with double ratchet
       msgData = SndMsgData {internalId, internalSndId, internalTs, msgType, msgBody, pqEncryption = PQEncOff, msgFlags = SMP.MsgFlags {notification = True}, internalHash, prevMsgHash, sndMsgPrepData_ = Nothing}

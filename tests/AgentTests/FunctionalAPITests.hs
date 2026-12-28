@@ -1060,8 +1060,8 @@ testConfirmationWithSenderKey = withAgent 1 agentCfg initAgentServers testDB $ \
   (sndKey, _) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
   (dhKey, dhPrivKey) <- atomically $ C.generateKeyPair g
   nonce <- atomically $ C.randomCbNonce g
-  let conf = AgentConfirmation {agentVersion = currentSMPAgentVersion, e2eEncryption_ = Nothing, encConnInfo = Tail ""}
-  Right encBody <- pure $ C.cbEncrypt (C.dh' dhPublicKey dhPrivKey) nonce (smpEncode . SMP.ClientMessage (SMP.PHConfirmation sndKey) . TailBuilder $ smpEncode conf) SMP.e2eEncConfirmationLength
+  let conf = AgentConfirmation {agentVersion = currentSMPAgentVersion, e2eEncryption_ = Nothing, encConnInfo = B.empty}
+  Right encBody <- pure $ C.cbEncrypt (C.dh' dhPublicKey dhPrivKey) nonce (smpEncode . SMP.ClientMessage (SMP.PHConfirmation sndKey) $ smpEncode conf) SMP.e2eEncConfirmationLength
   let msg = buildBytes . smpEncode $ SMP.ClientMsgEnvelope (SMP.PubHeader SMP.currentSMPClientVersion (Just dhKey)) nonce encBody
   ts <- getCurrentTime
   smp <- either (fail . show) pure =<< getProtocolClient g NRMInteractive (1, testSMPServer, Nothing) defaultSMPClientConfig [] Nothing ts (\_ -> pure ())
@@ -1286,8 +1286,8 @@ testContactRequestZeroSecret ps = withSmpServer ps $ withAgentClients2 $ \alice 
   (_, pk) <- atomically $ C.generateKeyPair g
   nonce <- atomically $ C.randomCbNonce g
   let k = C.PublicKeyX25519 . throwCryptoError . X25519.publicKey $ B.replicate 32 '\0'
-      inv = AgentInvitation {agentVersion = currentSMPAgentVersion, connReq = cReq, connInfo = Tail "bob's connInfo"}
-  Right encBody <- pure $ C.cbEncrypt (C.dh' k pk) nonce (smpEncode . SMP.ClientMessage SMP.PHEmpty . TailBuilder $ smpEncode inv) SMP.e2eEncConfirmationLength
+      inv = AgentInvitation {agentVersion = currentSMPAgentVersion, connReq = cReq, connInfo = "bob's connInfo" :: ByteString}
+  Right encBody <- pure $ C.cbEncrypt (C.dh' k pk) nonce (smpEncode . SMP.ClientMessage SMP.PHEmpty $ smpEncode inv) SMP.e2eEncConfirmationLength
   let msg = buildBytes . smpEncode $ SMP.ClientMsgEnvelope (SMP.PubHeader SMP.currentSMPClientVersion (Just k)) nonce encBody
   ts <- getCurrentTime
   smp <- either (fail . show) pure =<< getProtocolClient g NRMInteractive (1, testSMPServer, Nothing) defaultSMPClientConfig [] Nothing ts (\_ -> pure ())
@@ -3232,7 +3232,7 @@ testRatchetSyncReplayedKey ps = withAgentClients2 $ \alice bob -> do
     get alice =##> ratchetSyncP bobId RSOk
     get bob2 =##> ratchetSyncP aliceId RSOk
     withTransaction (store $ agentEnv alice) $ \db -> deleteRatchetKeyHashesExpired db 0 100
-    let keyMsg = AgentRatchetKey {agentVersion = currentSMPAgentVersion, e2eEncryption = CR.mkRcvE2ERatchetParams CR.currentE2EEncryptVersion pks, info = Tail ""}
+    let keyMsg = AgentRatchetKey {agentVersion = currentSMPAgentVersion, e2eEncryption = CR.mkRcvE2ERatchetParams CR.currentE2EEncryptVersion pks, info = B.empty}
     Right _ <- runReaderT (runExceptT . sendAgentMessage bob2 sq SMP.noMsgFlags $ smpEncode keyMsg) (agentEnv bob2)
     runRight_ $ exchangeGreetingsMsgIds alice bobId 10 bob2 aliceId 7
   disposeAgentClient bob2

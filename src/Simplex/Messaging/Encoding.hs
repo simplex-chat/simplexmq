@@ -10,7 +10,6 @@
 module Simplex.Messaging.Encoding
   ( Encoding (..),
     Tail (..),
-    TailBuilder (..),
     Large (..),
     LargeBuilder (..),
     EncList (..),
@@ -142,20 +141,18 @@ instance Encoding a => Encoding (Maybe a) where
       _ -> fail "invalid Maybe tag"
   {-# INLINE smpP #-}
 
-newtype Tail = Tail {unTail :: ByteString}
+newtype Tail a = Tail {unTail :: a}
 
-instance Encoding Tail where
+instance Encoding (Tail ByteString) where
   smpEncode = BB.bytes . unTail
   {-# INLINE smpEncode #-}
   smpP = Tail <$> A.takeByteString
   {-# INLINE smpP #-}
 
-newtype TailBuilder = TailBuilder SizedBuilder
-
-instance Encoding TailBuilder where
-  smpEncode (TailBuilder b) = b
+instance Encoding (Tail SizedBuilder) where
+  smpEncode = unTail
   {-# INLINE smpEncode #-}
-  smpP = TailBuilder . BB.bytes <$> A.takeByteString
+  smpP = Tail . BB.bytes <$> A.takeByteString
   {-# INLINE smpP #-}
 
 -- newtype for encoding/decoding ByteStrings over 255 bytes with 2-bytes length prefix

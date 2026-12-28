@@ -3,6 +3,7 @@
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
@@ -894,37 +895,37 @@ data AgentMsgEnvelope b
       }
   deriving (Show)
 
-instance Encoding b => Encoding (AgentMsgEnvelope b) where
+instance Encoding (Tail b) => Encoding (AgentMsgEnvelope b) where
   smpEncode = \case
     AgentConfirmation {agentVersion, e2eEncryption_, encConnInfo} ->
-      smpEncode (agentVersion, 'C', e2eEncryption_, encConnInfo)
+      smpEncode (agentVersion, 'C', e2eEncryption_, Tail encConnInfo)
     AgentMsgEnvelope {agentVersion, encAgentMessage} ->
-      smpEncode (agentVersion, 'M', encAgentMessage)
+      smpEncode (agentVersion, 'M', Tail encAgentMessage)
     AgentInvitation {agentVersion, connReq, connInfo} ->
-      smpEncode (agentVersion, 'I') <> largePrefixed (strEncode connReq) <> smpEncode connInfo
+      smpEncode (agentVersion, 'I') <> largePrefixed (strEncode connReq) <> smpEncode (Tail connInfo)
     AgentContactRequest {agentVersion, e2eSndParams, ratchetKeyId, encConnInfo} ->
-      smpEncode (agentVersion, 'A', e2eSndParams, ratchetKeyId, encConnInfo)
+      smpEncode (agentVersion, 'A', e2eSndParams, ratchetKeyId, Tail encConnInfo)
     AgentRatchetKey {agentVersion, e2eEncryption, info} ->
-      smpEncode (agentVersion, 'R', e2eEncryption, info)
+      smpEncode (agentVersion, 'R', e2eEncryption, Tail info)
   smpP = do
     agentVersion <- smpP
     smpP >>= \case
       'C' -> do
-        (e2eEncryption_, encConnInfo) <- smpP
+        (e2eEncryption_, Tail encConnInfo) <- smpP
         pure AgentConfirmation {agentVersion, e2eEncryption_, encConnInfo}
       'M' -> do
-        encAgentMessage <- smpP
+        Tail encAgentMessage <- smpP
         pure AgentMsgEnvelope {agentVersion, encAgentMessage}
       'I' -> do
         connReq <- strDecode . unLarge <$?> smpP
-        connInfo <- smpP
+        Tail connInfo <- smpP
         pure AgentInvitation {agentVersion, connReq, connInfo}
       'A' -> do
-        (e2eSndParams, ratchetKeyId, encConnInfo) <- smpP
+        (e2eSndParams, ratchetKeyId, Tail encConnInfo) <- smpP
         pure AgentContactRequest {agentVersion, e2eSndParams, ratchetKeyId, encConnInfo}
       'R' -> do
         e2eEncryption <- smpP
-        info <- smpP
+        Tail info <- smpP
         pure AgentRatchetKey {agentVersion, e2eEncryption, info}
       _ -> fail "bad AgentMsgEnvelope"
 

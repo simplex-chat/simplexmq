@@ -162,9 +162,9 @@ encodingTests = modifyMaxSuccess (const 1000) $ do
           expected = "prefix" <> U.encode s <> s <> B.replicate 20000 '#'
       buildBytes b `shouldBe` expected
       LB.toStrict (toLazyByteString $ toBuilder b) `shouldBe` expected
-    it "should parse TailBuilder as the bytes it encodes" . property $ \(ws :: [Word8]) ->
+    it "should parse the Tail of a builder as the bytes it encodes" . property $ \(ws :: [Word8]) ->
       let s = B.pack $ map w2c ws
-       in ((\(TailBuilder b) -> buildBytes b) <$> smpDecode (buildBytes . smpEncode . TailBuilder $ BB.bytes s)) == Right s
+       in ((\(Tail b) -> buildBytes b) <$> smpDecode (buildBytes . smpEncode . Tail $ BB.bytes s)) == Right s
   describe "Encoding transport hosts" $ do
     describe "domain name hosts" $ do
       it "should encode / decode domain name" $ THDomainName "smp.simplex.im" #==# "smp.simplex.im"
@@ -354,7 +354,7 @@ encodingFixtures = do
       ("tuple 5", bin ('a', True, testBytes 3, int64, Just 'b')),
       ("tuple 6", bin ('a', True, testBytes 3, int64, Just 'b', Large "large")),
       ("tuple 7", bin ('a', True, testBytes 3, int64, Just 'b', Large "large", 'c')),
-      ("tuple 8", bin ('a', True, testBytes 3, int64, Just 'b', Large "large", 'c', Tail "tail")),
+      ("tuple 8", bin ('a', True, testBytes 3, int64, Just 'b', Large "large", 'c', Tail ("tail" :: ByteString))),
       ("smpEncodeList", buildBytes $ smpEncodeList ["a" :: ByteString, "bc"]),
       ("pad 0", padded 0),
       ("pad 98", padded 98),
@@ -368,8 +368,8 @@ encodingFixtures = do
       ("cbEncryptMaxLenBS 16", maxLenEncrypted 16),
       ("cbEncryptMaxLenBS 17", maxLenEncrypted 17),
       ("cbAuthenticate", let C.CbAuthenticator s = C.cbAuthenticate dhPub dhPriv nonce (testBytes 50) in s),
-      ("ClientMessage PHEmpty", bin . SMP.ClientMessage SMP.PHEmpty . Tail $ testBytes 50),
-      ("ClientMessage PHConfirmation", bin . SMP.ClientMessage (SMP.PHConfirmation authPub) . TailBuilder . BB.bytes $ testBytes 50),
+      ("ClientMessage PHEmpty", bin . SMP.ClientMessage SMP.PHEmpty $ testBytes 50),
+      ("ClientMessage PHConfirmation", bin . SMP.ClientMessage (SMP.PHConfirmation authPub) . BB.bytes $ testBytes 50),
       ("ClientMsgEnvelope", bin . SMP.ClientMsgEnvelope (SMP.PubHeader SMP.currentSMPClientVersion $ Just dhPub) nonce $ testBytes 50),
       ("tEncodeBatch1", buildBytes $ SMP.tEncodeBatch1 True (Nothing, transmissionBuilder True SMP.OK)),
       ("IV", bin . C.IV $ testBytes 16),
@@ -389,11 +389,11 @@ encodingFixtures = do
       ("AgentConnInfoReply", bin . AP.AgentConnInfoReply (queueInfo AP.SMPQueueInfo SMP.currentSMPClientVersion :| []) $ testBytes 100),
       ("AgentRejection", bin . AP.AgentRejection $ testBytes 20),
       ("AgentServiceResponse", bin . AP.AgentServiceResponse $ testBytes 20),
-      ("AgentMsgEnvelope", bin . AP.AgentMsgEnvelope AP.currentSMPAgentVersion . TailBuilder . BB.bytes $ testBytes 15000),
-      ("AgentConfirmation", bin . AP.AgentConfirmation AP.currentSMPAgentVersion Nothing . Tail $ testBytes 1000),
-      ("AgentInvitation", bin . AP.AgentInvitation AP.currentSMPAgentVersion invReq . Tail $ testBytes 100),
-      ("AgentContactRequest", bin . AP.AgentContactRequest AP.currentSMPAgentVersion (CR.AE2ERatchetParams CR.SRKSProposed e2eParams) ratchetKeyId . Tail $ testBytes 100),
-      ("AgentRatchetKey", bin . AP.AgentRatchetKey AP.currentSMPAgentVersion e2eParams . Tail $ testBytes 100),
+      ("AgentMsgEnvelope", bin . AP.AgentMsgEnvelope AP.currentSMPAgentVersion . BB.bytes $ testBytes 15000),
+      ("AgentConfirmation", bin . AP.AgentConfirmation AP.currentSMPAgentVersion Nothing $ testBytes 1000),
+      ("AgentInvitation", bin . AP.AgentInvitation AP.currentSMPAgentVersion invReq $ testBytes 100),
+      ("AgentContactRequest", bin . AP.AgentContactRequest AP.currentSMPAgentVersion (CR.AE2ERatchetParams CR.SRKSProposed e2eParams) ratchetKeyId $ testBytes 100),
+      ("AgentRatchetKey", bin . AP.AgentRatchetKey AP.currentSMPAgentVersion e2eParams $ testBytes 100),
       ("OwnerAuth", bin ownerAuth),
       ("ContactLinkData", bin $ AP.ContactLinkData AP.supportedSMPAgentVRange contactData),
       ("KEMPublicKey", bin kemPub),

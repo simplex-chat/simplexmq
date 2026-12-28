@@ -943,7 +943,7 @@ instance Encoding NMsgMeta where
     smpEncode (msgId, msgTs)
   smpP = do
     -- Tail here is to allow extension in the future clients/servers
-    (msgId, msgTs, Tail _) <- smpP
+    (msgId, msgTs, Tail (_ :: ByteString)) <- smpP
     pure NMsgMeta {msgId, msgTs}
 
 -- it must be data for correct JSON encoding
@@ -1184,9 +1184,9 @@ instance Encoding PrivHeader where
       '_' -> pure PHEmpty
       _ -> fail "invalid PrivHeader"
 
-instance Encoding b => Encoding (ClientMessage b) where
-  smpEncode (ClientMessage h msg) = smpEncode h <> smpEncode msg
-  smpP = ClientMessage <$> smpP <*> smpP
+instance Encoding (Tail b) => Encoding (ClientMessage b) where
+  smpEncode (ClientMessage h msg) = smpEncode h <> smpEncode (Tail msg)
+  smpP = ClientMessage <$> smpP <*> (unTail <$> smpP)
 
 type SMPServer = ProtocolServer 'PSMP
 

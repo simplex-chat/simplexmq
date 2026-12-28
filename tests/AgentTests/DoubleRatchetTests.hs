@@ -640,24 +640,24 @@ encryptV70 (_, rc@Ratchet {rcVersion = RatchetVersions {current}, rcDHRs, rcPN, 
         Right (_ :: VersionE2E, iv, _ :: C.AuthTag, Large _) <- pure $ smpDecode msgEncHeader
         (tag, hdr) <- C.encryptAEAD rcHKs iv 88 msgRcAD $ smpEncode (maxSupported, C.publicKey rcDHRs, rcPN, rcNs)
         let emHeader = buildBytes $ smpEncode (current, iv, tag) <> smpEncode hdr
-        Right (Large _, emAuthTag :: C.AuthTag, Tail emBody) <- smpDecode . buildBytes <$> rcEncryptMsg (mek {msgEncHeader = emHeader} :: MsgEncryptKey a) paddedMsgLen (BB.bytes msg)
+        Right (Large _, emAuthTag :: C.AuthTag, Tail (emBody :: ByteString)) <- smpDecode . buildBytes <$> rcEncryptMsg (mek {msgEncHeader = emHeader} :: MsgEncryptKey a) paddedMsgLen (BB.bytes msg)
         pure . buildBytes $ smpEncode (emHeader, emAuthTag, Tail emBody)
   pure (msg', rc', SMDNoChange)
 
 decryptV70 :: forall a. (AlgorithmI a, DhAlgorithm a) => (TVar ChaChaDRG, Ratchet a, SkippedMsgKeys) -> ByteString -> IO (Either CryptoError (Either CryptoError ByteString, Ratchet a, SkippedMsgDiff))
 decryptV70 st@(_, Ratchet {rcAD = Str ad, rcRcv, rcNHKr}, smks) msg = do
-  Right (Large emHeader, _ :: C.AuthTag, Tail _) <- pure $ smpDecode msg
+  Right (Large emHeader, _ :: C.AuthTag, Tail (_ :: ByteString)) <- pure $ smpDecode msg
   Right (v, iv, tag, Large body) <- pure $ smpDecode emHeader
   let hks = maybe [] (\RcvRatchet {rcHKr} -> [rcHKr]) rcRcv <> [rcNHKr] <> M.keys smks
   forM_ hks $ \hk -> do
     hdr_ <- runExceptT $ C.decryptAEAD hk iv ad body tag
-    forM_ hdr_ $ \hdr -> msgHeaderV70 @a v hdr `shouldBe` ((\(h, Tail _) -> h) <$> smpDecode hdr)
+    forM_ hdr_ $ \hdr -> msgHeaderV70 @a v hdr `shouldBe` ((\(h, Tail (_ :: ByteString)) -> h) <$> smpDecode hdr)
   decrypt_ st msg
 
 msgHeaderV70 :: AlgorithmI a => VersionE2E -> ByteString -> Either String (MsgHeader a)
 msgHeaderV70 v hdr
-  | v >= VersionE2E 3 = (\(h, Tail _) -> h) <$> smpDecode hdr
-  | otherwise = (\(msgMaxVersion, msgDHRs, msgPN, msgNs, Tail _) -> MsgHeader {msgMaxVersion, msgDHRs, msgKEM = Nothing, msgPN, msgNs}) <$> smpDecode hdr
+  | v >= VersionE2E 3 = (\(h, Tail (_ :: ByteString)) -> h) <$> smpDecode hdr
+  | otherwise = (\(msgMaxVersion, msgDHRs, msgPN, msgNs, Tail (_ :: ByteString)) -> MsgHeader {msgMaxVersion, msgDHRs, msgKEM = Nothing, msgPN, msgNs}) <$> smpDecode hdr
 
 encryptV710 :: forall a. AlgorithmI a => (TVar ChaChaDRG, Ratchet a, SkippedMsgKeys) -> ByteString -> IO (Either CryptoError (ByteString, Ratchet a, SkippedMsgDiff))
 encryptV710 (_, rc@Ratchet {rcVersion = RatchetVersions {current}}, _) msg = runExceptT $ do
