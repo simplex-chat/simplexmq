@@ -6,6 +6,7 @@ module Simplex.Messaging.Server.Control
     ControlProtocol (..),
   ) where
 
+import Control.Applicative ((<|>))
 import qualified Data.Attoparsec.ByteString.Char8 as A
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Protocol (BasicAuth, BlockingInfo, SenderId)
@@ -28,6 +29,7 @@ data ControlProtocol
   | CPStatus SenderId
   | CPBlock SenderId BlockingInfo
   | CPUnblock SenderId
+  | CPReports Bool
   | CPSave
   | CPHelp
   | CPQuit
@@ -49,6 +51,7 @@ instance StrEncoding ControlProtocol where
     CPStatus sId -> "status " <> strEncode sId
     CPBlock sId info -> "block " <> strEncode sId <> " " <> strEncode info
     CPUnblock sId -> "unblock " <> strEncode sId
+    CPReports accept -> "reports " <> if accept then "on" else "off"
     CPSave -> "save"
     CPHelp -> "help"
     CPQuit -> "quit"
@@ -69,6 +72,7 @@ instance StrEncoding ControlProtocol where
       "status" -> CPStatus <$> _strP
       "block" -> CPBlock <$> _strP <*> _strP
       "unblock" -> CPUnblock <$> _strP
+      "reports" -> CPReports <$> (A.space *> (True <$ "on" <|> False <$ "off"))
       "save" -> pure CPSave
       "help" -> pure CPHelp
       "quit" -> pure CPQuit
