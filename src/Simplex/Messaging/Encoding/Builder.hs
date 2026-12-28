@@ -50,8 +50,7 @@ import Data.Text.Foreign (lengthWord8)
 import Data.Word (Word16, Word32, Word64, Word8)
 import Foreign.Marshal.Utils (copyBytes, fillBytes)
 import Foreign.Ptr (plusPtr)
-import GHC.CString (unpackCString#, unpackFoldrCString#)
-import GHC.Exts (Int (I#), build, cstringLength#)
+import GHC.Exts (Int (I#), build, cstringLength#, unpackCString#, unpackFoldrCString#)
 
 data SizedBuilder = SizedBuilder Int Builder
 
