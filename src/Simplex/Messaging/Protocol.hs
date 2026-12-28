@@ -2396,7 +2396,7 @@ batchTransmissions_ bSize = addBatch . foldr addTransmission ([], 0, 0, [], [])
     addBatch :: ([TransportBatch r], Int, Int, [SizedBuilder], [r]) -> [TransportBatch r]
     addBatch (bs, _len, n, ss, rs) = if n == 0 then bs else TBTransmissions b n rs : bs
       where
-        b = BB.word8 (fromIntegral n) <> mconcat ss
+        b = lenEncode n <> mconcat ss
 
 tEncode :: Bool -> SentRawTransmission -> SizedBuilder
 tEncode serviceAuth (auth, t) = tEncodeAuth serviceAuth auth <> t
@@ -2407,7 +2407,7 @@ tEncodeForBatch serviceAuth = largePrefixed . tEncode serviceAuth
 {-# INLINE tEncodeForBatch #-}
 
 tEncodeBatch1 :: Bool -> SentRawTransmission -> SizedBuilder
-tEncodeBatch1 serviceAuth t = BB.word8 1 <> tEncodeForBatch serviceAuth t
+tEncodeBatch1 serviceAuth t = lenEncode 1 <> tEncodeForBatch serviceAuth t
 {-# INLINE tEncodeBatch1 #-}
 
 -- tForAuth is lazy to avoid computing it when there is no key to sign

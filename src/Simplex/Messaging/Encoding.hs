@@ -16,6 +16,7 @@ module Simplex.Messaging.Encoding
     _smpP,
     smpEncodeList,
     smpListP,
+    lenEncode,
     lenPrefixed,
     largePrefixed,
     SizedBuilder,
@@ -108,23 +109,27 @@ w32P = fromIntegral <$> smpP @Word32
 
 -- ByteStrings are assumed no longer than 255 bytes
 instance Encoding ByteString where
-  smpEncode = lenPrefixed . BB.bytes
+  smpEncode s = lenEncode (B.length s) <> BB.bytes s
   {-# INLINE smpEncode #-}
   smpP = A.take =<< lenP
   {-# INLINE smpP #-}
 
 instance Encoding ShortByteString where
-  smpEncode = lenPrefixed . BB.shortBytes
+  smpEncode s = lenEncode (SB.length s) <> BB.shortBytes s
   {-# INLINE smpEncode #-}
   smpP = smpP >>= \s -> pure $! SB.toShort s
   {-# INLINE smpP #-}
+
+lenEncode :: Int -> SizedBuilder
+lenEncode = BB.word8 . fromIntegral
+{-# INLINE lenEncode #-}
 
 lenP :: Parser Int
 lenP = fromIntegral . c2w <$> A.anyChar
 {-# INLINE lenP #-}
 
 lenPrefixed :: SizedBuilder -> SizedBuilder
-lenPrefixed b = BB.word8 (fromIntegral $ builderLength b) <> b
+lenPrefixed b = lenEncode (builderLength b) <> b
 {-# INLINE lenPrefixed #-}
 
 largePrefixed :: SizedBuilder -> SizedBuilder
@@ -185,7 +190,7 @@ _smpP = A.space *> smpP
 
 -- lists encode/parse as a sequence of items prefixed with list length (as 1 byte)
 smpEncodeList :: Encoding a => [a] -> SizedBuilder
-smpEncodeList xs = BB.word8 (fromIntegral $ length xs) <> foldMap smpEncode xs
+smpEncodeList xs = lenEncode (length xs) <> foldMap smpEncode xs
 
 smpListP :: Encoding a => Parser [a]
 smpListP = (`A.count` smpP) =<< lenP
