@@ -236,7 +236,7 @@ testStatementResetAfterError :: SpecWith (DBStore, DBStore)
 testStatementResetAfterError =
   it "should reset a statement after a failed use, so that it can be used again and keeps no read lock" $ \(s1, s2) -> do
     let q = "SELECT user_id FROM users WHERE user_id > ?"
-    withConnection s1 (\db -> DB.query db q (Only (0 :: Int)) :: IO [Only T.Text])
+    withConnection s1 (\db -> DB.query db q (Only (0 :: Int)) :: IO [Only ByteString])
       `shouldThrow` (\(_ :: SQL.ResultError) -> True)
     withTransaction s2 (`DB.execute_` "INSERT INTO users (user_id) VALUES (2)")
     withConnection s1 (\db -> DB.query db q (Only (0 :: Int))) `shouldReturn` [Only (1 :: Int), Only 2]
