@@ -107,7 +107,7 @@ import Simplex.Messaging.Server.Web (render)
 import Simplex.Messaging.SystemTime
 import Simplex.Messaging.TMap (TMap)
 import qualified Simplex.Messaging.TMap as TM
-import Simplex.Messaging.Util (bshow, catchOwn', eitherToMaybe, safeDecodeUtf8, tshow, ($>>=))
+import Simplex.Messaging.Util (bshow, catchOwn', eitherToMaybe, ifM, safeDecodeUtf8, tshow, ($>>=))
 import System.Timeout (timeout)
 
 data ReportsWeb = ReportsWeb
@@ -315,7 +315,7 @@ blockedPostLink = "https://simplex.chat/blog/20250114-simplex-network-large-grou
 
 reportsMiddleware :: MsgStoreClass s => ReportsWeb -> Env s -> Middleware
 reportsMiddleware w env app req respond = case pathInfo req of
-  ["report"] -> respond =<< reportRoute w env req
+  ["report"] -> ifM (readTVarIO $ reportsAccepted env) (respond =<< reportRoute w env req) (app req respond)
   ["admin"] | adminAllowed w req -> do
     started <- atomically $ tryReadTMVar $ serverStarted w
     respond =<< if started == Just True then adminRoute w env req else pure serverStarting

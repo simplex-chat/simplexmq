@@ -58,6 +58,17 @@ if [ ! -f "${confd}/smp-server.ini" ]; then
       ;;
   esac
 
+  case "${REPORTS}" in
+    on|off)
+      set -- "$@" --accept-reports "${REPORTS}"
+      ;;
+
+    *)
+      printf 'Please specify $REPORTS environment variable: on or off.\n'
+      exit 1
+      ;;
+  esac
+
   # And init certificates and configs
   smp-server init --yes \
                   --store-log \

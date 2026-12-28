@@ -117,10 +117,11 @@ On Linux, you can deploy smp and xftp server using Docker. This will download im
 
    - `smp-server`
 
-     You must change **your_ip_or_domain**. `-e "pass=password"` is optional variable to password-protect your `smp` server:
+     You must change **your_ip_or_domain**. `-e "REPORTS=on"` or `-e "REPORTS=off"` is required at the first start: it sets whether the server accepts reports about links on the page `/report`. `-e "pass=password"` is optional variable to password-protect your `smp` server:
      ```sh
      docker run -d \
          -e "ADDR=your_ip_or_domain" \
+         -e "REPORTS=on" \
          -e "PASS=password" \
          -p 5223:5223 \
          -v $HOME/simplex/smp/config:/etc/opt/simplex:z \
@@ -188,10 +189,11 @@ On Linux, you can build smp server using Docker.
 
    - `smp-server`
 
-     You must change **your_ip_or_domain**. `-e "pass=password"` is optional variable to password-protect your `smp` server:
+     You must change **your_ip_or_domain**. `-e "REPORTS=on"` or `-e "REPORTS=off"` is required at the first start: it sets whether the server accepts reports about links on the page `/report`. `-e "pass=password"` is optional variable to password-protect your `smp` server:
      ```sh
      docker run -d \
          -e "ADDR=your_ip_or_domain" \
+         -e "REPORTS=on" \
          -e "PASS=password" \
          -p 5223:5223 \
          -v $HOME/simplex/smp/config:/etc/opt/simplex:z \

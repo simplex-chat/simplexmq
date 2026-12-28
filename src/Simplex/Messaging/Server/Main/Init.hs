@@ -67,6 +67,7 @@ data InitOptions = InitOptions
     hostingCountry :: Maybe Text,
     webStaticPath :: Maybe FilePath,
     disableWeb :: Bool,
+    acceptReports :: Maybe Bool,
     scripted :: Bool
   }
   deriving (Show)
@@ -74,8 +75,8 @@ data InitOptions = InitOptions
 data ServerPassword = ServerPassword BasicAuth | SPRandom
   deriving (Show)
 
-iniFileContent :: FilePath -> FilePath -> InitOptions -> HostName -> Maybe BasicAuth -> Maybe (Text, Text) -> Text
-iniFileContent cfgPath logPath opts host basicAuth controlPortPwds =
+iniFileContent :: FilePath -> FilePath -> InitOptions -> Bool -> HostName -> Maybe BasicAuth -> Maybe (Text, Text) -> Text
+iniFileContent cfgPath logPath opts reports host basicAuth controlPortPwds =
   informationIniContent opts
     <> "[STORE_LOG]\n\
         \# The server uses memory or PostgreSQL database for persisting queue records.\n\
@@ -196,8 +197,10 @@ iniFileContent cfgPath logPath opts host basicAuth controlPortPwds =
     <> (webDisabled <> "https = 443\n")
     <> (webDisabled <> "cert = " <> T.pack httpsCertFile <> "\n")
     <> (webDisabled <> "key = " <> T.pack httpsKeyFile <> "\n\n")
+    <> "# Accept reports about links on the page /report: on or off.\n\
+        \# Reports are accepted when this setting is missing.\n"
+    <> ("accept_reports = " <> onOff reports <> "\n\n")
     <> "# Password of the page /admin to review reports about links (16 characters or more).\n\
-        \# Reports are accepted on the page /report also without it.\n\
         \# admin_password =\n\
         \# Token in the address of this page, /admin?token=... (16 characters or more: letters, digits, - and _).\n\
         \# With it, /admin without the token is answered as a page that does not exist.\n\
