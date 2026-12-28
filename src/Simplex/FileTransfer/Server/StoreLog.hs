@@ -141,11 +141,11 @@ writeFileStore s STMFileStore {files, recipients} = do
       logAddFile s senderId fileInfo createdAt expiresAt status
       (rcpErrs, rcps) <- M.mapEither getRcp . M.fromSet id <$> readTVarIO recipientIds
       mapM_ (logAddRecipients s senderId) $ L.nonEmpty $ M.elems rcps
-      mapM_ (B.putStrLn . ("Error storing log: " <>)) rcpErrs
+      mapM_ (putStrLn . ("Error storing log: " <>)) rcpErrs
       readTVarIO filePath >>= mapM_ (logPutFile s senderId)
       where
         getRcp rId = case M.lookup rId allRcps of
           Just (sndId, rKey)
             | sndId == senderId -> Right $ FileRecipient rId rKey
-            | otherwise -> Left . buildBytes $ "sender ID for recipient ID " <> bshow rId <> " does not match FileRec"
-          Nothing -> Left . buildBytes $ "recipient ID " <> bshow rId <> " not found"
+            | otherwise -> Left $ "sender ID for recipient ID " <> show rId <> " does not match FileRec"
+          Nothing -> Left $ "recipient ID " <> show rId <> " not found"

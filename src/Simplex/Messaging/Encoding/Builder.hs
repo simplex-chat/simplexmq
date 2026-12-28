@@ -1,3 +1,5 @@
+{-# LANGUAGE MagicHash #-}
+
 module Simplex.Messaging.Encoding.Builder
   ( SizedBuilder,
     builderLength,
@@ -13,6 +15,11 @@ module Simplex.Messaging.Encoding.Builder
     word16,
     word32,
     int64,
+    word8Dec,
+    word16Dec,
+    word32Dec,
+    intDec,
+    int64Dec,
     fill,
     base64Url,
     joinWith,
@@ -27,7 +34,7 @@ import qualified Data.ByteString.Base64.URL as U
 import Data.ByteString.Builder (Builder)
 import qualified Data.ByteString.Builder as BLD
 import Data.ByteString.Builder.Extra (byteStringCopy, lazyByteStringCopy, toLazyByteStringWith, untrimmedStrategy)
-import Data.ByteString.Builder.Prim (primBounded)
+import Data.ByteString.Builder.Prim (cstring, primBounded)
 import Data.ByteString.Builder.Prim.Internal (boundedPrim)
 import Data.ByteString.Internal (c2w)
 import qualified Data.ByteString.Lazy as LB
@@ -40,9 +47,11 @@ import Data.String (IsString (..))
 import Data.Text (Text)
 import Data.Text.Encoding (encodeUtf8Builder)
 import Data.Text.Foreign (lengthWord8)
-import Data.Word (Word16, Word32, Word8)
+import Data.Word (Word16, Word32, Word64, Word8)
 import Foreign.Marshal.Utils (copyBytes, fillBytes)
 import Foreign.Ptr (plusPtr)
+import GHC.CString (unpackCString#, unpackFoldrCString#)
+import GHC.Exts (Int (I#), build, cstringLength#)
 
 data SizedBuilder = SizedBuilder Int Builder
 
@@ -63,8 +72,19 @@ instance Monoid SizedBuilder where
   {-# INLINE mempty #-}
 
 instance IsString SizedBuilder where
-  fromString s = SizedBuilder (length s) (BLD.string8 s)
+  fromString = string8
   {-# INLINE fromString #-}
+
+string8 :: String -> SizedBuilder
+string8 s = SizedBuilder (length s) (BLD.string8 s)
+{-# INLINE [1] string8 #-}
+
+{-# RULES
+"SizedBuilder string8/unpackCString#" [~1] forall a.
+  string8 (unpackCString# a) = SizedBuilder (I# (cstringLength# a)) (cstring a)
+"SizedBuilder string8/unpackFoldrCString#" [~1] forall a.
+  string8 (build (unpackFoldrCString# a)) = SizedBuilder (I# (cstringLength# a)) (cstring a)
+  #-}
 
 buildBytes :: SizedBuilder -> ByteString
 buildBytes (SizedBuilder 0 _) = B.empty
@@ -111,6 +131,38 @@ word32 = SizedBuilder 4 . BLD.word32BE
 int64 :: Int64 -> SizedBuilder
 int64 = SizedBuilder 8 . BLD.int64BE
 {-# INLINE int64 #-}
+
+word8Dec :: Word8 -> SizedBuilder
+word8Dec n = SizedBuilder (decLength $ fromIntegral n) (BLD.word8Dec n)
+{-# INLINE word8Dec #-}
+
+word16Dec :: Word16 -> SizedBuilder
+word16Dec n = SizedBuilder (decLength $ fromIntegral n) (BLD.word16Dec n)
+{-# INLINE word16Dec #-}
+
+word32Dec :: Word32 -> SizedBuilder
+word32Dec n = SizedBuilder (decLength $ fromIntegral n) (BLD.word32Dec n)
+{-# INLINE word32Dec #-}
+
+intDec :: Int -> SizedBuilder
+intDec n = SizedBuilder (signedDecLength $ fromIntegral n) (BLD.intDec n)
+{-# INLINE intDec #-}
+
+int64Dec :: Int64 -> SizedBuilder
+int64Dec n = SizedBuilder (signedDecLength n) (BLD.int64Dec n)
+{-# INLINE int64Dec #-}
+
+signedDecLength :: Int64 -> Int
+signedDecLength n
+  | n < 0 = 1 + decLength (fromIntegral (negate (n + 1)) + 1)
+  | otherwise = decLength (fromIntegral n)
+
+decLength :: Word64 -> Int
+decLength = go 1
+  where
+    go l n
+      | n < 10 = l
+      | otherwise = go (l + 1) (n `quot` 10)
 
 fill :: Int -> Char -> SizedBuilder
 fill n c = SizedBuilder n' $ primBounded (boundedPrim n' set) (c2w c)

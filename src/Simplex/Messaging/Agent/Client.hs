@@ -963,7 +963,7 @@ newProtocolClient ::
 newProtocolClient c tSess@(userId, srv, entityId_) clients connectClient v =
   tryAllErrors (connectClient v) >>= \case
     Right client -> do
-      logInfo . decodeUtf8 . buildBytes $ "Agent connected to " <> showServer srv <> " (user " <> bshow userId <> maybe "" ((" for entity " <>) . BB.shortBytes) entityId_ <> ")"
+      logInfo . decodeUtf8 . buildBytes $ "Agent connected to " <> showServer srv <> " (user " <> BB.int64Dec userId <> maybe "" ((" for entity " <>) . BB.shortBytes) entityId_ <> ")"
       atomically $ putTMVar (sessionVar v) (Right client)
       liftIO $ nonBlockingWriteTBQueue (subQ c) ("", "", AEvt SAENone $ hostEvent CONNECT client)
       pure client
@@ -1300,7 +1300,7 @@ protocolClientError :: (Show err, Encoding err) => (HostName -> err -> AgentErro
 protocolClientError protocolError_ host = \case
   PCEProtocolError e -> protocolError_ host e
   PCEResponseError e -> BROKER host $ RESPONSE $ B.unpack $ buildBytes $ smpEncode e
-  PCEUnexpectedResponse e -> BROKER host $ UNEXPECTED $ B.unpack e
+  PCEUnexpectedResponse e -> BROKER host $ UNEXPECTED e
   PCEResponseTimeout -> BROKER host TIMEOUT
   PCENetworkError e -> BROKER host $ NETWORK e
   PCEIncompatibleHost -> BROKER host HOST
@@ -1859,7 +1859,7 @@ sendClientBatch_ statCmd errRes action c nm (tSess@(_, srv, _), qs') =
   tryAllErrors' (getSMPServerClient c nm tSess) >>= \case
     Left e -> pure (L.map (,Left e) qs', errRes)
     Right (SMPConnectedClient smp _) -> liftIO $ do
-      logServer' "-->" c srv (bshow (length qs') <> " queues") (BB.bytes statCmd)
+      logServer' "-->" c srv (BB.intDec (length qs') <> " queues") (BB.bytes statCmd)
       first (L.map agentError) <$> action smp qs'
       where
         agentError = second . first $ protocolClientError SMP $ B.unpack (buildBytes $ strEncode srv)
@@ -1937,7 +1937,7 @@ logServer dir c srv = logServer' dir c srv . BB.bytes . logSecret
 
 logServer' :: MonadIO m => SizedBuilder -> AgentClient -> ProtocolServer s -> SizedBuilder -> SizedBuilder -> m ()
 logServer' dir AgentClient {clientId} srv qStr cmdStr =
-  logInfo . decodeUtf8 . buildBytes $ BB.joinWith " " ["A", "(" <> bshow clientId <> ")", dir, showServer srv, ":", qStr, cmdStr]
+  logInfo . decodeUtf8 . buildBytes $ BB.joinWith " " ["A", "(" <> BB.intDec clientId <> ")", dir, showServer srv, ":", qStr, cmdStr]
 
 logSecret :: EntityId -> ByteString
 logSecret = logSecret' . unEntityId
@@ -2191,7 +2191,7 @@ withNtfBatch cmdStr action c NtfToken {ntfServer, ntfPrivKey} subs = do
   tryAllErrors' (getNtfServerClient c NRMBackground tSess) >>= \case
     Left e -> pure $ L.map (\_ -> Left e) subs
     Right ntf -> liftIO $ do
-      logServer' "-->" c ntfServer (bshow (length subs) <> " subscriptions") (BB.bytes cmdStr)
+      logServer' "-->" c ntfServer (BB.intDec (length subs) <> " subscriptions") (BB.bytes cmdStr)
       L.map agentError <$> action ntf ntfPrivKey subs
       where
         agentError = first $ protocolClientError NTF $ B.unpack (buildBytes $ strEncode ntfServer)
@@ -2491,13 +2491,13 @@ withStore_ c transaction = do
     handleDBErrors e = pure $ Left $ case E.fromException e of
       Just (e' :: SQLError) ->
 #if defined(dbPostgres)
-        SEInternal . buildBytes $ bshow e'
+        SEInternal $ show e'
 #else
         let se = SQL.sqlError e'
             busy = se == SQL.ErrorBusy || se == SQL.ErrorLocked
-         in (if busy then SEDatabaseBusy else SEInternal) . buildBytes $ bshow e'
+         in (if busy then SEDatabaseBusy else SEInternal) $ show e'
 #endif
-      Nothing -> SEInternal . buildBytes $ bshow e
+      Nothing -> SEInternal $ show e
 
 unsafeWithStore :: AgentClient -> (DB.Connection -> IO a) -> AM' a
 unsafeWithStore c action = do
@@ -2532,7 +2532,7 @@ storeError = \case
   -- it is used to wrap agent operations when "transaction-like" store access is needed
   -- NOTE: network IO should NOT be used inside AgentStoreMonad
   SEAgentError e -> e
-  SEDatabaseBusy e -> CRITICAL True $ B.unpack e
+  SEDatabaseBusy e -> CRITICAL True e
   e -> INTERNAL $ show e
 
 userServers :: forall p. (ProtocolTypeI p, UserProtocol p) => AgentClient -> TMap UserId (UserServers p)

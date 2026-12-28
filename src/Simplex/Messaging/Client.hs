@@ -475,7 +475,7 @@ clientSocksCredentials NetworkConfig {socksProxy, sessionMode} proxySessTs (user
   where
     sessionUsername =
       B64.encode . C.sha256Hash . buildBytes $
-        bshow userId <> case sessionMode of
+        BB.int64Dec userId <> case sessionMode of
           TSMUser -> ""
           TSMSession -> ":" <> bshow proxySessTs
           TSMServer -> ":" <> bshow proxySessTs <> "@" <> strEncode srv
@@ -766,7 +766,7 @@ isPresetDomain presetDomains = \case
   _ -> False
 
 unexpectedResponse :: Show r => r -> ProtocolClientError err
-unexpectedResponse = PCEUnexpectedResponse . B.pack . take 32 . show
+unexpectedResponse = PCEUnexpectedResponse . take 32 . show
 
 -- | Disconnects client from the server and terminates client threads.
 closeProtocolClient :: ProtocolClient v err msg -> IO ()
@@ -788,7 +788,7 @@ data ProtocolClientError err
     -- e.g. server should respond `IDS` or `ERR` to `NEW` command,
     -- other responses would result in this error.
     -- Forwarded to the agent client as `ERR BROKER UNEXPECTED`.
-    PCEUnexpectedResponse ByteString
+    PCEUnexpectedResponse String
   | -- | Used for TCP connection and command response timeouts.
     -- Forwarded to the agent client as `ERR BROKER TIMEOUT`.
     PCEResponseTimeout
@@ -831,7 +831,7 @@ smpProxyError :: SMPClientError -> ErrorType
 smpProxyError = \case
   PCEProtocolError e -> PROXY $ PROTOCOL e
   PCEResponseError e -> PROXY $ BROKER $ RESPONSE $ B.unpack $ buildBytes $ strEncode e
-  PCEUnexpectedResponse e -> PROXY $ BROKER $ UNEXPECTED $ B.unpack e
+  PCEUnexpectedResponse e -> PROXY $ BROKER $ UNEXPECTED e
   PCEResponseTimeout -> PROXY $ BROKER TIMEOUT
   PCENetworkError e -> PROXY $ BROKER $ NETWORK e
   PCEIncompatibleHost -> PROXY $ BROKER HOST
@@ -1272,7 +1272,7 @@ proxySMPCommand c@ProtocolClient {thParams = proxyThParams, client_ = PClient {c
       _ -> pure . Left $ ProxyUnexpectedResponse $ take 32 $ show r
     Left e -> case e of
       PCEProtocolError e' -> pure . Left $ ProxyProtocolError e'
-      PCEUnexpectedResponse e' -> pure . Left $ ProxyUnexpectedResponse $ B.unpack e'
+      PCEUnexpectedResponse e' -> pure . Left $ ProxyUnexpectedResponse e'
       PCEResponseError e' -> pure . Left $ ProxyResponseError e'
       _ -> throwE e
 

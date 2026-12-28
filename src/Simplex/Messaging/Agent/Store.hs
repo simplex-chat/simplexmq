@@ -91,7 +91,6 @@ module Simplex.Messaging.Agent.Store
 
 import Control.Exception (Exception (..))
 import qualified Data.Attoparsec.ByteString.Char8 as A
-import Data.ByteString.Char8 (ByteString)
 import Data.Int (Int64)
 import Data.Kind (Type)
 import Data.List (find)
@@ -126,7 +125,7 @@ import Simplex.Messaging.Protocol
     VersionSMPC,
   )
 import qualified Simplex.Messaging.Protocol as SMP
-import Simplex.Messaging.Util (AnyError (..), bshow)
+import Simplex.Messaging.Util (AnyError (..))
 
 createStore :: DBOpts -> MigrationConfig -> IO (Either MigrationError DBStore)
 createStore dbOpts = createDBStore dbOpts appMigrations
@@ -793,9 +792,9 @@ type AsyncCmdId = Int64
 -- | Agent store error.
 data StoreError
   = -- | IO exceptions in store actions.
-    SEInternal ByteString
+    SEInternal String
   | -- | Database busy
-    SEDatabaseBusy ByteString
+    SEDatabaseBusy String
   | -- | Failed to generate unique random ID
     SEUniqueID
   | -- | User ID not found
@@ -842,9 +841,9 @@ data StoreError
   deriving (Eq, Show, Exception)
 
 instance AnyError StoreError where
-  fromSomeException e = SEInternal . buildBytes $ case fromException e of
-    Just (e' :: SQLError) -> bshow e'
-    Nothing -> bshow e
+  fromSomeException e = SEInternal $ case fromException e of
+    Just (e' :: SQLError) -> show e'
+    Nothing -> show e
 
 class (Show e, AnyError e) => AnyStoreError e where
   isWorkItemError :: e -> Bool

@@ -350,6 +350,7 @@ import Database.PostgreSQL.Simple (In (..), Only (..), Query, (:.) (..))
 import Database.PostgreSQL.Simple.Errors (constraintViolation)
 import Database.PostgreSQL.Simple.SqlQQ (sql)
 #else
+import qualified Data.Text as T
 import Database.SQLite.Simple (FromRow (..), Only (..), Query (..), ToRow (..), field, (:.) (..))
 import qualified Database.SQLite.Simple as SQL
 import Database.SQLite.Simple.QQ (sql)
@@ -362,11 +363,11 @@ handleSQLError :: StoreError -> SQLError -> StoreError
 #if defined(dbPostgres)
 handleSQLError err e = case constraintViolation e of
   Just _ -> err
-  Nothing -> SEInternal . buildBytes $ bshow e
+  Nothing -> SEInternal $ show e
 #else
 handleSQLError err e
   | SQL.sqlError e == SQL.ErrorConstraint = err
-  | otherwise = SEInternal $ encodeUtf8 $ tshow e <> ": " <> SQL.sqlErrorDetails e <> ", " <> SQL.sqlErrorContext e
+  | otherwise = SEInternal $ T.unpack $ tshow e <> ": " <> SQL.sqlErrorDetails e <> ", " <> SQL.sqlErrorContext e
 #endif
 
 createUserRecord :: DB.Connection -> IO UserId
@@ -1126,7 +1127,7 @@ getPendingQueueMsg db connId SndQueue {dbQueueId} =
               WHERE m.conn_id = ? AND m.internal_id = ?
             |]
             (connId, msgId)
-        err = SEInternal . buildBytes $ "msg delivery " <> bshow msgId <> " returned []"
+        err = SEInternal $ "msg delivery " <> show msgId <> " returned []"
         pendingMsgData :: (AgentMessageType, Maybe MsgFlags, MsgBody, PQEncryption, InternalTs, InternalSndId, PrevSndMsgHash, Maybe Int64, Maybe Int64, Maybe CR.MsgEncryptKeyX448, Maybe Int, Maybe AMessage) -> Either StoreError PendingMsgData
         pendingMsgData (msgType, msgFlags_, msgBody, pqEncryption, internalTs, internalSndId, prevMsgHash, riSlow_, riFast_, encryptKey_, paddedLen_, sndMsgBody_) = do
           let msgFlags = fromMaybe SMP.noMsgFlags msgFlags_
@@ -1708,7 +1709,7 @@ getPendingServerCommand db connId srv_ = getWorkItem "command" getCmdId getComma
           |]
           (Only cmdId)
       where
-        err = SEInternal . buildBytes $ "command  " <> bshow cmdId <> " returned []"
+        err = SEInternal $ "command  " <> show cmdId <> " returned []"
         pendingCommand (corrId, userId, command, createdAt) = PendingCommand {cmdId, corrId, userId, connId, command, createdAt}
     markCommandFailed cmdId = DB.execute db "UPDATE commands SET failed = 1 WHERE command_id = ?" (Only cmdId)
 
@@ -1858,7 +1859,7 @@ getNextNtfTokenToDelete db (NtfServer ntfHost ntfPort _) =
           |]
           (Only tknDbId)
       where
-        err = SEInternal . buildBytes $ "ntf token to delete " <> bshow tknDbId <> " returned []"
+        err = SEInternal $ "ntf token to delete " <> show tknDbId <> " returned []"
         ntfTokenToDelete (tknPrivKey, tknId) = (tknDbId, tknPrivKey, tknId)
 
 markNtfTokenToDeleteFailed_ :: DB.Connection -> Int64 -> IO ()
@@ -2057,7 +2058,7 @@ getNextNtfSubNTFActions db ntfServer@(NtfServer ntfHost ntfPort _) ntfBatchSize 
           |]
           (Only connId)
       where
-        err = SEInternal . buildBytes $ "ntf subscription " <> bshow connId <> " returned []"
+        err = SEInternal $ "ntf subscription " <> show connId <> " returned []"
         ntfSubAction (userId, smpHost, smpPort, smpKeyHash, ntfQueueId, ntfSubId, ntfSubStatus, actionTs, action) =
           let smpServer = SMPServer smpHost smpPort smpKeyHash
               ntfSubscription = NtfSubscription {userId, connId, smpServer, ntfQueueId, ntfServer, ntfSubId, ntfSubStatus}
@@ -2102,7 +2103,7 @@ getNextNtfSubSMPActions db smpServer@(SMPServer smpHost smpPort _) ntfBatchSize 
           |]
           (Only connId)
       where
-        err = SEInternal . buildBytes $ "ntf subscription " <> bshow connId <> " returned []"
+        err = SEInternal $ "ntf subscription " <> show connId <> " returned []"
         ntfSubAction (userId, ntfHost, ntfPort, ntfKeyHash, ntfQueueId, ntfSubId, ntfSubStatus, action) =
           let ntfServer = NtfServer ntfHost ntfPort ntfKeyHash
               ntfSubscription = NtfSubscription {userId, connId, smpServer, ntfQueueId, ntfServer, ntfSubId, ntfSubStatus}
@@ -2696,7 +2697,7 @@ getConnsData :: DB.Connection -> [ConnId] -> IO [Either StoreError (Maybe (ConnD
 getConnsData db connIds = forM connIds $ E.handle handleDBError . fmap Right . getConnData False False db
 
 handleDBError :: E.SomeException -> IO (Either StoreError a)
-handleDBError = pure . Left . SEInternal . buildBytes . bshow
+handleDBError = pure . Left . SEInternal . show
 #endif
 
 getConnData :: Bool -> Bool -> DB.Connection -> ConnId -> IO (Maybe (ConnData, ConnectionMode))
@@ -3091,11 +3092,11 @@ createWithRandomId' db gVar create = tryCreate 3
 #if defined(dbPostgres)
     handleErr n e = case constraintViolation e of
       Just _ -> tryCreate (n - 1)
-      Nothing -> pure . Left . SEInternal . buildBytes $ bshow e
+      Nothing -> pure . Left . SEInternal $ show e
 #else
     handleErr n e
       | SQL.sqlError e == SQL.ErrorConstraint = tryCreate (n - 1)
-      | otherwise = pure . Left . SEInternal . buildBytes $ bshow e
+      | otherwise = pure . Left . SEInternal $ show e
 #endif
 
 randomId :: TVar ChaChaDRG -> Int -> IO ShortByteString

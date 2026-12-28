@@ -2154,8 +2154,8 @@ instance StrEncoding MsgErrorType where
       <|> "DUPLICATE" $> MsgDuplicate
   strEncode = \case
     MsgSkipped fromMsgId toMsgId ->
-      BB.joinWith " " ["NO_ID", bshow fromMsgId, bshow toMsgId]
-    MsgBadId aMsgId -> "ID " <> bshow aMsgId
+      BB.joinWith " " ["NO_ID", BB.int64Dec fromMsgId, BB.int64Dec toMsgId]
+    MsgBadId aMsgId -> "ID " <> BB.int64Dec aMsgId
     MsgBadHash -> "HASH"
     MsgDuplicate -> "DUPLICATE"
 
@@ -2360,7 +2360,7 @@ serializeCommand =
     s = strEncode
 
 serializeBinary :: SizedBuilder -> SizedBuilder
-serializeBinary body = bshow (builderLength body) <> "\n" <> body
+serializeBinary body = BB.intDec (builderLength body) <> "\n" <> body
 
 $(J.deriveJSON (enumJSON fstToLower) ''QueueStatus)
 

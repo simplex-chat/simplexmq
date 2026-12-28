@@ -84,12 +84,20 @@ primitives ws s w i n =
     (BB.fill n' '#', B.replicate n' '#'),
     (BB.base64Url bs, U.encode bs),
     (fromString s, B.pack s),
+    ("a literal", "a literal"),
+    (BB.word8Dec w8, B.pack $ show w8),
+    (BB.word16Dec w16, B.pack $ show w16),
+    (BB.word32Dec w, B.pack $ show w),
+    (BB.intDec n, B.pack $ show n),
+    (BB.int64Dec i, B.pack $ show i),
     (mempty, "")
   ]
   where
     bs = B.pack $ map w2c ws
     t = T.pack s
     c = w2c $ fromIntegral w
+    w8 = fromIntegral w :: Word8
+    w16 = fromIntegral w :: Word16
     n' = n `mod` 20000 - 10
     bigEndian :: Integral a => Int -> a -> ByteString
     bigEndian k x = B.pack [w2c . fromIntegral $ toInteger x `shiftR` (8 * j) | j <- [k - 1, k - 2 .. 0]]
@@ -129,6 +137,22 @@ encodingTests = modifyMaxSuccess (const 1000) $ do
        in buildBytes b == B.concat ss
             && len == B.length (buildBytes b)
             && length (LB.toChunks $ toLazyByteStringWith (untrimmedStrategy len len) LB.empty (toBuilder b)) <= 1
+    it "should write decimal numbers at the bounds of their types" $
+      mapM_
+        (\(b, s) -> (buildBytes b, builderLength b) `shouldBe` (B.pack s, length s))
+        [ (BB.word8Dec maxBound, show (maxBound :: Word8)),
+          (BB.word16Dec maxBound, show (maxBound :: Word16)),
+          (BB.word32Dec maxBound, show (maxBound :: Word32)),
+          (BB.intDec minBound, show (minBound :: Int)),
+          (BB.intDec maxBound, show (maxBound :: Int)),
+          (BB.int64Dec minBound, show (minBound :: Int64)),
+          (BB.int64Dec maxBound, show (maxBound :: Int64)),
+          (BB.int64Dec (-10), "-10"),
+          (BB.int64Dec (-9), "-9"),
+          (BB.intDec 0, "0"),
+          (BB.intDec 9, "9"),
+          (BB.intDec 10, "10")
+        ]
     it "should write base64url as base64-bytestring" . property $ \(ws :: [Word8]) ->
       let s = B.pack $ map w2c ws
        in buildBytes (BB.base64Url s) == U.encode s && builderLength (BB.base64Url s) == B.length (U.encode s)

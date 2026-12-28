@@ -82,7 +82,7 @@ import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (defaultJSON, parseAll)
 import Simplex.Messaging.Protocol (XFTPServer)
 import Simplex.Messaging.ServiceScheme (ServiceScheme (..))
-import Simplex.Messaging.Util (bshow, safeDecodeUtf8, (<$?>))
+import Simplex.Messaging.Util (safeDecodeUtf8, (<$?>))
 
 data FileDescription (p :: FileParty) = FileDescription
   { party :: SFileParty p,
@@ -314,13 +314,14 @@ fileSizeLen :: Int64
 fileSizeLen = 8
 
 
-instance (Integral a, Show a) => StrEncoding (FileSize a) where
+instance Integral a => StrEncoding (FileSize a) where
   strEncode (FileSize b)
-    | b' /= 0 = bshow b
-    | ks' /= 0 = bshow ks <> "kb"
-    | ms' /= 0 = bshow ms <> "mb"
-    | otherwise = bshow gs <> "gb"
+    | b' /= 0 = dec b
+    | ks' /= 0 = dec ks <> "kb"
+    | ms' /= 0 = dec ms <> "mb"
+    | otherwise = dec gs <> "gb"
     where
+      dec = BB.int64Dec . fromIntegral
       (ks, b') = b `divMod` 1024
       (ms, ks') = ks `divMod` 1024
       (gs, ms') = ms `divMod` 1024
@@ -333,7 +334,7 @@ instance (Integral a, Show a) => StrEncoding (FileSize a) where
           A.decimal
         ]
 
-instance (Integral a, Show a) => IsString (FileSize a) where
+instance Integral a => IsString (FileSize a) where
   fromString = either error id . strDecode . B.pack
 
 deriving newtype instance FromField a => FromField (FileSize a)
@@ -356,7 +357,7 @@ encodeFileReplicas defChunkSize =
 
 encodeServerReplica :: FileServerReplica -> SizedBuilder
 encodeServerReplica FileServerReplica {chunkNo, replicaId, replicaKey, digest, chunkSize} =
-  bshow chunkNo
+  BB.intDec chunkNo
     <> ":"
     <> strEncode replicaId
     <> ":"

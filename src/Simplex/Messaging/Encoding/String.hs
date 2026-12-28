@@ -61,7 +61,7 @@ import GHC.TypeLits (KnownSymbol, Symbol, symbolVal)
 import Simplex.Messaging.Encoding
 import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Parsers (parseAll)
-import Simplex.Messaging.Util (bshow, safeDecodeUtf8, (<$?>))
+import Simplex.Messaging.Util (safeDecodeUtf8, (<$?>))
 
 class TextEncoding a where
   textEncode :: a -> Text
@@ -135,13 +135,13 @@ instance StrEncoding a => StrEncoding (Maybe a) where
   {-# INLINE strP #-}
 
 instance StrEncoding Word16 where
-  strEncode = bshow
+  strEncode = BB.word16Dec
   {-# INLINE strEncode #-}
   strP = A.decimal
   {-# INLINE strP #-}
 
 instance StrEncoding Word32 where
-  strEncode = bshow
+  strEncode = BB.word32Dec
   {-# INLINE strEncode #-}
   strP = A.decimal
   {-# INLINE strP #-}
@@ -159,13 +159,13 @@ instance StrEncoding Bool where
   {-# INLINE strP #-}
 
 instance StrEncoding Int where
-  strEncode = bshow
+  strEncode = BB.intDec
   {-# INLINE strEncode #-}
   strP = A.signed A.decimal
   {-# INLINE strP #-}
 
 instance StrEncoding Int64 where
-  strEncode = bshow
+  strEncode = BB.int64Dec
   {-# INLINE strEncode #-}
   strP = A.signed A.decimal
   {-# INLINE strP #-}
