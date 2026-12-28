@@ -167,7 +167,7 @@ ifHasEntitlement v a b = if v >= fileStorageTimeXFTPVersion then a else b
 
 instance Encoding XFTPServerHandshake where
   smpEncode XFTPServerHandshake {xftpVersionRange, sessionId, authPubKey, webIdentityProof, serverInfoBytes} =
-    smpEncode (xftpVersionRange, sessionId, authPubKey) <> lenPrefixed (C.signatureBuilder webIdentityProof) <> info
+    smpEncode (xftpVersionRange, sessionId, authPubKey) <> maybe (smpEncode B.empty) smpEncode webIdentityProof <> info
     where
       info = ifHasServerInfo (maxVersion xftpVersionRange) (smpEncode (Large <$> serverInfoBytes)) ""
   smpP = do

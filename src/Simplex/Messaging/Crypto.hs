@@ -831,6 +831,14 @@ deriving instance Eq (Signature a)
 
 deriving instance Show (Signature a)
 
+instance ByteArrayAccess (Signature a) where
+  length = \case
+    SignatureEd25519 s -> BA.length s
+    SignatureEd448 s -> BA.length s
+  withByteArray = \case
+    SignatureEd25519 s -> BA.withByteArray s
+    SignatureEd448 s -> BA.withByteArray s
+
 data ASignature
   = forall a.
     (AlgorithmI a, SignatureAlgorithm a) =>
@@ -838,13 +846,15 @@ data ASignature
 
 deriving instance Show ASignature
 
+instance ByteArrayAccess ASignature where
+  length (ASignature _ s) = BA.length s
+  withByteArray (ASignature _ s) = BA.withByteArray s
+
 class CryptoSignature s where
-  signatureBytes :: s -> ByteString
-  signatureBuilder :: s -> SizedBuilder
   decodeSignature :: ByteString -> Either String s
 
 instance CryptoSignature (Signature s) => StrEncoding (Signature s) where
-  strEncode = strEncode . signatureBytes
+  strEncode s = strEncode (BA.convert s :: ByteString)
   {-# INLINE strEncode #-}
   strDecode = decodeSignature
   {-# INLINE strDecode #-}
@@ -857,16 +867,18 @@ instance CryptoSignature (Signature s) => FromJSON (Signature s) where
   parseJSON = strParseJSON "Signature"
 
 instance CryptoSignature (Signature s) => Encoding (Signature s) where
-  smpEncode = lenPrefixed . signatureBuilder
+  smpEncode s = lenEncode (BA.length s) <> BB.byteArray s
+  {-# INLINE smpEncode #-}
+  smpP = decodeSignature <$?> smpP
+  {-# INLINE smpP #-}
+
+instance Encoding ASignature where
+  smpEncode (ASignature _ s) = smpEncode s
   {-# INLINE smpEncode #-}
   smpP = decodeSignature <$?> smpP
   {-# INLINE smpP #-}
 
 instance CryptoSignature ASignature where
-  signatureBytes (ASignature _ sig) = signatureBytes sig
-  {-# INLINE signatureBytes #-}
-  signatureBuilder (ASignature _ sig) = signatureBuilder sig
-  {-# INLINE signatureBuilder #-}
   decodeSignature s
     | B.length s == Ed25519.signatureSize =
         ASignature SEd25519 . SignatureEd25519 <$> ed Ed25519.signature s
@@ -877,23 +889,11 @@ instance CryptoSignature ASignature where
       ed alg = first show . CE.eitherCryptoError . alg
 
 instance CryptoSignature (Maybe ASignature) where
-  signatureBytes = maybe "" signatureBytes
-  {-# INLINE signatureBytes #-}
-  signatureBuilder = maybe mempty signatureBuilder
-  {-# INLINE signatureBuilder #-}
   decodeSignature s
     | B.null s = Right Nothing
     | otherwise = Just <$> decodeSignature s
 
 instance AlgorithmI a => CryptoSignature (Signature a) where
-  signatureBytes = \case
-    SignatureEd25519 s -> BA.convert s
-    SignatureEd448 s -> BA.convert s
-  {-# INLINE signatureBytes #-}
-  signatureBuilder = \case
-    SignatureEd25519 s -> BB.byteArray s
-    SignatureEd448 s -> BB.byteArray s
-  {-# INLINE signatureBuilder #-}
   decodeSignature s = do
     ASignature _ sig <- decodeSignature s
     checkAlgorithm sig
@@ -1242,7 +1242,7 @@ signX509 :: (ASN1Object o, Eq o, Show o) => APrivateSignKey -> o -> X.SignedExac
 signX509 key = fst . X.objectToSignedExact f
   where
     f s =
-      ( signatureBytes $ sign key s,
+      ( BA.convert $ sign key s,
         signatureAlgorithmX509 key,
         ()
       )

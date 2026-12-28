@@ -560,12 +560,12 @@ tEncodeAuth :: Bool -> Maybe TAuthorizations -> SizedBuilder
 tEncodeAuth serviceAuth = \case
   Nothing -> smpEncode B.empty
   Just (auth, sig)
-    | serviceAuth -> lenPrefixed (authBuilder auth) <> smpEncode sig
-    | otherwise -> lenPrefixed (authBuilder auth)
+    | serviceAuth -> authEncode auth <> smpEncode sig
+    | otherwise -> authEncode auth
   where
-    authBuilder = \case
-      TASignature s -> C.signatureBuilder s
-      TAAuthenticator (C.CbAuthenticator s) -> BB.bytes s
+    authEncode = \case
+      TASignature s -> smpEncode s
+      TAAuthenticator (C.CbAuthenticator s) -> smpEncode s
 
 decodeTAuthBytes :: ByteString -> Maybe (C.Signature 'C.Ed25519) -> Either String (Maybe TAuthorizations)
 decodeTAuthBytes s serviceSig
