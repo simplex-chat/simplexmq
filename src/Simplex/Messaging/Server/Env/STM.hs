@@ -97,7 +97,6 @@ import qualified Data.Text as T
 import Data.Time.Clock (getCurrentTime)
 import Data.Time.Clock.System (SystemTime)
 import qualified Data.X509 as X
-import Data.X509.Validation (Fingerprint (..))
 import GHC.TypeLits (TypeError)
 import qualified GHC.TypeLits as TE
 import Network.Socket (ServiceName)
@@ -155,6 +154,7 @@ data ServerConfig s = ServerConfig
     controlPortUserAuth :: Maybe BasicAuth,
     controlPortAdminAuth :: Maybe BasicAuth,
     dailyBlockQueueQuota :: Int,
+    acceptReports :: Bool,
     -- | time after which the messages can be removed from the queues and check interval, seconds
     messageExpiration :: Maybe ExpirationConfig,
     expireMessagesOnStart :: Bool,
@@ -264,6 +264,7 @@ defaultMsgQueueQuota = 128
 data Env s = Env
   { config :: ServerConfig s,
     serverActive :: TVar Bool,
+    reportsAccepted :: TVar Bool,
     serverInfo :: ServerInformation,
     server :: Server s,
     serverIdentity :: KeyHash,
@@ -559,6 +560,7 @@ newEnv config@ServerConfig {smpCredentials, httpCredentials, serverStoreCfg, smp
     logError "Error: msgIdBytes must be at least 24"
     exitFailure
   serverActive <- newTVarIO True
+  reportsAccepted <- newTVarIO $ acceptReports config
   server <- newServer
   msgStore_ <- case serverStoreCfg of
     SSCMemory storePaths_ -> do
@@ -580,8 +582,7 @@ newEnv config@ServerConfig {smpCredentials, httpCredentials, serverStoreCfg, smp
     cred <- getCredentials "HTTPS" creds
     either exitHTTPSCredentialError pure $ checkHTTPSCredentials cred
     newReloadableCredential checkHTTPSCredentials creds cred
-  Fingerprint fp <- loadFingerprint smpCredentials
-  let serverIdentity = KeyHash fp
+  serverIdentity <- loadFingerprint smpCredentials
   serverStats <- newServerStats =<< getCurrentTime
   sockets <- newTVarIO []
   clientSeq <- newTVarIO 0
@@ -599,6 +600,7 @@ newEnv config@ServerConfig {smpCredentials, httpCredentials, serverStoreCfg, smp
   pure
     Env
       { serverActive,
+        reportsAccepted,
         config,
         serverInfo,
         server,

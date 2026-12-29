@@ -31,6 +31,16 @@ module Simplex.Messaging.Server.StoreLog
     logUpdateQueueTime,
     logNewService,
     logQueueService,
+    logReportedQueue,
+    logReportStatus,
+    logCreateReport,
+    logLinkReport,
+    logAddedReport,
+    logRemoveReport,
+    logRemoveFromReports,
+    logLastReportId,
+    logLastReportedQueueId,
+    logReportSent,
     readWriteStoreLog,
     readLogLines,
     foldLogLines,
@@ -45,7 +55,7 @@ import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.Functor (($>))
-import Data.List (sort, stripPrefix)
+import Data.List (sortOn, stripPrefix)
 import Data.List.NonEmpty (NonEmpty)
 import Data.Maybe (mapMaybe)
 import qualified Data.Text as T
@@ -78,6 +88,19 @@ data StoreLogRecord
   | UpdateTime QueueId SystemDate
   | NewService ServiceRec
   | QueueService RecipientId ASubscriberParty (Maybe ServiceId)
+  | SetReportedQueue ReportedQueue
+  | AddReport ReportedQueueId QueueReportId QueueReport
+  | SetReportStatus ReportedQueueId ReportStatus SystemSeconds QueueReportId Int Int
+  | DeleteReport ReportedQueueId QueueReportId
+  | DeleteReports ReportedQueueId
+  | CreateReport QueueReportId Bool QueueReport
+  | LinkReport ReportedQueueId QueueReportId
+  | RemoveReport QueueReportId
+  | RemoveFromReports ReportedQueueId
+  | LastReportId QueueReportId
+  | LastReportedQueueId ReportedQueueId
+  | ReportSent QueueReportId
+  | ReportUnsent QueueReportId
   deriving (Show)
 
 data SLRTag
@@ -95,6 +118,19 @@ data SLRTag
   | UpdateTime_
   | NewService_
   | QueueService_
+  | SetReportedQueue_
+  | AddReport_
+  | SetReportStatus_
+  | DeleteReport_
+  | DeleteReports_
+  | CreateReport_
+  | LinkReport_
+  | RemoveReport_
+  | RemoveFromReports_
+  | LastReportId_
+  | LastReportedQueueId_
+  | ReportSent_
+  | ReportUnsent_
 
 instance StrEncoding QueueRec where
   strEncode QueueRec {recipientKeys, rcvDhSecret, rcvServiceId, senderId, senderKey, queueMode, queueData, notifier, status, updatedAt} =
@@ -166,6 +202,19 @@ instance StrEncoding SLRTag where
     UpdateTime_ -> "TIME"
     NewService_ -> "NEW_SERVICE"
     QueueService_ -> "QUEUE_SERVICE"
+    SetReportedQueue_ -> "RQUEUE"
+    AddReport_ -> "REPORT"
+    SetReportStatus_ -> "RSTATUS"
+    DeleteReport_ -> "RREMOVE"
+    DeleteReports_ -> "RDELETE"
+    CreateReport_ -> "RNEW"
+    LinkReport_ -> "RLINK"
+    RemoveReport_ -> "RDROP"
+    RemoveFromReports_ -> "RUNLINK"
+    LastReportId_ -> "RLAST"
+    LastReportedQueueId_ -> "RQLAST"
+    ReportSent_ -> "RSENT"
+    ReportUnsent_ -> "RUNSENT"
 
   strP =
     A.choice
@@ -182,7 +231,20 @@ instance StrEncoding SLRTag where
         "NDELETE" $> DeleteNotifier_,
         "TIME" $> UpdateTime_,
         "NEW_SERVICE" $> NewService_,
-        "QUEUE_SERVICE" $> QueueService_
+        "QUEUE_SERVICE" $> QueueService_,
+        "RQUEUE" $> SetReportedQueue_,
+        "REPORT" $> AddReport_,
+        "RSTATUS" $> SetReportStatus_,
+        "RREMOVE" $> DeleteReport_,
+        "RDELETE" $> DeleteReports_,
+        "RNEW" $> CreateReport_,
+        "RLINK" $> LinkReport_,
+        "RDROP" $> RemoveReport_,
+        "RUNLINK" $> RemoveFromReports_,
+        "RLAST" $> LastReportId_,
+        "RQLAST" $> LastReportedQueueId_,
+        "RSENT" $> ReportSent_,
+        "RUNSENT" $> ReportUnsent_
       ]
 
 instance StrEncoding StoreLogRecord where
@@ -201,6 +263,19 @@ instance StrEncoding StoreLogRecord where
     UpdateTime rId t ->  strEncode (UpdateTime_, rId, t)
     NewService sr -> strEncode (NewService_, sr)
     QueueService rId party serviceId -> strEncode (QueueService_, rId, party, serviceId)
+    SetReportedQueue rq -> strEncode (SetReportedQueue_, rq)
+    AddReport rqId rId r -> strEncode (AddReport_, rqId, rId, r)
+    SetReportStatus rqId status ts rId n n' -> strEncode (SetReportStatus_, rqId, status, ts, rId, n, n')
+    DeleteReport rqId rId -> strEncode (DeleteReport_, rqId, rId)
+    DeleteReports rqId -> strEncode (DeleteReports_, rqId)
+    CreateReport rId sent r -> B.unwords $ [strEncode CreateReport_, strEncode rId] <> ["unsent" | not sent] <> [strEncode r]
+    LinkReport rqId rId -> strEncode (LinkReport_, rqId, rId)
+    RemoveReport rId -> strEncode (RemoveReport_, rId)
+    RemoveFromReports rqId -> strEncode (RemoveFromReports_, rqId)
+    LastReportId rId -> strEncode (LastReportId_, rId)
+    LastReportedQueueId rqId -> strEncode (LastReportedQueueId_, rqId)
+    ReportSent rId -> strEncode (ReportSent_, rId)
+    ReportUnsent rId -> strEncode (ReportUnsent_, rId)
 
   strP =
     strP_ >>= \case
@@ -218,6 +293,19 @@ instance StrEncoding StoreLogRecord where
       UpdateTime_ -> UpdateTime <$> strP_ <*> strP
       NewService_ -> NewService <$> strP
       QueueService_ -> QueueService <$> strP_ <*> strP_ <*> strP
+      SetReportedQueue_ -> SetReportedQueue <$> strP
+      AddReport_ -> AddReport <$> strP_ <*> strP_ <*> strP
+      SetReportStatus_ -> SetReportStatus <$> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP_ <*> strP
+      DeleteReport_ -> DeleteReport <$> strP_ <*> strP
+      DeleteReports_ -> DeleteReports <$> strP
+      CreateReport_ -> CreateReport <$> strP_ <*> ("unsent " $> False <|> pure True) <*> strP
+      LinkReport_ -> LinkReport <$> strP_ <*> strP
+      RemoveReport_ -> RemoveReport <$> strP
+      RemoveFromReports_ -> RemoveFromReports <$> strP
+      LastReportId_ -> LastReportId <$> strP
+      LastReportedQueueId_ -> LastReportedQueueId <$> strP
+      ReportSent_ -> ReportSent <$> strP
+      ReportUnsent_ -> ReportUnsent <$> strP
 
 openWriteStoreLog :: Bool -> FilePath -> IO (StoreLog 'WriteMode)
 openWriteStoreLog append f = do
@@ -289,6 +377,39 @@ logNewService s  = writeStoreLogRecord s . NewService
 logQueueService :: (PartyI p, ServiceParty p) => StoreLog 'WriteMode -> RecipientId -> SParty p -> Maybe ServiceId -> IO ()
 logQueueService s rId party = writeStoreLogRecord s . QueueService rId (ASP party)
 
+logReportedQueue :: StoreLog 'WriteMode -> ReportedQueue -> IO ()
+logReportedQueue s = writeStoreLogRecord s . SetReportedQueue
+
+logReportStatus :: StoreLog 'WriteMode -> ReportedQueueId -> ReportStatus -> SystemSeconds -> QueueReportId -> Int -> Int -> IO ()
+logReportStatus s rqId status ts rId n n' = writeStoreLogRecord s $ SetReportStatus rqId status ts rId n n'
+
+logCreateReport :: StoreLog 'WriteMode -> QueueReportId -> Bool -> QueueReport -> IO ()
+logCreateReport s rId sent r = writeStoreLogRecord s $ CreateReport rId sent r
+
+logLinkReport :: StoreLog 'WriteMode -> ReportedQueueId -> QueueReportId -> IO ()
+logLinkReport s rqId rId = writeStoreLogRecord s $ LinkReport rqId rId
+
+logAddedReport :: StoreLog 'WriteMode -> Maybe QueueReport -> Maybe ReportedQueue -> ReportedQueueId -> QueueReportId -> IO ()
+logAddedReport s r_ rq_ rqId rId = do
+  mapM_ (logCreateReport s rId True) r_
+  mapM_ (logReportedQueue s) rq_
+  logLinkReport s rqId rId
+
+logRemoveReport :: StoreLog 'WriteMode -> QueueReportId -> IO ()
+logRemoveReport s = writeStoreLogRecord s . RemoveReport
+
+logRemoveFromReports :: StoreLog 'WriteMode -> ReportedQueueId -> IO ()
+logRemoveFromReports s = writeStoreLogRecord s . RemoveFromReports
+
+logLastReportId :: StoreLog 'WriteMode -> QueueReportId -> IO ()
+logLastReportId s = writeStoreLogRecord s . LastReportId
+
+logLastReportedQueueId :: StoreLog 'WriteMode -> ReportedQueueId -> IO ()
+logLastReportedQueueId s = writeStoreLogRecord s . LastReportedQueueId
+
+logReportSent :: StoreLog 'WriteMode -> QueueReportId -> Bool -> IO ()
+logReportSent s rId sent = writeStoreLogRecord s $ if sent then ReportSent rId else ReportUnsent rId
+
 readWriteStoreLog :: (FilePath -> s -> IO ()) -> (StoreLog 'WriteMode -> s -> IO ()) -> FilePath -> s -> IO (StoreLog 'WriteMode)
 readWriteStoreLog readStore writeStore f st =
   ifM
@@ -328,21 +449,22 @@ readWriteStoreLog readStore writeStore f st =
 removeStoreLogBackups :: FilePath -> IO ()
 removeStoreLogBackups f = do
   ts <- getCurrentTime
-  times <- sort . mapMaybe backupPathTime <$> listDirectory (takeDirectory f)
+  times <- sortOn fst . mapMaybe backupPathTime <$> listDirectory (takeDirectory f)
   let new = addUTCTime (- nominalDay) ts
       old = addUTCTime (- oldBackupTTL) ts
-      times1 = filter (< new) times -- exclude backups newer than 24 hours
+      times1 = filter ((< new) . fst) times -- exclude backups newer than 24 hours
       times2 = take (length times1 - minOldBackups) times1 -- keep 3 backups older than 24 hours
-      toDelete = filter (< old) times2 -- remove all backups older than 21 day
-  mapM_ (removeFile . backupPath) toDelete
+      toDelete = map snd $ filter ((< old) . fst) times2 -- remove all backups older than 21 day
+  mapM_ removeFile toDelete
   when (length toDelete > 0) $ do
     putStrLn $ "Removed " <> show (length toDelete) <> " backups:"
-    mapM_ (putStrLn . backupPath) toDelete
+    mapM_ putStrLn toDelete
   where
-    backupPathTime :: FilePath -> Maybe UTCTime
-    backupPathTime = iso8601ParseM <=< stripPrefix backupPathPfx
-    backupPath :: UTCTime -> FilePath
-    backupPath ts = f <> "." <> iso8601Show ts
+    backupPathTime :: FilePath -> Maybe (UTCTime, FilePath)
+    backupPathTime p = do
+      s <- stripPrefix backupPathPfx p
+      t <- iso8601ParseM s
+      pure (t, f <> "." <> s)
     backupPathPfx = takeFileName f <> "."
     minOldBackups = 3
     oldBackupTTL = 21 * nominalDay

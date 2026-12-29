@@ -26,9 +26,10 @@ import Control.Monad.Trans.Except
 import qualified Data.Aeson as J
 import Data.Bifunctor (first)
 import Data.ByteString.Builder (Builder, byteString)
-import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as L
@@ -212,7 +213,7 @@ xftpServer cfg@XFTPServerConfig {xftpPort, transportConfig, inactiveClientExpira
                     _ -> EntNotChecked
               fst kp <$ TM.insert sessionId (HandshakeSent (snd kp) ent_) sessions
           let authPubKey = CertChainPubKey chain (C.signX509 serverSignKey $ C.publicToX509 k)
-              webIdentityProof = C.sign serverSignKey . (<> sessionId) <$> challenge_
+              webIdentityProof = C.sign serverSignKey . (<> SB.fromShort sessionId) <$> challenge_
               serverInfoBytes = LB.toStrict . J.encode <$> information
           let hs = XFTPServerHandshake {xftpVersionRange = xftpServerVRange, sessionId, authPubKey, webIdentityProof, serverInfoBytes}
           shs <- encodeXftp hs
@@ -250,7 +251,7 @@ xftpServer cfg@XFTPServerConfig {xftpPort, transportConfig, inactiveClientExpira
             case entCfg of
               Just cfg | entitlementValid now expiresAt -> do
                 keys <- asks $ entitlementKeys . config
-                liftIO (verifyEntitlement keys (BBSPresHeader sessionId) proof) >>= \case
+                liftIO (verifyEntitlement keys (BBSPresHeader $ SB.fromShort sessionId) proof) >>= \case
                   EVValid -> pure $ Just SessionEntitlement {expiresAt, entConfig = cfg}
                   r -> Nothing <$ logError ("entitlement not verified: " <> tshow r)
               _ -> pure Nothing
@@ -712,8 +713,8 @@ expireServerFiles itemDelay expCfg = do
           incFileStat filesExpired
         expireLoop st us now old
 
-randomId :: Int -> M s ByteString
-randomId n = atomically . C.randomBytes n =<< asks random
+randomId :: Int -> M s ShortByteString
+randomId n = atomically . C.randomShortBytes n =<< asks random
 
 getFileId :: M s XFTPFileId
 getFileId = fmap EntityId . randomId =<< asks (fileIdSize . config)

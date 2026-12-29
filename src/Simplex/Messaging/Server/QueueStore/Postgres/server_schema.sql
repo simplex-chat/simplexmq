@@ -447,6 +447,62 @@ WITH (fillfactor='80', autovacuum_vacuum_scale_factor='0.02', autovacuum_analyze
 
 
 
+CREATE TABLE smp_server.queue_report_queues (
+    reported_queue_id bigint NOT NULL,
+    queue_report_id bigint NOT NULL
+);
+
+
+
+CREATE TABLE smp_server.queue_reports (
+    queue_report_id bigint NOT NULL,
+    reason text,
+    comment text NOT NULL,
+    reported_at bigint NOT NULL,
+    from_admin boolean DEFAULT false NOT NULL,
+    webhook_sent boolean DEFAULT true NOT NULL
+);
+
+
+
+ALTER TABLE smp_server.queue_reports ALTER COLUMN queue_report_id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME smp_server.queue_reports_queue_report_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+
+CREATE TABLE smp_server.reported_queues (
+    reported_queue_id bigint NOT NULL,
+    recipient_id bytea,
+    sender_id bytea NOT NULL,
+    link_id bytea,
+    link bytea NOT NULL,
+    report_status text NOT NULL,
+    status_at bigint NOT NULL,
+    status_report_id bigint NOT NULL,
+    report_count bigint NOT NULL,
+    new_report_count bigint NOT NULL,
+    last_report_id bigint NOT NULL
+);
+
+
+
+ALTER TABLE smp_server.reported_queues ALTER COLUMN reported_queue_id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME smp_server.reported_queues_reported_queue_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+
 CREATE TABLE smp_server.services (
     service_id bytea NOT NULL,
     service_role text NOT NULL,
@@ -472,6 +528,26 @@ ALTER TABLE ONLY smp_server.migrations
 
 ALTER TABLE ONLY smp_server.msg_queues
     ADD CONSTRAINT msg_queues_pkey PRIMARY KEY (recipient_id);
+
+
+
+ALTER TABLE ONLY smp_server.queue_report_queues
+    ADD CONSTRAINT queue_report_queues_pkey PRIMARY KEY (reported_queue_id, queue_report_id);
+
+
+
+ALTER TABLE ONLY smp_server.queue_reports
+    ADD CONSTRAINT queue_reports_pkey PRIMARY KEY (queue_report_id);
+
+
+
+ALTER TABLE ONLY smp_server.reported_queues
+    ADD CONSTRAINT reported_queues_pkey PRIMARY KEY (reported_queue_id);
+
+
+
+ALTER TABLE ONLY smp_server.reported_queues
+    ADD CONSTRAINT reported_queues_recipient_id_key UNIQUE (recipient_id);
 
 
 
@@ -521,6 +597,26 @@ CREATE UNIQUE INDEX idx_msg_queues_sender_id ON smp_server.msg_queues USING btre
 
 
 
+CREATE INDEX idx_queue_report_queues_queue_report_id ON smp_server.queue_report_queues USING btree (queue_report_id);
+
+
+
+CREATE INDEX idx_queue_reports_webhook_sent ON smp_server.queue_reports USING btree (queue_report_id) WHERE (NOT webhook_sent);
+
+
+
+CREATE INDEX idx_reported_queues_link_id ON smp_server.reported_queues USING btree (link_id);
+
+
+
+CREATE INDEX idx_reported_queues_report_status ON smp_server.reported_queues USING btree (report_status, status_at, reported_queue_id);
+
+
+
+CREATE INDEX idx_reported_queues_sender_id ON smp_server.reported_queues USING btree (sender_id);
+
+
+
 CREATE INDEX idx_services_service_role ON smp_server.services USING btree (service_role);
 
 
@@ -549,3 +645,23 @@ ALTER TABLE ONLY smp_server.msg_queues
 
 ALTER TABLE ONLY smp_server.msg_queues
     ADD CONSTRAINT msg_queues_rcv_service_id_fkey FOREIGN KEY (rcv_service_id) REFERENCES smp_server.services(service_id) ON UPDATE RESTRICT ON DELETE SET NULL;
+
+
+
+ALTER TABLE ONLY smp_server.queue_report_queues
+    ADD CONSTRAINT queue_report_queues_queue_report_id_fkey FOREIGN KEY (queue_report_id) REFERENCES smp_server.queue_reports(queue_report_id) ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY smp_server.queue_report_queues
+    ADD CONSTRAINT queue_report_queues_reported_queue_id_fkey FOREIGN KEY (reported_queue_id) REFERENCES smp_server.reported_queues(reported_queue_id) ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY smp_server.reported_queues
+    ADD CONSTRAINT reported_queues_recipient_id_fkey FOREIGN KEY (recipient_id) REFERENCES smp_server.msg_queues(recipient_id) ON UPDATE RESTRICT ON DELETE SET NULL;
+
+
+
+ALTER TABLE ONLY smp_server.reported_queues
+    ADD CONSTRAINT reported_queues_reported_queue_id_last_report_id_fkey FOREIGN KEY (reported_queue_id, last_report_id) REFERENCES smp_server.queue_report_queues(reported_queue_id, queue_report_id) DEFERRABLE INITIALLY DEFERRED;

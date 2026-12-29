@@ -45,7 +45,7 @@ import Control.Monad
 import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
-import Data.Char (isAlpha, isAscii, toUpper)
+import Data.Char (isAlpha, isAlphaNum, isAscii, toUpper)
 import Data.Either (fromRight)
 import Data.Functor (($>))
 import Data.Ini (Ini, lookupValue, readIniFile)
@@ -66,14 +66,16 @@ import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (parseAll)
 import Network.URI (URI (..), URIAuth (..), parseAbsoluteURI)
 import Simplex.Messaging.Protocol (BasicAuth (..), ProtoServerWithAuth (ProtoServerWithAuth), data SMPServer)
-import Simplex.Messaging.Server (AttachHTTP, runSMPServer)
+import Network.Wai (Middleware)
+import Simplex.Messaging.Server (AttachHTTP, runSMPServerEnv)
 import Simplex.Messaging.Server.CLI
 import Simplex.Messaging.Server.Env.STM
 import Simplex.Messaging.Server.Expiration
 import Simplex.Messaging.Server.Information
 import Simplex.Messaging.Server.Main.Init
 import Simplex.Messaging.Server.Web (EmbeddedWebParams (..), WebHttpsParams (..))
-import Simplex.Messaging.Server.MsgStore.Types (SQSType (..), SMSType (..))
+import Simplex.Messaging.Server.Web.Reports (ReportWebhookConfig (..), defaultReportConfirmation, newReportWebhook, newReportsWeb, reportWebhookRetryInterval, reportWebhookTimeout, reportsMiddleware, reportsWebThreads)
+import Simplex.Messaging.Server.MsgStore.Types (MsgStoreClass, SQSType (..), SMSType (..))
 import Simplex.Messaging.Server.Names (NamesConfig (..), RpcAuth (..))
 import Simplex.Messaging.Transport (supportedProxyClientSMPRelayVRange, alpnSupportedSMPHandshakes, supportedServerSMPRelayVRange)
 import Simplex.Messaging.Transport.Client (TransportHost (..), defaultSocksProxy)
@@ -97,26 +99,28 @@ import Simplex.Messaging.Server.MsgStore.Postgres
 import Simplex.Messaging.Server.MsgStore.STM (STMStoreConfig (..))
 import Simplex.Messaging.Server.MsgStore.Types (MsgStoreClass (..), newMsgStore)
 import Simplex.Messaging.Server.QueueStore.Postgres.Config
-import Simplex.Messaging.Server.QueueStore.Postgres (PostgresQueueStore, batchInsertQueues, batchInsertServices, foldQueueRecs, foldServiceRecs)
+import Simplex.Messaging.Server.QueueStore.Postgres (PostgresQueueStore, batchInsertQueues, batchInsertReports, batchInsertServices, foldQueueRecs, foldServiceRecs, getAllQueueReports)
 import Simplex.Messaging.Server.QueueStore.STM (STMQueueStore (..))
 import Simplex.Messaging.Server.QueueStore.Types
 import Simplex.Messaging.Server.StoreLog (closeStoreLog, logNewService, logCreateQueue, openWriteStoreLog)
+import Simplex.Messaging.Server.StoreLog.ReadWrite (writeReports)
 import Simplex.Messaging.Util (ifM)
 import System.Directory (renameFile)
 import System.IO (IOMode (..), withFile)
 #endif
 
 smpServerCLI :: FilePath -> FilePath -> IO ()
-smpServerCLI = smpServerCLI_ (\_ _ _ -> pure ()) (\_ -> pure ()) (\_ -> error "attachStaticFiles not available")
+smpServerCLI = smpServerCLI_ (\_ _ _ -> pure ()) (\_ -> pure ()) (\_ _ -> error "attachStaticFiles not available") Nothing
 
 smpServerCLI_ ::
   (ServerInformation -> Maybe TransportHost -> FilePath -> IO ()) ->
   (EmbeddedWebParams -> IO ()) ->
-  (FilePath -> (AttachHTTP -> IO ()) -> IO ()) ->
+  (FilePath -> Middleware -> (AttachHTTP -> IO ()) -> IO ()) ->
+  Maybe ByteString ->
   FilePath ->
   FilePath ->
   IO ()
-smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
+smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPath logPath =
   getCliCommand' (cliCommandP cfgPath logPath iniFile) serverVersion >>= \case
     Init opts ->
       doesFileExist iniFile >>= \case
@@ -284,6 +288,8 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
     storeMsgsFilePath = combine logPath "smp-server-messages.log"
     storeMsgsJournalDir = storeMsgsJournalDir' logPath
     storeNtfsFilePath = combine logPath "smp-server-ntfs.log"
+    minAdminPasswordLength = 16
+    minAdminPageTokenLength = 16
     readStoreType :: Ini -> Either String AStoreType
     readStoreType ini = case (iniStoreQueues, iniStoreMessage) of
       ("memory", "memory") -> Right $ ASType SQSMemory SMSMemory
@@ -306,8 +312,8 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
 #endif
     defaultStaticPath = combine logPath "www"
     enableStoreLog' = settingIsOn "STORE_LOG" "enable"
-    initializeServer opts
-      | scripted opts = initialize opts
+    initializeServer opts@InitOptions {acceptReports}
+      | scripted opts = initialize opts =<< maybe (exitError "Error: non-interactive initialization requires --accept-reports on or --accept-reports off") pure acceptReports
       | otherwise = do
           let InitOptions {ip, fqdn, sourceCode = src', webStaticPath = sp', disableWeb = noWeb'} = opts
           putStrLn "Use `smp-server init -h` for available options."
@@ -321,6 +327,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
           host' <- withPrompt ("Enter server FQDN or IP address for certificate (" <> host <> "): ") getLine
           sourceCode' <- withPrompt ("Enter server source code URI (" <> maybe simplexmqSource T.unpack src' <> "): ") getServerSourceCode
           staticPath' <- withPrompt ("Enter path to store generated server pages to show connection links (" <> fromMaybe defaultStaticPath sp' <> "): ") getLine
+          reports <- onOffPrompt "Accept reports about links on the page /report" $ fromMaybe True acceptReports
           initialize
             opts
               { enableStoreLog,
@@ -331,6 +338,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
                 webStaticPath = if null staticPath' then sp' else Just staticPath',
                 disableWeb = noWeb'
               }
+            reports
       where
         serverPassword =
           getLine >>= \case
@@ -351,7 +359,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
                     Just "Error: passing --hosting-country requires passing --hosting"
                 | otherwise = Nothing
           forM_ err_ $ \err -> putStrLn err >> exitFailure
-        initialize opts'@InitOptions {ip, fqdn, signAlgorithm, password, controlPort, sourceCode} = do
+        initialize opts'@InitOptions {ip, fqdn, signAlgorithm, password, controlPort, sourceCode} reports = do
           checkInitOptions opts'
           clearDirIfExists cfgPath
           clearDirIfExists logPath
@@ -362,8 +370,8 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
           basicAuth <- mapM createServerPassword password
           controlPortPwds <- forM controlPort $ \_ -> let pwd = decodeLatin1 <$> randomBase64 18 in (,) <$> pwd <*> pwd
           let host = fromMaybe (if ip == "127.0.0.1" then "<hostnames>" else ip) fqdn
-              srv = ProtoServerWithAuth (SMPServer [THDomainName host] "" (C.KeyHash fp)) basicAuth
-          T.writeFile iniFile $ iniFileContent cfgPath logPath opts' host basicAuth controlPortPwds
+              srv = ProtoServerWithAuth (SMPServer [THDomainName host] "" fp) basicAuth
+          T.writeFile iniFile $ iniFileContent cfgPath logPath opts' reports host basicAuth controlPortPwds
           putStrLn $ "Server initialized, please provide additional server information in " <> iniFile <> "."
           putStrLn $ "Run `" <> executableName <> " start` to start server."
           warnCAPrivateKeyFile cfgPath x509cfg
@@ -386,9 +394,9 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
           let host = either (const "<hostnames>") T.unpack $ lookupValue "TRANSPORT" "host" ini
               port = T.unpack $ strictIni "TRANSPORT" "port" ini
               serverStoreCfg = iniStoreCfg qs ms
-              cfg@ServerConfig {information, newQueueBasicAuth, messageExpiration, inactiveClientExpiration} = serverConfig serverStoreCfg
+              cfg@ServerConfig {information, newQueueBasicAuth, messageExpiration, inactiveClientExpiration, acceptReports} = serverConfig serverStoreCfg
               sourceCode' = (\ServerPublicInfo {sourceCode} -> sourceCode) <$> information
-              srv = ProtoServerWithAuth (SMPServer [THDomainName host] (if port == "5223" then "" else port) (C.KeyHash fp)) newQueueBasicAuth
+              srv = ProtoServerWithAuth (SMPServer [THDomainName host] (if port == "5223" then "" else port) fp) newQueueBasicAuth
           printServiceInfo serverVersion srv
           printSourceCode sourceCode'
           printSMPServerConfig transports serverStoreCfg
@@ -404,6 +412,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
               <> if allowNewQueues cfg
                 then maybe "allowed" (const "requires password") newQueueBasicAuth
                 else "NOT allowed"
+          putStrLn $ "reports about links " <> if acceptReports then "accepted" else "NOT accepted"
           -- print information
           let persistence = case serverStoreCfg of
                 SSCMemory Nothing -> SPMMemoryOnly
@@ -417,19 +426,48 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
                     newQueuesAllowed = allowNewQueues cfg,
                     basicAuthEnabled = isJust newQueueBasicAuth
                   }
+          env <- newEnv cfg
+          started <- newEmptyTMVarIO
+          (routes, webThreads) <- webRoutes started env
+          let serve attachHTTP_ = runSMPServerEnv started env attachHTTP_ webThreads
           case webStaticPath' of
             Just path | sharedHTTP -> do
-              runWebServer path Nothing ServerInformation {config, information}
-              attachStaticFiles path $ \attachHTTP -> do
+              runWebServer path Nothing routes ServerInformation {config, information}
+              attachStaticFiles path routes $ \attachHTTP -> do
                 logDebug "Allocated web server resources"
-                runSMPServer cfg (Just attachHTTP) `finally` logDebug "Releasing web server resources..."
+                serve (Just attachHTTP) `finally` logDebug "Releasing web server resources..."
             Just path -> do
-              runWebServer path webHttpsParams' ServerInformation {config, information}
-              runSMPServer cfg Nothing
+              runWebServer path webHttpsParams' routes ServerInformation {config, information}
+              serve Nothing
             Nothing -> do
               logWarn "No server static path set"
-              runSMPServer cfg Nothing
+              serve Nothing
           logDebug "Bye"
+        webRoutes :: MsgStoreClass s => TMVar Bool -> Env s -> IO (Middleware, [IO ()])
+        webRoutes started env@Env {config = ServerConfig {information}} = case reportsHtml_ of
+          Nothing -> pure (id, [])
+          Just pageHtml -> do
+            adminPassword <- forM (eitherToMaybe $ lookupValue "WEB" "admin_password" ini) $ \p ->
+              if T.length p < minAdminPasswordLength
+                then exitError $ "Error: [WEB] admin_password must have " <> show minAdminPasswordLength <> " characters or more"
+                else pure $ encodeUtf8 p
+            adminPageToken <- forM (eitherToMaybe $ lookupValue "WEB" "admin_page_token" ini) $ \t ->
+              if T.length t < minAdminPageTokenLength || T.any (not . pageTokenChar) t
+                then exitError $ "Error: [WEB] admin_page_token must have " <> show minAdminPageTokenLength <> " characters or more, only letters, digits, - and _"
+                else pure $ encodeUtf8 t
+            reportWebhook <- mapM newReportWebhook =<< reportWebhookConfig
+            w <- newReportsWeb started pageHtml (operatorContacts =<< information) reportConfirmation adminPassword adminPageToken reportWebhook
+            pure (reportsMiddleware w env, reportsWebThreads w $ msgStore env)
+        reportConfirmation = fromMaybe defaultReportConfirmation $ mfilter (not . T.null) $ eitherToMaybe $ lookupValue "WEB" "report_confirmation" ini
+        reportWebhookConfig = case (eitherToMaybe $ lookupValue "WEB" "report_webhook" ini, eitherToMaybe $ lookupValue "WEB" "report_webhook_auth" ini) of
+          (Just url, auth_) -> do
+            webhookAuth <- forM auth_ $ either (exitError . ("Error: [WEB] report_webhook_auth: " <>)) pure . parseRpcAuth
+            webhookUrl <- T.unpack url <$ either (exitError . ("Error: [WEB] report_webhook: " <>)) pure (validateUrl url webhookAuth)
+            pure $ Just ReportWebhookConfig {webhookUrl, webhookAuth, retryInterval = reportWebhookRetryInterval, webhookTimeout = reportWebhookTimeout}
+          (Nothing, Just _) -> exitError "Error: [WEB] report_webhook_auth is set without report_webhook"
+          (Nothing, Nothing) -> pure Nothing
+        operatorContacts ServerPublicInfo {adminContacts, complaintsContacts} = complaintsContacts <|> adminContacts
+        pageTokenChar ch = isAscii ch && isAlphaNum ch || ch == '-' || ch == '_'
         logStats = settingIsOn "STORE_LOG" "log_stats" ini
         c = combine cfgPath . ($ defaultX509Config)
         restoreMessagesFile path = case iniOnOff "STORE_LOG" "restore_messages" ini of
@@ -474,6 +512,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
               controlPortAdminAuth = either error id <$!> strDecodeIni "AUTH" "control_port_admin_password" ini,
               controlPortUserAuth = either error id <$!> strDecodeIni "AUTH" "control_port_user_password" ini,
               dailyBlockQueueQuota = readIniDefault 20 "AUTH" "daily_block_queue_quota" ini,
+              acceptReports = fromMaybe True $ iniOnOff "WEB" "accept_reports" ini,
               messageExpiration =
                 Just
                   defaultMessageExpiration
@@ -539,14 +578,14 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles cfgPath logPath =
             }
         textToOwnServers :: Text -> [ByteString]
         textToOwnServers = map encodeUtf8 . T.words
-        runWebServer webStaticPath webHttpsParams si = do
+        runWebServer webStaticPath webHttpsParams webRoutes si = do
           let onionHost =
                 either (const Nothing) (find isOnion) $
                   strDecode @(L.NonEmpty TransportHost) . encodeUtf8 =<< lookupValue "TRANSPORT" "host" ini
               webHttpPort = eitherToMaybe (lookupValue "WEB" "http" ini) >>= readMaybe . T.unpack
           generateSite si onionHost webStaticPath
           when (isJust webHttpPort || isJust webHttpsParams) $
-            serveStaticFiles EmbeddedWebParams {webStaticPath, webHttpPort, webHttpsParams}
+            serveStaticFiles EmbeddedWebParams {webStaticPath, webRoutes, webHttpPort, webHttpsParams}
           where
             isOnion = \case THOnionHost _ -> True; _ -> False
         webHttpsParams' = do
@@ -626,6 +665,12 @@ importStoreLogToDatabase storeLogFile dbOpts = do
   ps :: PostgresQueueStore PostgresQueue <- newQueueStore @PostgresQueue storeCfg
   sCnt <- batchInsertServices services' ps
   qCnt <- batchInsertQueues True qs ps
+  lastQueueId <- readTVarIO $ lastReportedQueueId st
+  lastId <- readTVarIO $ lastQueueReportId st
+  unsent <- readTVarIO $ unsentReports st
+  rs <- M.assocs . fmap fst <$> readTVarIO (storedReports st)
+  rqs <- M.elems <$> readTVarIO (reports st)
+  batchInsertReports lastQueueId lastId unsent rs rqs ps
   closeQueueStore @PostgresQueue ps
   renameFile storeLogFile $ storeLogFile <> ".bak"
   pure (sCnt, qCnt)
@@ -652,6 +697,8 @@ exportDatabaseToStoreLog dbOpts storeLogFilePath = do
   sl <- openWriteStoreLog False storeLogFilePath
   Sum sCnt <- foldServiceRecs ps $ \sr -> logNewService sl sr $> Sum (1 :: Int)
   Sum qCnt <- foldQueueRecs True True ps $ \(rId, qr) -> logCreateQueue sl rId qr $> Sum (1 :: Int)
+  (lastQueueId, lastId, unsent, rs, rqs) <- getAllQueueReports ps
+  writeReports sl lastQueueId lastId unsent rs rqs
   closeStoreLog sl
   closeQueueStore @PostgresQueue ps
   pure (sCnt, qCnt)
@@ -743,8 +790,8 @@ readNamesConfig ini
           | otherwise ->
               error $ "[NAMES] " <> T.unpack key <> " must be in [" <> show floor_ <> ".." <> show ceiling_ <> "] (got " <> show n <> ")"
 
--- | Validate the resolver_endpoint URL: it must be an absolute http(s) URL with a host.
--- http + resolver_auth to a non-loopback host is rejected.
+-- | Validate resolver_endpoint and report_webhook: an absolute http(s) URL with a host.
+-- http with an auth setting to a non-loopback host is rejected.
 validateUrl :: Text -> Maybe RpcAuth -> Either String String
 validateUrl url auth_ = do
   let s = T.unpack url
@@ -754,9 +801,10 @@ validateUrl url auth_ = do
   ua <- maybe (Left "missing host") Right (uriAuthority uri)
   let host = uriRegName ua
   when (null host) $ Left "empty host"
-  unless (null (uriUserInfo ua)) $ Left "userinfo (user:pass@) not allowed; put credentials in resolver_auth"
+  when (uriPort ua == ":") $ Left "empty port"
+  unless (null (uriUserInfo ua)) $ Left "userinfo (user:pass@) not allowed; put credentials in the auth setting"
   when (scheme == "http:" && isJust auth_ && not (isLoopback host)) $
-    Left "http with resolver_auth on a non-loopback host not allowed (the Authorization header would travel in cleartext); use https, or drop resolver_auth"
+    Left "http with the auth setting on a non-loopback host not allowed (the Authorization header would travel in cleartext); use https, or drop the auth setting"
   Right (dropWhileEnd (== '/') s)
   where
     isLoopback h = h == "localhost" || h == "127.0.0.1" || h == "[::1]" || h == "0.0.0.0"
@@ -919,6 +967,12 @@ cliCommandP cfgPath logPath iniFile =
           ( long "disable-web"
               <> help "Disable starting static web server with server information"
           )
+      acceptReports <-
+        (optional . option onOffReader)
+          ( long "accept-reports"
+              <> help "Accept reports about links on the page /report: on or off (required with --yes)"
+              <> metavar "ON_OFF"
+          )
       scripted <-
         switch
           ( long "yes"
@@ -954,6 +1008,7 @@ cliCommandP cfgPath logPath iniFile =
             hostingCountry = snd hosting_,
             webStaticPath,
             disableWeb,
+            acceptReports,
             scripted
           }
     databaseCmdP = storeCmdP "queue store log file" "PostgreSQL database schema"
@@ -973,6 +1028,11 @@ cliCommandP cfgPath logPath iniFile =
         )
     parseBasicAuth :: ReadM ServerPassword
     parseBasicAuth = eitherReader $ fmap ServerPassword . strDecode . B.pack
+    onOffReader :: ReadM Bool
+    onOffReader = eitherReader $ \case
+      "on" -> Right True
+      "off" -> Right False
+      _ -> Left "expected on or off"
     entityP :: String -> String -> String -> Parser (Maybe Entity, Maybe Text)
     entityP opt' metavar' help' = do
       name_ <-

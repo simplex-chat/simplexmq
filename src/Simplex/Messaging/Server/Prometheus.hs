@@ -22,6 +22,7 @@ import Data.Time.Format.ISO8601 (iso8601Show)
 import Network.Socket (ServiceName)
 import Numeric.Natural (Natural)
 import Simplex.Messaging.Server.MsgStore.Types (LoadedQueueCounts (..))
+import Simplex.Messaging.Server.QueueStore (ReportCounts (..))
 import Simplex.Messaging.Server.QueueStore.Types (EntityCounts (..))
 import Simplex.Messaging.Server.Stats
 import Simplex.Messaging.Transport (simplexMQVersion)
@@ -33,6 +34,7 @@ data ServerMetrics = ServerMetrics
     activeQueueCounts :: PeriodStatCounts,
     activeNtfCounts :: PeriodStatCounts,
     entityCounts :: EntityCounts,
+    reportCounts :: ReportCounts,
     rtsOptions :: Text
   }
 
@@ -61,9 +63,10 @@ data RTSubscriberMetrics = RTSubscriberMetrics
 {-# FOURMOLU_DISABLE\n#-}
 prometheusMetrics :: ServerMetrics -> RealTimeMetrics -> UTCTime -> Text
 prometheusMetrics sm rtm ts =
-  time <> queues <> subscriptions <> messages <> ntfMessages <> ntfs <> relays <> services <> names <> info
+  time <> queues <> reports <> subscriptions <> messages <> ntfMessages <> ntfs <> relays <> services <> names <> info
   where
-    ServerMetrics {statsData, activeQueueCounts = ps, activeNtfCounts = psNtf, entityCounts, rtsOptions} = sm
+    ServerMetrics {statsData, activeQueueCounts = ps, activeNtfCounts = psNtf, entityCounts, reportCounts, rtsOptions} = sm
+    ReportCounts {countNew, countReview, countReported, countBlocked, countProcessed} = reportCounts
     RealTimeMetrics
       { socketStats,
         threadsCount,
@@ -220,6 +223,18 @@ prometheusMetrics sm rtm ts =
       \# HELP simplex_smp_cmd_slot_wait_timeouts Commands not processed because the client timed out while they waited for a free slot.\n\
       \# TYPE simplex_smp_cmd_slot_wait_timeouts counter\n\
       \simplex_smp_cmd_slot_wait_timeouts " <> mshow _cmdSlotWaitTimeouts <> "\n# cmdSlotWaitTimeouts\n\
+      \\n"
+    reports =
+      "# Reports\n\
+      \# -------\n\
+      \\n\
+      \# HELP simplex_smp_reported_queues Reported queues in each list of the admin page.\n\
+      \# TYPE simplex_smp_reported_queues gauge\n\
+      \simplex_smp_reported_queues{list=\"new\"} " <> mshow countNew <> "\n\
+      \simplex_smp_reported_queues{list=\"review\"} " <> mshow countReview <> "\n\
+      \simplex_smp_reported_queues{list=\"reported\"} " <> mshow countReported <> "\n\
+      \simplex_smp_reported_queues{list=\"blocked\"} " <> mshow countBlocked <> "\n\
+      \simplex_smp_reported_queues{list=\"processed\"} " <> mshow countProcessed <> "\n\
       \\n"
     subscriptions =
       "# Subscriptions\n\

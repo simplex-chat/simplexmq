@@ -36,6 +36,7 @@ import qualified Data.Aeson as J
 import qualified Data.Aeson.TH as JQ
 import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.ByteString (ByteString)
+import Data.ByteString.Short (ShortByteString)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
@@ -252,7 +253,7 @@ instance Encoding RCCtrlEncHello where
 -- * Utils
 
 -- | tlsunique channel binding
-type SessionCode = ByteString
+type SessionCode = ShortByteString
 
 type RCStepTMVar a = TMVar (Either RCErrorType a)
 

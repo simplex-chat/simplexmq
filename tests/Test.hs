@@ -22,6 +22,7 @@ import CoreTests.VersionRangeTests
 import FileDescriptionTests (fileDescriptionTests)
 import RSLVTests (rslvTests)
 import RemoteControl (remoteControlTests)
+import ReportsTests (reportsTests)
 import SMPNamesTests (smpNamesTests)
 import SMPProxyTests (smpProxyCapabilityTests, smpProxyTests)
 import ServerTests
@@ -98,6 +99,7 @@ main = do
             describe "Message store tests" msgStoreTests
             describe "SOCKS settings tests" socksSettingsTests
             describe "Store log tests" storeLogTests
+            describe "Store log backups" storeLogBackupTests
             describe "XFTP store log tests" fileStoreLogTests
             fileExpirationTests
             describe "TSessionSubs tests" tSessionSubsTests
@@ -147,6 +149,7 @@ main = do
           describe "XFTP Web Client" xftpWebTests
           describe "XRCP" remoteControlTests
           describe "Web" webTests
+          describe "Abuse reports" reportsTests
         sequential $ do
           describe "Core tests" $ do
             describe "Retry interval tests" retryIntervalTests
@@ -185,7 +188,8 @@ main = do
               postgresSchemaDumpTest
                 serverMigrations
                 [ "20250320_short_links", -- snd_secure moves to the bottom on down migration
-                  "20260918_expire_messages" -- msg_queue_expire moves to the bottom on down migration
+                  "20260918_expire_messages", -- msg_queue_expire moves to the bottom on down migration
+                  "20261225_operator_reports"
                 ] -- skipComparisonForDownMigrations
                 testServerDBOpts
                 "src/Simplex/Messaging/Server/QueueStore/Postgres/server_schema.sql"

@@ -38,7 +38,7 @@ import qualified Network.HTTP.Types as N
 import qualified Network.HTTP2.Server as H
 import Network.Socket (getPeerName)
 import qualified Network.TLS as TLS
-import Network.Wai (Application, Request (..), responseLBS)
+import Network.Wai (Application, Middleware, Request (..), responseLBS)
 import Network.Wai.Application.Static (StaticSettings (..))
 import qualified Network.Wai.Application.Static as S
 import qualified Network.Wai.Handler.Warp as W
@@ -60,6 +60,7 @@ import qualified WaiAppStatic.Types as WAT
 
 data EmbeddedWebParams = EmbeddedWebParams
   { webStaticPath :: FilePath,
+    webRoutes :: Middleware,
     webHttpPort :: Maybe Int,
     webHttpsParams :: Maybe WebHttpsParams
   }
@@ -75,13 +76,14 @@ data WebHttpsParams = WebHttpsParams
 data EmbeddedContent = EmbeddedContent
   { indexHtml :: ByteString,
     linkHtml :: ByteString,
+    reportsHtml :: ByteString,
     mediaContent :: [(FilePath, ByteString)],
     wellKnown :: [(FilePath, ByteString)]
   }
 
 serveStaticFiles :: EmbeddedWebParams -> IO ()
-serveStaticFiles EmbeddedWebParams {webStaticPath, webHttpPort, webHttpsParams} = do
-  app <- staticFiles webStaticPath
+serveStaticFiles EmbeddedWebParams {webStaticPath, webRoutes, webHttpPort, webHttpsParams} = do
+  app <- webRoutes <$> staticFiles webStaticPath
   forM_ webHttpPort $ \port -> flip forkFinally (\e -> logError $ "HTTP server crashed: " <> tshow e) $ do
     logInfo $ "Serving static site on port " <> tshow port
     W.runSettings (mkSettings port) app
@@ -106,9 +108,9 @@ runHTTPSServer WebHttpsParams {port, cert, key, checkCredential, credentialCheck
         }
 
 -- | Prepare context and prepare HTTP handler for TLS connections that already passed TLS.handshake and ALPN check.
-attachStaticFiles :: FilePath -> (AttachHTTP -> IO ()) -> IO ()
-attachStaticFiles path action = do
-  app <- staticFiles path
+attachStaticFiles :: FilePath -> Middleware -> (AttachHTTP -> IO ()) -> IO ()
+attachStaticFiles path routes action = do
+  app <- routes <$> staticFiles path
   -- Initialize global internal state for http server.
   WI.withII warpSettings $ \ii -> do
     action $ \socket cxt -> do

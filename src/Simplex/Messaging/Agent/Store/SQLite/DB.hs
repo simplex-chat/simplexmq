@@ -29,9 +29,11 @@ where
 
 import Control.Concurrent.STM
 import Control.Exception
-import Control.Monad (when)
+import Control.Monad (when, (<$!>))
 import qualified Data.Aeson.TH as J
 import Data.ByteString (ByteString)
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
@@ -55,6 +57,10 @@ newtype BoolInt = BI {unBI :: Bool}
 
 newtype Binary a = Binary {fromBinary :: a}
   deriving newtype (FromField, ToField)
+
+instance ToField ShortByteString where toField = toField . SB.fromShort
+
+instance FromField ShortByteString where fromField f = SB.toShort <$!> fromField f
 
 data Connection = Connection
   { conn :: SQL.Connection,

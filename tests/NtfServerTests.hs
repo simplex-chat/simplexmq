@@ -22,6 +22,8 @@ import qualified Data.Aeson.Types as JT
 import Data.Bifunctor (first)
 import qualified Data.ByteString.Base64.URL as U
 import Data.ByteString.Char8 (ByteString)
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.List (isInfixOf)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
@@ -100,8 +102,8 @@ ntfSyntaxTests (ATransport t) = do
   where
     (>#>) ::
       (HasTestEnv, Encoding smp) =>
-      (Maybe TAuthorizations, ByteString, ByteString, smp) ->
-      (Maybe TAuthorizations, ByteString, ByteString, NtfResponse) ->
+      (Maybe TAuthorizations, ByteString, ShortByteString, smp) ->
+      (Maybe TAuthorizations, ByteString, ShortByteString, NtfResponse) ->
       Expectation
     command >#> response = withAPNSMockServer $ \_ -> ntfServerTest t command `shouldReturn` response
 
@@ -251,7 +253,7 @@ testNotificationSubscription (ATransport t, msType) createQueue =
                 let Right verification = nd .-> "verification"
                     Right nonce = C.cbNonce =<< nd .-> "nonce"
                     Right pt = C.cbDecrypt dhSecret nonce verification
-                 in NtfRegCode pt
+                 in NtfRegCode (SB.toShort pt)
           let code = decryptCode ntfData
           -- test repeated request - should return the same token ID
           RespNtf "1a" NoEntity (NRTknId tId1 ntfDh1) <- signSendRecvNtf nh tknKey ("1a", NoEntity, TNEW $ NewNtfTkn tkn tknPub dhPub)
@@ -297,7 +299,7 @@ testNotificationSubscription (ATransport t, msType) createQueue =
             getMockNotification apns tkn'
           let Right verification2 = ntfData2 .-> "verification"
               Right nonce2 = C.cbNonce =<< ntfData2 .-> "nonce"
-              Right code2 = NtfRegCode <$> C.cbDecrypt dhSecret nonce2 verification2
+              Right code2 = NtfRegCode . SB.toShort <$> C.cbDecrypt dhSecret nonce2 verification2
           RespNtf "8" _ NROk <- signSendRecvNtf nh tknKey ("8", tId, TVFY code2)
           RespNtf "8a" _ (NRTkn NTActive) <- signSendRecvNtf nh tknKey ("8a", tId, TCHK)
           -- send message
@@ -481,7 +483,7 @@ createNtfQueueNKEY h sPub nPub = do
   let rcvNtfDhSecret = C.dh' rcvNtfSrvPubDhKey rcvNtfPrivDhKey
   pure ((sId, rId, rKey, rcvDhSecret), nId, rcvNtfDhSecret)
 
-registerToken :: Transport c => THandleNTF c 'TClient -> APNSMockServer -> ByteString -> IO (C.APrivateAuthKey, C.DhSecretX25519, NtfEntityId, NtfRegCode)
+registerToken :: Transport c => THandleNTF c 'TClient -> APNSMockServer -> ShortByteString -> IO (C.APrivateAuthKey, C.DhSecretX25519, NtfEntityId, NtfRegCode)
 registerToken nh apns token = do
   g <- C.newRandom
   (tknPub, tknKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
@@ -495,7 +497,7 @@ registerToken nh apns token = do
         let Right verification = nd .-> "verification"
             Right nonce = C.cbNonce =<< nd .-> "nonce"
             Right pt = C.cbDecrypt dhSecret nonce verification
-         in NtfRegCode pt
+         in NtfRegCode (SB.toShort pt)
   let code = decryptCode ntfData
   pure (tknKey, dhSecret, tId, code)
 

@@ -1,7 +1,7 @@
 ---
 Proposed: 2026-08-09
 Protocol: agent-protocol v8
-Diagram: ../protocol/diagrams/duplex-messaging/queue-rotation-fast.svg
+Diagram: ../../protocol/diagrams/duplex-messaging/queue-rotation-fast.svg
 ---
 
 # Fast queue rotation

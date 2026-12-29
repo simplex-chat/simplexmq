@@ -44,6 +44,8 @@ import qualified Data.ByteString.Base64.URL as U
 import Data.ByteString.Builder (lazyByteString)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Lazy.Char8 as LB
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import qualified Data.CaseInsensitive as CI
 import Data.Int (Int64)
 import Data.List (find)
@@ -284,7 +286,7 @@ ntfCategoryCheckMessage = "NTF_CAT_CHECK_MESSAGE"
 apnsNotification :: NtfTknRec -> C.CbNonce -> Int -> PushNotification -> Either C.CryptoError APNSNotification
 apnsNotification NtfTknRec {tknDhSecret} nonce paddedLen = \case
   PNVerification (NtfRegCode code) ->
-    encrypt code $ \code' ->
+    encrypt (SB.fromShort code) $ \code' ->
       apn APNSBackground {contentAvailable = 1} . Just $ J.object ["nonce" .= nonce, "verification" .= code']
   PNMessage pnMessageData ->
     encrypt (encodePNMessages pnMessageData) $ \ntfData ->
@@ -303,12 +305,12 @@ $(JQ.deriveToJSON apnsJSONOptions ''APNSNotificationBody)
 
 $(JQ.deriveToJSON defaultJSON ''APNSNotification)
 
-apnsRequest :: APNSPushClient -> ByteString -> APNSNotification -> IO Request
+apnsRequest :: APNSPushClient -> ShortByteString -> APNSNotification -> IO Request
 apnsRequest c tkn ntf@APNSNotification {aps} = do
   signedJWT <- getApnsJWTToken c
   pure $ H.requestBuilder N.methodPost path (headers signedJWT) (lazyByteString $ J.encode ntf)
   where
-    path = "/3/device/" <> tkn
+    path = "/3/device/" <> SB.fromShort tkn
     headers signedJWT =
       [ (hApnsTopic, appName $ apnsCfg (c :: APNSPushClient)),
         (hApnsPushType, pushType aps),

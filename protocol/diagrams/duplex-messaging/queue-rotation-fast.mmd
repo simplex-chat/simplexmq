@@ -12,7 +12,7 @@ sequenceDiagram
   R ->> A: MSG: messages
   B ->> R': SKEY: authorize B as sender
   B ->> R': SEND: confirmation (establishes R' secret)
-  R' ->> A: MSG: confirmation (A secures R')
+  R' ->> A: MSG: confirmation (A makes R' primary)
   B ->> R': SEND: held copies (deduped), then new messages
   R' ->> A: MSG: messages
   B ->> R: SEND: remaining tail, then QEND

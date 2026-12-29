@@ -57,6 +57,7 @@ import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.Bifunctor (first)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
+import Data.ByteString.Short (ShortByteString)
 import Data.Char (isHexDigit)
 import Data.Int (Int64)
 import Data.List (sortOn)
@@ -115,7 +116,7 @@ data AValidFileDescription = forall p. FilePartyI p => AVFD (ValidFileDescriptio
 fdSeparator :: IsString s => s
 fdSeparator = "################################\n"
 
-newtype FileDigest = FileDigest {unFileDigest :: ByteString}
+newtype FileDigest = FileDigest {unFileDigest :: ShortByteString}
   deriving (Eq, Show)
   deriving newtype (FromField)
 

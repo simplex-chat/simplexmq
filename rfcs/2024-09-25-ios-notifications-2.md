@@ -6,7 +6,7 @@ For iOS notifications to be delivered the client has to create credentials for n
 
 iOS users tend to close the app when it is not used, and iOS has very limited permissions for background activities, so these notification subscriptions are created with a substantial delay, and notifications do not work.
 
-This problem is distinct from and probably more common than other problems affecting notifications delivery described [here](./2024-07-06-ios-notifications.md).
+This problem is distinct from and probably more common than other problems affecting notifications delivery described [here](./done/2024-07-06-ios-notifications.md).
 
 ## Solution
 

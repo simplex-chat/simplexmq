@@ -68,6 +68,8 @@ instance FromField QueueMode where fromField = fromTextField_ $ eitherToMaybe . 
 
 instance ToField QueueMode where toField = toField . decodeLatin1 . smpEncode
 
+$(JQ.deriveJSON (enumJSON $ dropPrefix "QM") ''QueueMode)
+
 $(JQ.deriveJSON (enumJSON $ dropPrefix "Q") ''QSubThread)
 
 $(JQ.deriveJSON defaultJSON ''QSub)
