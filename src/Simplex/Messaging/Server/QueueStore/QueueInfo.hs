@@ -56,8 +56,8 @@ data QueueMode = QMMessaging | QMContact deriving (Eq, Show)
 
 instance Encoding QueueMode where
   smpEncode = \case
-    QMMessaging -> smpEncode 'M'
-    QMContact -> smpEncode 'C'
+    QMMessaging -> BB.char 'M'
+    QMContact -> BB.char 'C'
   smpP =
     A.anyChar >>= \case
       'M' -> pure QMMessaging
@@ -66,7 +66,7 @@ instance Encoding QueueMode where
 
 instance FromField QueueMode where fromField = fromTextField_ $ eitherToMaybe . smpDecode . encodeUtf8
 
-instance ToField QueueMode where toField = toField . decodeLatin1 . buildBytes . smpEncode
+instance ToField QueueMode where toField = toField . decodeLatin1 . smpEncodeBytes
 
 $(JQ.deriveJSON (enumJSON $ dropPrefix "QM") ''QueueMode)
 

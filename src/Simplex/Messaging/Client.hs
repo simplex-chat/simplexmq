@@ -479,7 +479,7 @@ clientSocksCredentials NetworkConfig {socksProxy, sessionMode} proxySessTs (user
           TSMUser -> ""
           TSMSession -> ":" <> bshow proxySessTs
           TSMServer -> ":" <> bshow proxySessTs <> "@" <> strEncode srv
-          TSMEntity -> ":" <> bshow proxySessTs <> "@" <> strEncode srv <> maybe "" (("/" <>) . BB.shortBytes) entityId_
+          TSMEntity -> BB.char ':' <> bshow proxySessTs <> BB.char '@' <> strEncode srv <> maybe "" ((BB.char '/' <>) . BB.shortBytes) entityId_
 
 -- | protocol client configuration.
 data ProtocolClientConfig v = ProtocolClientConfig
@@ -556,7 +556,7 @@ chooseTransportHost NetworkConfig {socksProxy, hostMode, requiredHostMode} hosts
     publicHost = find (not . isOnionHost) hosts
 
 protocolClientServer :: ProtocolTypeI (ProtoType msg) => ProtocolClient v err msg -> String
-protocolClientServer = B.unpack . buildBytes . strEncode . protocolClientServer'
+protocolClientServer = B.unpack . strEncodeBytes . protocolClientServer'
 {-# INLINE protocolClientServer #-}
 
 protocolClientServer' :: ProtocolClient v err msg -> ProtoServer msg
@@ -830,7 +830,7 @@ smpClientServiceError = \case
 smpProxyError :: SMPClientError -> ErrorType
 smpProxyError = \case
   PCEProtocolError e -> PROXY $ PROTOCOL e
-  PCEResponseError e -> PROXY $ BROKER $ RESPONSE $ B.unpack $ buildBytes $ strEncode e
+  PCEResponseError e -> PROXY $ BROKER $ RESPONSE $ B.unpack $ strEncodeBytes e
   PCEUnexpectedResponse e -> PROXY $ BROKER $ UNEXPECTED e
   PCEResponseTimeout -> PROXY $ BROKER TIMEOUT
   PCENetworkError e -> PROXY $ BROKER $ NETWORK e
@@ -1152,7 +1152,7 @@ connectSMPProxiedRelay c@ProtocolClient {client_ = PClient {tcpConnectTimeout, t
   where
     tOut = Just $ netTimeoutInt tcpConnectTimeout nm + netTimeoutInt tcpTimeout nm
     transportErr = PCEProtocolError . PROXY . BROKER . TRANSPORT
-    hostName = B.unpack . buildBytes . strEncode $ transportHost' c
+    hostName = B.unpack $ strEncodeBytes $ transportHost' c
     validateRelay :: X.CertificateChain -> X.SignedExact X.PubKey -> ExceptT String IO C.PublicKeyX25519
     validateRelay chain exact = case chainIdCaCerts chain of
       CCValid {leafCert, idCert}
@@ -1290,7 +1290,7 @@ forwardSMPTransmission c@ProtocolClient {thParams, client_ = PClient {clientCorr
   nonce <- liftIO . atomically $ C.randomCbNonce g
   -- wrap
   let fwdT = FwdTransmission {fwdCorrId, fwdVersion, fwdKey, fwdTransmission}
-      eft = EncFwdTransmission . C.cbEncryptNoPad sessSecret nonce . buildBytes $ smpEncode fwdT
+      eft = EncFwdTransmission $ C.cbEncryptNoPad sessSecret nonce (smpEncodeBytes fwdT)
   -- send
   sendProtocolCommand_ c NRMBackground (Just nonce) Nothing Nothing NoEntity (Cmd SProxyService (RFWD eft)) >>= \case
     RRES nonce_ (EncFwdResponse efr) -> do

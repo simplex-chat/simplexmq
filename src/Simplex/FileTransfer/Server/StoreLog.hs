@@ -57,7 +57,7 @@ data FileStoreLogRecord
 
 instance StrEncoding FileStoreLogRecord where
   strEncode = \case
-    AddFile sId file createdAt expiresAt status -> mconcat [strEncode (Str "FNEW", sId, file, createdAt), expE expiresAt, " ", strEncode status]
+    AddFile sId file createdAt expiresAt status -> mconcat [strEncode (Str "FNEW", sId, file, createdAt), expE expiresAt, BB.char ' ', strEncode status]
     PutFile sId path -> strEncode (Str "FPUT", sId, path)
     AddRecipients sId rcps -> strEncode (Str "FADD", sId, rcps)
     DeleteFile sId -> strEncode (Str "FDEL", sId)

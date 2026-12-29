@@ -332,7 +332,7 @@ closeStoreLog = \case
 
 writeStoreLogRecord :: StrEncoding r => StoreLog 'WriteMode -> r -> IO ()
 writeStoreLogRecord (WriteStoreLog _ h) r = E.uninterruptibleMask_ $ do
-  B.hPut h . buildBytes $ strEncode r <> "\n" -- hPutStrLn makes write non-atomic for length > 1024
+  B.hPut h . buildBytes $ strEncode r <> BB.char '\n' -- hPutStrLn makes write non-atomic for length > 1024
   hFlush h
 
 logCreateQueue :: StoreLog 'WriteMode -> RecipientId -> QueueRec -> IO ()

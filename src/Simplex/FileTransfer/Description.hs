@@ -261,11 +261,11 @@ encodeFileDescription :: FileDescription p -> YAMLFileDescription
 encodeFileDescription FileDescription {party, size, digest, key, nonce, chunkSize, chunks, redirect} =
   YAMLFileDescription
     { party = toFileParty party,
-      size = B.unpack . buildBytes $ strEncode size,
+      size = B.unpack $ strEncodeBytes size,
       digest,
       key,
       nonce,
-      chunkSize = B.unpack . buildBytes $ strEncode chunkSize,
+      chunkSize = B.unpack $ strEncodeBytes chunkSize,
       replicas = encodeFileReplicas chunkSize chunks,
       redirect
     }
@@ -286,7 +286,7 @@ instance StrEncoding FileDescriptionURI where
   strEncode FileDescriptionURI {scheme, description, clientData} = mconcat [strEncode scheme, "file", "#/?", queryStr]
     where
       queryStr = strEncode $ QSP QEscape qs
-      qs = ("desc", buildBytes $ strEncode description) : maybe [] (\cd -> [("data", encodeUtf8 cd)]) clientData
+      qs = ("desc", strEncodeBytes description) : maybe [] (\cd -> [("data", encodeUtf8 cd)]) clientData
   strP = do
     scheme <- strP
     _ <- "file" <* optional (A.char '/') <* "#/?"
@@ -304,7 +304,7 @@ maxFileSize :: Int64
 maxFileSize = gb 1
 
 maxFileSizeStr :: String
-maxFileSizeStr = B.unpack . buildBytes . strEncode $ FileSize maxFileSize
+maxFileSizeStr = B.unpack . strEncodeBytes $ FileSize maxFileSize
 
 -- | Hard internal limit for XFTP agent after which it refuses to prepare chunks.
 maxFileSizeHard :: Int64

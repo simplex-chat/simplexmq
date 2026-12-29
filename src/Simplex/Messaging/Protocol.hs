@@ -487,8 +487,8 @@ instance Eq ASubscriberParty where
 
 instance Encoding ASubscriberParty where
   smpEncode = \case
-    ASP SRecipientService -> smpEncode 'R'
-    ASP SNotifierService -> smpEncode 'N'
+    ASP SRecipientService -> BB.char 'R'
+    ASP SNotifierService -> BB.char 'N'
   smpP =
     A.anyChar >>= \case
       'R' -> pure $ ASP SRecipientService
@@ -704,8 +704,8 @@ instance StrEncoding SubscriptionMode where
 
 instance Encoding SubscriptionMode where
   smpEncode = \case
-    SMSubscribe -> smpEncode 'S'
-    SMOnlyCreate -> smpEncode 'C'
+    SMSubscribe -> BB.char 'S'
+    SMOnlyCreate -> BB.char 'C'
   smpP =
     A.anyChar >>= \case
       'S' -> pure SMSubscribe
@@ -731,7 +731,7 @@ newtype EncTransmission = EncTransmission ByteString
 
 encTransmissionNonce :: C.CbNonceI n => VersionSMP -> n -> C.CbNonce
 encTransmissionNonce v nonce
-  | v >= fwdNoncesSMPVersion = C.xorNonce (buildBytes $ smpEncode v) nonce
+  | v >= fwdNoncesSMPVersion = C.xorNonce (smpEncodeBytes v) nonce
   | otherwise = C.toCbNonce nonce
 
 data FwdTransmission = FwdTransmission
@@ -857,10 +857,10 @@ msgQuotaTag = "QUOTA"
 encodeRcvMsgBody :: RcvMsgBody -> C.MaxLenBS MaxRcvMessageLen
 encodeRcvMsgBody = \case
   RcvMsgBody {msgTs, msgFlags, msgBody} ->
-    let rcvMeta :: C.MaxLenBS 16 = C.unsafeMaxLenBS . buildBytes $ smpEncode (msgTs, msgFlags, ' ')
+    let rcvMeta :: C.MaxLenBS 16 = C.unsafeMaxLenBS $ smpEncodeBytes (msgTs, msgFlags, ' ')
      in C.appendMaxLenBS rcvMeta msgBody
   RcvMsgQuota {msgTs} ->
-    C.unsafeMaxLenBS . buildBytes $ BB.bytes msgQuotaTag <> " " <> smpEncode msgTs
+    C.unsafeMaxLenBS . buildBytes $ BB.bytes msgQuotaTag <> BB.char ' ' <> smpEncode msgTs
 
 data ClientRcvMsgBody
   = ClientRcvMsgBody
@@ -1176,7 +1176,7 @@ data PrivHeader
 instance Encoding PrivHeader where
   smpEncode = \case
     PHConfirmation k -> smpEncode ('K', k)
-    PHEmpty -> smpEncode '_'
+    PHEmpty -> BB.char '_'
   smpP =
     A.anyChar >>= \case
       'K' -> PHConfirmation <$> smpP

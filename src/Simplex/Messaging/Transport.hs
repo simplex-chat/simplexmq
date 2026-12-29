@@ -140,6 +140,7 @@ import qualified Network.TLS.Internal as TI
 import qualified Paths_simplexmq as SMQ
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (dropPrefix, parseRead1, sumTypeJSON)
 import Simplex.Messaging.Server.Information
@@ -630,9 +631,9 @@ instance Encoding SMPClientHandshakeService where
 
 instance Encoding SMPServiceRole where
   smpEncode = \case
-    SRMessaging -> smpEncode 'M'
-    SRNotifier -> smpEncode 'N'
-    SRProxy -> smpEncode 'P'
+    SRMessaging -> BB.char 'M'
+    SRNotifier -> BB.char 'N'
+    SRProxy -> BB.char 'P'
   smpP =
     A.anyChar >>= \case
       'M' -> pure SRMessaging

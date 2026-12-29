@@ -67,7 +67,7 @@ import Simplex.Messaging.Crypto.File (CryptoFile (..), FTCryptoError (..))
 import qualified Simplex.Messaging.Crypto.File as CF
 import qualified Simplex.Messaging.Crypto.Lazy as LC
 import Simplex.Messaging.Encoding
-import Simplex.Messaging.Encoding.String (StrEncoding (..))
+import Simplex.Messaging.Encoding.String (StrEncoding (..), strEncodeBytes)
 import Simplex.Messaging.Parsers (parseAll)
 import Simplex.Messaging.Protocol (ProtoServerWithAuth (..), ProtocolServer (..), SenderId, SndPrivateAuthKey, XFTPServer, XFTPServerWithAuth)
 import Simplex.Messaging.Util (groupAllOn, ifM, stateTVar', tshow, whenM)
@@ -290,7 +290,7 @@ cliSendFileOpts SendOptions {filePath, outputDir, numRecipients, xftpServers, re
       encPath <- getEncPath tempPath "xftp"
       key <- atomically $ C.randomSbKey g
       nonce <- atomically $ C.randomCbNonce g
-      let fileHdr = buildBytes $ smpEncode FileHeader {fileName, fileExtra = Nothing}
+      let fileHdr = smpEncodeBytes FileHeader {fileName, fileExtra = Nothing}
           fileSize' = fromIntegral (B.length fileHdr) + fileSize
           chunkSizes = prepareChunkSizes $ fileSize' + fileSizeLen + authTagSize
           defChunkSize = L.head chunkSizes
@@ -401,10 +401,10 @@ cliSendFileOpts SendOptions {filePath, outputDir, numRecipients, xftpServers, re
       createDirectoryIfMissing True outDir
       fdRcvPaths <- forM (zip [1 ..] fdRcvs) $ \(i :: Int, fd) -> do
         let fdPath = outDir </> ("rcv" <> show i <> ".xftp")
-        B.writeFile fdPath . buildBytes $ strEncode fd
+        B.writeFile fdPath $ strEncodeBytes fd
         pure fdPath
       let fdSndPath = outDir </> "snd.xftp.private"
-      B.writeFile fdSndPath . buildBytes $ strEncode fdSnd
+      B.writeFile fdSndPath $ strEncodeBytes fdSnd
       pure (fdRcvPaths, fdSndPath)
 
 cliReceiveFile :: ReceiveOptions -> ExceptT CLIError IO ()
@@ -523,7 +523,7 @@ cliFileDescrInfo InfoOptions {fileDescription} = do
           SFSender -> putStrLn "Sender file description"
 
 strEnc :: StrEncoding a => a -> String
-strEnc = B.unpack . buildBytes . strEncode
+strEnc = B.unpack . strEncodeBytes
 
 getFileDescription :: FilePath -> ExceptT CLIError IO AValidFileDescription
 getFileDescription path =
@@ -590,7 +590,7 @@ cliRandomFile RandomFileOptions {filePath, fileSize = FileSize size} = do
 -- | Encode file description as web-compatible URI fragment.
 -- Result is base64url(deflateRaw(YAML)), no leading '#'.
 encodeWebURI :: FileDescription 'FRecipient -> B.ByteString
-encodeWebURI fd = U.encode $ LB.toStrict $ Z.compress $ LB.fromStrict $ buildBytes $ strEncode fd
+encodeWebURI fd = U.encode $ LB.toStrict $ Z.compress $ LB.fromStrict $ strEncodeBytes fd
 
 -- | Decode web URI fragment to validated file description.
 -- Input is base64url-encoded DEFLATE-compressed YAML, no leading '#'.
@@ -605,5 +605,5 @@ decodeWebURI fragment = do
 fileWebLink :: FileDescription 'FRecipient -> Maybe (B.ByteString, B.ByteString)
 fileWebLink fd@FileDescription {chunks} = case chunks of
   (FileChunk {replicas = FileChunkReplica {server = ProtocolServer {host}} : _} : _) ->
-    Just (buildBytes $ strEncode (L.head host), encodeWebURI fd)
+    Just (strEncodeBytes (L.head host), encodeWebURI fd)
   _ -> Nothing

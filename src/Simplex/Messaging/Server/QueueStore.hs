@@ -269,7 +269,7 @@ isServerLink serverIdentity link =
     CLShort _ -> True
     CLFull (CRContactUri ConnReqUriData {crSmpQueues = q :| _} _) -> keyHash (qServer q) == serverIdentity
   where
-    s = buildBytes $ strEncode link
+    s = strEncodeBytes link
 
 maxLinkLength :: Int
 maxLinkLength = 4096
@@ -357,9 +357,9 @@ deriving newtype instance ToField QueueReportId
 
 instance FromField ReportStatus where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
-instance ToField ReportStatus where toField = toField . decodeLatin1 . buildBytes . strEncode
+instance ToField ReportStatus where toField = toField . decodeLatin1 . strEncodeBytes
 
 instance FromField ServerEntityStatus where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
-instance ToField ServerEntityStatus where toField = toField . decodeLatin1 . buildBytes . strEncode
+instance ToField ServerEntityStatus where toField = toField . decodeLatin1 . strEncodeBytes
 #endif

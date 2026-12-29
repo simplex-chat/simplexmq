@@ -12,6 +12,7 @@ import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.Functor (($>))
 import Data.String (fromString)
 import Network.Socket (ServiceName)
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String (StrEncoding (..))
 import Simplex.Messaging.Transport.Client (TransportHost (..))
 
@@ -35,7 +36,7 @@ instance StrEncoding SrvLoc where
     | otherwise = h <> fromString (':' : port)
     where
       h = case host of
-        THIPv6 _ -> "[" <> strEncode host <> "]"
+        THIPv6 _ -> BB.char '[' <> strEncode host <> BB.char ']'
         _ -> strEncode host
   strP = SrvLoc <$> strP <*> (port <|> pure "")
     where

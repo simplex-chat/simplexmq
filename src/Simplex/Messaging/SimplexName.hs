@@ -88,7 +88,7 @@ labelHash :: Text -> LabelHash
 labelHash label = LabelHash $ BA.convert (hash (encodeUtf8 (T.toLower label)) :: Digest Keccak_256)
 
 instance StrEncoding LabelHash where
-  strEncode (LabelHash h) = "[" <> BB.bytes (BAE.convertToBase BAE.Base16 h) <> "]"
+  strEncode (LabelHash h) = BB.char '[' <> BB.bytes (BAE.convertToBase BAE.Base16 h) <> BB.char ']'
   strP = do
     h <- BAE.convertFromBase BAE.Base16 <$?> (A.char '[' *> A.takeWhile (/= ']') <* A.char ']')
     either fail pure $ labelHashBytes h
@@ -142,7 +142,7 @@ instance Encoding SimplexDomain where
   smpP = strP
 
 fullDomainName :: SimplexDomain -> Text
-fullDomainName SimplexDomain {nameTLD, domain, subDomain} = T.intercalate "." (reverse subDomain ++ [domain]) <> decodeLatin1 (buildBytes $ strEncode nameTLD)
+fullDomainName SimplexDomain {nameTLD, domain, subDomain} = T.intercalate "." (reverse subDomain ++ [domain]) <> decodeLatin1 (strEncodeBytes nameTLD)
 
 instance StrEncoding SimplexTLD where
   strEncode = \case
@@ -161,7 +161,7 @@ shortNameInfoStr = \case
         NTPublicGroup -> "#"
         NTContact -> "@"
 
-instance ToField SimplexDomain where toField = toField . decodeLatin1 . buildBytes . strEncode
+instance ToField SimplexDomain where toField = toField . decodeLatin1 . strEncodeBytes
 
 instance FromField SimplexDomain where fromField = fromTextField_ (eitherToMaybe . strDecode . encodeUtf8)
 

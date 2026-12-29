@@ -698,13 +698,13 @@ functionalAPITests ps = do
     let srv1 :: HasTestEnv => SMPServer
         srv1 = testSMPServer2 {keyHash = "1234"}
     it "should fail with incorrect fingerprint" $ do
-      testSMPServerConnectionTest ps Nothing (noAuthSrv srv1) `shouldReturn` Left (ProtocolTestFailure TSConnect $ BROKER (B.unpack . buildBytes $ strEncode srv1) $ NETWORK NEUnknownCAError)
+      testSMPServerConnectionTest ps Nothing (noAuthSrv srv1) `shouldReturn` Left (ProtocolTestFailure TSConnect $ BROKER (B.unpack $ strEncodeBytes srv1) $ NETWORK NEUnknownCAError)
     describe "server with password" $ do
       let auth = Just "abcd"
           srv :: HasTestEnv => Maybe BasicAuth -> SMPServerWithAuth
           srv = ProtoServerWithAuth testSMPServer2
           authErr :: HasTestEnv => ProtocolTestFailure
-          authErr = ProtocolTestFailure TSCreateQueue $ SMP (B.unpack . buildBytes $ strEncode testSMPServer2) AUTH
+          authErr = ProtocolTestFailure TSCreateQueue $ SMP (B.unpack $ strEncodeBytes testSMPServer2) AUTH
       it "should pass with correct password" $ testSMPServerConnectionTest ps auth (srv auth) `shouldReturn` Right (Just (Right testServerInformation))
       it "should fail without password" $ testSMPServerConnectionTest ps auth (srv Nothing) `shouldReturn` Left authErr
       it "should fail with incorrect password" $ testSMPServerConnectionTest ps auth (srv $ Just "wrong") `shouldReturn` Left authErr
@@ -1062,7 +1062,7 @@ testConfirmationWithSenderKey = withAgent 1 agentCfg initAgentServers testDB $ \
   nonce <- atomically $ C.randomCbNonce g
   let conf = AgentConfirmation {agentVersion = currentSMPAgentVersion, e2eEncryption_ = Nothing, encConnInfo = B.empty}
   Right encBody <- pure $ C.cbEncrypt (C.dh' dhPublicKey dhPrivKey) nonce (smpEncode . SMP.ClientMessage (SMP.PHConfirmation sndKey) $ smpEncode conf) SMP.e2eEncConfirmationLength
-  let msg = buildBytes . smpEncode $ SMP.ClientMsgEnvelope (SMP.PubHeader SMP.currentSMPClientVersion (Just dhKey)) nonce encBody
+  let msg = smpEncodeBytes $ SMP.ClientMsgEnvelope (SMP.PubHeader SMP.currentSMPClientVersion (Just dhKey)) nonce encBody
   ts <- getCurrentTime
   smp <- either (fail . show) pure =<< getProtocolClient g NRMInteractive (1, testSMPServer, Nothing) defaultSMPClientConfig [] Nothing ts (\_ -> pure ())
   runRight_ $ sendSMPMessage smp NRMInteractive Nothing senderId SMP.noMsgFlags msg
@@ -1288,7 +1288,7 @@ testContactRequestZeroSecret ps = withSmpServer ps $ withAgentClients2 $ \alice 
   let k = C.PublicKeyX25519 . throwCryptoError . X25519.publicKey $ B.replicate 32 '\0'
       inv = AgentInvitation {agentVersion = currentSMPAgentVersion, connReq = cReq, connInfo = "bob's connInfo" :: ByteString}
   Right encBody <- pure $ C.cbEncrypt (C.dh' k pk) nonce (smpEncode . SMP.ClientMessage SMP.PHEmpty $ smpEncode inv) SMP.e2eEncConfirmationLength
-  let msg = buildBytes . smpEncode $ SMP.ClientMsgEnvelope (SMP.PubHeader SMP.currentSMPClientVersion (Just k)) nonce encBody
+  let msg = smpEncodeBytes $ SMP.ClientMsgEnvelope (SMP.PubHeader SMP.currentSMPClientVersion (Just k)) nonce encBody
   ts <- getCurrentTime
   smp <- either (fail . show) pure =<< getProtocolClient g NRMInteractive (1, testSMPServer, Nothing) defaultSMPClientConfig [] Nothing ts (\_ -> pure ())
   runRight_ $ sendSMPMessage smp NRMInteractive Nothing senderId SMP.noMsgFlags msg
@@ -2090,7 +2090,7 @@ testInvitationShortLink viaProxy a b =
         newLinkData = UserInvLinkData userData
     (bId, CCLink connReq (Just shortLink)) <- runRight $ A.createConnection a NRMInteractive 1 True True SCMInvitation (Just newLinkData) Nothing CR.IKUsePQ False SMSubscribe
     (_, connData', connReq') <- runRight $ getConnShortLink b 1 shortLink
-    strDecode (buildBytes $ strEncode shortLink) `shouldBe` Right shortLink
+    strDecode (strEncodeBytes shortLink) `shouldBe` Right shortLink
     connReq' `shouldBe` connReq
     linkUserData connData' `shouldBe` userData
     -- same user can get invitation link again
@@ -2126,7 +2126,7 @@ testInvitationShortLinkAsync viaProxy a b = do
       newLinkData = UserInvLinkData userData
   (bId, CCLink connReq (Just shortLink)) <- runRight $ A.createConnection a NRMInteractive 1 True True SCMInvitation (Just newLinkData) Nothing CR.IKUsePQ False SMSubscribe
   (_, connData', connReq') <- runRight $ getConnShortLink b 1 shortLink
-  strDecode (buildBytes $ strEncode shortLink) `shouldBe` Right shortLink
+  strDecode (strEncodeBytes shortLink) `shouldBe` Right shortLink
   connReq' `shouldBe` connReq
   linkUserData connData' `shouldBe` userData
   runRight $ do
@@ -2154,10 +2154,10 @@ testContactShortLink viaProxy a b =
         newLinkData = UserContactLinkData userCtData
     (contactId, CCLink connReq0 (Just shortLink)) <- runRight $ A.createConnection a NRMInteractive 1 True True SCMContact (Just newLinkData) Nothing CR.IKPQOn False SMSubscribe
     -- normalize through binary fixed-data encoding (queue mode patch); the extended type has no binary encoding
-    Right connReqBin <- pure $ smpDecode (buildBytes $ smpEncode (binaryConnReq connReq0))
+    Right connReqBin <- pure $ smpDecode (smpEncodeBytes (binaryConnReq connReq0))
     let connReq = connReqWithKeys connReqBin Nothing
     (_, ContactLinkData _ userCtData', connReq') <- runRight $ getConnShortLink b 1 shortLink
-    strDecode (buildBytes $ strEncode shortLink) `shouldBe` Right shortLink
+    strDecode (strEncodeBytes shortLink) `shouldBe` Right shortLink
     connReq' `shouldBe` connReq
     userCtData' `shouldBe` userCtData
     -- same user can get contact link again
@@ -2199,14 +2199,14 @@ testAddContactShortLink viaProxy a b =
   withAgent 3 agentCfg initAgentServers testDB3 $ \c -> do
     (contactId, CCLink connReq0 Nothing) <- runRight $ A.createConnection a NRMInteractive 1 True True SCMContact Nothing Nothing CR.IKPQOn False SMSubscribe
     -- normalize through binary fixed-data encoding (queue mode patch); the extended type has no binary encoding
-    Right connReqBin <- pure $ smpDecode (buildBytes $ smpEncode (binaryConnReq connReq0))
+    Right connReqBin <- pure $ smpDecode (smpEncodeBytes (binaryConnReq connReq0))
     let connReq = connReqWithKeys connReqBin Nothing
     let userData = UserLinkData "some user data"
         userCtData = UserContactData {direct = True, owners = [], relays = [], userData, ratchetKeys = Nothing}
         newLinkData = UserContactLinkData userCtData
     shortLink <- runRight $ setConnShortLink a contactId SCMContact newLinkData Nothing
     (_, ContactLinkData _ userCtData', connReq') <- runRight $ getConnShortLink b 1 shortLink
-    strDecode (buildBytes $ strEncode shortLink) `shouldBe` Right shortLink
+    strDecode (strEncodeBytes shortLink) `shouldBe` Right shortLink
     connReq' `shouldBe` connReq
     userCtData' `shouldBe` userCtData
     -- same user can get contact link again
@@ -2250,7 +2250,7 @@ testInvitationShortLinkRestart ps = withAgentClients2 $ \a b -> do
   withSmpServer ps $ do
     runRight_ $ subscribeConnection a bId
     (_, connData', connReq') <- runRight $ getConnShortLink b 1 shortLink
-    strDecode (buildBytes $ strEncode shortLink) `shouldBe` Right shortLink
+    strDecode (strEncodeBytes shortLink) `shouldBe` Right shortLink
     connReq' `shouldBe` connReq
     linkUserData connData' `shouldBe` userData
 
@@ -2262,13 +2262,13 @@ testContactShortLinkRestart ps = withAgentClients2 $ \a b -> do
   (contactId, CCLink connReq0 (Just shortLink)) <- withSmpServer ps $
     runRight $ A.createConnection a NRMInteractive 1 True True SCMContact (Just newLinkData) Nothing CR.IKPQOn False SMOnlyCreate
   waitDisconnected a
-  Right connReq <- pure $ smpDecode (buildBytes $ smpEncode (binaryConnReq connReq0))
+  Right connReq <- pure $ smpDecode (smpEncodeBytes (binaryConnReq connReq0))
   let updatedData = UserLinkData "updated user data"
       updatedCtData = UserContactData {direct = False, owners = [], relays = [relayLink1, relayLink2], userData = updatedData, ratchetKeys = Nothing}
       updatedLinkData = UserContactLinkData updatedCtData
   withSmpServer ps $ do
     (fd', ContactLinkData _ userCtData', _) <- runRight $ getConnShortLink b 1 shortLink
-    strDecode (buildBytes $ strEncode shortLink) `shouldBe` Right shortLink
+    strDecode (strEncodeBytes shortLink) `shouldBe` Right shortLink
     linkConnReq fd' `shouldBe` connReq
     userCtData' `shouldBe` userCtData
     -- update user data
@@ -2289,13 +2289,13 @@ testAddContactShortLinkRestart ps = withAgentClients2 $ \a b -> do
     r@(contactId, _) <- A.createConnection a NRMInteractive 1 True True SCMContact Nothing Nothing CR.IKPQOn False SMOnlyCreate
     (r,) <$> setConnShortLink a contactId SCMContact newLinkData Nothing
   waitDisconnected a
-  Right connReq <- pure $ smpDecode (buildBytes $ smpEncode (binaryConnReq connReq0))
+  Right connReq <- pure $ smpDecode (smpEncodeBytes (binaryConnReq connReq0))
   let updatedData = UserLinkData "updated user data"
       updatedCtData = UserContactData {direct = False, owners = [], relays = [relayLink1, relayLink2], userData = updatedData, ratchetKeys = Nothing}
       updatedLinkData = UserContactLinkData updatedCtData
   withSmpServer ps $ do
     (fd', ContactLinkData _  userCtData', _) <- runRight $ getConnShortLink b 1 shortLink
-    strDecode (buildBytes $ strEncode shortLink) `shouldBe` Right shortLink
+    strDecode (strEncodeBytes shortLink) `shouldBe` Right shortLink
     linkConnReq fd' `shouldBe` connReq
     userCtData' `shouldBe` userCtData
     -- update user data
@@ -2337,7 +2337,7 @@ testOldContactQueueShortLink ps@(_, msType) = withAgentClients2 $ \a b -> do
         userLinkData = UserContactLinkData userCtData
     shortLink <- runRight $ setConnShortLink a contactId SCMContact userLinkData Nothing
     (FixedLinkData {linkConnReq = connReq'}, ContactLinkData _ userCtData', _) <- runRight $ getConnShortLink b 1 shortLink
-    strDecode (buildBytes $ strEncode shortLink) `shouldBe` Right shortLink
+    strDecode (strEncodeBytes shortLink) `shouldBe` Right shortLink
     connReq' `shouldBe` binaryConnReq connReq
     userCtData' `shouldBe` userCtData
     -- update user data
@@ -2368,11 +2368,11 @@ testPrepareCreateConnectionLink ps = withSmpServer ps $ withAgentClients2 $ \a b
   runRight $ do
     (ccLink@(CCLink connReq (Just shortLink)), preparedParams) <-
       A.prepareConnectionLink a 1 rootKey linkEntId True Nothing CR.IKPQOn False Nothing
-    liftIO $ strDecode (buildBytes $ strEncode shortLink) `shouldBe` Right shortLink
+    liftIO $ strDecode (strEncodeBytes shortLink) `shouldBe` Right shortLink
     _ <- A.createConnectionForLink a NRMInteractive 1 True ccLink preparedParams userLinkData SMSubscribe
     (FixedLinkData {linkEntityId}, ContactLinkData _ userCtData', connReq') <- getConnShortLink b 1 shortLink
     liftIO $ Just linkEntId `shouldBe` linkEntityId
-    Right connReqBin <- pure $ smpDecode (buildBytes $ smpEncode (binaryConnReq connReq))
+    Right connReqBin <- pure $ smpDecode (smpEncodeBytes (binaryConnReq connReq))
     let connReqDecoded = connReqWithKeys connReqBin Nothing
     liftIO $ connReq' `shouldBe` connReqDecoded
     liftIO $ userCtData' `shouldBe` userCtData
@@ -6010,7 +6010,7 @@ testClientNotice ps = do
     logNotice :: AgentClient -> ConnId -> Maybe ClientNotice -> IO ()
     logNotice c cId notice = do
       Right (SomeConn _ (ContactConnection _ RcvQueue {rcvId})) <- withTransaction (store $ agentEnv c) (`getConn` cId)
-      withFile testStoreLogFile AppendMode $ \h -> B.hPutStrLn h . buildBytes . strEncode $ BlockQueue rcvId $ SMP.BlockingInfo SMP.BRContent notice
+      withFile testStoreLogFile AppendMode $ \h -> B.hPutStrLn h $ strEncodeBytes $ BlockQueue rcvId $ SMP.BlockingInfo SMP.BRContent notice
     subscribedWithErrors c n = do
       ("", "", ERRS errs) <- nGet c
       length errs `shouldBe` n

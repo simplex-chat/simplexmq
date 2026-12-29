@@ -454,7 +454,7 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
           CAServiceSubError {} -> logError "CAServiceSubError"
           CAServiceUnavailable {} -> logError "CAServiceUnavailable"
       where
-        showServer' = decodeLatin1 . buildBytes . strEncode . host
+        showServer' = decodeLatin1 . strEncodeBytes . host
 
     expireMessagesThread_ :: ServerConfig s -> [M s ()]
     expireMessagesThread_ ServerConfig {messageExpiration = Just msgExp} = [expireMessagesThread msgExp]
@@ -1592,7 +1592,7 @@ client
                 let own = isOwnServer a srv
                 inc own pRequests
                 inc own $ if temporaryClientError e then pErrorsConnect else pErrorsOther
-                logWarn $ "Error connecting: " <> decodeLatin1 (buildBytes . strEncode $ host srv) <> " " <> tshow e
+                logWarn $ "Error connecting: " <> decodeLatin1 (strEncodeBytes $ host srv) <> " " <> tshow e
                 pure . ERR $ smpProxyError e
             where
               proxyResp smp =
@@ -2245,7 +2245,7 @@ client
                     else pure Nothing
                 r2 <- liftEitherWith (const BLOCK) $ EncResponse <$> C.cbEncrypt clientSecret (fromMaybe (C.reverseNonce clientNonce) nonce_) r' paddedProxiedTLength
                 let fr = FwdResponse {fwdCorrId, fwdResponse = r2}
-                pure $ RRES nonce_ $ EncFwdResponse $ C.cbEncryptNoPad sessSecret (C.reverseNonce proxyNonce) (buildBytes $ smpEncode fr)
+                pure $ RRES nonce_ $ EncFwdResponse $ C.cbEncryptNoPad sessSecret (C.reverseNonce proxyNonce) (smpEncodeBytes fr)
           -- the inner response, or Nothing if forked (RSLV) or queued to a worker.
           r_ <- case t' of
             Left (corrId', entId', e) -> pure $ Just (corrId', entId', ERR e)
@@ -2568,7 +2568,7 @@ saveServerStats =
   where
     saveStats f stats = do
       logNote $ "saving server stats to file " <> T.pack f
-      B.writeFile f . buildBytes $ strEncode stats
+      B.writeFile f $ strEncodeBytes stats
       logNote "server stats saved"
 
 restoreServerStats :: forall s. MsgStoreClass s => Maybe MessageStats -> MessageStats -> M s ()

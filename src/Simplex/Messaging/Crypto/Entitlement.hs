@@ -103,7 +103,7 @@ entitlementMessages (MasterKey mk) ent = mk : disclosedMessages ent
 
 disclosedMessages :: Entitlement -> [ByteString]
 disclosedMessages Entitlement {expiresAt, entitlementName, extraInfo} =
-  [buildBytes $ strEncode expiresAt, encodeUtf8 entitlementName, encodeUtf8 extraInfo]
+  [strEncodeBytes expiresAt, encodeUtf8 entitlementName, encodeUtf8 extraInfo]
 
 randomMasterKey :: TVar ChaChaDRG -> STM MasterKey
 randomMasterKey g = MasterKey <$> C.randomBytes 32 g

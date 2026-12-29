@@ -887,7 +887,7 @@ newConnNoQueues c userId enableNtfs cMode pqSupport = do
 joinConnAsync :: AgentClient -> ACorrId -> Bool -> ConnId -> Bool -> ConnectionRequestUri c -> ConnInfo -> PQSupport -> SubscriptionMode -> AM ()
 joinConnAsync c corrId updateConn connId enableNtfs cReqUri@CRInvitationUri {} cInfo pqSupport subMode = do
   when updateConn $ throwE $ CMD PROHIBITED "joinConnAsync: updateConn not allowed for invitation URI"
-  withInvLock c (buildBytes $ strEncode cReqUri) "joinConnAsync" $
+  withInvLock c (strEncodeBytes cReqUri) "joinConnAsync" $
     lift (compatibleInvitationUri cReqUri) >>= \case
       Just _ ->
         enqueueCommand c corrId connId Nothing $ AClientCommand $ JOIN (JRConnReq enableNtfs (ACR sConnectionMode cReqUri) pqSupport) subMode cInfo
@@ -1123,7 +1123,7 @@ checkClientNotices AgentClient {clientNotices, presetServers} (ProtoServerWithAu
     checkNotices notices ts =
       forM_ (M.lookup srvKey notices) $ \expires_ ->
         when (maybe True (ts <) expires_) $
-          throwError NOTICE {server = safeDecodeUtf8 . buildBytes . strEncode $ L.head host, preset = isNothing srvKey, expiresAt = roundedToUTCTime <$> expires_}
+          throwError NOTICE {server = safeDecodeUtf8 $ strEncodeBytes $ L.head host, preset = isNothing srvKey, expiresAt = roundedToUTCTime <$> expires_}
 
 setConnShortLinkAsync' :: AgentClient -> ACorrId -> ConnId -> UserConnLinkData 'CMContact -> Maybe CRClientData -> AM ()
 setConnShortLinkAsync' c corrId connId userLinkData clientData =
@@ -1426,7 +1426,7 @@ newConnToJoin c userId connId enableNtfs serviceRequestExpiresAt cReq pqSupport 
         pure (connId', binding)
 
 requestCode :: C.PublicKeyX448 -> C.PublicKeyX448 -> Maybe (CR.RKEMParams 'CR.RKSProposed) -> SMP.SenderId -> ByteString
-requestCode k1 k2 kem_ sndId = C.sha256Hash . buildBytes $ smpEncode (k1, k2, kem_, sndId)
+requestCode k1 k2 kem_ sndId = C.sha256Hash $ smpEncodeBytes (k1, k2, kem_, sndId)
 
 newConnToAccept :: AgentClient -> UserId -> ConnId -> Bool -> InvitationId -> PQSupport -> AM (ConnId, ContactRequestBinding)
 newConnToAccept c userId connId enableNtfs invId pqSup = do
@@ -1545,7 +1545,7 @@ joinConnSrv c nm userId connId enableNtfs cReq cInfo pqSup subMode srv =
 
 joinConnSrv' :: AgentClient -> NetworkRequestMode -> UserId -> ConnId -> Bool -> ConnectionRequestUri c -> ConnInfo -> PQSupport -> SubscriptionMode -> SMPServerWithAuth -> (SMPQueueInfo -> ByteString -> AgentMessage) -> AM SndQueueSecured
 joinConnSrv' c nm userId connId enableNtfs inv@CRInvitationUri {} cInfo pqSup subMode srv _mkInner =
-  withInvLock c (buildBytes $ strEncode inv) "joinConnSrv" $ do
+  withInvLock c (strEncodeBytes inv) "joinConnSrv" $ do
     SomeConn cType conn <- withStore c (`getConn` connId)
     case conn of
       NewConnection _ -> doJoin Nothing Nothing
@@ -1562,7 +1562,7 @@ joinConnSrv' c nm userId connId enableNtfs inv@CRInvitationUri {} cInfo pqSup su
 joinConnSrv' c nm userId connId enableNtfs cReqUri@CRContactUri {} cInfo pqSupport subMode srv mkInner =
   lift (compatibleContactUri cReqUri) >>= \case
     Just (qInfo, ratchet_, Compatible v) ->
-      withInvLock c (buildBytes $ strEncode cReqUri) "joinConnSrv" $ do
+      withInvLock c (strEncodeBytes cReqUri) "joinConnSrv" $ do
         SomeConn cType conn <- withStore c (`getConn` connId)
         envelope <- case ratchet_ of
           Nothing -> do
@@ -2181,7 +2181,7 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
                 case dbReplaceQueueId >>= \replaceQId -> find ((replaceQId ==) . dbQId) sqs of
                   Just oldSq -> do
                     secureSndQueue c NRMBackground sq'
-                    let confMsg = buildBytes $ smpEncode AgentConfirmation {agentVersion = connAgentVersion, e2eEncryption_ = Nothing, encConnInfo = B.empty}
+                    let confMsg = smpEncodeBytes $ AgentConfirmation {agentVersion = connAgentVersion, e2eEncryption_ = Nothing, encConnInfo = B.empty}
                     void $ sendConfirmation c NRMBackground sq' confMsg
                     oldSq' <- withStore' c $ \db -> do
                       setSndQueueStatus db sq' Active
@@ -3441,7 +3441,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
     notify' :: forall e m. (AEntityI e, MonadIO m) => ConnId -> AEvent e -> m ()
     notify' connId msg = atomically $ writeTBQueue subQ ("", connId, AEvt (sAEntity @e) msg)
     notifyErr :: ConnId -> SMPClientError -> AM' ()
-    notifyErr connId = notify' connId . ERR . protocolClientError SMP (B.unpack . buildBytes $ strEncode srv)
+    notifyErr connId = notify' connId . ERR . protocolClientError SMP (B.unpack $ strEncodeBytes srv)
     runProcessSMP :: RcvQueue -> Connection c -> ConnData -> BrokerMsg -> AM ()
     runProcessSMP rq conn cData msg = do
       pending <- newTVarIO []
@@ -3651,7 +3651,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
                 | otherwise = logServer "<--" c srv rId "ENDS from disconnected client - ignored"
           -- TODO [certs rcv] Possibly, we need to add some flag to connection that it was deleted
           SMP.DELD -> atomically (removeSubscription c tSess connId rq) >> notify DELD
-          SMP.ERR e -> notify $ ERR $ SMP (B.unpack . buildBytes $ strEncode srv) e
+          SMP.ERR e -> notify $ ERR $ SMP (B.unpack $ strEncodeBytes srv) e
           r -> unexpected r
         where
           notify :: forall e m. (AEntityI e, MonadIO m) => AEvent e -> m ()
@@ -3679,7 +3679,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
           unexpected r = do
             logServer "<--" c srv rId $ "unexpected: " <> bshow r
             -- TODO add extended information about transmission type once UNEXPECTED has string
-            notify . ERR $ BROKER (B.unpack . buildBytes $ strEncode srv) $ UNEXPECTED (take 32 $ show r)
+            notify . ERR $ BROKER (B.unpack $ strEncodeBytes srv) $ UNEXPECTED (take 32 $ show r)
 
           decryptClientMessage :: C.DhSecretX25519 -> SMP.ClientMsgEnvelope -> AM (SMP.PrivHeader, AgentMsgEnvelope ByteString)
           decryptClientMessage e2eDh SMP.ClientMsgEnvelope {cmNonce, cmEncBody} = do
@@ -4195,7 +4195,7 @@ secureConfirmQueue c nm cData@ConnData {connId, connAgentVersion, pqSupport} rq_
         liftIO $ updateSndMsgHash db connId internalSndId (C.sha256Hash $ buildBytes agentMsgBody)
         let pqEnc = CR.pqSupportToEnc pqSupport
         (encConnInfo, _) <- agentRatchetEncrypt db cData agentMsgBody e2eEncConnInfoLength (Just pqEnc) currentE2EVersion
-        pure . buildBytes $ smpEncode AgentConfirmation {agentVersion = connAgentVersion, e2eEncryption_, encConnInfo}
+        pure . smpEncodeBytes $ AgentConfirmation {agentVersion = connAgentVersion, e2eEncryption_, encConnInfo}
 
 agentSecureSndQueue :: AgentClient -> NetworkRequestMode -> ConnData -> SndQueue -> AM SndQueueSecured
 agentSecureSndQueue c nm ConnData {connAgentVersion} sq@SndQueue {queueMode, status}
@@ -4232,7 +4232,7 @@ storeConfirmation c cmdId_ cData@ConnData {connId, pqSupport, connAgentVersion =
         internalHash = C.sha256Hash $ buildBytes agentMsgStr
         pqEnc = CR.pqSupportToEnc pqSupport
     (encConnInfo, pqEncryption) <- agentRatchetEncrypt db cData agentMsgStr e2eEncConnInfoLength (Just pqEnc) currentE2EVersion
-    let msgBody = buildBytes $ smpEncode AgentConfirmation {agentVersion = v, e2eEncryption_, encConnInfo}
+    let msgBody = smpEncodeBytes $ AgentConfirmation {agentVersion = v, e2eEncryption_, encConnInfo}
         msgType = agentMessageType agentMsg
         msgData = SndMsgData {internalId, internalSndId, internalTs, msgType, msgBody, pqEncryption, msgFlags = SMP.MsgFlags {notification = True}, internalHash, prevMsgHash, sndMsgPrepData_ = Nothing}
     liftIO $ createSndMsg db connId msgData
@@ -4249,9 +4249,9 @@ storeRatchetKey db sq@SndQueue {connId} agentVersion e2eEncryption answeredKeyHa
   internalTs <- liftIO getCurrentTime
   (internalId, internalSndId, prevMsgHash) <- ExceptT $ updateSndIds db connId
   let agentMsg = AgentRatchetInfo RatchetInfo {answeredKeyHash = answeredKeyHash_}
-      agentMsgStr = buildBytes $ smpEncode agentMsg
+      agentMsgStr = smpEncodeBytes agentMsg
       internalHash = C.sha256Hash agentMsgStr
-  let msgBody = buildBytes $ smpEncode AgentRatchetKey {agentVersion, e2eEncryption, info = agentMsgStr}
+  let msgBody = smpEncodeBytes $ AgentRatchetKey {agentVersion, e2eEncryption, info = agentMsgStr}
       msgType = agentMessageType agentMsg
       -- this message is e2e encrypted with queue key, not with double ratchet
       msgData = SndMsgData {internalId, internalSndId, internalTs, msgType, msgBody, pqEncryption = PQEncOff, msgFlags = SMP.MsgFlags {notification = True}, internalHash, prevMsgHash, sndMsgPrepData_ = Nothing}

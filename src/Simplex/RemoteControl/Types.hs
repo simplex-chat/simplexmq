@@ -99,7 +99,7 @@ instance StrEncoding RCErrorType where
     RCEBlockSize -> "BLOCK_SIZE"
     RCESyntax err -> "SYNTAX" <> text err
     where
-      text = (" " <>) . BB.text . T.pack
+      text = (BB.char ' ' <>) . BB.text . T.pack
   strP =
     A.takeTill (== ' ') >>= \case
       "INTERNAL" -> RCEInternal <$> textP

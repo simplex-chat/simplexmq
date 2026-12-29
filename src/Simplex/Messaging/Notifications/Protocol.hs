@@ -439,7 +439,7 @@ instance StrEncoding PushProvider where
 
 instance FromField PushProvider where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
-instance ToField PushProvider where toField = toField . decodeLatin1 . buildBytes . strEncode
+instance ToField PushProvider where toField = toField . decodeLatin1 . strEncodeBytes
 
 data DeviceToken = DeviceToken PushProvider ShortByteString
   deriving (Eq, Ord, Show)
@@ -449,7 +449,7 @@ instance Encoding DeviceToken where
   smpP = DeviceToken <$> smpP <*> smpP
 
 instance StrEncoding DeviceToken where
-  strEncode (DeviceToken p t) = strEncode p <> " " <> BB.shortBytes t
+  strEncode (DeviceToken p t) = strEncode p <> BB.char ' ' <> BB.shortBytes t
   strP = nullToken <|> hexToken
     where
       nullToken = "apns_null test_ntf_token" $> DeviceToken PPApnsNull "test_ntf_token"
@@ -459,8 +459,8 @@ instance StrEncoding DeviceToken where
           if even (B.length s) then pure $! SB.toShort s else fail "odd number of hex characters"
 
 instance ToJSON DeviceToken where
-  toEncoding (DeviceToken pp t) = J.pairs $ "pushProvider" .= decodeLatin1 (buildBytes $ strEncode pp) <> "token" .= decodeLatin1 (SB.fromShort t)
-  toJSON (DeviceToken pp t) = J.object ["pushProvider" .= decodeLatin1 (buildBytes $ strEncode pp), "token" .= decodeLatin1 (SB.fromShort t)]
+  toEncoding (DeviceToken pp t) = J.pairs $ "pushProvider" .= decodeLatin1 (strEncodeBytes pp) <> "token" .= decodeLatin1 (SB.fromShort t)
+  toJSON (DeviceToken pp t) = J.object ["pushProvider" .= decodeLatin1 (strEncodeBytes pp), "token" .= decodeLatin1 (SB.fromShort t)]
 
 instance FromJSON DeviceToken where
   parseJSON = J.withObject "DeviceToken" $ \o -> do
@@ -592,7 +592,7 @@ instance Encoding NtfTknStatus where
   smpEncode = \case
     NTNew -> "NEW"
     NTRegistered -> "REGISTERED"
-    NTInvalid r_ -> "INVALID" <> maybe "" (\r -> "," <> strEncode r) r_
+    NTInvalid r_ -> "INVALID" <> maybe "" (\r -> BB.char ',' <> strEncode r) r_
     NTConfirmed -> "CONFIRMED"
     NTActive -> "ACTIVE"
     NTExpired -> "EXPIRED"
@@ -633,11 +633,11 @@ instance StrEncoding NtfTknStatus where
 
 instance FromField NtfTknStatus where fromField = fromTextField_ $ either (const Nothing) Just . smpDecode . encodeUtf8
 
-instance ToField NtfTknStatus where toField = toField . decodeLatin1 . buildBytes . smpEncode
+instance ToField NtfTknStatus where toField = toField . decodeLatin1 . smpEncodeBytes
 
 instance ToJSON NtfTknStatus where
-  toEncoding = JE.text . decodeLatin1 . buildBytes . smpEncode
-  toJSON = J.String . decodeLatin1 . buildBytes . smpEncode
+  toEncoding = JE.text . decodeLatin1 . smpEncodeBytes
+  toJSON = J.String . decodeLatin1 . smpEncodeBytes
 
 instance FromJSON NtfTknStatus where
   parseJSON = J.withText "NtfTknStatus" $ either fail pure . smpDecode . encodeUtf8

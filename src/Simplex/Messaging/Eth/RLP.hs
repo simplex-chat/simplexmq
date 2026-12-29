@@ -12,7 +12,7 @@ import qualified Data.Attoparsec.ByteString as A
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import Data.Word (Word32, Word8)
-import Simplex.Messaging.Encoding (Encoding (..), buildBytes, builderLength)
+import Simplex.Messaging.Encoding (Encoding (..), builderLength, smpEncodeBytes)
 import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Parsers (parseAll)
 import Simplex.Messaging.Util ((<$?>))
@@ -31,7 +31,7 @@ instance Encoding RLPItem where
         | otherwise = BB.word8 (offset + 55 + fromIntegral (B.length lenBytes)) <> BB.bytes lenBytes <> payload
         where
           len = builderLength payload
-          lenBytes = B.dropWhile (== 0) . buildBytes $ smpEncode (fromIntegral len :: Word32)
+          lenBytes = B.dropWhile (== 0) $ smpEncodeBytes (fromIntegral len :: Word32)
   smpP = A.anyWord8 >>= item
     where
       item :: Word8 -> A.Parser RLPItem

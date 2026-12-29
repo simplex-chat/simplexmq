@@ -169,7 +169,7 @@ runTLSTransportClient :: Transport c => T.Supported -> Maybe XS.CertificateStore
 runTLSTransportClient tlsParams caStore_ cfg@TransportClientConfig {socksProxy, tcpKeepAlive, clientCredentials, clientALPN, useSNI} socksCreds host port keyHash client = do
   serverCert <- newEmptyTMVarIO
   clientCredsSent <- newIORef False
-  let hostName = B.unpack . buildBytes $ strEncode host
+  let hostName = B.unpack $ strEncodeBytes host
       clientParams = mkTLSClientParams tlsParams caStore_ hostName port keyHash clientCredentials clientCredsSent clientALPN useSNI serverCert
       connectTCP = case socksProxy of
         Just proxy -> connectSocksClient proxy socksCreds (hostAddr host)
@@ -278,7 +278,7 @@ instance FromJSON SocksProxyWithAuth where
 
 instance StrEncoding SocksAuth where
   strEncode = \case
-    SocksAuthUsername {username, password} -> BB.bytes username <> ":" <> BB.bytes password <> "@"
+    SocksAuthUsername {username, password} -> BB.bytes username <> BB.char ':' <> BB.bytes password <> BB.char '@'
     SocksAuthNull -> "@"
     SocksIsolateByAuth -> ""
   strP = usernameP <|> (SocksAuthNull <$ A.char '@') <|> pure SocksIsolateByAuth

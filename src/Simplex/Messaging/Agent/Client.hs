@@ -749,7 +749,7 @@ getSMPProxyClient c@AgentClient {active, smpClients, smpProxiedRelays, workerSeq
           e@(SMP.PROXY (SMP.BROKER _)) ->
             PROXY
               { proxyServer = protocolClientServer smp,
-                relayServer = B.unpack . buildBytes $ strEncode destSrv,
+                relayServer = B.unpack $ strEncodeBytes destSrv,
                 proxyErr = ProxyProtocolError e
               }
           e -> SMP proxyHost e
@@ -760,7 +760,7 @@ getSMPProxyClient c@AgentClient {active, smpClients, smpProxiedRelays, workerSeq
       pure $ case sess_ of
         Just (Right sess) -> Right sess
         Just (Left e) -> Left e
-        Nothing -> Left $ BROKER (B.unpack . buildBytes $ strEncode srv) TIMEOUT
+        Nothing -> Left $ BROKER (B.unpack $ strEncodeBytes srv) TIMEOUT
 
 smpConnectClient :: AgentClient -> NetworkRequestMode -> SMPTransportSession -> TMap SMPServer ProxiedRelayVar -> SMPClientVar -> AM SMPConnectedClient
 smpConnectClient c@AgentClient {smpClients, msgQ, proxySessTs, presetDomains} nm tSess@(userId, srv, _) prs v =
@@ -774,7 +774,7 @@ smpConnectClient c@AgentClient {smpClients, msgQ, proxySessTs, presetDomains} nm
       service <- getServiceCredentials c userId srv
       let cfg' = cfg {serviceCredentials = fst <$> service}
       env <- ask
-      smp <- liftError (protocolClientError SMP $ B.unpack . buildBytes $ strEncode srv) $ do
+      smp <- liftError (protocolClientError SMP $ B.unpack $ strEncodeBytes srv) $ do
         ts <- readTVarIO proxySessTs
         ExceptT $ getProtocolClient g nm tSess cfg' presetDomains (Just msgQ) ts $ smpClientDisconnected c tSess env v' prs
       atomically $ SS.setSessionId tSess (sessionId $ thParams smp) $ currentSubs c
@@ -883,7 +883,7 @@ getNtfServerClient c@AgentClient {active, ntfClients, workerSeq, proxySessTs, pr
       cfg <- lift $ getClientConfig c ntfCfg
       g <- asks random
       ts <- readTVarIO proxySessTs
-      liftError' (protocolClientError NTF $ B.unpack . buildBytes $ strEncode srv) $
+      liftError' (protocolClientError NTF $ B.unpack $ strEncodeBytes srv) $
         getProtocolClient g nm tSess cfg presetDomains Nothing ts $
           clientDisconnected v
 
@@ -905,7 +905,7 @@ getXFTPServerClient c@AgentClient {active, xftpClients, userEntitlements, worker
       keys <- asks $ entitlementKeys . config
       xftpNetworkConfig <- getNetworkConfig c
       ts <- readTVarIO proxySessTs
-      liftError' (protocolClientError XFTP $ B.unpack . buildBytes $ strEncode srv) $
+      liftError' (protocolClientError XFTP $ B.unpack $ strEncodeBytes srv) $
         X.getXFTPClient tSess cfg {xftpNetworkConfig} presetDomains ts (mkEntitlementProof keys) $
           clientDisconnected v
 
@@ -950,7 +950,7 @@ waitForProtocolClient c nm tSess@(_, srv, _) clients v = do
           ((ts <) <$> liftIO getCurrentTime)
           (atomically (removeSessVar v tSess clients) >> getProtocolServerClient c nm tSess)
           (throwE e)
-    Nothing -> throwE $ BROKER (B.unpack . buildBytes $ strEncode srv) TIMEOUT
+    Nothing -> throwE $ BROKER (B.unpack $ strEncodeBytes srv) TIMEOUT
 
 newProtocolClient ::
   forall v err msg.
@@ -964,7 +964,7 @@ newProtocolClient ::
 newProtocolClient c tSess@(userId, srv, entityId_) clients connectClient v =
   tryAllErrors (connectClient v) >>= \case
     Right client -> do
-      logInfo . decodeUtf8 . buildBytes $ "Agent connected to " <> showServer srv <> " (user " <> BB.int64Dec userId <> maybe "" ((" for entity " <>) . BB.shortBytes) entityId_ <> ")"
+      logInfo . decodeUtf8 . buildBytes $ "Agent connected to " <> showServer srv <> " (user " <> BB.int64Dec userId <> maybe "" ((" for entity " <>) . BB.shortBytes) entityId_ <> BB.char ')'
       atomically $ putTMVar (sessionVar v) (Right client)
       liftIO $ nonBlockingWriteTBQueue (subQ c) ("", "", AEvt SAENone $ hostEvent CONNECT client)
       pure client
@@ -1239,7 +1239,7 @@ sendOrProxySMPCommand c nm userId destSrv@ProtocolServer {host = destHosts} viaP
                 throwE
                   PROXY
                     { proxyServer = protocolClientServer smp,
-                      relayServer = B.unpack . buildBytes $ strEncode destSrv,
+                      relayServer = B.unpack $ strEncodeBytes destSrv,
                       proxyErr
                     }
               -- checks that the current proxied relay session is the same one that was used to send the message and removes it
@@ -1300,7 +1300,7 @@ liftClient protocolError_ = liftError . protocolClientError protocolError_
 protocolClientError :: (Show err, Encoding err) => (HostName -> err -> AgentErrorType) -> HostName -> ProtocolClientError err -> AgentErrorType
 protocolClientError protocolError_ host = \case
   PCEProtocolError e -> protocolError_ host e
-  PCEResponseError e -> BROKER host $ RESPONSE $ B.unpack $ buildBytes $ smpEncode e
+  PCEResponseError e -> BROKER host $ RESPONSE $ B.unpack $ smpEncodeBytes e
   PCEUnexpectedResponse e -> BROKER host $ UNEXPECTED e
   PCEResponseTimeout -> BROKER host TIMEOUT
   PCENetworkError e -> BROKER host $ NETWORK e
@@ -1364,7 +1364,7 @@ runSMPServerTest c@AgentClient {presetDomains} nm userId (ProtoServerWithAuth sr
         pure $ r >> maybe (Left (ProtocolTestFailure TSDisconnect $ BROKER addr TIMEOUT)) (const $ Right $ serverInfo (thParams smp)) ok
       Left e -> pure $ Left (testErr TSConnect e)
   where
-    addr = B.unpack . buildBytes $ strEncode srv
+    addr = B.unpack $ strEncodeBytes srv
     testErr :: ProtocolTestStep -> SMPClientError -> ProtocolTestFailure
     testErr step = ProtocolTestFailure step . protocolClientError SMP addr
 
@@ -1391,13 +1391,13 @@ runXFTPServerTest c@AgentClient {presetDomains} nm userId (ProtoServerWithAuth s
           liftError (testErr TSUploadFile) $ X.uploadXFTPChunk xftp spKey sId chunkSpec
           liftError (testErr TSDownloadFile) $ X.downloadXFTPChunk g xftp rpKey rId $ XFTPRcvChunkSpec rcvPath chSize digest
           rcvDigest <- liftIO $ LC.sha256Hash <$> LB.readFile rcvPath
-          unless (digest == rcvDigest) $ throwE $ ProtocolTestFailure TSCompareFile $ XFTP (B.unpack . buildBytes $ strEncode srv) DIGEST
+          unless (digest == rcvDigest) $ throwE $ ProtocolTestFailure TSCompareFile $ XFTP (B.unpack $ strEncodeBytes srv) DIGEST
           liftError (testErr TSDeleteFile) $ X.deleteXFTPChunk xftp spKey sId
         ok <- netTimeoutInt (tcpTimeout xftpNetworkConfig) nm `timeout` X.closeXFTPClient xftp
         pure $ r >> maybe (Left (ProtocolTestFailure TSDisconnect $ BROKER addr TIMEOUT)) (const $ Right $ serverInfo (X.thParams xftp)) ok
       Left e -> pure $ Left (testErr TSConnect e)
   where
-    addr = B.unpack . buildBytes $ strEncode srv
+    addr = B.unpack $ strEncodeBytes srv
     testErr :: ProtocolTestStep -> XFTPClientError -> ProtocolTestFailure
     testErr step = ProtocolTestFailure step . protocolClientError XFTP addr
     chSize :: Integral a => a
@@ -1436,7 +1436,7 @@ runNTFServerTest c@AgentClient {presetDomains} nm userId (ProtoServerWithAuth sr
         pure $ either Just (const Nothing) r <|> maybe (Just (ProtocolTestFailure TSDisconnect $ BROKER addr TIMEOUT)) (const Nothing) ok
       Left e -> pure (Just $ testErr TSConnect e)
   where
-    addr = B.unpack . buildBytes $ strEncode srv
+    addr = B.unpack $ strEncodeBytes srv
     testErr :: ProtocolTestStep -> SMPClientError -> ProtocolTestFailure
     testErr step = ProtocolTestFailure step . protocolClientError NTF addr
 
@@ -1571,7 +1571,7 @@ newRcvQueue_ c nm userId connId (ProtoServerWithAuth srv auth) vRange cqrd enabl
           (Nothing, Nothing) -> pure Nothing
           _ -> newErr "unexpected or absent link ID"
         newErr :: String -> AM (Maybe ShortLinkCreds)
-        newErr = throwE . BROKER (B.unpack . buildBytes $ strEncode srv) . UNEXPECTED . ("Create queue: " <>)
+        newErr = throwE . BROKER (B.unpack $ strEncodeBytes srv) . UNEXPECTED . ("Create queue: " <>)
 
 processSubResults :: AgentClient -> SMPTransportSession -> SessionId -> Maybe ServiceId -> NonEmpty (RcvQueueSub, Either SMPClientError (Maybe ServiceId)) -> STM ([RcvQueueSub], [(RcvQueueSub, Maybe ClientNotice)], [(AgentSMPServerStats -> TVar Int, Int)])
 processSubResults c tSess sessId serviceId_ rs = do
@@ -1670,7 +1670,7 @@ subscribeQueues_ c qs'@(tSess@(_, srv, _), _) = do
   where
     -- treating host errors as temporary here as well
     hasTempErrors = any (either temporaryOrHostError (const False) . snd)
-    toNESubscribeError = BROKER (B.unpack . buildBytes $ strEncode srv) . NETWORK . NESubscribeError . show
+    toNESubscribeError = BROKER (B.unpack $ strEncodeBytes srv) . NETWORK . NESubscribeError . show
     resubscribe = resubscribeSMPSession c tSess
 
 subscribeUserServerQueues :: AgentClient -> UserId -> SMPServer -> [RcvQueueSub] -> AM' [(RcvQueueSub, Either AgentErrorType (Maybe ServiceId))]
@@ -1743,7 +1743,7 @@ subscribeSessQueues_ c qs = sendClientBatch_ "SUB" False subscribe_ c NRMBackgro
       unless (null conns) $ notifySub c $ UP srv conns
       forM_ (L.nonEmpty errs) $ \errs' -> do
         let noFinalErrs = all (temporaryClientError . snd) errs'
-            addr = B.unpack . buildBytes $ strEncode srv
+            addr = B.unpack $ strEncodeBytes srv
         notifySub c $ ERRS $ L.map (second $ protocolClientError SMP addr) errs'
         when (null okConns && S.null cs && noFinalErrs && active) $ liftIO $ do
           -- We only close the client session that was used to subscribe.
@@ -1863,7 +1863,7 @@ sendClientBatch_ statCmd errRes action c nm (tSess@(_, srv, _), qs') =
       logServer' "-->" c srv (BB.intDec (length qs') <> " queues") statCmd
       first (L.map agentError) <$> action smp qs'
       where
-        agentError = second . first $ protocolClientError SMP $ B.unpack (buildBytes $ strEncode srv)
+        agentError = second . first $ protocolClientError SMP $ B.unpack (strEncodeBytes srv)
 
 sendBatch :: SomeRcvQueue q => (SMPClient -> NetworkRequestMode -> NonEmpty (SMP.RecipientId, SMP.RcvPrivateAuthKey) -> IO (NonEmpty (Either SMPClientError a))) -> SMPClient -> NetworkRequestMode -> NonEmpty q -> IO (BatchResponses q SMPClientError a)
 sendBatch smpCmdFunc smp nm qs = L.zip qs <$> smpCmdFunc smp nm (L.map queueCreds qs)
@@ -1938,7 +1938,7 @@ logServer dir c srv = logServer' dir c srv . logSecret
 
 logServer' :: MonadIO m => SizedBuilder -> AgentClient -> ProtocolServer s -> SizedBuilder -> SizedBuilder -> m ()
 logServer' dir AgentClient {clientId} srv qStr cmdStr =
-  logInfo . decodeUtf8 . buildBytes $ BB.joinWith ' ' ["A", "(" <> BB.intDec clientId <> ")", dir, showServer srv, ":", qStr, cmdStr]
+  logInfo . decodeUtf8 . buildBytes $ BB.joinWith ' ' [BB.char 'A', BB.char '(' <> BB.intDec clientId <> BB.char ')', dir, showServer srv, BB.char ':', qStr, cmdStr]
 
 showServer :: ProtocolServer s -> SizedBuilder
 showServer ProtocolServer {host, port} =
@@ -2200,7 +2200,7 @@ withNtfBatch cmdStr action c NtfToken {ntfServer, ntfPrivKey} subs = do
       logServer' "-->" c ntfServer (BB.intDec (length subs) <> " subscriptions") cmdStr
       L.map agentError <$> action ntf ntfPrivKey subs
       where
-        agentError = first $ protocolClientError NTF $ B.unpack (buildBytes $ strEncode ntfServer)
+        agentError = first $ protocolClientError NTF $ B.unpack (strEncodeBytes ntfServer)
 
 agentNtfDeleteSubscription :: AgentClient -> NtfSubscriptionId -> NtfToken -> AM ()
 agentNtfDeleteSubscription c subId NtfToken {ntfServer, ntfPrivKey} =
@@ -2255,7 +2255,7 @@ agentCbEncrypt SndQueue {e2eDhSecret, smpClientVersion} e2ePubKey msg = do
     liftEither . first cryptoError $
       C.cbEncrypt e2eDhSecret cmNonce msg paddedLen
   let cmHeader = SMP.PubHeader smpClientVersion e2ePubKey
-  pure . buildBytes $ smpEncode SMP.ClientMsgEnvelope {cmHeader, cmNonce, cmEncBody}
+  pure $ smpEncodeBytes SMP.ClientMsgEnvelope {cmHeader, cmNonce, cmEncBody}
 
 -- add encoding as AgentInvitation'?
 agentCbEncryptOnce :: VersionSMPC -> C.PublicKeyX25519 -> SizedBuilder -> AM ByteString
@@ -2268,7 +2268,7 @@ agentCbEncryptOnce clientVersion dhRcvPubKey msg = do
     liftEither . first cryptoError $
       C.cbEncrypt e2eDhSecret cmNonce msg SMP.e2eEncConfirmationLength
   let cmHeader = SMP.PubHeader clientVersion (Just dhSndPubKey)
-  pure . buildBytes $ smpEncode SMP.ClientMsgEnvelope {cmHeader, cmNonce, cmEncBody}
+  pure $ smpEncodeBytes SMP.ClientMsgEnvelope {cmHeader, cmNonce, cmEncBody}
 
 -- | NaCl crypto-box decrypt - both for messages received from the server
 -- and per-queue E2E encrypted messages from the sender that were inside.
@@ -2787,7 +2787,7 @@ getAgentSubscriptions c = do
     subInfo :: (UserId, SMPServer, SMP.RecipientId) -> Maybe SMPClientError -> SubInfo
     subInfo (uId, srv, rId) err = SubInfo {userId = uId, server = enc srv, rcvId = enc rId, subError = show <$> err}
     enc :: StrEncoding a => a -> Text
-    enc = decodeLatin1 . buildBytes . strEncode
+    enc = decodeLatin1 . strEncodeBytes
 
 data AgentWorkersDetails = AgentWorkersDetails
   { smpClients_ :: [Text],
@@ -2842,7 +2842,7 @@ getAgentWorkersDetails AgentClient {smpClients, ntfClients, xftpClients, smpDeli
     textKeys :: StrEncoding k => Map k v -> [Text]
     textKeys = map textKey . M.keys
     textKey :: StrEncoding k => k -> Text
-    textKey = decodeASCII . buildBytes . strEncode
+    textKey = decodeASCII . strEncodeBytes
     workerStats :: StrEncoding k => Map k Worker -> IO (Map Text WorkersDetails)
     workerStats ws = fmap M.fromList . forM (M.toList ws) $ \(qa, Worker {restarts, doWork, action}) -> do
       RestartCount {restartCount} <- readTVarIO restarts
@@ -2934,7 +2934,7 @@ getAgentQueuesInfo AgentClient {msgQ, subQ, smpClients} = do
   msgQInfo <- atomically $ getTBQueueInfo msgQ
   subQInfo <- atomically $ getTBQueueInfo subQ
   smpClientsMap <- readTVarIO smpClients
-  let smpClientsMap' = M.mapKeys (decodeLatin1 . buildBytes . strEncode) smpClientsMap
+  let smpClientsMap' = M.mapKeys (decodeLatin1 . strEncodeBytes) smpClientsMap
   smpClientsQueues <- mapM getClientQueuesInfo smpClientsMap'
   pure AgentQueuesInfo {msgQInfo, subQInfo, smpClientsQueues}
   where

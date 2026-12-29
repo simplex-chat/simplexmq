@@ -70,12 +70,12 @@ instance StrEncoding RCInvitation where
       ]
     where
       query =
-        [ ("v", buildBytes $ strEncode v),
+        [ ("v", strEncodeBytes v),
           ("app", LB.toStrict $ J.encode app),
-          ("ts", buildBytes $ strEncode ts),
-          ("skey", buildBytes $ strEncode skey),
-          ("idkey", buildBytes $ strEncode idkey),
-          ("dh", buildBytes $ strEncode dh)
+          ("ts", strEncodeBytes ts),
+          ("skey", strEncodeBytes skey),
+          ("idkey", strEncodeBytes idkey),
+          ("dh", strEncodeBytes dh)
         ]
 
   strP = do

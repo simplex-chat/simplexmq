@@ -352,7 +352,7 @@ updateNtfServiceId db srv newServiceId_ = do
             (Only srvId)
     toServiceId = maybe " removed" ((" changed to " <>) . enc) newServiceId_
     enc :: StrEncoding a => a -> Text
-    enc = decodeLatin1 . buildBytes . strEncode
+    enc = decodeLatin1 . strEncodeBytes
 
 getServerNtfSubscriptions :: NtfPostgresStore -> Int64 -> Maybe NtfSubscriptionId -> Int -> IO (Either ErrorType [ServerNtfSub])
 getServerNtfSubscriptions st srvId afterSubId_ count =
@@ -777,16 +777,16 @@ assertUpdated _ = Right ()
 
 instance FromField NtfSubStatus where fromField = fromTextField_ $ either (const Nothing) Just . smpDecode . encodeUtf8
 
-instance ToField NtfSubStatus where toField = toField . decodeLatin1 . buildBytes . smpEncode
+instance ToField NtfSubStatus where toField = toField . decodeLatin1 . smpEncodeBytes
 
 #if !defined(dbPostgres)
 instance FromField PushProvider where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
-instance ToField PushProvider where toField = toField . decodeLatin1 . buildBytes . strEncode
+instance ToField PushProvider where toField = toField . decodeLatin1 . strEncodeBytes
 
 instance FromField NtfTknStatus where fromField = fromTextField_ $ either (const Nothing) Just . smpDecode . encodeUtf8
 
-instance ToField NtfTknStatus where toField = toField . decodeLatin1 . buildBytes . smpEncode
+instance ToField NtfTknStatus where toField = toField . decodeLatin1 . smpEncodeBytes
 
 instance FromField (C.PrivateKey 'C.X25519) where fromField = blobFieldDecoder C.decodePrivKey
 
@@ -798,7 +798,7 @@ instance ToField C.APrivateAuthKey where toField = toField . Binary . C.encodePr
 
 instance FromField (NonEmpty TransportHost) where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
-instance ToField (NonEmpty TransportHost) where toField = toField . decodeLatin1 . buildBytes . strEncode
+instance ToField (NonEmpty TransportHost) where toField = toField . decodeLatin1 . strEncodeBytes
 
 instance FromField C.KeyHash where fromField = blobFieldDecoder $ parseAll strP
 
@@ -806,7 +806,7 @@ instance ToField C.KeyHash where toField = toField . Binary . U.encode . SB.from
 
 instance FromField C.CbNonce where fromField = blobFieldDecoder $ parseAll smpP
 
-instance ToField C.CbNonce where toField = toField . Binary . buildBytes . smpEncode
+instance ToField C.CbNonce where toField = toField . Binary . smpEncodeBytes
 
 instance ToField X.PrivKey where toField = toField . Binary . C.encodeASNObj
 

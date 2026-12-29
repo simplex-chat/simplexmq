@@ -58,9 +58,9 @@ import Simplex.Messaging.Crypto.Entitlement
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.Defines
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI (c_sntrup761_enc, c_sntrup761_keypair)
-import Simplex.Messaging.Encoding (Encoding, Large (..), buildBytes, smpDecode, smpEncode)
+import Simplex.Messaging.Encoding (Encoding, Large (..), smpDecode, smpEncodeBytes)
 import qualified Simplex.Messaging.Encoding.Builder as BB
-import Simplex.Messaging.Encoding.String (strDecode, strEncode)
+import Simplex.Messaging.Encoding.String (strDecode, strEncodeBytes)
 import Simplex.Messaging.Transport.Client
 import Simplex.Messaging.Transport.Credentials (genCredentials)
 import System.Environment (lookupEnv)
@@ -419,16 +419,16 @@ testSNTRUP761KeypairDegenerateRNG = do
 
 testSNTRUP761RejectsMalformedEncodings :: IO ()
 testSNTRUP761RejectsMalformedEncodings = do
-  smpDecode @KEMPublicKey (buildBytes . smpEncode $ Large shortPublicKey) `shouldSatisfy` isLeft
-  strDecode @KEMPublicKey (buildBytes $ strEncode shortPublicKey) `shouldSatisfy` isLeft
-  smpDecode @KEMPublicKey (buildBytes . smpEncode $ Large validPublicKey) `shouldSatisfy` isRight
-  strDecode @KEMPublicKey (buildBytes $ strEncode validPublicKey) `shouldSatisfy` isRight
-  smpDecode @KEMCiphertext (buildBytes . smpEncode $ Large shortCiphertext) `shouldSatisfy` isLeft
-  strDecode @KEMCiphertext (buildBytes $ strEncode shortCiphertext) `shouldSatisfy` isLeft
-  smpDecode @KEMCiphertext (buildBytes . smpEncode $ Large validCiphertext) `shouldSatisfy` isRight
-  strDecode @KEMCiphertext (buildBytes $ strEncode validCiphertext) `shouldSatisfy` isRight
-  smpDecode @KEMSecretKey (buildBytes . smpEncode $ Large shortSecretKey) `shouldSatisfy` isLeft
-  strDecode @KEMSecretKey (buildBytes $ strEncode shortSecretKey) `shouldSatisfy` isLeft
+  smpDecode @KEMPublicKey (smpEncodeBytes $ Large shortPublicKey) `shouldSatisfy` isLeft
+  strDecode @KEMPublicKey (strEncodeBytes shortPublicKey) `shouldSatisfy` isLeft
+  smpDecode @KEMPublicKey (smpEncodeBytes $ Large validPublicKey) `shouldSatisfy` isRight
+  strDecode @KEMPublicKey (strEncodeBytes validPublicKey) `shouldSatisfy` isRight
+  smpDecode @KEMCiphertext (smpEncodeBytes $ Large shortCiphertext) `shouldSatisfy` isLeft
+  strDecode @KEMCiphertext (strEncodeBytes shortCiphertext) `shouldSatisfy` isLeft
+  smpDecode @KEMCiphertext (smpEncodeBytes $ Large validCiphertext) `shouldSatisfy` isRight
+  strDecode @KEMCiphertext (strEncodeBytes validCiphertext) `shouldSatisfy` isRight
+  smpDecode @KEMSecretKey (smpEncodeBytes $ Large shortSecretKey) `shouldSatisfy` isLeft
+  strDecode @KEMSecretKey (strEncodeBytes shortSecretKey) `shouldSatisfy` isLeft
 
 shortPublicKey :: B.ByteString
 shortPublicKey = B.replicate (c_SNTRUP761_PUBLICKEY_SIZE - 1) 'p'
@@ -608,12 +608,12 @@ decBytes ct sk = do
 
 kemBytes :: Encoding k => k -> IO B.ByteString
 kemBytes k = do
-  Right (Large s) <- pure . smpDecode . buildBytes $ smpEncode k
+  Right (Large s) <- pure . smpDecode $ smpEncodeBytes k
   pure s
 
 kemFromBytes :: Encoding k => B.ByteString -> IO k
 kemFromBytes s = do
-  Right k <- pure . smpDecode . buildBytes . smpEncode $ Large s
+  Right k <- pure . smpDecode . smpEncodeBytes $ Large s
   pure k
 
 testSNTRUP761ModifiedCiphertext :: Property
@@ -814,7 +814,7 @@ testEntitlementRoundtrip = do
   -- an unknown issuer key index is distinguished from an invalid proof
   verifyEntitlement (M.singleton 2 pk) ph proof `shouldReturn` EVUnknownIssuer
   -- the protocol encoding of the proof roundtrips
-  smpDecode (buildBytes $ smpEncode proof) `shouldBe` Right proof
+  smpDecode (smpEncodeBytes proof) `shouldBe` Right proof
 
 testEntitlementIssuerKeys :: IO ()
 testEntitlementIssuerKeys = do

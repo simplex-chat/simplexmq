@@ -368,7 +368,7 @@ announceRC drg maxCount idPrivKey knownDhPub RCHostKeys {sessKeys, dhKeys} inv =
     logDebug "Announcing..."
     nonce <- atomically $ C.randomCbNonce drg
     encInvitation <- liftEitherWith (const RCEEncrypt) $ C.cbEncrypt sharedKey nonce sigInvitation encInvitationSize
-    liftIO . UDP.send sender . buildBytes $ smpEncode RCEncInvitation {dhPubKey, nonce, encInvitation}
+    liftIO . UDP.send sender $ smpEncodeBytes RCEncInvitation {dhPubKey, nonce, encInvitation}
     threadDelay 1000000
   where
     sigInvitation = strEncode $ signInvitation sPrivKey idPrivKey inv

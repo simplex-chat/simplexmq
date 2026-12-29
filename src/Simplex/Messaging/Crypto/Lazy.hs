@@ -71,10 +71,10 @@ sha512Hash = SB.toShort . BA.convert . (hashlazy :: LazyByteString -> Digest SHA
 -- but if the passed string is longer it will truncate it to specified length
 pad :: LazyByteString -> Int64 -> Int64 -> Either CryptoError LazyByteString
 pad msg len paddedLen
-  | padLen >= 0 = Right $ LB.fromStrict (buildBytes encodedLen) <> LB.take len msg <> fastReplicate padLen '#'
+  | padLen >= 0 = Right $ LB.fromStrict encodedLen <> LB.take len msg <> fastReplicate padLen '#'
   | otherwise = Left CryptoLargeMsgError
   where
-    encodedLen = smpEncode len -- 8 bytes Int64 encoded length
+    encodedLen = smpEncodeBytes len -- 8 bytes Int64 encoded length
     padLen = paddedLen - len - 8
 
 fastReplicate :: Int64 -> Char -> LazyByteString

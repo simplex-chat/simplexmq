@@ -2175,23 +2175,23 @@ instance ToField InternalId where toField (InternalId x) = toField x
 
 deriving newtype instance FromField InternalId
 
-instance ToField AgentMessageType where toField = toField . Binary . buildBytes . smpEncode
+instance ToField AgentMessageType where toField = toField . Binary . smpEncodeBytes
 
 instance FromField AgentMessageType where fromField = blobFieldDecoder smpDecode
 
-instance ToField MsgIntegrity where toField = toField . Binary . buildBytes . strEncode
+instance ToField MsgIntegrity where toField = toField . Binary . strEncodeBytes
 
 instance FromField MsgIntegrity where fromField = blobFieldDecoder strDecode
 
-instance ToField SMPQueueUri where toField = toField . Binary . buildBytes . strEncode
+instance ToField SMPQueueUri where toField = toField . Binary . strEncodeBytes
 
 instance FromField SMPQueueUri where fromField = blobFieldDecoder strDecode
 
-instance ToField AConnectionRequestUri where toField = toField . Binary . buildBytes . strEncode
+instance ToField AConnectionRequestUri where toField = toField . Binary . strEncodeBytes
 
 instance FromField AConnectionRequestUri where fromField = blobFieldDecoder strDecode
 
-instance ConnectionModeI c => ToField (ConnectionRequestUri c) where toField = toField . Binary . buildBytes . strEncode
+instance ConnectionModeI c => ToField (ConnectionRequestUri c) where toField = toField . Binary . strEncodeBytes
 
 instance (E.Typeable c, ConnectionModeI c) => FromField (ConnectionRequestUri c) where fromField = blobFieldDecoder strDecode
 
@@ -2201,7 +2201,7 @@ deriving newtype instance FromField RatchetKeyId
 
 instance ToField ContactRequest where
   toField = toField . Binary . \case
-    CRInvitation cr -> buildBytes $ strEncode cr
+    CRInvitation cr -> strEncodeBytes cr
     CRInvitationDR dr -> LB.toStrict $ J.encode dr
 
 instance FromField ContactRequest where
@@ -2210,7 +2210,7 @@ instance FromField ContactRequest where
       then CRInvitationDR <$> J.eitherDecodeStrict' bs
       else CRInvitation <$> strDecode bs
 
-instance ToField ConnectionMode where toField = toField . decodeLatin1 . buildBytes . strEncode
+instance ToField ConnectionMode where toField = toField . decodeLatin1 . strEncodeBytes
 
 instance FromField ConnectionMode where fromField = fromTextField_ connModeT
 
@@ -2218,7 +2218,7 @@ instance ToField (SConnectionMode c) where toField = toField . connMode
 
 instance FromField AConnectionMode where fromField = fromTextField_ $ fmap connMode' . connModeT
 
-instance ToField MsgFlags where toField = toField . decodeLatin1 . buildBytes . smpEncode
+instance ToField MsgFlags where toField = toField . decodeLatin1 . smpEncodeBytes
 
 instance FromField MsgFlags where fromField = fromTextField_ $ eitherToMaybe . smpDecode . encodeUtf8
 
@@ -2226,19 +2226,19 @@ instance ToField [SMPQueueInfo] where toField = toField . Binary . buildBytes . 
 
 instance FromField [SMPQueueInfo] where fromField = blobFieldDecoder $ parseAll smpListP
 
-instance ToField (NonEmpty TransportHost) where toField = toField . decodeLatin1 . buildBytes . strEncode
+instance ToField (NonEmpty TransportHost) where toField = toField . decodeLatin1 . strEncodeBytes
 
 instance FromField (NonEmpty TransportHost) where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
-instance ToField AgentCommand where toField = toField . Binary . buildBytes . strEncode
+instance ToField AgentCommand where toField = toField . Binary . strEncodeBytes
 
 instance FromField AgentCommand where fromField = blobFieldDecoder strDecode
 
-instance ToField AgentCommandTag where toField = toField . Binary . buildBytes . strEncode
+instance ToField AgentCommandTag where toField = toField . Binary . strEncodeBytes
 
 instance FromField AgentCommandTag where fromField = blobFieldDecoder strDecode
 
-instance ToField MsgReceiptStatus where toField = toField . decodeLatin1 . buildBytes . strEncode
+instance ToField MsgReceiptStatus where toField = toField . decodeLatin1 . strEncodeBytes
 
 instance FromField MsgReceiptStatus where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
@@ -2254,7 +2254,7 @@ deriving newtype instance ToField ChunkReplicaId
 
 deriving newtype instance FromField ChunkReplicaId
 
-instance ToField X.CertificateChain where toField = toField . Binary . buildBytes . smpEncode . C.encodeCertChain
+instance ToField X.CertificateChain where toField = toField . Binary . smpEncodeBytes . C.encodeCertChain
 
 instance FromField X.CertificateChain where fromField = blobFieldDecoder (parseAll C.certChainP)
 

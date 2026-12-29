@@ -125,7 +125,7 @@ testDhKey :: C.PublicKeyX25519
 testDhKey = "MCowBQYDK2VuAyEAjiswwI3O/NlS8Fk3HJUW870EY2bAwmttMBsvRB9eV3o="
 
 testDhKeyStr :: ByteString
-testDhKeyStr = buildBytes $ strEncode testDhKey
+testDhKeyStr = strEncodeBytes testDhKey
 
 connReqData :: ConnReqUriData
 connReqData =
@@ -234,7 +234,7 @@ url :: ByteString -> ByteString
 url = urlEncode True
 
 (==#) :: (StrEncoding a, HasCallStack) => a -> ByteString -> Expectation
-a ==# s = buildBytes (strEncode a) `shouldBe` s
+a ==# s = strEncodeBytes a `shouldBe` s
 
 (#==) :: (StrEncoding a, Eq a, Show a, HasCallStack) => a -> ByteString -> Expectation
 a #== s = strDecode s `shouldBe` Right a
@@ -379,7 +379,7 @@ connectionRequestTests =
       smpEncodingTest $ AgentRatchetInfo RatchetInfo {answeredKeyHash = Just "0123456789abcdef0123456789abcdef"}
   where
     smpEncodingTest :: (Encoding a, Eq a, Show a, HasCallStack) => a -> Expectation
-    smpEncodingTest a = smpDecode (buildBytes $ smpEncode a) `shouldBe` Right a
+    smpEncodingTest a = smpDecode (smpEncodeBytes a) `shouldBe` Right a
 
 shortSrv :: SMPServer
 shortSrv = SMPServer "smp.simplex.im" "" (C.KeyHash "")

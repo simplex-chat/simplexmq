@@ -43,7 +43,7 @@ import Simplex.FileTransfer.Transport (XFTPClientHandshake (..), XFTPClientHello
 import Simplex.Messaging.Client (NetworkConfig (..), NetworkTimeout (..), ProtocolClientError (..), defaultNetworkConfig)
 import qualified Simplex.Messaging.Crypto as C
 import qualified Simplex.Messaging.Crypto.Lazy as LC
-import Simplex.Messaging.Encoding (Tail (..), buildBytes, smpDecode, smpEncode)
+import Simplex.Messaging.Encoding (Tail (..), smpDecode, smpEncode, smpEncodeBytes)
 import Simplex.Messaging.Protocol (BasicAuth, RecipientId, SenderId, data NoEntity)
 import Simplex.Messaging.Server.Expiration (ExpirationConfig (..))
 import Simplex.Messaging.Transport (CertChainPubKey (..), TLS (..), TransportPeer (..), closeTLS, defaultSupportedParams, defaultSupportedParamsHTTPS)
@@ -482,7 +482,7 @@ testOldServerHandshake _ = do
       decode sig = smpDecode =<< first show (C.unPad =<< C.pad (smpEncode (vr, "session" :: ByteString, key, Tail sig)) xftpBlockSize)
   XFTPServerHandshake {xftpVersionRange, sessionId, authPubKey, serverInfoBytes} <- either error pure $ decode ""
   (xftpVersionRange, sessionId, authPubKey, serverInfoBytes) `shouldBe` (vr, "session", key, Nothing)
-  isLeft (decode . buildBytes $ smpEncode ("invalid" :: ByteString)) `shouldBe` True
+  isLeft (decode $ smpEncodeBytes ("invalid" :: ByteString)) `shouldBe` True
   where
     XFTPServerConfig {xftpCredentials} = testXFTPServerConfig
 
@@ -662,6 +662,6 @@ testStaleWebSession =
       -- Server should return padded SESSION error
       B.length respBody `shouldBe` xftpBlockSize
       decoded <- either (error . show) pure $ C.unPad respBody
-      decoded `shouldBe` buildBytes (smpEncode SESSION)
+      decoded `shouldBe` smpEncodeBytes SESSION
 
 

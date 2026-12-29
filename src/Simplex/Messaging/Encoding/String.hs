@@ -7,6 +7,7 @@
 module Simplex.Messaging.Encoding.String
   ( TextEncoding (..),
     StrEncoding (..),
+    strEncodeBytes,
     Str (..),
     StrJSON (..),
     strP_,
@@ -81,6 +82,10 @@ class StrEncoding a where
   strP :: Parser a
   strP = strDecode <$?> base64urlP
   {-# INLINE strP #-}
+
+strEncodeBytes :: StrEncoding a => a -> ByteString
+strEncodeBytes = buildBytes . strEncode
+{-# INLINE strEncodeBytes #-}
 
 -- base64url encoding/decoding of ByteStrings - the parser only allows non-empty strings
 instance StrEncoding ByteString where
@@ -257,15 +262,15 @@ _strP :: StrEncoding a => Parser a
 _strP = A.space *> strP
 
 strToJSON :: StrEncoding a => a -> J.Value
-strToJSON = J.String . decodeLatin1 . buildBytes . strEncode
+strToJSON = J.String . decodeLatin1 . strEncodeBytes
 {-# INLINE strToJSON #-}
 
 strToJEncoding :: StrEncoding a => a -> J.Encoding
-strToJEncoding = JE.text . decodeLatin1 . buildBytes . strEncode
+strToJEncoding = JE.text . decodeLatin1 . strEncodeBytes
 {-# INLINE strToJEncoding #-}
 
 base64ToJEncoding :: ByteString -> J.Encoding
-base64ToJEncoding s = JE.unsafeToEncoding . toBuilder $ "\"" <> BB.base64Url s <> "\""
+base64ToJEncoding s = JE.unsafeToEncoding . toBuilder $ BB.char '"' <> BB.base64Url s <> BB.char '"'
 {-# INLINE base64ToJEncoding #-}
 
 strParseJSON :: StrEncoding a => String -> J.Value -> JT.Parser a

@@ -72,7 +72,7 @@ resolveName env q = do
 
 fetch :: NamesEnv -> NameQuery -> IO (Either NameErrorType NameResponse)
 fetch NamesEnv {resolverEnv} q =
-  first mapResolverError <$> resolveHttp resolverEnv (decodeLatin1 . buildBytes $ smpEncode q)
+  first mapResolverError <$> resolveHttp resolverEnv (decodeLatin1 $ smpEncodeBytes q)
 
 mapResolverError :: ResolverError -> NameErrorType
 mapResolverError = \case

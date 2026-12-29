@@ -9,6 +9,7 @@
 
 module Simplex.Messaging.Encoding
   ( Encoding (..),
+    smpEncodeBytes,
     Tail (..),
     Large (..),
     EncList (..),
@@ -40,7 +41,7 @@ import Data.String (fromString)
 import Data.Time.Clock.System (SystemTime (..))
 import Data.Word (Word16, Word32)
 import Network.Transport.Internal (decodeWord16, decodeWord32)
-import Simplex.Messaging.Encoding.Builder (SizedBuilder, buildBytes, builderLength, toBuilder)
+import Simplex.Messaging.Encoding.Builder (SizedBuilder, buildBytes, builderLength, char, toBuilder)
 import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Parsers (parseAll)
 import Simplex.Messaging.Util ((<$?>))
@@ -62,6 +63,10 @@ class Encoding a where
   smpP = smpDecode <$?> smpP
   {-# INLINE smpP #-}
 
+smpEncodeBytes :: Encoding a => a -> ByteString
+smpEncodeBytes = buildBytes . smpEncode
+{-# INLINE smpEncodeBytes #-}
+
 instance Encoding Char where
   smpEncode = BB.char
   {-# INLINE smpEncode #-}
@@ -70,8 +75,8 @@ instance Encoding Char where
 
 instance Encoding Bool where
   smpEncode = \case
-    True -> smpEncode 'T'
-    False -> smpEncode 'F'
+    True -> char 'T'
+    False -> char 'F'
   {-# INLINE smpEncode #-}
   smpP =
     smpP >>= \case
@@ -131,7 +136,7 @@ lenPrefixed b = lenEncode (builderLength b) <> b
 {-# INLINE lenPrefixed #-}
 
 instance Encoding a => Encoding (Maybe a) where
-  smpEncode = maybe (smpEncode '0') ((smpEncode '1' <>) . smpEncode)
+  smpEncode = maybe (char '0') ((char '1' <>) . smpEncode)
   {-# INLINE smpEncode #-}
   smpP =
     smpP >>= \case

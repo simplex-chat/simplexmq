@@ -643,7 +643,7 @@ instance StrEncoding RcvSwitchStatus where
       "received_qend" -> pure RSReceivedQEND
       _ -> fail "bad RcvSwitchStatus"
 
-instance ToField RcvSwitchStatus where toField = toField . decodeLatin1 . buildBytes . strEncode
+instance ToField RcvSwitchStatus where toField = toField . decodeLatin1 . strEncodeBytes
 
 instance FromField RcvSwitchStatus where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
@@ -675,7 +675,7 @@ instance StrEncoding SndSwitchStatus where
       "sending_qend" -> pure SSSendingQEND
       _ -> fail "bad SndSwitchStatus"
 
-instance ToField SndSwitchStatus where toField = toField . decodeLatin1 . buildBytes . strEncode
+instance ToField SndSwitchStatus where toField = toField . decodeLatin1 . strEncodeBytes
 
 instance FromField SndSwitchStatus where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
@@ -712,7 +712,7 @@ instance StrEncoding RatchetSyncState where
 
 instance FromField RatchetSyncState where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
-instance ToField RatchetSyncState where toField = toField . decodeLatin1 . buildBytes . strEncode
+instance ToField RatchetSyncState where toField = toField . decodeLatin1 . strEncodeBytes
 
 instance ToJSON RatchetSyncState where
   toEncoding = strToJEncoding
@@ -774,7 +774,7 @@ instance ToJSON NotificationsMode where
 instance FromJSON NotificationsMode where
   parseJSON = strParseJSON "NotificationsMode"
 
-instance ToField NotificationsMode where toField = toField . decodeLatin1 . buildBytes . strEncode
+instance ToField NotificationsMode where toField = toField . decodeLatin1 . strEncodeBytes
 
 instance FromField NotificationsMode where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
@@ -1004,22 +1004,22 @@ data AgentMessageType
 
 instance Encoding AgentMessageType where
   smpEncode = \case
-    AM_CONN_INFO -> smpEncode 'C'
-    AM_CONN_INFO_REPLY -> smpEncode 'D'
-    AM_RATCHET_INFO -> smpEncode 'S'
-    AM_HELLO_ -> smpEncode 'H'
-    AM_A_MSG_ -> smpEncode 'M'
-    AM_A_RCVD_ -> smpEncode 'V'
+    AM_CONN_INFO -> BB.char 'C'
+    AM_CONN_INFO_REPLY -> BB.char 'D'
+    AM_RATCHET_INFO -> BB.char 'S'
+    AM_HELLO_ -> BB.char 'H'
+    AM_A_MSG_ -> BB.char 'M'
+    AM_A_RCVD_ -> BB.char 'V'
     AM_QCONT_ -> "QC"
     AM_QADD_ -> "QA"
     AM_QKEY_ -> "QK"
     AM_QUSE_ -> "QU"
     AM_QTEST_ -> "QT"
     AM_QEND_ -> "QE"
-    AM_EREADY_ -> smpEncode 'E'
-    AM_SRV_REQ -> smpEncode 'A'
-    AM_SRV_RESP -> smpEncode 'P'
-    AM_RJCT -> smpEncode 'J'
+    AM_EREADY_ -> BB.char 'E'
+    AM_SRV_REQ -> BB.char 'A'
+    AM_SRV_RESP -> BB.char 'P'
+    AM_RJCT -> BB.char 'J'
   smpP =
     A.anyChar >>= \case
       'C' -> pure AM_CONN_INFO
@@ -1081,16 +1081,16 @@ data AMsgType
 
 instance Encoding AMsgType where
   smpEncode = \case
-    HELLO_ -> smpEncode 'H'
-    A_MSG_ -> smpEncode 'M'
-    A_RCVD_ -> smpEncode 'V'
+    HELLO_ -> BB.char 'H'
+    A_MSG_ -> BB.char 'M'
+    A_RCVD_ -> BB.char 'V'
     A_QCONT_ -> "QC"
     QADD_ -> "QA"
     QKEY_ -> "QK"
     QUSE_ -> "QU"
     QTEST_ -> "QT"
     QEND_ -> "QE"
-    EREADY_ -> smpEncode 'E'
+    EREADY_ -> BB.char 'E'
   smpP =
     A.anyChar >>= \case
       'H' -> pure HELLO_
@@ -1217,7 +1217,7 @@ instance Encoding AMessage where
         QEND_ -> QEND <$> smpP
         EREADY_ -> EREADY <$> smpP
 
-instance ToField AMessage where toField = toField . Binary . buildBytes . smpEncode
+instance ToField AMessage where toField = toField . Binary . smpEncodeBytes
 
 instance FromField AMessage where fromField = blobFieldDecoder smpDecode
 
@@ -1242,8 +1242,8 @@ instance ConnectionModeI m => StrEncoding (ConnectionRequestUri m) where
           queryStr =
             strEncode . QSP QEscape $
               -- semicolon is used to separate SMP queues because comma is used to separate server address hostnames
-              [("v", buildBytes $ strEncode crAgentVRange), ("smp", buildBytes . BB.joinWith ';' $ map strEncode $ L.toList crSmpQueues)]
-                <> maybe [] (\e2e -> [("e2e", buildBytes $ strEncode e2e)]) e2eParams
+              [("v", strEncodeBytes crAgentVRange), ("smp", buildBytes . BB.joinWith ';' $ map strEncode $ L.toList crSmpQueues)]
+                <> maybe [] (\e2e -> [("e2e", strEncodeBytes e2e)]) e2eParams
                 <> maybe [] (\(RatchetKeyId k) -> [("rk", B64.encode $ SB.fromShort k)]) rk
                 <> maybe [] (\cd -> [("data", encodeUtf8 cd)]) crClientData
   strP = connReqUriP' (Just SSSimplex)
@@ -1370,8 +1370,8 @@ instance StrEncoding AConnectionMode where
 
 instance Encoding ConnectionMode where
   smpEncode = \case
-    CMInvitation -> smpEncode 'I'
-    CMContact -> smpEncode 'C'
+    CMInvitation -> BB.char 'I'
+    CMContact -> BB.char 'C'
   smpP =
     A.anyChar >>= \case
       'I' -> pure CMInvitation
@@ -1379,9 +1379,9 @@ instance Encoding ConnectionMode where
       _ -> fail "bad connection mode"
 
 instance ToJSON ConnectionMode where
-  toJSON = J'.String . T.toLower . decodeLatin1 . buildBytes . strEncode
+  toJSON = J'.String . T.toLower . decodeLatin1 . strEncodeBytes
   {-# INLINE toJSON #-}
-  toEncoding = JE.text . T.toLower . decodeLatin1 . buildBytes . strEncode
+  toEncoding = JE.text . T.toLower . decodeLatin1 . strEncodeBytes
   {-# INLINE toEncoding #-}
 
 instance FromJSON ConnectionMode where
@@ -1517,14 +1517,14 @@ instance StrEncoding SMPQueueUri where
     | otherwise = legacyStrEncodeServer srv <> "/" <> strEncode qId <> "#/?" <> query (queryParams <> srvParam)
     where
       query = strEncode . QSP QEscape
-      queryParams = [("v", buildBytes $ strEncode vr), ("dh", buildBytes $ strEncode dhPublicKey)] <> queueModeParam <> sndSecureParam
+      queryParams = [("v", strEncodeBytes vr), ("dh", strEncodeBytes dhPublicKey)] <> queueModeParam <> sndSecureParam
         where
           queueModeParam = case queueMode of
             Just QMMessaging -> [("q", "m")]
             Just QMContact -> [("q", "c")]
             Nothing -> []
           sndSecureParam = [("k", "s") | senderCanSecure queueMode && minVersion vr < shortLinksSMPClientVersion]
-      srvParam = [("srv", buildBytes . strEncode $ TransportHosts_ hs) | not (null hs)]
+      srvParam = [("srv", strEncodeBytes $ TransportHosts_ hs) | not (null hs)]
       hs = L.tail $ host srv
   strP = do
     srv@ProtocolServer {host = h :| host} <- strP <* A.char '/'
@@ -1659,11 +1659,11 @@ data PreparedLinkParams k = PreparedLinkParams
     plpRatchetKeys :: k
   }
 
-instance ConnectionModeI c => ToField (ConnectionLink c) where toField = toField . Binary . buildBytes . strEncode
+instance ConnectionModeI c => ToField (ConnectionLink c) where toField = toField . Binary . strEncodeBytes
 
 instance (Typeable c, ConnectionModeI c) => FromField (ConnectionLink c) where fromField = blobFieldDecoder strDecode
 
-instance ConnectionModeI c => ToField (ConnShortLink c) where toField = toField . Binary . buildBytes . strEncode
+instance ConnectionModeI c => ToField (ConnShortLink c) where toField = toField . Binary . strEncodeBytes
 
 instance (Typeable c, ConnectionModeI c) => FromField (ConnShortLink c) where fromField = blobFieldDecoder strDecode
 
@@ -1678,7 +1678,7 @@ instance Eq AConnShortLink where
 
 deriving instance Show AConnShortLink
 
-instance ToField AConnShortLink where toField = toField . Binary . buildBytes . strEncode
+instance ToField AConnShortLink where toField = toField . Binary . strEncodeBytes
 
 instance FromField AConnShortLink where fromField = blobFieldDecoder strDecode
 
@@ -1740,16 +1740,16 @@ instance ConnectionModeI m => StrEncoding (ConnShortLink m) where
     CSLContact sch ct srv (LinkKey k) -> slEncode sch srv (toLower $ ctTypeChar ct) "" k
     where
       slEncode sch (SMPServer (h :| hs) port (C.KeyHash kh)) linkType lnkId k =
-        mconcat [strEncode baseUri, BB.char linkType, "#", lnkIdStr, BB.bytes $ B64.encodeUnpadded k, queryStr]
+        mconcat [strEncode baseUri, BB.char linkType, BB.char '#', lnkIdStr, BB.bytes $ B64.encodeUnpadded k, queryStr]
         where
           (baseUri, paramHosts) = case sch of
             SLSSimplex -> (SSSimplex, h : hs)
             SLSServer -> (SSAppServer (SrvLoc h ""), hs)
-          lnkIdStr = if SB.null lnkId then "" else BB.bytes (B64.encodeUnpadded $ SB.fromShort lnkId) <> "/"
-          queryStr = if builderLength query == 0 then "" else "?" <> query
+          lnkIdStr = if SB.null lnkId then "" else BB.bytes (B64.encodeUnpadded $ SB.fromShort lnkId) <> BB.char '/'
+          queryStr = if builderLength query == 0 then "" else BB.char '?' <> query
           query =
             strEncode . QSP QEscape $
-              [("h", buildBytes $ strEncode (TransportHosts_ paramHosts)) | not (null paramHosts)]
+              [("h", strEncodeBytes (TransportHosts_ paramHosts)) | not (null paramHosts)]
                 <> [("p", B.pack port) | not (null port)]
                 <> [("c", B64.encodeUnpadded $ SB.fromShort kh) | not (SB.null kh)]
   strP = (\(ACSL _ l) -> checkConnMode l) <$?> strP
@@ -2349,11 +2349,11 @@ serializeCommand :: ACommand -> ByteString
 serializeCommand =
   buildBytes . \case
     NEW ntfs cMode pqIK subMode useDR -> s (NEW_, ntfs, cMode, pqIK, subMode, useDR)
-    LSET uld cd_ -> s (LSET_, uld) <> maybe "" ((" " <>) . s) cd_
+    LSET uld cd_ -> s (LSET_, uld) <> maybe "" ((BB.char ' ' <>) . s) cd_
     LGET sl -> s (LGET_, sl)
-    JOIN joinReq subMode cInfo -> s (JOIN_, joinReq, subMode) <> " " <> serializeBinary (BB.bytes cInfo)
+    JOIN joinReq subMode cInfo -> s (JOIN_, joinReq, subMode) <> BB.char ' ' <> serializeBinary (BB.bytes cInfo)
     LET confId cInfo -> BB.joinWith ' ' [s LET_, BB.shortBytes confId, serializeBinary (BB.bytes cInfo)]
-    ACK mId rcptInfo_ -> s (ACK_, mId) <> maybe "" ((" " <>) . serializeBinary . BB.bytes) rcptInfo_
+    ACK mId rcptInfo_ -> s (ACK_, mId) <> maybe "" ((BB.char ' ' <>) . serializeBinary . BB.bytes) rcptInfo_
     SWCH -> s SWCH_
     DEL -> s DEL_
   where
@@ -2361,7 +2361,7 @@ serializeCommand =
     s = strEncode
 
 serializeBinary :: SizedBuilder -> SizedBuilder
-serializeBinary body = BB.intDec (builderLength body) <> "\n" <> body
+serializeBinary body = BB.intDec (builderLength body) <> BB.char '\n' <> body
 
 $(J.deriveJSON (enumJSON fstToLower) ''QueueStatus)
 

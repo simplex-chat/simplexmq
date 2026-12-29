@@ -107,10 +107,10 @@ encodingTests = modifyMaxSuccess (const 1000) $ do
   describe "Encoding Int64" $ do
     it "should encode and decode Int64 example" $ do
       s64 `shouldBe` "\17\34\16\244\125\233\129\21"
-      buildBytes (smpEncode int64) `shouldBe` s64
+      smpEncodeBytes int64 `shouldBe` s64
       parseAll smpP s64 `shouldBe` Right int64
     it "parse(encode(Int64) should equal the same Int64" . property $
-      \i -> parseAll smpP (buildBytes $ smpEncode i) == Right (i :: Int64)
+      \i -> parseAll smpP (smpEncodeBytes i) == Right (i :: Int64)
   describe "Encoding SystemTime" $ do
     it "should encode and decode SystemTime" $ do
       t <- getSystemTime
@@ -119,14 +119,14 @@ encodingTests = modifyMaxSuccess (const 1000) $ do
       systemSeconds t' `shouldBe` 1641032645
       testSystemTime t'
     it "parse(encode(SystemTime) should equal the same Int64" . property $
-      \i -> parseAll smpP (buildBytes $ smpEncode i) == Right (i :: Int64)
+      \i -> parseAll smpP (smpEncodeBytes i) == Right (i :: Int64)
   describe "Encoding ShortByteString" $ do
     it "should have the binary encoding of ByteString" . property $ \(ws :: [Word8]) ->
       let s = B.pack $ map w2c $ take 255 ws
-       in smpEncode (SB.toShort s) == smpEncode s && smpDecode (buildBytes $ smpEncode s) == Right (SB.toShort s)
+       in smpEncode (SB.toShort s) == smpEncode s && smpDecode (smpEncodeBytes s) == Right (SB.toShort s)
     it "should have the string encoding of ByteString" . property $ \(ws :: [Word8]) ->
       let s = B.pack $ map w2c ws
-       in strEncode (SB.toShort s) == strEncode s && strDecode (buildBytes $ strEncode s) == Right (SB.toShort s)
+       in strEncode (SB.toShort s) == strEncode s && strDecode (strEncodeBytes s) == Right (SB.toShort s)
   describe "Sized builders" $ do
     it "should build the bytes of each primitive" . property $ \ws s w i n ->
       all (\(b, s') -> buildBytes b == s' && builderLength b == B.length s') $ primitives ws s w i n
@@ -164,7 +164,7 @@ encodingTests = modifyMaxSuccess (const 1000) $ do
       LB.toStrict (toLazyByteString $ toBuilder b) `shouldBe` expected
     it "should parse the Tail of a builder as the bytes it encodes" . property $ \(ws :: [Word8]) ->
       let s = B.pack $ map w2c ws
-       in ((\(Tail b) -> buildBytes b) <$> smpDecode (buildBytes . smpEncode . Tail $ BB.bytes s)) == Right s
+       in ((\(Tail b) -> buildBytes b) <$> smpDecode (smpEncodeBytes . Tail $ BB.bytes s)) == Right s
   describe "Encoding transport hosts" $ do
     describe "domain name hosts" $ do
       it "should encode / decode domain name" $ THDomainName "smp.simplex.im" #==# "smp.simplex.im"
@@ -188,7 +188,7 @@ encodingTests = modifyMaxSuccess (const 1000) $ do
         THIPv6 (0, 0, 0xffff, 0x7f000001) #==# "::ffff:127.0.0.1"
         THIPv6 (0, 0, 0, 0x7f000001) #==# "::127.0.0.1"
       it "should encode / decode any IPv6 address" . property $ \(a, b, c, d) ->
-        all (\w -> strDecode (buildBytes . strEncode $ THIPv6 w) == Right (THIPv6 w)) [(a, b, c, d), (0, 0, 0xffff, d), (0, 0, 0, d)]
+        all (\w -> strDecode (strEncodeBytes $ THIPv6 w) == Right (THIPv6 w)) [(a, b, c, d), (0, 0, 0xffff, d), (0, 0, 0, d)]
       it "should be valid" $ do
         THDomainName "192.168.1" #==# "192.168.1"
         THDomainName "192.256.0.1" #==# "192.256.0.1"
@@ -222,10 +222,10 @@ encodingTests = modifyMaxSuccess (const 1000) $ do
     testSystemTime :: SystemTime -> Expectation
     testSystemTime t = do
       smpEncode t `shouldBe` smpEncode (systemSeconds t)
-      smpDecode (buildBytes $ smpEncode t) `shouldBe` Right t {systemNanoseconds = 0}
+      smpDecode (smpEncodeBytes t) `shouldBe` Right t {systemNanoseconds = 0}
     (#==#) :: (StrEncoding s, Eq s, Show s) => s -> ByteString -> Expectation
     (#==#) x s = do
-      buildBytes (strEncode x) `shouldBe` s
+      strEncodeBytes x `shouldBe` s
       strDecode s `shouldBe` Right x
     shouldNotParse :: forall s. (StrEncoding s, Eq s, Show s) => ByteString -> String -> Expectation
     shouldNotParse s err = strDecode s `shouldBe` (Left err :: Either String s)
@@ -278,9 +278,9 @@ encodingFixtures = do
       msgId = either error id . SMP.mkMsgId . SB.toShort $ testBytes 24
       orError = either (const "error") id
       bin :: Encoding a => a -> ByteString
-      bin = buildBytes . smpEncode
+      bin = smpEncodeBytes
       str :: StrEncoding a => a -> ByteString
-      str = buildBytes . strEncode
+      str = strEncodeBytes
       proto :: SMP.ProtocolEncoding v e c => Version v -> c -> ByteString
       proto v = buildBytes . SMP.encodeProtocol v
       ntfV = maxVersion NT.supportedServerNTFVRange
