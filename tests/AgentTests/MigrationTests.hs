@@ -247,7 +247,8 @@ createStore randSuffix migrations confirmMigrations = do
           dbKey = "",
           keepKey = False,
           vacuum = True,
-          track = DB.TQOff
+          track = DB.TQOff,
+          cacheStatements = True
         }
   createDBStore dbOpts migrations (MigrationConfig confirmMigrations Nothing)
 

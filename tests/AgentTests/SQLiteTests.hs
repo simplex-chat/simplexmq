@@ -27,6 +27,7 @@ import Data.ByteArray (ScrubbedBytes)
 import Data.ByteString.Char8 (ByteString)
 import Data.ByteString.Short (ShortByteString)
 import qualified Data.ByteString.Short as SB
+import Data.IORef (readIORef)
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
@@ -36,6 +37,10 @@ import Data.Word (Word32)
 import Database.SQLite.Simple (Only (..))
 import qualified Database.SQLite.Simple as SQL
 import Database.SQLite.Simple.QQ (sql)
+import Database.SQLite3.Bindings (CDatabase, CStatement)
+import qualified Database.SQLite3.Direct as SQLite3
+import Foreign.C.Types (CInt (..))
+import Foreign.Ptr (Ptr, nullPtr)
 import SMPClient (testKeyHash)
 import Simplex.FileTransfer.Client (XFTPChunkSpec (..))
 import Simplex.FileTransfer.Description
@@ -77,7 +82,7 @@ withStore2 = before connect2 . after (removeStore . fst)
     connect2 :: IO (DBStore, DBStore)
     connect2 = do
       s1@DBStore {dbFilePath} <- createStore'
-      s2 <- connectSQLiteStore $ DBOpts dbFilePath [] "" False False DB.TQOff
+      s2 <- connectSQLiteStore $ DBOpts dbFilePath [] "" False False DB.TQOff True
       pure (s1, s2)
 
 createStore' :: IO DBStore
@@ -88,7 +93,7 @@ createEncryptedStore key keepKey = do
   -- Randomize DB file name to avoid SQLite IO errors supposedly caused by asynchronous
   -- IO operations on multiple similarly named files; error seems to be environment specific
   r <- randomIO :: IO Word32
-  Right st <- createDBStore (DBOpts (testDB <> show r) [] key keepKey True DB.TQOff) appMigrations (MigrationConfig MCError Nothing)
+  Right st <- createDBStore (DBOpts (testDB <> show r) [] key keepKey True DB.TQOff True) appMigrations (MigrationConfig MCError Nothing)
   withTransaction' st (`SQL.execute_` "INSERT INTO users (user_id) VALUES (1);")
   pure st
 
@@ -107,11 +112,16 @@ storeTests = do
     describe "busy commit" $ do
       testBusyCommit
       testBusyCommitBudget
+    describe "statement cache" testStatementResetAfterError
   withStore $ do
     describe "db setup" $ do
       testCompiledThreadsafe
       testForeignKeysEnabled
       testShortByteStringField
+    describe "statement cache" $ do
+      testStatementReuse
+      testStatementBindingsCleared
+      testStatementSchemaChange
     describe "execSQL" $ do
       testExecSQL
       testExecSQLInvalidUtf8
@@ -165,6 +175,8 @@ storeTests = do
     it "should close and re-open" testCloseReopenStore
     it "should close and re-open encrypted store" testCloseReopenEncryptedStore
     it "should close and re-open encrypted store (keep key)" testReopenEncryptedStoreKeepKey
+    it "should finalize cached statements on close, also after re-open" testCloseFinalizesStatements
+    it "should finalize each statement after its use when the cache is off, also after re-open" testStatementsWithoutCache
 
 testConcurrentWrites :: SpecWith (DBStore, DBStore)
 testConcurrentWrites =
@@ -221,6 +233,15 @@ testBusyCommitBudget =
     withTransaction' s1 insert
     withConnection' s2 (`SQL.query_` "SELECT user_id FROM users") `shouldReturn` [Only (1 :: Int), Only 2]
 
+testStatementResetAfterError :: SpecWith (DBStore, DBStore)
+testStatementResetAfterError =
+  it "should reset a statement after a failed use, so that it can be used again and keeps no read lock" $ \(s1, s2) -> do
+    let q = "SELECT user_id FROM users WHERE user_id > ?"
+    withConnection s1 (\db -> DB.query db q (Only (0 :: Int)) :: IO [Only ByteString])
+      `shouldThrow` (\(_ :: SQL.ResultError) -> True)
+    withTransaction s2 (`DB.execute_` "INSERT INTO users (user_id) VALUES (2)")
+    withConnection s1 (\db -> DB.query db q (Only (0 :: Int))) `shouldReturn` [Only (1 :: Int), Only 2]
+
 testCompiledThreadsafe :: SpecWith DBStore
 testCompiledThreadsafe =
   it "compiled sqlite library should be threadsafe" . withStoreTransaction $ \db -> do
@@ -263,6 +284,42 @@ testExecSQLInvalidUtf8 :: SpecWith DBStore
 testExecSQLInvalidUtf8 =
   it "should replace bytes that are not UTF-8 with ?" . withStoreTransaction $ \db ->
     execSQL db "SELECT x'ff' AS b" `shouldReturn` ["b", "?"]
+
+testStatementReuse :: SpecWith DBStore
+testStatementReuse =
+  it "should prepare a statement once and reuse it" . withStoreTransaction $ \db -> do
+    let q = "SELECT user_id FROM users WHERE user_id = ?"
+    replicateM_ 3 $ DB.query db q (Only (1 :: Int)) `shouldReturn` [Only (1 :: Int)]
+    statementRuns db q `shouldReturn` Just 3
+
+foreign import ccall unsafe "sqlite3_stmt_status" c_sqlite3_stmt_status :: Ptr CStatement -> CInt -> CInt -> IO CInt
+
+statementRuns :: DB.Connection -> SQL.Query -> IO (Maybe CInt)
+statementRuns db q = maybe (pure M.empty) readIORef (DB.statements db) >>= mapM runs . M.lookup q
+  where
+    runs (SQL.Statement (SQLite3.Statement stmt)) = c_sqlite3_stmt_status stmt sqliteStmtStatusRun 0
+    sqliteStmtStatusRun = 6
+
+testStatementBindingsCleared :: SpecWith DBStore
+testStatementBindingsCleared =
+  it "should clear bound values after each use, also after a failed use" . withStoreTransaction $ \db -> do
+    let q = "SELECT ?"
+        secret = "secret" :: T.Text
+    DB.query db q (Only secret) `shouldReturn` [Only secret]
+    DB.query_ db q `shouldReturn` [Only (Nothing :: Maybe T.Text)]
+    (DB.query db q (Only secret) :: IO [Only Int]) `shouldThrow` (\(_ :: SQL.ResultError) -> True)
+    DB.query_ db q `shouldReturn` [Only (Nothing :: Maybe T.Text)]
+
+testStatementSchemaChange :: SpecWith DBStore
+testStatementSchemaChange =
+  it "should prepare a cached statement again when its table is replaced" . withStoreTransaction $ \db -> do
+    let insertRow = DB.execute db "INSERT INTO test_cache (a, b) VALUES (?, ?)" (1 :: Int, 2 :: Int)
+        selectRows = DB.query_ db "SELECT a, b FROM test_cache" `shouldReturn` [(1 :: Int, 2 :: Int)]
+    DB.execute_ db "CREATE TABLE test_cache (a INTEGER, b INTEGER)"
+    insertRow >> selectRows
+    DB.execute_ db "DROP TABLE test_cache"
+    DB.execute_ db "CREATE TABLE test_cache (b INTEGER, a INTEGER)"
+    insertRow >> selectRows
 
 cData1 :: ConnData
 cData1 =
@@ -771,6 +828,44 @@ testReopenEncryptedStoreKeepKey = do
   errorGettingMigrations st
   reopenDBStore st
   hasMigrations st
+
+testCloseFinalizesStatements :: IO ()
+testCloseFinalizesStatements = do
+  st <- createStore'
+  let getUsers = withTransaction st (`DB.query_` "SELECT user_id FROM users") `shouldReturn` [Only (1 :: Int)]
+      cachedStatements = withConnection st $ maybe (pure 0) (fmap M.size . readIORef) . DB.statements
+  getUsers
+  cachedStatements `shouldReturn` 1
+  closeDBStore st
+  cachedStatements `shouldReturn` 0
+  reopenDBStore st
+  getUsers
+  cachedStatements `shouldReturn` 1
+  closeDBStore st
+
+testStatementsWithoutCache :: IO ()
+testStatementsWithoutCache = do
+  st'@DBStore {dbFilePath} <- createStore'
+  closeDBStore st'
+  st <- connectSQLiteStore $ DBOpts dbFilePath [] "" False False DB.TQOff False
+  let getUsers = withTransaction st (\db -> DB.query db "SELECT user_id FROM users WHERE user_id > ?" (Only (0 :: Int))) `shouldReturn` [Only (1 :: Int), Only 2]
+      noStatements = withConnection st preparedStatements `shouldReturn` 0
+  withTransaction st $ \db -> DB.execute db "INSERT INTO users (user_id) VALUES (?)" (Only (2 :: Int))
+  getUsers
+  noStatements
+  closeDBStore st
+  reopenDBStore st
+  getUsers
+  noStatements
+  closeDBStore st
+
+foreign import ccall unsafe "sqlite3_next_stmt" c_sqlite3_next_stmt :: Ptr CDatabase -> Ptr CStatement -> IO (Ptr CStatement)
+
+preparedStatements :: DB.Connection -> IO Int
+preparedStatements db = go 0 nullPtr
+  where
+    SQLite3.Database h = SQL.connectionHandle $ DB.conn db
+    go n stmt = c_sqlite3_next_stmt h stmt >>= \stmt' -> if stmt' == nullPtr then pure n else go (n + 1) stmt'
 
 getMigrations :: DBStore -> IO Bool
 getMigrations st = not . null <$> withTransaction st (getCurrentMigrations Nothing)

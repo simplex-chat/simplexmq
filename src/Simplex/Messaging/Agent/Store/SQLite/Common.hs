@@ -57,7 +57,8 @@ data DBOpts = DBOpts
     dbKey :: ScrubbedBytes,
     keepKey :: Bool,
     vacuum :: Bool,
-    track :: DB.TrackQueries
+    track :: DB.TrackQueries,
+    cacheStatements :: Bool
   }
 
 -- e.g. `SQLiteFuncDef "func_name" 2 (SQLiteFuncPtr True func)`
