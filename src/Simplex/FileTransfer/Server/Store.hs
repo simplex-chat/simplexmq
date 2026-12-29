@@ -26,7 +26,7 @@ import Control.Monad
 import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.Int (Int64)
 import qualified Data.Map.Strict as M
-import Data.Maybe (catMaybes, isJust)
+import Data.Maybe (isJust)
 import Data.Set (Set)
 import qualified Data.Set as S
 import Data.Word (Word32)
@@ -86,6 +86,10 @@ class FileStoreClass s where
   getFile :: s -> SFileParty p -> XFTPFileId -> IO (Either XFTPErrorType (FileRec, C.APublicAuthKey))
   ackFile :: s -> RecipientId -> IO (Either XFTPErrorType ())
   expiredFiles :: s -> SystemSeconds -> Int64 -> Int -> IO [(SenderId, Maybe FilePath, Word32)]
+  -- Stores that scan in sender ID order can resume after the last deleted ID.
+  -- Other stores can start over because each batch is deleted before the next read.
+  expiredFilesAfter :: s -> SystemSeconds -> Int64 -> Int -> Maybe SenderId -> IO [(SenderId, Maybe FilePath, Word32)]
+  expiredFilesAfter st now old limit _ = expiredFiles st now old limit
   getUsedStorage :: s -> IO Int64
   getFileCount :: s -> IO Int
 
@@ -167,17 +171,22 @@ instance FileStoreClass STMFileStore where
           pure $ Right ()
       _ -> pure $ Left AUTH
 
-  expiredFiles STMFileStore {files} now old _limit = do
+  expiredFiles st now old limit = expiredFilesAfter st now old limit Nothing
+
+  expiredFilesAfter STMFileStore {files} now old limit after = do
     fs <- readTVarIO files
-    fmap catMaybes . forM (M.toList fs) $ \(sId, FileRec {fileInfo = FileInfo {size}, filePath, createdAt = RoundedSystemTime createdAt, expiresAt}) ->
-      let expired = case expiresAt of
+    let remaining = maybe fs (\sid -> snd $ M.split sid fs) after
+    forM (take limit $ M.foldrWithKey collect [] remaining) $ \(sId, filePath, size) -> do
+      path <- readTVarIO filePath
+      pure (sId, path, size)
+    where
+      collect sId FileRec {fileInfo = FileInfo {size}, filePath, createdAt = RoundedSystemTime createdAt, expiresAt} rest
+        | expired = (sId, filePath, size) : rest
+        | otherwise = rest
+        where
+          expired = case expiresAt of
             Just e -> roundedSeconds e < roundedSeconds now
             Nothing -> createdAt + fileTimePrecision < old
-       in if expired
-            then do
-              path <- readTVarIO filePath
-              pure $ Just (sId, path, size)
-            else pure Nothing
 
   getUsedStorage STMFileStore {files} = foldM addSize 0 =<< readTVarIO files
     where
