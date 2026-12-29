@@ -722,8 +722,8 @@ instance AlgorithmI a => IsString (PublicKey a) where
   fromString = parseString $ decode >=> decodePubKey
 
 instance AlgorithmI a => ToJSON (PrivateKey a) where
-  toJSON = strToJSON . buildBytes . strEncode . encodePrivKey
-  toEncoding = strToJEncoding . buildBytes . strEncode . encodePrivKey
+  toJSON = strToJSON . U.encode . encodePrivKey
+  toEncoding = strToJEncoding . U.encode . encodePrivKey
 
 instance AlgorithmI a => FromJSON (PrivateKey a) where
   parseJSON v = (decodePrivKey <=< U.decode) <$?> strParseJSON "PrivateKey" v
@@ -1048,7 +1048,7 @@ instance FromJSON KeyHash where
 instance IsString KeyHash where
   fromString = parseString $ parseAll strP
 
-instance ToField KeyHash where toField = toField . Binary . buildBytes . strEncode
+instance ToField KeyHash where toField = toField . Binary . U.encode . SB.fromShort . unKeyHash
 
 instance FromField KeyHash where fromField = blobFieldDecoder $ parseAll strP
 

@@ -56,7 +56,9 @@ module Simplex.Messaging.Server.CLI
 import Control.Logger.Simple (LogLevel (..))
 import Control.Monad
 import Data.ASN1.Types (asn1CharacterToString)
+import qualified Data.ByteString.Base64.URL as U
 import qualified Data.ByteString.Char8 as B
+import qualified Data.ByteString.Short as SB
 import Data.Either (fromRight)
 import Data.Ini (Ini, lookupValue)
 import Data.List ((\\))
@@ -193,7 +195,7 @@ createServerX509_ createCA cfgPath x509cfg = do
 
     saveFingerprint = do
       fp <- loadFileFingerprint $ c caCrtFile
-      withFile (c fingerprintFile) WriteMode (`B.hPutStrLn` buildBytes (strEncode fp))
+      withFile (c fingerprintFile) WriteMode (`B.hPutStrLn` U.encode (SB.fromShort $ C.unKeyHash fp))
       pure fp
 
 data CertOptions = CertOptions
@@ -404,7 +406,7 @@ checkSavedFingerprint :: FilePath -> X509Config -> IO C.KeyHash
 checkSavedFingerprint cfgPath x509cfg = do
   savedFingerprint <- withFile (c fingerprintFile) ReadMode hGetLine
   fp <- loadFileFingerprint (c caCrtFile)
-  when (B.pack savedFingerprint /= buildBytes (strEncode fp)) $
+  when (B.pack savedFingerprint /= U.encode (SB.fromShort $ C.unKeyHash fp)) $
     exitError "Stored fingerprint is invalid."
   pure fp
   where

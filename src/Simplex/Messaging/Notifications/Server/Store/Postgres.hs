@@ -103,6 +103,7 @@ import Simplex.Messaging.Util (eitherToMaybe, firstRow, maybeFirstRow, tshow)
 import System.Exit (exitFailure)
 
 #if !defined(dbPostgres)
+import qualified Data.ByteString.Base64.URL as U
 import qualified Data.X509 as X
 import Simplex.Messaging.Agent.Store.Postgres.DB (blobFieldDecoder)
 import Simplex.Messaging.Parsers (parseAll)
@@ -801,7 +802,7 @@ instance ToField (NonEmpty TransportHost) where toField = toField . decodeLatin1
 
 instance FromField C.KeyHash where fromField = blobFieldDecoder $ parseAll strP
 
-instance ToField C.KeyHash where toField = toField . Binary . buildBytes . strEncode
+instance ToField C.KeyHash where toField = toField . Binary . U.encode . SB.fromShort . C.unKeyHash
 
 instance FromField C.CbNonce where fromField = blobFieldDecoder $ parseAll smpP
 

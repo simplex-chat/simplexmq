@@ -1244,7 +1244,7 @@ instance ConnectionModeI m => StrEncoding (ConnectionRequestUri m) where
               -- semicolon is used to separate SMP queues because comma is used to separate server address hostnames
               [("v", buildBytes $ strEncode crAgentVRange), ("smp", buildBytes . BB.joinWith ";" $ map strEncode $ L.toList crSmpQueues)]
                 <> maybe [] (\e2e -> [("e2e", buildBytes $ strEncode e2e)]) e2eParams
-                <> maybe [] (\k -> [("rk", buildBytes $ strEncode k)]) rk
+                <> maybe [] (\(RatchetKeyId k) -> [("rk", B64.encode $ SB.fromShort k)]) rk
                 <> maybe [] (\cd -> [("data", encodeUtf8 cd)]) crClientData
   strP = connReqUriP' (Just SSSimplex)
 

@@ -209,6 +209,7 @@ import qualified Data.Aeson as J
 import qualified Data.Aeson.TH as J
 import Data.Bifunctor (bimap, first, second)
 import qualified Data.ByteString.Base64 as B64
+import qualified Data.ByteString.Base64.URL as U
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy as LB
@@ -1404,7 +1405,7 @@ runXFTPServerTest c@AgentClient {presetDomains} nm userId (ProtoServerWithAuth s
     getTempFilePath :: FilePath -> AM' FilePath
     getTempFilePath workPath = do
       g <- asks random
-      name <- atomically $ B.unpack . buildBytes . strEncode <$> C.randomBytes 12 g
+      name <- atomically $ B.unpack . U.encode <$> C.randomBytes 12 g
       uniqueCombine workPath name
     withTestChunk :: FilePath -> IO a -> IO a
     withTestChunk fp =
