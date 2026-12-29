@@ -1371,6 +1371,8 @@ cryptoBox secret nonce s = case c of
     (rs, c) = xSalsa20 secret nonce $ Headroom 0 s
     tag = Poly1305.auth rs $ headroomData c
 
+-- | A buffer with reserved space in front: crypton writes the ciphertext after 16 bytes for the tag,
+-- so that cryptoBox does not allocate and copy the whole message again to prepend the tag.
 data Headroom = Headroom Int ByteString
 
 headroomData :: Headroom -> ByteString
