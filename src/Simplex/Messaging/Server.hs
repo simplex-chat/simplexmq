@@ -797,7 +797,7 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
                   now <- liftIO getSystemTime
                   let age = systemSeconds now - systemSeconds createdAt
                   subscriptions' <- BB.intDec . M.size <$> readTVarIO subscriptions
-                  B.hPutStrLn h . buildBytes $ BB.joinWith "," [BB.intDec cid, BB.bytes $ encode sessionId, connected', strEncode createdAt, rcvActiveAt', sndActiveAt', BB.int64Dec age, subscriptions']
+                  B.hPutStrLn h . buildBytes $ BB.joinWith ',' [BB.intDec cid, BB.bytes $ encode sessionId, connected', strEncode createdAt, rcvActiveAt', sndActiveAt', BB.int64Dec age, subscriptions']
               CPStats -> withUserRole $ do
                 ss <- unliftIO u $ asks serverStats
                 st <- unliftIO u $ asks msgStore

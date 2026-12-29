@@ -188,8 +188,8 @@ base64Url s = SizedBuilder n $ primBounded (boundedPrim n encode) s
     n = U.encodedLength $ B.length s
     encode x p = (p `plusPtr`) <$> U.encodeInto x p
 
-joinWith :: SizedBuilder -> [SizedBuilder] -> SizedBuilder
-joinWith sep xs = foldr add (const mempty) xs True
+joinWith :: Char -> [SizedBuilder] -> SizedBuilder
+joinWith c xs = foldr add (const mempty) xs True
   where
-    add x rest first = (if first then x else sep <> x) <> rest False
+    add x rest first = (if first then x else char c <> x) <> rest False
 {-# INLINE joinWith #-}

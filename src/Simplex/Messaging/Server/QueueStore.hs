@@ -129,7 +129,7 @@ type CertFingerprint = B.ByteString
 instance StrEncoding ServiceRec where
   strEncode ServiceRec {serviceId, serviceRole, serviceCert, serviceCertHash, serviceCreatedAt} =
     BB.joinWith
-      " "
+      ' '
       [ "service_id=" <> strEncode serviceId,
         "role=" <> smpEncode serviceRole,
         "cert=" <> strEncode serviceCert,
@@ -283,7 +283,7 @@ oldReportAge = 72 * 3600
 instance StrEncoding ReportedQueue where
   strEncode ReportedQueue {reportedQueueId, queueRecipientId, queueSenderId, queueLinkId, link, reportStatus, statusAt, statusReportId, reportCount, newReportCount} =
     BB.joinWith
-      " "
+      ' '
       [ strEncode reportedQueueId,
         strEncode queueRecipientId,
         strEncode queueSenderId,
@@ -310,7 +310,7 @@ instance StrEncoding ReportedQueue where
 
 instance StrEncoding QueueReport where
   strEncode QueueReport {reason, comment, reportedAt, fromAdmin} =
-    BB.joinWith " " $ [maybe "other" strEncode reason, strEncode reportedAt] <> ["admin" | fromAdmin] <> [BB.lazyBytes $ J.encode comment]
+    BB.joinWith ' ' $ [maybe "other" strEncode reason, strEncode reportedAt] <> ["admin" | fromAdmin] <> [BB.lazyBytes $ J.encode comment]
   strP = do
     reason <- ("other" $> Nothing <|> Just <$> strP) <* A.space
     reportedAt <- strP <* A.space

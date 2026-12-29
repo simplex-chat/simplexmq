@@ -1242,7 +1242,7 @@ instance ConnectionModeI m => StrEncoding (ConnectionRequestUri m) where
           queryStr =
             strEncode . QSP QEscape $
               -- semicolon is used to separate SMP queues because comma is used to separate server address hostnames
-              [("v", buildBytes $ strEncode crAgentVRange), ("smp", buildBytes . BB.joinWith ";" $ map strEncode $ L.toList crSmpQueues)]
+              [("v", buildBytes $ strEncode crAgentVRange), ("smp", buildBytes . BB.joinWith ';' $ map strEncode $ L.toList crSmpQueues)]
                 <> maybe [] (\e2e -> [("e2e", buildBytes $ strEncode e2e)]) e2eParams
                 <> maybe [] (\(RatchetKeyId k) -> [("rk", B64.encode $ SB.fromShort k)]) rk
                 <> maybe [] (\cd -> [("data", encodeUtf8 cd)]) crClientData
@@ -2155,7 +2155,7 @@ instance StrEncoding MsgErrorType where
       <|> "DUPLICATE" $> MsgDuplicate
   strEncode = \case
     MsgSkipped fromMsgId toMsgId ->
-      BB.joinWith " " ["NO_ID", BB.int64Dec fromMsgId, BB.int64Dec toMsgId]
+      BB.joinWith ' ' ["NO_ID", BB.int64Dec fromMsgId, BB.int64Dec toMsgId]
     MsgBadId aMsgId -> "ID " <> BB.int64Dec aMsgId
     MsgBadHash -> "HASH"
     MsgDuplicate -> "DUPLICATE"
@@ -2352,7 +2352,7 @@ serializeCommand =
     LSET uld cd_ -> s (LSET_, uld) <> maybe "" ((" " <>) . s) cd_
     LGET sl -> s (LGET_, sl)
     JOIN joinReq subMode cInfo -> s (JOIN_, joinReq, subMode) <> " " <> serializeBinary (BB.bytes cInfo)
-    LET confId cInfo -> BB.joinWith " " [s LET_, BB.shortBytes confId, serializeBinary (BB.bytes cInfo)]
+    LET confId cInfo -> BB.joinWith ' ' [s LET_, BB.shortBytes confId, serializeBinary (BB.bytes cInfo)]
     ACK mId rcptInfo_ -> s (ACK_, mId) <> maybe "" ((" " <>) . serializeBinary . BB.bytes) rcptInfo_
     SWCH -> s SWCH_
     DEL -> s DEL_

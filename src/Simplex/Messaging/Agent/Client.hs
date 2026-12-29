@@ -1508,7 +1508,7 @@ newRcvQueue_ c nm userId connId (ProtoServerWithAuth srv auth) vRange cqrd enabl
       (thParams smp,ntfKeys,) <$> createSMPQueue smp nm nonce_ rKeys dhKey auth subMode (queueReqData cqrd) ntfCreds
   let sessServiceId = (\THClientService {serviceId = sId} -> sId) <$> (clientService =<< thAuth thParams')
   when (isJust serviceId && serviceId /= sessServiceId) $ logError "incorrect service ID in NEW response"
-  liftIO . logServer "<--" c srv NoEntity $ BB.joinWith " " ["IDS", logSecret rcvId, logSecret sndId]
+  liftIO . logServer "<--" c srv NoEntity $ BB.joinWith ' ' ["IDS", logSecret rcvId, logSecret sndId]
   shortLink <- mkShortLinkCreds qik
   let rq =
         RcvQueue
@@ -1938,7 +1938,7 @@ logServer dir c srv = logServer' dir c srv . logSecret
 
 logServer' :: MonadIO m => SizedBuilder -> AgentClient -> ProtocolServer s -> SizedBuilder -> SizedBuilder -> m ()
 logServer' dir AgentClient {clientId} srv qStr cmdStr =
-  logInfo . decodeUtf8 . buildBytes $ BB.joinWith " " ["A", "(" <> BB.intDec clientId <> ")", dir, showServer srv, ":", qStr, cmdStr]
+  logInfo . decodeUtf8 . buildBytes $ BB.joinWith ' ' ["A", "(" <> BB.intDec clientId <> ")", dir, showServer srv, ":", qStr, cmdStr]
 
 showServer :: ProtocolServer s -> SizedBuilder
 showServer ProtocolServer {host, port} =
@@ -2220,7 +2220,7 @@ agentXFTPNewChunk c SndFileChunk {userId, chunkSpec = XFTPChunkSpec {chunkSize},
   tSess <- mkTransportSession c userId srv chunkDigest
   (sndId, rIds, expiresAt) <- withClient c NRMBackground tSess $ \xftp ->
     X.createXFTPChunk xftp replicaKey fileInfo (L.map fst rKeys) auth storageHours
-  logServer "<--" c srv NoEntity $ BB.joinWith " " ["SIDS", logSecret sndId]
+  logServer "<--" c srv NoEntity $ BB.joinWith ' ' ["SIDS", logSecret sndId]
   pure NewSndChunkReplica {server = srv, replicaId = ChunkReplicaId sndId, replicaKey, rcvIdsKeys = L.toList $ xftpRcvIdsKeys rIds rKeys, expiresAt}
 
 agentXFTPUploadChunk :: AgentClient -> UserId -> FileDigest -> SndFileChunkReplica -> XFTPChunkSpec -> AM ()

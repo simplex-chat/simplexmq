@@ -886,7 +886,7 @@ instance StrEncoding Message where
   strEncode = \case
     Message {msgId, msgTs, msgFlags, msgBody} ->
       BB.joinWith
-        " "
+        ' '
         [ strEncode msgId,
           strEncode msgTs,
           "flags=" <> strEncode msgFlags,
@@ -894,7 +894,7 @@ instance StrEncoding Message where
         ]
     MessageQuota {msgId, msgTs} ->
       BB.joinWith
-        " "
+        ' '
         [ strEncode msgId,
           strEncode msgTs,
           "quota"

@@ -472,7 +472,7 @@ instance FromJSON DeviceToken where
 -- because strEncode of NonEmpty list uses comma for separator,
 -- and encoding of PNMessageData's smpQueue has comma in list of hosts
 encodePNMessages :: NonEmpty PNMessageData -> SizedBuilder
-encodePNMessages = BB.joinWith ";" . map strEncode . L.toList
+encodePNMessages = BB.joinWith ';' . map strEncode . L.toList
 
 pnMessagesP :: A.Parser (NonEmpty PNMessageData)
 pnMessagesP = L.fromList <$> strP `A.sepBy1` A.char ';'
