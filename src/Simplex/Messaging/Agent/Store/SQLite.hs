@@ -53,7 +53,7 @@ import Data.ByteString (ByteString, packZipWith)
 import qualified Data.ByteString as B
 import Data.Functor (($>))
 import Data.IORef
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
@@ -107,18 +107,18 @@ migrateDBSchema st DBOpts {dbFilePath, vacuum} migrationsTable migrations Migrat
    in sharedMigrateSchema dbm (dbNew st) migrations confirm
 
 connectSQLiteStore :: DBOpts -> IO DBStore
-connectSQLiteStore DBOpts {dbFilePath, dbFunctions, dbKey = key, keepKey, track} = do
+connectSQLiteStore DBOpts {dbFilePath, dbFunctions, dbKey = key, keepKey, track, cacheStatements} = do
   dbNew <- not <$> doesFileExist dbFilePath
-  dbConn <- dbBusyLoop $ connectDB dbFilePath dbFunctions key track
+  dbConn <- dbBusyLoop $ connectDB dbFilePath dbFunctions key track cacheStatements
   dbConnection <- newMVar dbConn
   dbKey <- newTVarIO $! storeKey key keepKey
   dbClosed <- newTVarIO False
   dbSem <- newTVarIO 0
   pure DBStore {dbFilePath, dbFunctions, dbKey, dbSem, dbConnection, dbNew, dbClosed}
 
-connectDB :: FilePath -> [SQLiteFuncDef] -> ScrubbedBytes -> DB.TrackQueries -> IO DB.Connection
-connectDB path functions key track = do
-  db <- DB.open path track
+connectDB :: FilePath -> [SQLiteFuncDef] -> ScrubbedBytes -> DB.TrackQueries -> Bool -> IO DB.Connection
+connectDB path functions key track cacheStatements = do
+  db <- DB.open path track cacheStatements
   prepare db `onException` DB.close db
   -- _printPragmas db path
   pure db
@@ -172,8 +172,8 @@ openSQLiteStore_ DBStore {dbConnection, dbFilePath, dbFunctions, dbKey, dbClosed
   bracketOnError
     (takeMVar dbConnection)
     (tryPutMVar dbConnection)
-    $ \DB.Connection {slow, track} -> do
-      DB.Connection {conn, statements} <- connectDB dbFilePath dbFunctions key track
+    $ \DB.Connection {slow, track, statements = cache} -> do
+      DB.Connection {conn, statements} <- connectDB dbFilePath dbFunctions key track $ isJust cache
       atomically $ do
         writeTVar dbClosed False
         writeTVar dbKey $! storeKey key keepKey

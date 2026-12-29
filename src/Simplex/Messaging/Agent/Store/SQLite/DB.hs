@@ -69,7 +69,7 @@ data Connection = Connection
   { conn :: SQL.Connection,
     track :: TrackQueries,
     slow :: TMap Query SlowQueryStats,
-    statements :: IORef (Map Query SQL.Statement)
+    statements :: Maybe (IORef (Map Query SQL.Statement))
   }
 
 data TrackQueries = TQAll | TQSlow Int64 | TQOff
@@ -117,20 +117,23 @@ timeIt Connection {slow, track} sql a
             errs
           }
 
-open :: String -> TrackQueries -> IO Connection
-open f track = do
+open :: String -> TrackQueries -> Bool -> IO Connection
+open f track cacheStatements = do
   conn <- SQL.open f
   slow <- TM.emptyIO
-  statements <- newIORef M.empty
+  statements <- if cacheStatements then Just <$> newIORef M.empty else pure Nothing
   pure Connection {conn, slow, track, statements}
 
 close :: Connection -> IO ()
 close Connection {conn, statements} = mask_ $ do
-  mapM_ SQL.closeStatement =<< atomicModifyIORef' statements (M.empty,)
+  forM_ statements $ \cache -> mapM_ SQL.closeStatement =<< atomicModifyIORef' cache (M.empty,)
   SQL.close conn
 
-withCachedStatement :: Connection -> Query -> (SQL.Statement -> IO a) -> IO a
-withCachedStatement Connection {conn, statements} sql = bracket statement resetStatement
+withStatement :: Connection -> Query -> (SQL.Statement -> IO a) -> IO a
+withStatement Connection {conn, statements} sql = maybe (SQL.withStatement conn sql) (withCachedStatement conn sql) statements
+
+withCachedStatement :: SQL.Connection -> Query -> IORef (Map Query SQL.Statement) -> (SQL.Statement -> IO a) -> IO a
+withCachedStatement conn sql statements = bracket statement resetStatement
   where
     statement = readIORef statements >>= maybe prepare pure . M.lookup sql
     prepare = do
@@ -148,23 +151,23 @@ readRows stmt = go []
     go rs = SQL.nextRow stmt >>= maybe (pure $ reverse rs) (go . (: rs))
 
 execute :: ToRow q => Connection -> Query -> q -> IO ()
-execute c sql q = timeIt c sql $ withCachedStatement c sql $ \stmt -> SQL.bind stmt q >> step stmt
+execute c sql q = timeIt c sql $ withStatement c sql $ \stmt -> SQL.bind stmt q >> step stmt
 {-# INLINE execute #-}
 
 execute_ :: Connection -> Query -> IO ()
-execute_ c sql = timeIt c sql $ withCachedStatement c sql step
+execute_ c sql = timeIt c sql $ withStatement c sql step
 {-# INLINE execute_ #-}
 
 executeMany :: ToRow q => Connection -> Query -> [q] -> IO ()
-executeMany c sql qs = timeIt c sql $ withCachedStatement c sql $ \stmt -> forM_ qs $ \q -> SQL.withBind stmt q $ step stmt
+executeMany c sql qs = timeIt c sql $ withStatement c sql $ \stmt -> forM_ qs $ \q -> SQL.withBind stmt q $ step stmt
 {-# INLINE executeMany #-}
 
 query :: (ToRow q, FromRow r) => Connection -> Query -> q -> IO [r]
-query c sql q = timeIt c sql $ withCachedStatement c sql $ \stmt -> SQL.bind stmt q >> readRows stmt
+query c sql q = timeIt c sql $ withStatement c sql $ \stmt -> SQL.bind stmt q >> readRows stmt
 {-# INLINE query #-}
 
 query_ :: FromRow r => Connection -> Query -> IO [r]
-query_ c sql = timeIt c sql $ withCachedStatement c sql readRows
+query_ c sql = timeIt c sql $ withStatement c sql readRows
 {-# INLINE query_ #-}
 
 blobFieldDecoder :: Typeable k => (ByteString -> Either String k) -> FieldParser k

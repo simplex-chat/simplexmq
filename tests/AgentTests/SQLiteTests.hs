@@ -37,10 +37,10 @@ import Data.Word (Word32)
 import Database.SQLite.Simple (Only (..))
 import qualified Database.SQLite.Simple as SQL
 import Database.SQLite.Simple.QQ (sql)
-import Database.SQLite3.Bindings (CStatement)
+import Database.SQLite3.Bindings (CDatabase, CStatement)
 import qualified Database.SQLite3.Direct as SQLite3
 import Foreign.C.Types (CInt (..))
-import Foreign.Ptr (Ptr)
+import Foreign.Ptr (Ptr, nullPtr)
 import SMPClient (testKeyHash)
 import Simplex.FileTransfer.Client (XFTPChunkSpec (..))
 import Simplex.FileTransfer.Description
@@ -82,7 +82,7 @@ withStore2 = before connect2 . after (removeStore . fst)
     connect2 :: IO (DBStore, DBStore)
     connect2 = do
       s1@DBStore {dbFilePath} <- createStore'
-      s2 <- connectSQLiteStore $ DBOpts dbFilePath [] "" False False DB.TQOff
+      s2 <- connectSQLiteStore $ DBOpts dbFilePath [] "" False False DB.TQOff True
       pure (s1, s2)
 
 createStore' :: IO DBStore
@@ -93,7 +93,7 @@ createEncryptedStore key keepKey = do
   -- Randomize DB file name to avoid SQLite IO errors supposedly caused by asynchronous
   -- IO operations on multiple similarly named files; error seems to be environment specific
   r <- randomIO :: IO Word32
-  Right st <- createDBStore (DBOpts (testDB <> show r) [] key keepKey True DB.TQOff) appMigrations (MigrationConfig MCError Nothing)
+  Right st <- createDBStore (DBOpts (testDB <> show r) [] key keepKey True DB.TQOff True) appMigrations (MigrationConfig MCError Nothing)
   withTransaction' st (`SQL.execute_` "INSERT INTO users (user_id) VALUES (1);")
   pure st
 
@@ -176,6 +176,7 @@ storeTests = do
     it "should close and re-open encrypted store" testCloseReopenEncryptedStore
     it "should close and re-open encrypted store (keep key)" testReopenEncryptedStoreKeepKey
     it "should finalize cached statements on close, also after re-open" testCloseFinalizesStatements
+    it "should finalize each statement after its use when the cache is off, also after re-open" testStatementsWithoutCache
 
 testConcurrentWrites :: SpecWith (DBStore, DBStore)
 testConcurrentWrites =
@@ -294,7 +295,7 @@ testStatementReuse =
 foreign import ccall unsafe "sqlite3_stmt_status" c_sqlite3_stmt_status :: Ptr CStatement -> CInt -> CInt -> IO CInt
 
 statementRuns :: DB.Connection -> SQL.Query -> IO (Maybe CInt)
-statementRuns db q = readIORef (DB.statements db) >>= mapM runs . M.lookup q
+statementRuns db q = maybe (pure M.empty) readIORef (DB.statements db) >>= mapM runs . M.lookup q
   where
     runs (SQL.Statement (SQLite3.Statement stmt)) = c_sqlite3_stmt_status stmt sqliteStmtStatusRun 0
     sqliteStmtStatusRun = 6
@@ -832,7 +833,7 @@ testCloseFinalizesStatements :: IO ()
 testCloseFinalizesStatements = do
   st <- createStore'
   let getUsers = withTransaction st (`DB.query_` "SELECT user_id FROM users") `shouldReturn` [Only (1 :: Int)]
-      cachedStatements = withConnection st $ fmap M.size . readIORef . DB.statements
+      cachedStatements = withConnection st $ maybe (pure 0) (fmap M.size . readIORef) . DB.statements
   getUsers
   cachedStatements `shouldReturn` 1
   closeDBStore st
@@ -841,6 +842,30 @@ testCloseFinalizesStatements = do
   getUsers
   cachedStatements `shouldReturn` 1
   closeDBStore st
+
+testStatementsWithoutCache :: IO ()
+testStatementsWithoutCache = do
+  st'@DBStore {dbFilePath} <- createStore'
+  closeDBStore st'
+  st <- connectSQLiteStore $ DBOpts dbFilePath [] "" False False DB.TQOff False
+  let getUsers = withTransaction st (\db -> DB.query db "SELECT user_id FROM users WHERE user_id > ?" (Only (0 :: Int))) `shouldReturn` [Only (1 :: Int), Only 2]
+      noStatements = withConnection st preparedStatements `shouldReturn` 0
+  withTransaction st $ \db -> DB.execute db "INSERT INTO users (user_id) VALUES (?)" (Only (2 :: Int))
+  getUsers
+  noStatements
+  closeDBStore st
+  reopenDBStore st
+  getUsers
+  noStatements
+  closeDBStore st
+
+foreign import ccall unsafe "sqlite3_next_stmt" c_sqlite3_next_stmt :: Ptr CDatabase -> Ptr CStatement -> IO (Ptr CStatement)
+
+preparedStatements :: DB.Connection -> IO Int
+preparedStatements db = go 0 nullPtr
+  where
+    SQLite3.Database h = SQL.connectionHandle $ DB.conn db
+    go n stmt = c_sqlite3_next_stmt h stmt >>= \stmt' -> if stmt' == nullPtr then pure n else go (n + 1) stmt'
 
 getMigrations :: DBStore -> IO Bool
 getMigrations st = not . null <$> withTransaction st (getCurrentMigrations Nothing)
