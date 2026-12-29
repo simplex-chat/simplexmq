@@ -256,7 +256,6 @@ import qualified Data.ByteArray as BA
 import qualified Data.ByteString.Base64 as B64
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
-import qualified Data.ByteString.Lazy as LB
 import Data.ByteString.Short (ShortByteString)
 import qualified Data.ByteString.Short as SB
 import Data.Char (isPrint, isSpace)
@@ -292,7 +291,7 @@ import Simplex.Messaging.ServiceScheme
 import Simplex.Messaging.SimplexName (LabelHash, SimplexDomain (..), SimplexTLD (..), fullDomainName, labelHash)
 import Simplex.Messaging.Transport
 import Simplex.Messaging.Transport.Client (TransportHost, TransportHosts (..))
-import Simplex.Messaging.Util (bshow, eitherToMaybe, safeDecodeUtf8, (<$?>))
+import Simplex.Messaging.Util (bshow, eitherToMaybe, encodeJSONBytes, encodeJSONLazy, safeDecodeUtf8, (<$?>))
 import Simplex.Messaging.Version
 import Simplex.Messaging.Version.Internal
 
@@ -1803,7 +1802,7 @@ data BlockingReason = BRSpam | BRContent
 
 instance StrEncoding BlockingInfo where
   strEncode BlockingInfo {reason, notice} =
-    "reason=" <> strEncode reason <> maybe "" ((",notice=" <>) . BB.lazyBytes . J.encode) notice
+    "reason=" <> strEncode reason <> maybe "" ((",notice=" <>) . BB.lazyBytes . encodeJSONLazy) notice
   strP = do
     reason <- "reason=" *> strP
     notice <- optional $ ",notice=" *> (JT.parseEither parseJSON <$?> J.json')
@@ -2066,9 +2065,9 @@ instance ProtocolEncoding SMPVersion ErrorType BrokerMsg where
           _ -> err
     PONG -> e PONG_
     RNAME res
-      | v >= nameAvailSMPVersion -> e (RNAME_, ' ', Tail $ LB.toStrict $ J.encode res)
+      | v >= nameAvailSMPVersion -> e (RNAME_, ' ', Tail $ encodeJSONBytes res)
       | otherwise -> case registration res of
-          NRRegistered {nameRecord} -> e (RNAME_, ' ', Tail $ LB.toStrict $ J.encode nameRecord)
+          NRRegistered {nameRecord} -> e (RNAME_, ' ', Tail $ encodeJSONBytes nameRecord)
           _ -> e (ERR_, ' ', NAME NOT_FOUND)
     where
       e :: Encoding a => a -> SizedBuilder

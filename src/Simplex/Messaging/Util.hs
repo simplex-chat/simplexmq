@@ -61,6 +61,8 @@ module Simplex.Messaging.Util
     labelMyThread,
     atomicModifyIORef'_,
     encodeJSON,
+    encodeJSONBytes,
+    encodeJSONLazy,
     decodeJSON,
     traverseWithKey_,
     writeFileAtomic,
@@ -75,6 +77,7 @@ import Control.Monad.Trans.Except
 import Data.Aeson (FromJSON, ToJSON)
 import qualified Data.Aeson as J
 import Data.Bifunctor (first, second)
+import Data.ByteString.Builder.Extra (toLazyByteStringWith, untrimmedStrategy)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Internal (w2c)
@@ -359,8 +362,18 @@ atomicModifyIORef'_ :: IORef a -> (a -> a) -> IO ()
 atomicModifyIORef'_ r f = atomicModifyIORef' r (\v -> (f v, ()))
 
 encodeJSON :: ToJSON a => a -> Text
-encodeJSON = safeDecodeUtf8 . LB.toStrict . J.encode
+encodeJSON = safeDecodeUtf8 . encodeJSONBytes
 {-# INLINE encodeJSON #-}
+
+encodeJSONBytes :: ToJSON a => a -> ByteString
+encodeJSONBytes = LB.toStrict . encodeJSONLazy
+{-# INLINE encodeJSONBytes #-}
+
+encodeJSONLazy :: ToJSON a => a -> LB.ByteString
+encodeJSONLazy = toLazyByteStringWith (untrimmedStrategy jsonChunkSize jsonChunkSize) LB.empty . J.fromEncoding . J.toEncoding
+
+jsonChunkSize :: Int
+jsonChunkSize = 3072
 
 decodeJSON :: FromJSON a => Text -> Maybe a
 decodeJSON = J.decodeStrict . encodeUtf8

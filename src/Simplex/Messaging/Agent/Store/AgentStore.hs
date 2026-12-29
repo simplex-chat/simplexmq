@@ -294,7 +294,6 @@ import qualified Data.Aeson as J
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Base64.URL as U
 import qualified Data.ByteString.Char8 as B
-import qualified Data.ByteString.Lazy as LB
 import Data.ByteString.Short (ShortByteString)
 import qualified Data.ByteString.Short as SB
 import Data.Either (partitionEithers)
@@ -2202,7 +2201,7 @@ deriving newtype instance FromField RatchetKeyId
 instance ToField ContactRequest where
   toField = toField . Binary . \case
     CRInvitation cr -> strEncodeBytes cr
-    CRInvitationDR dr -> LB.toStrict $ J.encode dr
+    CRInvitationDR dr -> encodeJSONBytes dr
 
 instance FromField ContactRequest where
   fromField = blobFieldDecoder $ \bs ->

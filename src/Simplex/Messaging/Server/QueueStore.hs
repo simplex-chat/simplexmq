@@ -69,7 +69,7 @@ import Simplex.Messaging.Parsers (defaultJSON, dropPrefix, enumJSON, taggedObjec
 import Simplex.Messaging.Protocol
 import Simplex.Messaging.SystemTime
 import Simplex.Messaging.Transport (SMPServiceRole)
-import Simplex.Messaging.Util ((<$?>))
+import Simplex.Messaging.Util (encodeJSONLazy, (<$?>))
 #if defined(dbServerPostgres)
 import Data.Text.Encoding (decodeLatin1, encodeUtf8)
 import Database.PostgreSQL.Simple.FromField (FromField (..))
@@ -310,7 +310,7 @@ instance StrEncoding ReportedQueue where
 
 instance StrEncoding QueueReport where
   strEncode QueueReport {reason, comment, reportedAt, fromAdmin} =
-    BB.joinWith ' ' $ [maybe "other" strEncode reason, strEncode reportedAt] <> ["admin" | fromAdmin] <> [BB.lazyBytes $ J.encode comment]
+    BB.joinWith ' ' $ [maybe "other" strEncode reason, strEncode reportedAt] <> ["admin" | fromAdmin] <> [BB.lazyBytes $ encodeJSONLazy comment]
   strP = do
     reason <- ("other" $> Nothing <|> Just <$> strP) <* A.space
     reportedAt <- strP <* A.space

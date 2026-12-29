@@ -43,7 +43,6 @@ import Data.Bifunctor (first)
 import qualified Data.ByteString.Base64.URL as U
 import Data.ByteString.Builder (lazyByteString)
 import Data.ByteString.Char8 (ByteString)
-import qualified Data.ByteString.Lazy.Char8 as LB
 import Data.ByteString.Short (ShortByteString)
 import qualified Data.ByteString.Short as SB
 import qualified Data.CaseInsensitive as CI
@@ -73,7 +72,7 @@ import Simplex.Messaging.Notifications.Server.Store.Types (NtfTknRec (..))
 import Simplex.Messaging.Parsers (defaultJSON)
 import Simplex.Messaging.Transport.HTTP2 (HTTP2Body (..))
 import Simplex.Messaging.Transport.HTTP2.Client
-import Simplex.Messaging.Util (safeDecodeUtf8, tshow)
+import Simplex.Messaging.Util (encodeJSONBytes, encodeJSONLazy, safeDecodeUtf8, tshow)
 import System.Environment (getEnv)
 import System.X509 (getSystemCertificateStore)
 import UnliftIO.STM
@@ -111,7 +110,7 @@ signedJWTToken pk (JWTToken hdr claims) = do
   pure $ hc <> "." <> serialize sig
   where
     jwtEncode :: ToJSON a => a -> ByteString
-    jwtEncode = U.encodeUnpadded . LB.toStrict . J.encode
+    jwtEncode = U.encodeUnpadded . encodeJSONBytes
     serialize sig = U.encodeUnpadded $ encodeASN1' DER [Start Sequence, IntVal (EC.sign_r sig), IntVal (EC.sign_s sig), End Sequence]
 
 readECPrivateKey :: FilePath -> IO EC.PrivateKey
@@ -310,7 +309,7 @@ $(JQ.deriveToJSON defaultJSON ''APNSNotification)
 apnsRequest :: APNSPushClient -> ShortByteString -> APNSNotification -> IO Request
 apnsRequest c tkn ntf@APNSNotification {aps} = do
   signedJWT <- getApnsJWTToken c
-  pure $ H.requestBuilder N.methodPost path (headers signedJWT) (lazyByteString $ J.encode ntf)
+  pure $ H.requestBuilder N.methodPost path (headers signedJWT) (lazyByteString $ encodeJSONLazy ntf)
   where
     path = "/3/device/" <> SB.fromShort tkn
     headers signedJWT =

@@ -22,7 +22,7 @@ import Simplex.Messaging.Agent.Store.DB (FromField (..), ToField (..), fromTextF
 import Simplex.Messaging.Encoding
 import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Parsers (defaultJSON, dropPrefix, enumJSON)
-import Simplex.Messaging.Util (eitherToMaybe, (<$?>))
+import Simplex.Messaging.Util (eitherToMaybe, encodeJSONLazy, (<$?>))
 
 data QueueInfo = QueueInfo
   { qiSnd :: Bool,
@@ -81,5 +81,5 @@ $(JQ.deriveJSON defaultJSON ''MsgInfo)
 $(JQ.deriveJSON defaultJSON ''QueueInfo)
 
 instance Encoding QueueInfo where
-  smpEncode = BB.lazyBytes . J.encode
+  smpEncode = BB.lazyBytes . encodeJSONLazy
   smpP = J.eitherDecodeStrict <$?> A.takeByteString

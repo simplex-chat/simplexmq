@@ -2293,7 +2293,7 @@ instance StrEncoding JoinRequest where
   strEncode = \case
     JRConnReq ntfs cReq pqSup -> strEncode (ntfs, cReq, pqSup)
     JRServiceReq cReq pqSup signKey -> strEncode ('S', cReq, pqSup, signKey)
-    JRInvitationDR dr -> serializeBinary $ BB.lazyBytes (J'.encode dr)
+    JRInvitationDR dr -> serializeBinary $ BB.lazyBytes (encodeJSONLazy dr)
   strP =
     (A.char 'S' *> (JRServiceReq <$> _strP <*> _strP <*> _strP))
       <|> (JRConnReq <$> strP <*> _strP <*> (_strP <|> pure PQSupportOff))

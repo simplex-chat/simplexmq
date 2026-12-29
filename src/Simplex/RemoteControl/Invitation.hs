@@ -17,7 +17,6 @@ import qualified Data.Aeson as J
 import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
-import qualified Data.ByteString.Lazy as LB
 import Data.Time.Clock.System (SystemTime)
 import Data.Word (Word16)
 import Network.HTTP.Types (parseSimpleQuery)
@@ -28,6 +27,7 @@ import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (parseAll)
 import Simplex.Messaging.Transport.Client (TransportHost)
+import Simplex.Messaging.Util (encodeJSONBytes)
 import Simplex.RemoteControl.Types (VersionRangeRCP)
 
 data RCInvitation = RCInvitation
@@ -71,7 +71,7 @@ instance StrEncoding RCInvitation where
     where
       query =
         [ ("v", strEncodeBytes v),
-          ("app", LB.toStrict $ J.encode app),
+          ("app", encodeJSONBytes app),
           ("ts", strEncodeBytes ts),
           ("skey", strEncodeBytes skey),
           ("idkey", strEncodeBytes idkey),
