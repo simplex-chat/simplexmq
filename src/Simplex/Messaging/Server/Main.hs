@@ -43,6 +43,7 @@ import Control.Exception (finally)
 import Control.Logger.Simple
 import Control.Monad
 import qualified Data.Attoparsec.ByteString.Char8 as A
+import qualified Data.ByteString.Base64.URL as U
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.Char (isAlpha, isAlphaNum, isAscii, toUpper)
@@ -381,7 +382,7 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
             createServerPassword = \case
               ServerPassword s -> pure s
               SPRandom -> BasicAuth <$> randomBase64 32
-            randomBase64 n = strEncode <$> (atomically . C.randomBytes n =<< C.newRandom)
+            randomBase64 n = U.encode <$> (atomically . C.randomBytes n =<< C.newRandom)
     runServer startOptions ini = do
       setLogLevel $ logLevel startOptions
       hSetBuffering stdout LineBuffering
@@ -747,7 +748,7 @@ serverPublicInfo ini = serverInfo <$!> infoValue "source_code"
     countryValue field = (either error id . validCountryValue (T.unpack field) . T.unpack) <$!> infoValue field
     iniContacts simplexField emailField pgpKeyUriField pgpKeyFingerprintField =
       let addr :: Maybe (ConnectionLink 'CMContact) = either error id . parseAll linkP . encodeUtf8 <$!> eitherToMaybe (lookupValue "INFORMATION" simplexField ini)
-          simplex = safeDecodeUtf8 . strEncode <$> addr
+          simplex = safeDecodeUtf8 . strEncodeBytes <$> addr
           linkP = CLFull <$> connReqUriP' Nothing <|> CLShort <$> strP
           email = infoValue emailField
           pkURI_ = infoValue pgpKeyUriField

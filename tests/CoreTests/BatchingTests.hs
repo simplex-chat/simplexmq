@@ -188,7 +188,8 @@ testDecodeServerCopiesIds = do
   sessId <- atomically . C.randomShortBytes 32 =<< C.newRandom
   subs <- replicateM 2 $ randomSUB sessId
   let thParams = testTHandleParams sessId
-  [TBTransmissions s 2 _] <- pure $ batchTransmissions thParams $ L.fromList subs
+  [TBTransmissions b 2 _] <- pure $ batchTransmissions thParams $ L.fromList subs
+  let s = buildBytes b
   forM_ (tParse thParams s) $ \t -> do
     let (corrId, entId, _) = tDecodeClient @SMPVersion @ErrorType @Cmd thParams t
     Right (_, _, (corrId', entId', _)) <- pure $ tDecodeServer @SMPVersion @ErrorType @Cmd (testTHandleParams sessId) t
@@ -291,7 +292,7 @@ testClientStub_ msgQ = do
   thAuth_ <- testTHandleAuth g rKey
   smpClientStub g sessId currentClientSMPRelayVersion thAuth_ msgQ
 
-randomSUB :: SessionId -> IO (Either TransportError (Maybe TAuthorizations, ByteString))
+randomSUB :: SessionId -> IO (Either TransportError (Maybe TAuthorizations, SizedBuilder))
 randomSUB sessId = do
   g <- C.newRandom
   rId <- atomically $ C.randomShortBytes 24 g
@@ -348,7 +349,7 @@ randomMSG = do
   msg <- atomically $ C.randomBytes maxMessageLength g
   pure (CorrId corrId, EntityId rId, MSG RcvMessage {msgId, msgBody = EncRcvMsgBody msg})
 
-randomSEND :: SessionId -> Int -> IO (Either TransportError (Maybe TAuthorizations, ByteString))
+randomSEND :: SessionId -> Int -> IO (Either TransportError (Maybe TAuthorizations, SizedBuilder))
 randomSEND sessId len = do
   g <- C.newRandom
   sId <- atomically $ C.randomShortBytes 24 g
@@ -394,5 +395,5 @@ randomSENDCmd c len = do
   msg <- atomically $ C.randomBytes len g
   mkTransmission c (EntityId sId, Just rpKey, Cmd SSender $ SEND noMsgFlags msg)
 
-lenOk :: ByteString -> Bool
-lenOk s = 0 < B.length s && B.length s <= smpBlockSize - 2
+lenOk :: SizedBuilder -> Bool
+lenOk s = 0 < builderLength s && builderLength s <= smpBlockSize - 2

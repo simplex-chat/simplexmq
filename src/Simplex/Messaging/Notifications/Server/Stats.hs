@@ -19,7 +19,6 @@ where
 import Control.Applicative (optional, (<|>))
 import Control.Concurrent.STM
 import qualified Data.Attoparsec.ByteString.Char8 as A
-import qualified Data.ByteString.Char8 as B
 import Data.IORef
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
@@ -239,7 +238,8 @@ instance StrEncoding NtfServerStatsData where
         _activeTokens,
         _activeSubs
       } =
-    B.unlines
+    foldMap
+      (<> "\n")
       [ "fromTime=" <> strEncode _fromTime,
         "tknCreated=" <> strEncode _tknCreated,
         "tknVerified=" <> strEncode _tknVerified,

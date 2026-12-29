@@ -150,7 +150,7 @@ instance Encoding XFTPClientHello where
   smpP = do
     webChallenge <- smpP
     forM_ webChallenge $ \challenge -> unless (B.length challenge == 32) $ fail "bad XFTPClientHello webChallenge"
-    Tail _compat <- smpP
+    Tail (_compat :: ByteString) <- smpP
     pure XFTPClientHello {webChallenge}
 
 instance Encoding XFTPClientHandshake where
@@ -159,7 +159,7 @@ instance Encoding XFTPClientHandshake where
   smpP = do
     (v, keyHash) <- smpP
     entitlementProof <- ifHasEntitlement v smpP (pure Nothing)
-    Tail _compat <- smpP
+    Tail (_compat :: ByteString) <- smpP
     pure XFTPClientHandshake {xftpVersion = v, keyHash, entitlementProof}
 
 ifHasEntitlement :: VersionXFTP -> a -> a -> a
@@ -167,7 +167,7 @@ ifHasEntitlement v a b = if v >= fileStorageTimeXFTPVersion then a else b
 
 instance Encoding XFTPServerHandshake where
   smpEncode XFTPServerHandshake {xftpVersionRange, sessionId, authPubKey, webIdentityProof, serverInfoBytes} =
-    smpEncode (xftpVersionRange, sessionId, authPubKey, C.signatureBytes webIdentityProof) <> info
+    smpEncode (xftpVersionRange, sessionId, authPubKey) <> maybe (smpEncode B.empty) smpEncode webIdentityProof <> info
     where
       info = ifHasServerInfo (maxVersion xftpVersionRange) (smpEncode (Large <$> serverInfoBytes)) ""
   smpP = do
@@ -176,7 +176,7 @@ instance Encoding XFTPServerHandshake where
     -- (Must not use `optional`, which would backtrack and leave the bytes for the parsers that follow.)
     webIdentityProof <- (C.decodeSignature <$?> smpP) <|> (Nothing <$ A.endOfInput)
     serverInfoBytes <- ifHasServerInfo (maxVersion xftpVersionRange) (unLarge <$$> smpP) (pure Nothing)
-    Tail _compat <- smpP
+    Tail (_compat :: ByteString) <- smpP
     pure XFTPServerHandshake {xftpVersionRange, sessionId, authPubKey, webIdentityProof, serverInfoBytes}
 
 ifHasServerInfo :: VersionXFTP -> a -> a -> a

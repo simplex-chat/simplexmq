@@ -23,7 +23,7 @@ import Control.Monad.Except
 import Control.Monad.Trans (lift)
 import Control.Monad.Trans.Except
 import Data.Bifunctor (first)
-import qualified Data.ByteString.Char8 as B
+import Data.String (fromString)
 import Data.Text (Text)
 import Data.Text.Encoding (decodeUtf8)
 import Data.Time.Clock (UTCTime, getCurrentTime)
@@ -123,7 +123,7 @@ getXFTPServerClient XFTPClientAgent {xftpClients, startedAt, config} srv = do
 
 showServer :: XFTPServer -> Text
 showServer ProtocolServer {host, port} =
-  decodeUtf8 $ strEncode host <> B.pack (if null port then "" else ':' : port)
+  decodeUtf8 . buildBytes $ strEncode host <> fromString (if null port then "" else ':' : port)
 
 closeXFTPServerClient :: XFTPClientAgent -> XFTPServer -> IO ()
 closeXFTPServerClient XFTPClientAgent {xftpClients, config} srv =

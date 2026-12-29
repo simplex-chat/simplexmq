@@ -25,6 +25,7 @@ import Simplex.Messaging.Agent.Protocol (ConnId, NotificationsMode (..), UserId)
 import Simplex.Messaging.Agent.Store.DB (Binary (..), FromField (..), ToField (..), blobFieldDecoder, fromTextField_)
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Notifications.Protocol
 import Simplex.Messaging.Protocol (NotifierId, NtfServer, SMPServer)
@@ -39,10 +40,10 @@ data NtfTknAction
 
 instance Encoding NtfTknAction where
   smpEncode = \case
-    NTARegister -> "R"
+    NTARegister -> BB.char 'R'
     NTAVerify code -> smpEncode ('V', code)
-    NTACheck -> "C"
-    NTADelete -> "D"
+    NTACheck -> BB.char 'C'
+    NTADelete -> BB.char 'D'
   smpP =
     A.anyChar >>= \case
       'R' -> pure NTARegister
@@ -53,7 +54,7 @@ instance Encoding NtfTknAction where
 
 instance FromField NtfTknAction where fromField = blobFieldDecoder smpDecode
 
-instance ToField NtfTknAction where toField = toField . Binary . smpEncode
+instance ToField NtfTknAction where toField = toField . Binary . smpEncodeBytes
 
 data NtfToken = NtfToken
   { deviceToken :: DeviceToken,
@@ -185,7 +186,7 @@ instance Encoding NtfAgentSubStatus where
 
 instance FromField NtfAgentSubStatus where fromField = fromTextField_ $ eitherToMaybe . smpDecode . encodeUtf8
 
-instance ToField NtfAgentSubStatus where toField = toField . decodeLatin1 . smpEncode
+instance ToField NtfAgentSubStatus where toField = toField . decodeLatin1 . smpEncodeBytes
 
 data NtfSubscription = NtfSubscription
   { userId :: UserId,

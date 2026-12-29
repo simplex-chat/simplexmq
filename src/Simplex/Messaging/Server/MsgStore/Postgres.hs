@@ -286,7 +286,7 @@ exportDbMessages tty ms h = do
         ORDER BY recipient_id, message_id ASC
       |]
     writeMessages = BB.hPutBuilder h . encodeMessages . reverse
-    encodeMessages = mconcat . map (\(Only rId :. msg) -> BB.byteString (strEncode $ MLRv3 rId $ toMessage msg) <> BB.char8 '\n')
+    encodeMessages = mconcat . map (\(Only rId :. msg) -> toBuilder (strEncode $ MLRv3 rId $ toMessage msg) <> BB.char8 '\n')
     progress i = "Processed: " <> show i <> " records"
 
 getDbMessageStats :: PostgresMsgStore -> IO MessageStats

@@ -52,7 +52,6 @@ import qualified Control.Exception as E
 import Control.Logger.Simple
 import Control.Monad
 import qualified Data.Attoparsec.ByteString.Char8 as A
-import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.Functor (($>))
 import Data.List (sortOn, stripPrefix)
@@ -63,6 +62,7 @@ import Data.Time.Clock (UTCTime, addUTCTime, getCurrentTime, nominalDay)
 import Data.Time.Format.ISO8601 (iso8601Show, iso8601ParseM)
 import GHC.IO (catchAny)
 import Simplex.Messaging.Encoding
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Protocol
 import Simplex.Messaging.Server.QueueStore
@@ -134,7 +134,7 @@ data SLRTag
 
 instance StrEncoding QueueRec where
   strEncode QueueRec {recipientKeys, rcvDhSecret, rcvServiceId, senderId, senderKey, queueMode, queueData, notifier, status, updatedAt} =
-    B.concat
+    mconcat
       [ p "rk=" recipientKeys,
         p " rdh=" rcvDhSecret,
         p " sid=" senderId,
@@ -148,9 +148,9 @@ instance StrEncoding QueueRec where
         opt " rsrv=" rcvServiceId
       ]
     where
-      p :: StrEncoding a => ByteString -> a -> ByteString
+      p :: StrEncoding a => SizedBuilder -> a -> SizedBuilder
       p param = (param <>) . strEncode
-      opt :: StrEncoding a => ByteString -> Maybe a -> ByteString
+      opt :: StrEncoding a => SizedBuilder -> Maybe a -> SizedBuilder
       opt = maybe "" . p
       statusStr = case status of
         EntityActive -> ""
@@ -249,7 +249,7 @@ instance StrEncoding SLRTag where
 
 instance StrEncoding StoreLogRecord where
   strEncode = \case
-    CreateQueue rId q -> B.unwords [strEncode CreateQueue_, "rid=" <> strEncode rId, strEncode q]
+    CreateQueue rId q -> BB.joinWith ' ' [strEncode CreateQueue_, "rid=" <> strEncode rId, strEncode q]
     CreateLink rId lnkId d -> strEncode (CreateLink_, rId, lnkId, d)
     DeleteLink rId -> strEncode (DeleteLink_, rId)
     SecureQueue rId sKey -> strEncode (SecureQueue_, rId, sKey)
@@ -268,7 +268,7 @@ instance StrEncoding StoreLogRecord where
     SetReportStatus rqId status ts rId n n' -> strEncode (SetReportStatus_, rqId, status, ts, rId, n, n')
     DeleteReport rqId rId -> strEncode (DeleteReport_, rqId, rId)
     DeleteReports rqId -> strEncode (DeleteReports_, rqId)
-    CreateReport rId sent r -> B.unwords $ [strEncode CreateReport_, strEncode rId] <> ["unsent" | not sent] <> [strEncode r]
+    CreateReport rId sent r -> BB.joinWith ' ' $ [strEncode CreateReport_, strEncode rId] <> ["unsent" | not sent] <> [strEncode r]
     LinkReport rqId rId -> strEncode (LinkReport_, rqId, rId)
     RemoveReport rId -> strEncode (RemoveReport_, rId)
     RemoveFromReports rqId -> strEncode (RemoveFromReports_, rqId)
@@ -332,7 +332,7 @@ closeStoreLog = \case
 
 writeStoreLogRecord :: StrEncoding r => StoreLog 'WriteMode -> r -> IO ()
 writeStoreLogRecord (WriteStoreLog _ h) r = E.uninterruptibleMask_ $ do
-  B.hPut h $ strEncode r `B.snoc` '\n' -- hPutStrLn makes write non-atomic for length > 1024
+  B.hPut h . buildBytes $ strEncode r <> BB.char '\n' -- hPutStrLn makes write non-atomic for length > 1024
   hFlush h
 
 logCreateQueue :: StoreLog 'WriteMode -> RecipientId -> QueueRec -> IO ()

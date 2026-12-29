@@ -18,7 +18,9 @@ import Control.Concurrent.STM
 import Control.Logger.Simple
 import Control.Monad (forM_, void, when)
 import Data.Bifunctor (first, second)
+import qualified Data.ByteString.Base64.URL as U
 import qualified Data.ByteString.Char8 as B
+import qualified Data.ByteString.Short as SB
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as L
 import qualified Data.Map.Strict as M
@@ -27,7 +29,7 @@ import qualified Data.Set as S
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeLatin1)
 import Simplex.Messaging.Encoding.String
-import Simplex.Messaging.Protocol (ASubscriberParty (..), ErrorType, RecipientId, SParty (..))
+import Simplex.Messaging.Protocol (ASubscriberParty (..), EntityId (..), ErrorType, RecipientId, SParty (..))
 import Simplex.Messaging.Server.QueueStore (QueueRec, QueueReport, QueueReportId, ReportList (..), ReportedQueue (..), ReportedQueueId, ServiceRec (..), isNewReport, reportList, subtractReport)
 import Simplex.Messaging.Server.QueueStore.STM (STMQueueStore (..), STMService (..), clearDeletedRecipients, removeReport, restoreAdminReport, restoreFirstLink, restoreLink, restoreReport, restoreReportStatus, restoredStatus, unlinkReportedQueue, updateReportedQueue, withLoadedQueues)
 import Simplex.Messaging.Server.QueueStore.Types
@@ -89,10 +91,10 @@ readQueueStore tty mkQ f st = do
           NewService sr@ServiceRec {serviceId} -> getCreateService @q st sr >>= \case
             Right serviceId'
               | serviceId == serviceId' -> pure ()
-              | otherwise -> logError $ errPfx <> "created with the wrong ID " <> decodeLatin1 (strEncode serviceId')
+              | otherwise -> logError $ errPfx <> "created with the wrong ID " <> decodeLatin1 (U.encode . SB.fromShort $ unEntityId serviceId')
             Left e -> logError $ errPfx <> tshow e
             where
-              errPfx = "STORE: getCreateService, stored service " <> decodeLatin1 (strEncode serviceId) <> ", "
+              errPfx = "STORE: getCreateService, stored service " <> decodeLatin1 (U.encode . SB.fromShort $ unEntityId serviceId) <> ", "
           QueueService qId (ASP party) serviceId -> withQueue qId "QueueService" $ \q -> setQueueService st q party serviceId
           SetReportedQueue rq@ReportedQueue {reportedQueueId = rqId} -> atomically $ unlessM (updateReportedQueue st rq) $ TM.insert rqId rq pending
           AddReport rqId rId r -> atomically $ do
@@ -139,4 +141,4 @@ readQueueStore tty mkQ f st = do
         qError qId op = \case
           Left e -> logError $ logPfx qId op <> tshow e
           Right _ -> pure ()
-        logPfx qId op = "STORE: " <> op <> ", stored queue " <> decodeLatin1 (strEncode qId) <> ", "
+        logPfx qId op = "STORE: " <> op <> ", stored queue " <> decodeLatin1 (U.encode . SB.fromShort $ unEntityId qId) <> ", "

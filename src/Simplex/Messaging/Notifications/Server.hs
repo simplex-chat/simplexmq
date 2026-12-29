@@ -29,9 +29,11 @@ import Control.Monad
 import Control.Monad.Except
 import Control.Monad.Reader
 import Data.Bifunctor (first)
+import qualified Data.ByteString.Base64.URL as U
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Either (partitionEithers)
 import Data.Functor (($>))
 import Data.Hashable (hash)
@@ -318,7 +320,7 @@ ntfServer cfg@NtfServerConfig {transports, transportConfig = tCfg, startOptions}
                in (metrics', S.insert host otherSrvs)
           where
             NtfSMPSubMetrics {ownSrvSubs, otherSrvSubCount} = metrics
-            host = safeDecodeUtf8 $ strEncode h
+            host = safeDecodeUtf8 $ strEncodeBytes h
 
         getSMPWorkerMetrics :: SMPClientAgent 'NotifierService -> TMap SMPServer a -> IO NtfSMPWorkerMetrics
         getSMPWorkerMetrics a v = workerMetrics a . M.keys <$> readTVarIO v
@@ -330,7 +332,7 @@ ntfServer cfg@NtfServerConfig {transports, transportConfig = tCfg, startOptions}
               | isOwnServer a srv = (host : own, other)
               | otherwise = (own, other + 1)
               where
-                host = safeDecodeUtf8 $ strEncode h
+                host = safeDecodeUtf8 $ strEncodeBytes h
 
 
     controlPortThread_ :: NtfServerConfig -> [M ()]
@@ -456,7 +458,7 @@ resubscribe NtfSubscriber {smpAgent = ca} = do
 
 subscribeSrvSubs :: SMPClientAgent 'NotifierService -> NtfPostgresStore -> Int -> (SMPServer, Int64, Maybe ServiceSub) -> IO Int
 subscribeSrvSubs ca st batchSize (srv, srvId, service_) = do
-  let srvStr = safeDecodeUtf8 (strEncode $ L.head $ host srv)
+  let srvStr = safeDecodeUtf8 (strEncodeBytes $ L.head $ host srv)
   logNote $ "Starting SMP resubscriptions for " <> srvStr
   forM_ service_ $ \serviceSub -> do
     logNote $ "Subscribing service to " <> srvStr <> " with " <> tshow (smpQueueCount serviceSub) <> " associated queues"
@@ -537,7 +539,7 @@ ntfSubscriber NtfSubscriber {smpAgent = ca@SMPClientAgent {msgQ = msgQ_, agentQ}
                 ntfTs <- liftIO getSystemTime
                 liftIO $ updatePeriodStats (activeSubs stats) ntfId
                 let newNtf = PNMessageData {smpQueue, ntfTs, nmsgNonce, encNMsgMeta}
-                    srvHost = safeDecodeUtf8 $ strEncode h
+                    srvHost = safeDecodeUtf8 $ strEncodeBytes h
                     isOwn = isOwnServer ca srv
                 liftIO (addTokenLastNtf st newNtf) >>= \case
                   Right (tkn, lastNtfs) -> do
@@ -597,7 +599,7 @@ ntfSubscriber NtfSubscriber {smpAgent = ca@SMPClientAgent {msgQ = msgQ_, agentQ}
                 void $ forkIO $ void $ subscribeSrvSubs ca st batchSize (srv, srvId, Nothing)
               Left e -> logError $ "SMP server update and resubscription error " <> tshow e
       where
-        showService srv (ServiceSub serviceId n _) = showServer' srv  <> ", service ID " <> decodeLatin1 (strEncode serviceId) <> ", " <> tshow n <> " subs"
+        showService srv (ServiceSub serviceId n _) = showServer' srv  <> ", service ID " <> decodeLatin1 (U.encode . SB.fromShort $ unEntityId serviceId) <> ", " <> tshow n <> " subs"
 
     logSubErrors :: SMPServer -> NonEmpty (SMP.NotifierId, NtfSubStatus) -> Int -> IO ()
     logSubErrors srv subs updated = forM_ (L.group $ L.sort $ L.map snd subs) $ \ss -> do
@@ -622,14 +624,14 @@ ntfSubscriber NtfSubscriber {smpAgent = ca@SMPClientAgent {msgQ = msgQ_, agentQ}
       where
         -- Note on moving to PostgreSQL: the idea of logging errors without e is removed here
         updateErr :: Show e => ByteString -> e -> Maybe NtfSubStatus
-        updateErr errType e = Just $ NSErr $ errType <> bshow e
+        updateErr errType e = Just $ NSErr $ errType <> B.pack (show e)
 
 logSubStatus :: SMPServer -> T.Text -> Int -> Int -> IO ()
 logSubStatus srv event n updated =
   logInfo $ "SMP server " <> event <> " " <> showServer' srv <> " (" <> tshow n <> " subs, " <> tshow updated <> " subs updated)"
 
 showServer' :: SMPServer -> Text
-showServer' = decodeLatin1 . strEncode . host
+showServer' = decodeLatin1 . strEncodeBytes . host
 
 pushNotification :: NtfPushServer -> Maybe T.Text -> OwnServer -> NtfTknRec -> PushNotification -> M ()
 pushNotification s srvHost_ isOwn tkn@NtfTknRec {ntfTknId, token = token@(DeviceToken pp _)} ntf =
@@ -994,7 +996,7 @@ saveServerStats =
   where
     saveStats f stats = do
       logNote $ "saving server stats to file " <> T.pack f
-      B.writeFile f $ strEncode stats
+      B.writeFile f $ strEncodeBytes stats
       logNote "server stats saved"
 
 restoreServerStats :: M ()

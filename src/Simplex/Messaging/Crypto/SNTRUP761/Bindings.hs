@@ -31,6 +31,7 @@ import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.Defines
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI
 import Simplex.Messaging.Encoding
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Util ((<$?>))
 
@@ -102,15 +103,15 @@ parseKey kCon name expected s
     len = BA.length s    
 
 instance Encoding KEMSecretKey where
-  smpEncode (KEMSecretKey c) = smpEncode . Large $ BA.convert c
-  smpP = parseKey KEMSecretKey "SNTRUP761 secret key" c_SNTRUP761_SECRETKEY_SIZE . BA.convert . unLarge <$?> smpP
+  smpEncode (KEMSecretKey c) = smpEncode . Large $ BB.byteArray c
+  smpP = parseKey KEMSecretKey "SNTRUP761 secret key" c_SNTRUP761_SECRETKEY_SIZE . BA.convert . unLarge @ByteString <$?> smpP
 
 instance StrEncoding KEMSecretKey where
   strEncode (KEMSecretKey pk) = strEncode (BA.convert pk :: ByteString)
   strP = parseKey KEMSecretKey "SNTRUP761 secret key" c_SNTRUP761_SECRETKEY_SIZE . BA.convert <$?> strP @ByteString
 
 instance Encoding KEMPublicKey where
-  smpEncode (KEMPublicKey pk) = smpEncode . Large $ BA.convert pk
+  smpEncode (KEMPublicKey pk) = smpEncode $ Large pk
   smpP = parseKey KEMPublicKey_ "SNTRUP761 public key" c_SNTRUP761_PUBLICKEY_SIZE . unLarge <$?> smpP
 
 instance StrEncoding KEMPublicKey where
@@ -118,11 +119,11 @@ instance StrEncoding KEMPublicKey where
   strP = parseKey KEMPublicKey_ "SNTRUP761 public key" c_SNTRUP761_PUBLICKEY_SIZE <$?> strP @ByteString
 
 instance Encoding KEMCiphertext where
-  smpEncode (KEMCiphertext c) = smpEncode . Large $ BA.convert c
+  smpEncode (KEMCiphertext c) = smpEncode $ Large c
   smpP = parseKey KEMCiphertext "SNTRUP761 ciphertext" c_SNTRUP761_CIPHERTEXT_SIZE . unLarge <$?> smpP
 
 instance Encoding KEMSharedKey where
-  smpEncode (KEMSharedKey c) = smpEncode (BA.convert c :: ByteString)
+  smpEncode (KEMSharedKey c) = lenPrefixed $ BB.byteArray c
   smpP = KEMSharedKey_ . BA.convert <$> smpP @ByteString
 
 instance StrEncoding KEMCiphertext where
@@ -135,21 +136,21 @@ instance StrEncoding KEMSharedKey where
 
 instance ToJSON KEMSecretKey where
   toJSON = strToJSON
-  toEncoding = strToJEncoding
+  toEncoding (KEMSecretKey k) = base64ToJEncoding $ BA.convert k
 
 instance FromJSON KEMSecretKey where
   parseJSON = strParseJSON "KEMSecretKey"
 
 instance ToJSON KEMPublicKey where
   toJSON = strToJSON
-  toEncoding = strToJEncoding
+  toEncoding (KEMPublicKey k) = base64ToJEncoding k
 
 instance FromJSON KEMPublicKey where
   parseJSON = strParseJSON "KEMPublicKey"
 
 instance ToJSON KEMCiphertext where
   toJSON = strToJSON
-  toEncoding = strToJEncoding
+  toEncoding (KEMCiphertext k) = base64ToJEncoding k
 
 instance FromJSON KEMCiphertext where
   parseJSON = strParseJSON "KEMCiphertext"
@@ -166,7 +167,7 @@ instance FromField KEMSharedKey where
 
 instance ToJSON KEMSharedKey where
   toJSON = strToJSON
-  toEncoding = strToJEncoding
+  toEncoding (KEMSharedKey k) = base64ToJEncoding $ BA.convert k
 
 instance FromJSON KEMSharedKey where
   parseJSON = strParseJSON "KEMSharedKey"

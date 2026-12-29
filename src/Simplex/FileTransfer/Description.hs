@@ -77,11 +77,12 @@ import Simplex.Messaging.Agent.QueryString
 import Simplex.Messaging.Agent.Store.DB (Binary (..), FromField (..), ToField (..))
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Encoding (Encoding (..))
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (defaultJSON, parseAll)
 import Simplex.Messaging.Protocol (XFTPServer)
 import Simplex.Messaging.ServiceScheme (ServiceScheme (..))
-import Simplex.Messaging.Util (bshow, safeDecodeUtf8, (<$?>))
+import Simplex.Messaging.Util (safeDecodeUtf8, (<$?>))
 
 data FileDescription (p :: FileParty) = FileDescription
   { party :: SFileParty p,
@@ -214,7 +215,7 @@ instance StrEncoding AValidFileDescription where
   strP = strDecode <$?> A.takeByteString
 
 instance FilePartyI p => StrEncoding (FileDescription p) where
-  strEncode = Y.encode . encodeFileDescription
+  strEncode = BB.bytes . Y.encode . encodeFileDescription
   strDecode s = strDecode s >>= (\(AFD fd) -> checkParty fd)
   strP = strDecode <$?> A.takeByteString
 
@@ -251,7 +252,7 @@ validateFileDescription fd@FileDescription {size, chunks, redirect}
 
 sharedDescriptionHash :: FileDescription p -> ByteString
 sharedDescriptionHash FileDescription {size, digest, key, nonce, chunkSize, chunks} =
-  C.sha512Hash $ smpEncode (unFileSize size, unFileDigest digest, C.unSbKey key, nonce, unFileSize chunkSize) <> foldMap chunkFields chunks
+  C.sha512Hash . buildBytes $ smpEncode (unFileSize size, unFileDigest digest, C.unSbKey key, nonce, unFileSize chunkSize) <> foldMap chunkFields chunks
   where
     chunkFields FileChunk {chunkNo, chunkSize = cSize, digest = cDigest} =
       smpEncode (fromIntegral chunkNo :: Int64, unFileSize cSize, unFileDigest cDigest)
@@ -260,11 +261,11 @@ encodeFileDescription :: FileDescription p -> YAMLFileDescription
 encodeFileDescription FileDescription {party, size, digest, key, nonce, chunkSize, chunks, redirect} =
   YAMLFileDescription
     { party = toFileParty party,
-      size = B.unpack $ strEncode size,
+      size = B.unpack $ strEncodeBytes size,
       digest,
       key,
       nonce,
-      chunkSize = B.unpack $ strEncode chunkSize,
+      chunkSize = B.unpack $ strEncodeBytes chunkSize,
       replicas = encodeFileReplicas chunkSize chunks,
       redirect
     }
@@ -285,7 +286,7 @@ instance StrEncoding FileDescriptionURI where
   strEncode FileDescriptionURI {scheme, description, clientData} = mconcat [strEncode scheme, "file", "#/?", queryStr]
     where
       queryStr = strEncode $ QSP QEscape qs
-      qs = ("desc", strEncode description) : maybe [] (\cd -> [("data", encodeUtf8 cd)]) clientData
+      qs = ("desc", strEncodeBytes description) : maybe [] (\cd -> [("data", encodeUtf8 cd)]) clientData
   strP = do
     scheme <- strP
     _ <- "file" <* optional (A.char '/') <* "#/?"
@@ -303,7 +304,7 @@ maxFileSize :: Int64
 maxFileSize = gb 1
 
 maxFileSizeStr :: String
-maxFileSizeStr = B.unpack . strEncode $ FileSize maxFileSize
+maxFileSizeStr = B.unpack . strEncodeBytes $ FileSize maxFileSize
 
 -- | Hard internal limit for XFTP agent after which it refuses to prepare chunks.
 maxFileSizeHard :: Int64
@@ -313,13 +314,14 @@ fileSizeLen :: Int64
 fileSizeLen = 8
 
 
-instance (Integral a, Show a) => StrEncoding (FileSize a) where
+instance Integral a => StrEncoding (FileSize a) where
   strEncode (FileSize b)
-    | b' /= 0 = bshow b
-    | ks' /= 0 = bshow ks <> "kb"
-    | ms' /= 0 = bshow ms <> "mb"
-    | otherwise = bshow gs <> "gb"
+    | b' /= 0 = dec b
+    | ks' /= 0 = dec ks <> "kb"
+    | ms' /= 0 = dec ms <> "mb"
+    | otherwise = dec gs <> "gb"
     where
+      dec = BB.int64Dec . fromIntegral
       (ks, b') = b `divMod` 1024
       (ms, ks') = ks `divMod` 1024
       (gs, ms') = ms `divMod` 1024
@@ -332,7 +334,7 @@ instance (Integral a, Show a) => StrEncoding (FileSize a) where
           A.decimal
         ]
 
-instance (Integral a, Show a) => IsString (FileSize a) where
+instance Integral a => IsString (FileSize a) where
   fromString = either error id . strDecode . B.pack
 
 deriving newtype instance FromField a => FromField (FileSize a)
@@ -350,12 +352,12 @@ encodeFileReplicas defChunkSize =
     encodeServerReplicas fs@(FileServerReplica {server} :| _) =
       YAMLServerReplicas
         { server,
-          chunks = map (B.unpack . encodeServerReplica) $ L.toList fs
+          chunks = map (B.unpack . buildBytes . encodeServerReplica) $ L.toList fs
         }
 
-encodeServerReplica :: FileServerReplica -> ByteString
+encodeServerReplica :: FileServerReplica -> SizedBuilder
 encodeServerReplica FileServerReplica {chunkNo, replicaId, replicaKey, digest, chunkSize} =
-  bshow chunkNo
+  BB.intDec chunkNo
     <> ":"
     <> strEncode replicaId
     <> ":"

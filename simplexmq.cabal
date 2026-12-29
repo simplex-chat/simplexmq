@@ -164,6 +164,7 @@ library
       Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI
       Simplex.Messaging.Crypto.ShortLink
       Simplex.Messaging.Encoding
+      Simplex.Messaging.Encoding.Builder
       Simplex.Messaging.Encoding.String
       Simplex.Messaging.Eth.Address
       Simplex.Messaging.Eth.EIP712

@@ -107,7 +107,7 @@ import Simplex.Messaging.Server.Web (render)
 import Simplex.Messaging.SystemTime
 import Simplex.Messaging.TMap (TMap)
 import qualified Simplex.Messaging.TMap as TM
-import Simplex.Messaging.Util (bshow, catchOwn', eitherToMaybe, ifM, safeDecodeUtf8, tshow, ($>>=))
+import Simplex.Messaging.Util (catchOwn', eitherToMaybe, ifM, safeDecodeUtf8, tshow, ($>>=))
 import System.Timeout (timeout)
 
 data ReportsWeb = ReportsWeb
@@ -361,7 +361,7 @@ reportRoute w env req = case routeMethod req of
       | otherwise = page w N.ok200 "Report not sent" results
       where
         results = el "ul" "reports-list" $ T.concat $ map result $ L.toList responses
-        result (l, r) = el "li" "" $ el "span" "reports-link" (escapeHtml $ safeDecodeUtf8 $ strEncode l) <> el "span" "reports-meta" (escapeHtml $ resultText r)
+        result (l, r) = el "li" "" $ el "span" "reports-link" (escapeHtml $ safeDecodeUtf8 $ strEncodeBytes l) <> el "span" "reports-meta" (escapeHtml $ resultText r)
     resultText = \case
       RRAccepted -> reportSent
       RRBlocked reason -> blockedText reason
@@ -552,7 +552,7 @@ clientKeys ReportsWeb {reportsSalt} addr = (key address, key network)
   where
     address@(network, _) = clientAddress addr
     key :: Show a => a -> ByteString
-    key = C.sha3_256 . (reportsSalt <>) . bshow
+    key = C.sha3_256 . (reportsSalt <>) . B.pack . show
 
 startLogin :: ReportsWeb -> ByteString -> IO Bool
 startLogin w network = countRequest (failedLogins w) [(network, maxFailedLogins)]
@@ -614,7 +614,7 @@ completeReport st webhook_ rId = forM_ webhook_ $ \ReportWebhook {reportSaved, u
   atomically $ void $ tryPutTMVar reportSaved ()
 
 logUnmarkedReport :: QueueReportId -> ErrorType -> IO ()
-logUnmarkedReport rId e = logError $ "report webhook: report " <> safeDecodeUtf8 (strEncode rId) <> " not marked unsent, " <> tshow e
+logUnmarkedReport rId e = logError $ "report webhook: report " <> safeDecodeUtf8 (strEncodeBytes rId) <> " not marked unsent, " <> tshow e
 
 reportsWebThreads :: MsgStoreClass s => ReportsWeb -> s -> [IO ()]
 reportsWebThreads w st = maybe [] (\wh -> [runReportWebhook wh st]) $ reportWebhook w
@@ -639,7 +639,7 @@ runReportWebhook wh@ReportWebhook {retryInterval, reportSaved, unmarkedReports} 
       withRetryInterval retryInterval $ \_ loop ->
         (runExceptT (callWebhook rId) `catchOwn'` (pure . Left . tshow)) >>= \case
           Right () -> pure ()
-          Left e -> logWarn ("report webhook: report " <> safeDecodeUtf8 (strEncode rId) <> " not sent, " <> e) >> loop
+          Left e -> logWarn ("report webhook: report " <> safeDecodeUtf8 (strEncodeBytes rId) <> " not sent, " <> e) >> loop
     callWebhook rId = storeResult (getReport @(StoreQueue s) qs rId) >>= mapM_ (sendCall rId)
     sendCall rId (r, rqs) = do
       queues <- mapM (storeResult . webhookQueue st) rqs

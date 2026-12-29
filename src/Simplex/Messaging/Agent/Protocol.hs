@@ -3,6 +3,7 @@
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
@@ -212,7 +213,6 @@ import qualified Data.Attoparsec.ByteString.Char8 as A
 import qualified Data.ByteString.Base64.URL as B64
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
-import qualified Data.ByteString.Lazy as LB
 import Data.ByteString.Short (ShortByteString)
 import qualified Data.ByteString.Short as SB
 import Data.Char (toLower, toUpper)
@@ -253,6 +253,7 @@ import Simplex.Messaging.Crypto.Ratchet
     data PQSupportOn,
   )
 import Simplex.Messaging.Encoding
+import qualified Simplex.Messaging.Encoding.Builder as BB
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.SimplexName (SimplexDomain (..), SimplexNameInfo (..), SimplexNameType (..), SimplexTLD (..), fullDomainName, shortNameInfoStr)
 import Simplex.Messaging.Parsers
@@ -642,7 +643,7 @@ instance StrEncoding RcvSwitchStatus where
       "received_qend" -> pure RSReceivedQEND
       _ -> fail "bad RcvSwitchStatus"
 
-instance ToField RcvSwitchStatus where toField = toField . decodeLatin1 . strEncode
+instance ToField RcvSwitchStatus where toField = toField . decodeLatin1 . strEncodeBytes
 
 instance FromField RcvSwitchStatus where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
@@ -674,7 +675,7 @@ instance StrEncoding SndSwitchStatus where
       "sending_qend" -> pure SSSendingQEND
       _ -> fail "bad SndSwitchStatus"
 
-instance ToField SndSwitchStatus where toField = toField . decodeLatin1 . strEncode
+instance ToField SndSwitchStatus where toField = toField . decodeLatin1 . strEncodeBytes
 
 instance FromField SndSwitchStatus where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
@@ -711,7 +712,7 @@ instance StrEncoding RatchetSyncState where
 
 instance FromField RatchetSyncState where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
-instance ToField RatchetSyncState where toField = toField . decodeLatin1 . strEncode
+instance ToField RatchetSyncState where toField = toField . decodeLatin1 . strEncodeBytes
 
 instance ToJSON RatchetSyncState where
   toEncoding = strToJEncoding
@@ -773,7 +774,7 @@ instance ToJSON NotificationsMode where
 instance FromJSON NotificationsMode where
   parseJSON = strParseJSON "NotificationsMode"
 
-instance ToField NotificationsMode where toField = toField . decodeLatin1 . strEncode
+instance ToField NotificationsMode where toField = toField . decodeLatin1 . strEncodeBytes
 
 instance FromField NotificationsMode where fromField = fromTextField_ $ eitherToMaybe . strDecode . encodeUtf8
 
@@ -866,35 +867,35 @@ data SMPConfirmation = SMPConfirmation
   }
   deriving (Show)
 
-data AgentMsgEnvelope
+data AgentMsgEnvelope b
   = AgentConfirmation
       { agentVersion :: VersionSMPA,
         e2eEncryption_ :: Maybe (SndE2ERatchetParams 'C.X448),
-        encConnInfo :: ByteString
+        encConnInfo :: b
       }
   | AgentMsgEnvelope
       { agentVersion :: VersionSMPA,
-        encAgentMessage :: ByteString
+        encAgentMessage :: b
       }
   | AgentInvitation -- the connInfo in contactInvite is only encrypted with per-queue E2E, not with double ratchet,
       { agentVersion :: VersionSMPA,
         connReq :: ConnectionRequestUri 'CMInvitation,
-        connInfo :: ByteString -- this message is only encrypted with per-queue E2E, not with double ratchet,
+        connInfo :: b -- this message is only encrypted with per-queue E2E, not with double ratchet,
       }
   | AgentContactRequest -- DR request to a contact address that published DR keys: a contact invitation or a service (RPC) request
       { agentVersion :: VersionSMPA,
         e2eSndParams :: SndE2ERatchetParams 'C.X448,
         ratchetKeyId :: RatchetKeyId,
-        encConnInfo :: ByteString
+        encConnInfo :: b
       }
   | AgentRatchetKey
       { agentVersion :: VersionSMPA,
         e2eEncryption :: RcvE2ERatchetParams 'C.X448,
-        info :: ByteString
+        info :: b
       }
   deriving (Show)
 
-instance Encoding AgentMsgEnvelope where
+instance Encoding (Tail b) => Encoding (AgentMsgEnvelope b) where
   smpEncode = \case
     AgentConfirmation {agentVersion, e2eEncryption_, encConnInfo} ->
       smpEncode (agentVersion, 'C', e2eEncryption_, Tail encConnInfo)
@@ -1003,22 +1004,22 @@ data AgentMessageType
 
 instance Encoding AgentMessageType where
   smpEncode = \case
-    AM_CONN_INFO -> "C"
-    AM_CONN_INFO_REPLY -> "D"
-    AM_RATCHET_INFO -> "S"
-    AM_HELLO_ -> "H"
-    AM_A_MSG_ -> "M"
-    AM_A_RCVD_ -> "V"
+    AM_CONN_INFO -> BB.char 'C'
+    AM_CONN_INFO_REPLY -> BB.char 'D'
+    AM_RATCHET_INFO -> BB.char 'S'
+    AM_HELLO_ -> BB.char 'H'
+    AM_A_MSG_ -> BB.char 'M'
+    AM_A_RCVD_ -> BB.char 'V'
     AM_QCONT_ -> "QC"
     AM_QADD_ -> "QA"
     AM_QKEY_ -> "QK"
     AM_QUSE_ -> "QU"
     AM_QTEST_ -> "QT"
     AM_QEND_ -> "QE"
-    AM_EREADY_ -> "E"
-    AM_SRV_REQ -> "A"
-    AM_SRV_RESP -> "P"
-    AM_RJCT -> "J"
+    AM_EREADY_ -> BB.char 'E'
+    AM_SRV_REQ -> BB.char 'A'
+    AM_SRV_RESP -> BB.char 'P'
+    AM_RJCT -> BB.char 'J'
   smpP =
     A.anyChar >>= \case
       'C' -> pure AM_CONN_INFO
@@ -1080,16 +1081,16 @@ data AMsgType
 
 instance Encoding AMsgType where
   smpEncode = \case
-    HELLO_ -> "H"
-    A_MSG_ -> "M"
-    A_RCVD_ -> "V"
+    HELLO_ -> BB.char 'H'
+    A_MSG_ -> BB.char 'M'
+    A_RCVD_ -> BB.char 'V'
     A_QCONT_ -> "QC"
     QADD_ -> "QA"
     QKEY_ -> "QK"
     QUSE_ -> "QU"
     QTEST_ -> "QT"
     QEND_ -> "QE"
-    EREADY_ -> "E"
+    EREADY_ -> BB.char 'E'
   smpP =
     A.anyChar >>= \case
       'H' -> pure HELLO_
@@ -1216,7 +1217,7 @@ instance Encoding AMessage where
         QEND_ -> QEND <$> smpP
         EREADY_ -> EREADY <$> smpP
 
-instance ToField AMessage where toField = toField . Binary . smpEncode
+instance ToField AMessage where toField = toField . Binary . smpEncodeBytes
 
 instance FromField AMessage where fromField = blobFieldDecoder smpDecode
 
@@ -1234,16 +1235,16 @@ instance ConnectionModeI m => StrEncoding (ConnectionRequestUri m) where
       Just (ratchetKeyId, e2eRcvParams) -> (Just e2eRcvParams, Just ratchetKeyId)
       Nothing -> (Nothing, Nothing)
     where
-      crEncode :: ByteString -> ConnReqUriData -> (Maybe (RcvE2ERatchetParamsUri 'C.X448), Maybe RatchetKeyId) -> ByteString
+      crEncode :: SizedBuilder -> ConnReqUriData -> (Maybe (RcvE2ERatchetParamsUri 'C.X448), Maybe RatchetKeyId) -> SizedBuilder
       crEncode crMode ConnReqUriData {crScheme, crAgentVRange, crSmpQueues, crClientData} (e2eParams, rk) =
         strEncode crScheme <> crMode <> "#/?" <> queryStr
         where
           queryStr =
             strEncode . QSP QEscape $
               -- semicolon is used to separate SMP queues because comma is used to separate server address hostnames
-              [("v", strEncode crAgentVRange), ("smp", B.intercalate ";" $ map strEncode $ L.toList crSmpQueues)]
-                <> maybe [] (\e2e -> [("e2e", strEncode e2e)]) e2eParams
-                <> maybe [] (\k -> [("rk", strEncode k)]) rk
+              [("v", strEncodeBytes crAgentVRange), ("smp", buildBytes . BB.joinWith ';' $ map strEncode $ L.toList crSmpQueues)]
+                <> maybe [] (\e2e -> [("e2e", strEncodeBytes e2e)]) e2eParams
+                <> maybe [] (\(RatchetKeyId k) -> [("rk", B64.encode $ SB.fromShort k)]) rk
                 <> maybe [] (\cd -> [("data", encodeUtf8 cd)]) crClientData
   strP = connReqUriP' (Just SSSimplex)
 
@@ -1264,7 +1265,7 @@ instance Encoding ABinaryConnectionRequestUri where
 
 instance Encoding ConnReqUriData where
   smpEncode ConnReqUriData {crAgentVRange, crSmpQueues, crClientData} =
-    smpEncode (crAgentVRange, crSmpQueues, Large . encodeUtf8 <$> crClientData)
+    smpEncode (crAgentVRange, crSmpQueues, Large . BB.text <$> crClientData)
   smpP = do
     (crAgentVRange, smpQueues, clientData) <- smpP
     -- This patch to compensate for the fact that queueMode QMContact won't be included in queue encoding,
@@ -1369,8 +1370,8 @@ instance StrEncoding AConnectionMode where
 
 instance Encoding ConnectionMode where
   smpEncode = \case
-    CMInvitation -> "I"
-    CMContact -> "C"
+    CMInvitation -> BB.char 'I'
+    CMContact -> BB.char 'C'
   smpP =
     A.anyChar >>= \case
       'I' -> pure CMInvitation
@@ -1378,9 +1379,9 @@ instance Encoding ConnectionMode where
       _ -> fail "bad connection mode"
 
 instance ToJSON ConnectionMode where
-  toJSON = J'.String . T.toLower . decodeLatin1 . strEncode
+  toJSON = J'.String . T.toLower . decodeLatin1 . strEncodeBytes
   {-# INLINE toJSON #-}
-  toEncoding = JE.text . T.toLower . decodeLatin1 . strEncode
+  toEncoding = JE.text . T.toLower . decodeLatin1 . strEncodeBytes
   {-# INLINE toEncoding #-}
 
 instance FromJSON ConnectionMode where
@@ -1516,14 +1517,14 @@ instance StrEncoding SMPQueueUri where
     | otherwise = legacyStrEncodeServer srv <> "/" <> strEncode qId <> "#/?" <> query (queryParams <> srvParam)
     where
       query = strEncode . QSP QEscape
-      queryParams = [("v", strEncode vr), ("dh", strEncode dhPublicKey)] <> queueModeParam <> sndSecureParam
+      queryParams = [("v", strEncodeBytes vr), ("dh", strEncodeBytes dhPublicKey)] <> queueModeParam <> sndSecureParam
         where
           queueModeParam = case queueMode of
             Just QMMessaging -> [("q", "m")]
             Just QMContact -> [("q", "c")]
             Nothing -> []
           sndSecureParam = [("k", "s") | senderCanSecure queueMode && minVersion vr < shortLinksSMPClientVersion]
-      srvParam = [("srv", strEncode $ TransportHosts_ hs) | not (null hs)]
+      srvParam = [("srv", strEncodeBytes $ TransportHosts_ hs) | not (null hs)]
       hs = L.tail $ host srv
   strP = do
     srv@ProtocolServer {host = h :| host} <- strP <* A.char '/'
@@ -1658,11 +1659,11 @@ data PreparedLinkParams k = PreparedLinkParams
     plpRatchetKeys :: k
   }
 
-instance ConnectionModeI c => ToField (ConnectionLink c) where toField = toField . Binary . strEncode
+instance ConnectionModeI c => ToField (ConnectionLink c) where toField = toField . Binary . strEncodeBytes
 
 instance (Typeable c, ConnectionModeI c) => FromField (ConnectionLink c) where fromField = blobFieldDecoder strDecode
 
-instance ConnectionModeI c => ToField (ConnShortLink c) where toField = toField . Binary . strEncode
+instance ConnectionModeI c => ToField (ConnShortLink c) where toField = toField . Binary . strEncodeBytes
 
 instance (Typeable c, ConnectionModeI c) => FromField (ConnShortLink c) where fromField = blobFieldDecoder strDecode
 
@@ -1677,7 +1678,7 @@ instance Eq AConnShortLink where
 
 deriving instance Show AConnShortLink
 
-instance ToField AConnShortLink where toField = toField . Binary . strEncode
+instance ToField AConnShortLink where toField = toField . Binary . strEncodeBytes
 
 instance FromField AConnShortLink where fromField = blobFieldDecoder strDecode
 
@@ -1739,16 +1740,16 @@ instance ConnectionModeI m => StrEncoding (ConnShortLink m) where
     CSLContact sch ct srv (LinkKey k) -> slEncode sch srv (toLower $ ctTypeChar ct) "" k
     where
       slEncode sch (SMPServer (h :| hs) port (C.KeyHash kh)) linkType lnkId k =
-        B.concat [strEncode baseUri, B.singleton linkType, "#", lnkIdStr, B64.encodeUnpadded k, queryStr]
+        mconcat [strEncode baseUri, BB.char linkType, BB.char '#', lnkIdStr, BB.bytes $ B64.encodeUnpadded k, queryStr]
         where
           (baseUri, paramHosts) = case sch of
             SLSSimplex -> (SSSimplex, h : hs)
             SLSServer -> (SSAppServer (SrvLoc h ""), hs)
-          lnkIdStr = if SB.null lnkId then "" else B64.encodeUnpadded (SB.fromShort lnkId) <> "/"
-          queryStr = if B.null query then "" else "?" <> query
+          lnkIdStr = if SB.null lnkId then mempty else BB.bytes (B64.encodeUnpadded $ SB.fromShort lnkId) <> BB.char '/'
+          queryStr = if builderLength query == 0 then mempty else BB.char '?' <> query
           query =
             strEncode . QSP QEscape $
-              [("h", strEncode (TransportHosts_ paramHosts)) | not (null paramHosts)]
+              [("h", strEncodeBytes (TransportHosts_ paramHosts)) | not (null paramHosts)]
                 <> [("p", B.pack port) | not (null port)]
                 <> [("c", B64.encodeUnpadded $ SB.fromShort kh) | not (SB.null kh)]
   strP = (\(ACSL _ l) -> checkConnMode l) <$?> strP
@@ -1828,7 +1829,7 @@ ctTypeChar = \case
 {-# INLINE ctTypeChar #-}
 
 instance StrEncoding ContactConnType where
-  strEncode = B.singleton . ctTypeChar
+  strEncode = BB.char . ctTypeChar
   strP = A.anyChar >>= ctTypeP
 
 -- the servers passed to this function should be all preset servers, not servers configured by the user.
@@ -1993,7 +1994,7 @@ data OwnerAuth = OwnerAuth
 instance Encoding OwnerAuth where
   smpEncode OwnerAuth {ownerId, ownerKey, authOwnerSig} =
     -- It is additionally encoded as ByteString to have known length and allow OwnerAuth extension
-    smpEncode $ smpEncode (ownerId, ownerKey, C.signatureBytes authOwnerSig)
+    lenPrefixed $ smpEncode (ownerId, ownerKey, authOwnerSig)
   smpP = do
     -- parseOnly ignores any unused extension
     (ownerId, ownerKey, authOwnerSig) <- A.parseOnly smpP <$?> smpP
@@ -2154,8 +2155,8 @@ instance StrEncoding MsgErrorType where
       <|> "DUPLICATE" $> MsgDuplicate
   strEncode = \case
     MsgSkipped fromMsgId toMsgId ->
-      B.unwords ["NO_ID", bshow fromMsgId, bshow toMsgId]
-    MsgBadId aMsgId -> "ID " <> bshow aMsgId
+      BB.joinWith ' ' ["NO_ID", BB.int64Dec fromMsgId, BB.int64Dec toMsgId]
+    MsgBadId aMsgId -> "ID " <> BB.int64Dec aMsgId
     MsgBadHash -> "HASH"
     MsgDuplicate -> "DUPLICATE"
 
@@ -2292,7 +2293,7 @@ instance StrEncoding JoinRequest where
   strEncode = \case
     JRConnReq ntfs cReq pqSup -> strEncode (ntfs, cReq, pqSup)
     JRServiceReq cReq pqSup signKey -> strEncode ('S', cReq, pqSup, signKey)
-    JRInvitationDR dr -> serializeBinary $ LB.toStrict (J'.encode dr)
+    JRInvitationDR dr -> serializeBinary $ BB.lazyBytes (J'.encode dr)
   strP =
     (A.char 'S' *> (JRServiceReq <$> _strP <*> _strP <*> _strP))
       <|> (JRConnReq <$> strP <*> _strP <*> (_strP <|> pure PQSupportOff))
@@ -2345,21 +2346,22 @@ commandP binaryP =
 
 -- | Serialize SMP agent command.
 serializeCommand :: ACommand -> ByteString
-serializeCommand = \case
-  NEW ntfs cMode pqIK subMode useDR -> s (NEW_, ntfs, cMode, pqIK, subMode, useDR)
-  LSET uld cd_ -> s (LSET_, uld) <> maybe "" (B.cons ' ' . s) cd_
-  LGET sl -> s (LGET_, sl)
-  JOIN joinReq subMode cInfo -> s (JOIN_, joinReq, subMode, Str $ serializeBinary cInfo)
-  LET confId cInfo -> B.unwords [s LET_, SB.fromShort confId, serializeBinary cInfo]
-  ACK mId rcptInfo_ -> s (ACK_, mId) <> maybe "" (B.cons ' ' . serializeBinary) rcptInfo_
-  SWCH -> s SWCH_
-  DEL -> s DEL_
+serializeCommand =
+  buildBytes . \case
+    NEW ntfs cMode pqIK subMode useDR -> s (NEW_, ntfs, cMode, pqIK, subMode, useDR)
+    LSET uld cd_ -> s (LSET_, uld) <> maybe "" ((BB.char ' ' <>) . s) cd_
+    LGET sl -> s (LGET_, sl)
+    JOIN joinReq subMode cInfo -> s (JOIN_, joinReq, subMode) <> BB.char ' ' <> serializeBinary (BB.bytes cInfo)
+    LET confId cInfo -> BB.joinWith ' ' [s LET_, BB.shortBytes confId, serializeBinary (BB.bytes cInfo)]
+    ACK mId rcptInfo_ -> s (ACK_, mId) <> maybe "" ((BB.char ' ' <>) . serializeBinary . BB.bytes) rcptInfo_
+    SWCH -> s SWCH_
+    DEL -> s DEL_
   where
-    s :: StrEncoding a => a -> ByteString
+    s :: StrEncoding a => a -> SizedBuilder
     s = strEncode
 
-serializeBinary :: ByteString -> ByteString
-serializeBinary body = bshow (B.length body) <> "\n" <> body
+serializeBinary :: SizedBuilder -> SizedBuilder
+serializeBinary body = BB.intDec (builderLength body) <> BB.char '\n' <> body
 
 $(J.deriveJSON (enumJSON fstToLower) ''QueueStatus)
 

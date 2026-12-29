@@ -213,7 +213,7 @@ instance Encoding ARKEMParams where
       'A' -> ARKP SRKSAccepted .: RKParamsAccepted <$> smpP <*> smpP
       _ -> fail "bad ratchet KEM params"
 
-instance ToField ARKEMParams where toField = toField . Binary . smpEncode
+instance ToField ARKEMParams where toField = toField . Binary . smpEncodeBytes
 
 instance FromField ARKEMParams where fromField = blobFieldDecoder smpDecode
 
@@ -295,13 +295,13 @@ deriving instance Show AnyE2ERatchetParamsUri
 instance (RatchetKEMStateI s, AlgorithmI a) => StrEncoding (E2ERatchetParamsUri s a) where
   strEncode (E2ERatchetParamsUri vs key1 key2 kem_) =
     strEncode . QSP QNoEscaping $
-      [("v", strEncode vs), ("x3dh", strEncodeList [key1, key2])]
+      [("v", strEncodeBytes vs), ("x3dh", buildBytes $ strEncodeList [key1, key2])]
         <> maybe [] encodeKem kem_
     where
       encodeKem :: RKEMParams s -> [(ByteString, ByteString)]
       encodeKem kem  = case kem of
-        RKParamsProposed k -> [("kem_key", strEncode k)]
-        RKParamsAccepted ct k -> [("kem_ct", strEncode ct), ("kem_key", strEncode k)]
+        RKParamsProposed k -> [("kem_key", strEncodeBytes k)]
+        RKParamsAccepted ct k -> [("kem_ct", strEncodeBytes ct), ("kem_key", strEncodeBytes k)]
   strP = toE2ERatchetParamsUri <$?> strP
   {-# INLINE strP #-}
 
@@ -396,7 +396,7 @@ instance Encoding APrivRKEMParams where
       'A' -> APRKP SRKSAccepted .:. PrivateRKParamsAccepted <$> smpP <*> smpP <*> smpP
       _ -> fail "bad APrivRKEMParams"
 
-instance RatchetKEMStateI s => ToField (PrivRKEMParams s) where toField = toField . Binary . smpEncode
+instance RatchetKEMStateI s => ToField (PrivRKEMParams s) where toField = toField . Binary . smpEncodeBytes
 
 instance (Typeable s, RatchetKEMStateI s) => FromField (PrivRKEMParams s) where fromField = blobFieldDecoder smpDecode
 
@@ -622,12 +622,12 @@ newtype RatchetKey = RatchetKey ByteString
 
 instance ToJSON RatchetKey where
   toJSON (RatchetKey k) = strToJSON k
-  toEncoding (RatchetKey k) = strToJEncoding k
+  toEncoding (RatchetKey k) = base64ToJEncoding k
 
 instance FromJSON RatchetKey where
   parseJSON = fmap RatchetKey . strParseJSON "Key"
 
-instance ToField MessageKey where toField = toField . Binary . smpEncode
+instance ToField MessageKey where toField = toField . Binary . smpEncodeBytes
 
 instance FromField MessageKey where fromField = blobFieldDecoder smpDecode
 
@@ -887,9 +887,9 @@ joinContactInitialKeys = \case
   PQSupportOn -> IKUsePQ
   pqEnc -> IKLinkPQ pqEnc
 
-rcCheckCanPad :: Int -> ByteString -> ExceptT CryptoError IO ()
+rcCheckCanPad :: Int -> SizedBuilder -> ExceptT CryptoError IO ()
 rcCheckCanPad paddedMsgLen msg =
-  unless (canPad (B.length msg) paddedMsgLen) $ throwE CryptoLargeMsgError
+  unless (canPad (builderLength msg) paddedMsgLen) $ throwE CryptoLargeMsgError
 
 rcEncryptHeader :: AlgorithmI a => Ratchet a -> Maybe PQEncryption -> VersionE2E -> ExceptT CryptoError IO (MsgEncryptKey a, Ratchet a)
 rcEncryptHeader Ratchet {rcSnd = Nothing} _ _ = throwE CERatchetState
@@ -909,7 +909,7 @@ rcEncryptHeader rc@Ratchet {rcSnd = Just sr@SndRatchet {rcCKs, rcHKs}, rcDHRs, r
   -- enc_header = HENCRYPT(state.HKs, header)
   (ehAuthTag, ehBody) <- encryptAEAD rcHKs ehIV (paddedHeaderLen rcSupportKEM') rcAD (msgHeader maxSupported')
   -- return enc_header
-  let emHeader = smpEncode EncMessageHeader {ehVersion = v, ehBody, ehAuthTag, ehIV, ehLegacy = False}
+  let emHeader = smpEncodeBytes EncMessageHeader {ehVersion = v, ehBody, ehAuthTag, ehIV, ehLegacy = False}
       msgEncryptKey =
         MsgEncryptKey
           { msgRcVersion = v,
@@ -958,7 +958,7 @@ data MsgEncryptKey a = MsgEncryptKey
   }
   deriving (Show)
 
-rcEncryptMsg :: AlgorithmI a => MsgEncryptKey a -> Int -> ByteString -> ExceptT CryptoError IO ByteString
+rcEncryptMsg :: AlgorithmI a => MsgEncryptKey a -> Int -> SizedBuilder -> ExceptT CryptoError IO SizedBuilder
 rcEncryptMsg MsgEncryptKey {msgKey = MessageKey mk iv, msgRcAD, msgEncHeader} paddedMsgLen msg = do
   -- return ENCRYPT(mk, plaintext, CONCAT(AD, enc_header))
   (emAuthTag, emBody) <- encryptAEAD mk iv paddedMsgLen (msgRcAD <> msgEncHeader) msg
@@ -1220,6 +1220,6 @@ instance Encoding (MsgEncryptKey a) where
     (v, msgRcAD, msgKey, Large msgEncHeader) <- smpP
     pure MsgEncryptKey {msgRcVersion = v, msgRcAD, msgKey, msgEncHeader}
 
-instance AlgorithmI a => ToField (MsgEncryptKey a) where toField = toField . Binary . smpEncode
+instance AlgorithmI a => ToField (MsgEncryptKey a) where toField = toField . Binary . smpEncodeBytes
 
 instance (AlgorithmI a, Typeable a) => FromField (MsgEncryptKey a) where fromField = blobFieldDecoder smpDecode

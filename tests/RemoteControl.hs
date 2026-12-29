@@ -20,7 +20,7 @@ import Data.List (stripPrefix)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Time.Clock.System (SystemTime (..), getSystemTime)
 import qualified Simplex.Messaging.Crypto as C
-import Simplex.Messaging.Encoding.String (StrEncoding (..))
+import Simplex.Messaging.Encoding.String (StrEncoding (..), strEncodeBytes)
 import Simplex.Messaging.Transport (TSbChainKeys (..))
 import Simplex.Messaging.Transport.Client (TransportHost)
 import qualified Simplex.RemoteControl.Client as HC (RCHostClient (action))
@@ -90,7 +90,7 @@ testInvitationBracketedIPv6Host = do
   invitation <- testIPv6Invitation
   let bracketedUri =
         B.pack . replaceFirst "@2001:db8::1:" "@[2001:db8::1]:" . B.unpack $
-          strEncode invitation
+          strEncodeBytes invitation
       expectedHost = either error id (strDecode "2001:db8::1") :: TransportHost
   case strDecode bracketedUri of
     Left err -> expectationFailure err
@@ -103,7 +103,7 @@ testInvitationBracketedNonIPv6HostRejected = do
   invitation <- testIPv6Invitation
   let bracketedUri =
         B.pack . replaceFirst "@2001:db8::1:" "@[simplex.chat]:" . B.unpack $
-          strEncode invitation
+          strEncodeBytes invitation
   case strDecode bracketedUri :: Either String RCInvitation of
     Left _ -> pure ()
     Right _ -> expectationFailure "expected parse failure for bracketed non-IPv6 host"
