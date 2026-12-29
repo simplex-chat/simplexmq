@@ -627,7 +627,7 @@ instance AlgorithmI a => StrEncoding (PublicKey a) where
 
 instance AlgorithmI a => ToJSON (PublicKey a) where
   toJSON = strToJSON
-  toEncoding = strToJEncoding
+  toEncoding = base64ToJEncoding . encodePubKey
 
 instance AlgorithmI a => FromJSON (PublicKey a) where
   parseJSON = strParseJSON "PublicKey"
@@ -723,7 +723,7 @@ instance AlgorithmI a => IsString (PublicKey a) where
 
 instance AlgorithmI a => ToJSON (PrivateKey a) where
   toJSON = strToJSON . U.encode . encodePrivKey
-  toEncoding = strToJEncoding . U.encode . encodePrivKey
+  toEncoding = base64ToJEncoding . U.encode . encodePrivKey
 
 instance AlgorithmI a => FromJSON (PrivateKey a) where
   parseJSON v = (decodePrivKey <=< U.decode) <$?> strParseJSON "PrivateKey" v
@@ -991,7 +991,7 @@ instance ToField Key where toField (Key s) = toField $ Binary s
 
 instance ToJSON Key where
   toJSON = strToJSON . unKey
-  toEncoding = strToJEncoding . unKey
+  toEncoding = base64ToJEncoding . unKey
 
 instance FromJSON Key where
   parseJSON = fmap Key . strParseJSON "Key"

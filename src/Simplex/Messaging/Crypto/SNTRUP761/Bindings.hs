@@ -136,21 +136,21 @@ instance StrEncoding KEMSharedKey where
 
 instance ToJSON KEMSecretKey where
   toJSON = strToJSON
-  toEncoding = strToJEncoding
+  toEncoding (KEMSecretKey k) = base64ToJEncoding $ BA.convert k
 
 instance FromJSON KEMSecretKey where
   parseJSON = strParseJSON "KEMSecretKey"
 
 instance ToJSON KEMPublicKey where
   toJSON = strToJSON
-  toEncoding = strToJEncoding
+  toEncoding (KEMPublicKey k) = base64ToJEncoding k
 
 instance FromJSON KEMPublicKey where
   parseJSON = strParseJSON "KEMPublicKey"
 
 instance ToJSON KEMCiphertext where
   toJSON = strToJSON
-  toEncoding = strToJEncoding
+  toEncoding (KEMCiphertext k) = base64ToJEncoding k
 
 instance FromJSON KEMCiphertext where
   parseJSON = strParseJSON "KEMCiphertext"
@@ -167,7 +167,7 @@ instance FromField KEMSharedKey where
 
 instance ToJSON KEMSharedKey where
   toJSON = strToJSON
-  toEncoding = strToJEncoding
+  toEncoding (KEMSharedKey k) = base64ToJEncoding $ BA.convert k
 
 instance FromJSON KEMSharedKey where
   parseJSON = strParseJSON "KEMSharedKey"

@@ -622,7 +622,7 @@ newtype RatchetKey = RatchetKey ByteString
 
 instance ToJSON RatchetKey where
   toJSON (RatchetKey k) = strToJSON k
-  toEncoding (RatchetKey k) = strToJEncoding k
+  toEncoding (RatchetKey k) = base64ToJEncoding k
 
 instance FromJSON RatchetKey where
   parseJSON = fmap RatchetKey . strParseJSON "Key"

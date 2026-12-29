@@ -13,6 +13,7 @@ module Simplex.Messaging.Encoding.String
     _strP,
     strToJSON,
     strToJEncoding,
+    base64ToJEncoding,
     strParseJSON,
     textToJSON,
     textToEncoding,
@@ -123,7 +124,7 @@ instance StrEncoding Text where
 
 instance ToJSON Str where
   toJSON (Str s) = strToJSON s
-  toEncoding (Str s) = strToJEncoding s
+  toEncoding (Str s) = base64ToJEncoding s
 
 instance FromJSON Str where
   parseJSON = fmap Str . strParseJSON "Str"
@@ -262,6 +263,10 @@ strToJSON = J.String . decodeLatin1 . buildBytes . strEncode
 strToJEncoding :: StrEncoding a => a -> J.Encoding
 strToJEncoding = JE.text . decodeLatin1 . buildBytes . strEncode
 {-# INLINE strToJEncoding #-}
+
+base64ToJEncoding :: ByteString -> J.Encoding
+base64ToJEncoding s = JE.unsafeToEncoding . toBuilder $ "\"" <> BB.base64Url s <> "\""
+{-# INLINE base64ToJEncoding #-}
 
 strParseJSON :: StrEncoding a => String -> J.Value -> JT.Parser a
 strParseJSON name = J.withText name $ either fail pure . parseAll strP . encodeUtf8

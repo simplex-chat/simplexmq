@@ -35,9 +35,10 @@ import qualified Data.ByteString.Base64.URL as U
 import Data.ByteString.Builder (Builder)
 import qualified Data.ByteString.Builder as BLD
 import Data.ByteString.Builder.Extra (byteStringCopy, lazyByteStringCopy, toLazyByteStringWith, untrimmedStrategy)
+import Data.ByteString.Builder.Internal (BufferRange (..), fillWithBuildStep, runBuilder)
 import Data.ByteString.Builder.Prim (cstring, primBounded)
 import Data.ByteString.Builder.Prim.Internal (boundedPrim)
-import Data.ByteString.Internal (c2w)
+import Data.ByteString.Internal (ByteString (BS), c2w, mallocByteString)
 import qualified Data.ByteString.Lazy as LB
 import Data.ByteString.Short (ShortByteString)
 import qualified Data.ByteString.Short as SB
@@ -49,9 +50,11 @@ import Data.Text.Encoding (encodeUtf8Builder)
 import Data.Text.Foreign (lengthWord8)
 import Data.Word (Word16, Word32, Word64, Word8)
 import Foreign.Marshal.Utils (copyBytes, fillBytes)
-import Foreign.Ptr (plusPtr)
+import Foreign.Ptr (minusPtr, plusPtr)
 import Foreign.Storable (poke)
 import GHC.Exts (Int (I#), build, cstringLength#, unpackCString#, unpackFoldrCString#)
+import GHC.ForeignPtr (unsafeWithForeignPtr)
+import System.IO.Unsafe (unsafeDupablePerformIO)
 
 data SizedBuilder = SizedBuilder Int Builder
 
@@ -88,7 +91,14 @@ string8 s = SizedBuilder (length s) (BLD.string8 s)
 
 buildBytes :: SizedBuilder -> ByteString
 buildBytes (SizedBuilder 0 _) = B.empty
-buildBytes (SizedBuilder n b) = LB.toStrict $ toLazyByteStringWith (untrimmedStrategy n n) LB.empty b
+buildBytes (SizedBuilder n b) = unsafeDupablePerformIO $ do
+  fp <- mallocByteString n
+  len <- unsafeWithForeignPtr fp $ \p ->
+    fillWithBuildStep (runBuilder b) (\op _ -> pure $ op `minusPtr` p) (\_ _ _ -> pure (-1)) (\_ _ _ -> pure (-1)) (BufferRange p (p `plusPtr` n))
+  pure $
+    if len >= 0
+      then BS fp len
+      else LB.toStrict $ toLazyByteStringWith (untrimmedStrategy n n) LB.empty b
 
 bytes :: ByteString -> SizedBuilder
 bytes s = SizedBuilder (B.length s) (byteStringCopy s)
