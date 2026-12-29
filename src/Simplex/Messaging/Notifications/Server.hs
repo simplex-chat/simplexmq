@@ -624,7 +624,7 @@ ntfSubscriber NtfSubscriber {smpAgent = ca@SMPClientAgent {msgQ = msgQ_, agentQ}
       where
         -- Note on moving to PostgreSQL: the idea of logging errors without e is removed here
         updateErr :: Show e => ByteString -> e -> Maybe NtfSubStatus
-        updateErr errType e = Just $ NSErr $ errType <> buildBytes (bshow e)
+        updateErr errType e = Just $ NSErr $ errType <> B.pack (show e)
 
 logSubStatus :: SMPServer -> T.Text -> Int -> Int -> IO ()
 logSubStatus srv event n updated =

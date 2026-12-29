@@ -107,7 +107,7 @@ import Simplex.Messaging.Server.Web (render)
 import Simplex.Messaging.SystemTime
 import Simplex.Messaging.TMap (TMap)
 import qualified Simplex.Messaging.TMap as TM
-import Simplex.Messaging.Util (bshow, catchOwn', eitherToMaybe, ifM, safeDecodeUtf8, tshow, ($>>=))
+import Simplex.Messaging.Util (catchOwn', eitherToMaybe, ifM, safeDecodeUtf8, tshow, ($>>=))
 import System.Timeout (timeout)
 
 data ReportsWeb = ReportsWeb
@@ -552,7 +552,7 @@ clientKeys ReportsWeb {reportsSalt} addr = (key address, key network)
   where
     address@(network, _) = clientAddress addr
     key :: Show a => a -> ByteString
-    key = C.sha3_256 . (reportsSalt <>) . buildBytes . bshow
+    key = C.sha3_256 . (reportsSalt <>) . B.pack . show
 
 startLogin :: ReportsWeb -> ByteString -> IO Bool
 startLogin w network = countRequest (failedLogins w) [(network, maxFailedLogins)]

@@ -37,13 +37,12 @@ import Simplex.Messaging.Client
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.Ratchet (data PQSupportOn)
 import qualified Simplex.Messaging.Crypto.Ratchet as CR
-import Simplex.Messaging.Encoding (buildBytes)
 import Simplex.Messaging.Protocol (EncRcvMsgBody (..), MsgBody, QueueReqData (..), RcvMessage (..), SubscriptionMode (..), maxMessageLength, noMsgFlags)
 import qualified Simplex.Messaging.Protocol as SMP
 import Simplex.Messaging.Server.Env.STM (AStoreType (..), ServerConfig (..))
 import Simplex.Messaging.Server.MsgStore.Types (SQSType (..))
 import Simplex.Messaging.Transport
-import Simplex.Messaging.Util (bshow, tshow)
+import Simplex.Messaging.Util (tshow)
 import Simplex.Messaging.Version (mkVersionRange)
 import System.FilePath (splitExtensions)
 import System.Random (randomRIO)
@@ -121,7 +120,7 @@ smpProxyTests = do
         it "prev proxy" $ twoServersPrevProxy $ deliver supportedClientSMPRelayVRange
         it "prev relay" $ twoServersPrevRelay $ deliver supportedClientSMPRelayVRange
       describe "stress test 1k" $ do
-        let deliver n = deliverMessagesViaProxy srv1 srv2 C.SEd448 [] (map (buildBytes . bshow) [1 :: Int .. n])
+        let deliver n = deliverMessagesViaProxy srv1 srv2 C.SEd448 [] (map (B.pack . show) [1 :: Int .. n])
         it "1x1000" $ twoServersFirstProxy $ deliver 1000
         it "5x200" $ twoServersFirstProxy $ 5 `inParrallel` deliver 200
         it "10x100" $ twoServersFirstProxy $ 10 `inParrallel` deliver 100
@@ -162,7 +161,7 @@ smpProxyTests = do
         it "retries sending when destination relay session disconnects in proxy" $ \_ ->
           agentViaProxyRetryNoSession
       describe "stress test 1k" $ do
-        let deliver nAgents nMsgs = agentDeliverMessagesViaProxyConc (replicate nAgents [srv1]) (map (buildBytes . bshow) [1 :: Int .. nMsgs])
+        let deliver nAgents nMsgs = agentDeliverMessagesViaProxyConc (replicate nAgents [srv1]) (map (B.pack . show) [1 :: Int .. nMsgs])
         it "2 agents, 250 messages" $ oneServer $ deliver 2 250
         it "10 agents, 45 pairs, 11 messages" $ oneServer $ withNumCapabilities 4 $ deliver 10 11
   where
@@ -183,7 +182,7 @@ smpProxyTests = do
 
 smpProxyCapabilityTests :: SpecWith AStoreType
 smpProxyCapabilityTests = do
-  let deliver nAgents nMsgs = agentDeliverMessagesViaProxyConc (replicate nAgents [testSMPServer]) (map (buildBytes . bshow) [1 :: Int .. nMsgs])
+  let deliver nAgents nMsgs = agentDeliverMessagesViaProxyConc (replicate nAgents [testSMPServer]) (map (B.pack . show) [1 :: Int .. nMsgs])
   it "5 agents, 10 pairs, 50 messages, N1" $ oneServer $ withNumCapabilities 1 $ deliver 5 50
   it "5 agents, 10 pairs, 50 messages. N4" $ oneServer $ withNumCapabilities 4 $ deliver 5 50
 

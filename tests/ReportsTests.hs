@@ -83,7 +83,7 @@ import Simplex.Messaging.Server.Web (EmbeddedContent (..))
 import Simplex.Messaging.Server.Web.Reports
 import Simplex.Messaging.SystemTime
 import Simplex.Messaging.Transport (TLS, transport)
-import Simplex.Messaging.Util (bshow, safeDecodeUtf8, tshow)
+import Simplex.Messaging.Util (safeDecodeUtf8, tshow)
 import System.Exit (ExitCode (..))
 import System.Timeout (timeout)
 import Test.Hspec hiding (fit, it)
@@ -1621,7 +1621,7 @@ testUnverifiedLinkData = do
   keys <- atomically $ C.generateKeyPair @'C.Ed25519 g
   (_, otherKey) <- atomically $ C.generateKeyPair @'C.Ed25519 g
   forM_ [1, 100] $ \n -> do
-    owners <- forM [1 .. n] $ \i -> snd <$> newOwnerAuth g (buildBytes $ bshow (i :: Int)) otherKey
+    owners <- forM [1 .. n] $ \i -> snd <$> newOwnerAuth g (B.pack $ show (i :: Int)) otherKey
     let userData = UserContactLinkData UserContactData {direct = True, owners, relays = [], userData = UserLinkData contactData, ratchetKeys = Nothing}
         (linkKey, linkData) = encodeSignLinkData keys supportedSMPAgentVRange (CRContactUri connReqData Nothing) Nothing userData
         sbKey = snd $ contactShortLinkKdf linkKey
@@ -2099,7 +2099,7 @@ testReportsPerMinute msType = withReportsServer msType $ \env w -> withLinkAgent
   atomically $ modifyTVar' (recentReports w) $ first $ secondsAgo 60
   sends 1 testAddr
   window <- getRoundedSystemTime
-  atomically $ writeTVar (recentReports w) (window, M.fromList [(buildBytes $ bshow n, 1) | n <- [1 .. maxCountedClients]])
+  atomically $ writeTVar (recentReports w) (window, M.fromList [(B.pack $ show n, 1) | n <- [1 .. maxCountedClients]])
   sends 1 testAddr
   M.size . snd <$> readTVarIO (recentReports w) >>= (`shouldSatisfy` (<= maxCountedClients))
 
