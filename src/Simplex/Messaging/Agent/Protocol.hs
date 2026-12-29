@@ -1745,8 +1745,8 @@ instance ConnectionModeI m => StrEncoding (ConnShortLink m) where
           (baseUri, paramHosts) = case sch of
             SLSSimplex -> (SSSimplex, h : hs)
             SLSServer -> (SSAppServer (SrvLoc h ""), hs)
-          lnkIdStr = if SB.null lnkId then "" else BB.bytes (B64.encodeUnpadded $ SB.fromShort lnkId) <> BB.char '/'
-          queryStr = if builderLength query == 0 then "" else BB.char '?' <> query
+          lnkIdStr = if SB.null lnkId then mempty else BB.bytes (B64.encodeUnpadded $ SB.fromShort lnkId) <> BB.char '/'
+          queryStr = if builderLength query == 0 then mempty else BB.char '?' <> query
           query =
             strEncode . QSP QEscape $
               [("h", strEncodeBytes (TransportHosts_ paramHosts)) | not (null paramHosts)]
