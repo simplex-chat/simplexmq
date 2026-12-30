@@ -135,7 +135,10 @@ storeTests = do
           testCreateSndConn
           testCreateSndConnRandomID
           testCreateSndConnDuplicate
-        describe "getRcvConn" testGetRcvConn
+        describe "getRcvConn" $ do
+          testGetRcvConn
+          testGetRcvConnTwoRcvQueues
+        describe "getConnWithSndQueues" testGetConnWithSndQueues
         describe "deleteConn" $ do
           testDeleteRcvConn
           testDeleteSndConn
@@ -476,6 +479,30 @@ testGetRcvConn =
     Right (_, rq) <- createRcvConn db g cData1 rcvQueue1 SCMInvitation
     getRcvConn db smpServer recipientId
       `shouldReturn` Right (rq, SomeConn SCRcv (RcvConnection cData1 rq))
+
+testGetRcvConnTwoRcvQueues :: SpecWith DBStore
+testGetRcvConnTwoRcvQueues =
+  it "should get connection and the matching rcv queue of two" . withStoreTransaction $ \db -> do
+    g <- C.newRandom
+    Right (_, rq) <- createRcvConn db g cData1 rcvQueue1 SCMInvitation
+    Right sq <- upgradeRcvConnToDuplex db "conn1" sndQueue1
+    Right rq' <- addConnRcvQueue db "conn1" (rcvQueue1 :: NewRcvQueue) {rcvId = EntityId "5678", sndId = EntityId "6789", primary = False, dbReplaceQueueId = Just 1} SMSubscribe
+    let conn = SomeConn SCDuplex (DuplexConnection cData1 [rq, rq'] [sq])
+    getRcvConn db smpServer1 (EntityId "1234")
+      `shouldReturn` Right (rq, conn)
+    getRcvConn db smpServer1 (EntityId "5678")
+      `shouldReturn` Right (rq', conn)
+
+testGetConnWithSndQueues :: SpecWith DBStore
+testGetConnWithSndQueues =
+  it "should get connection type with snd queues only" . withStoreTransaction $ \db -> do
+    g <- C.newRandom
+    Right _ <- createRcvConn db g cData1 rcvQueue1 SCMInvitation
+    getConnWithSndQueues db "conn1"
+      `shouldReturn` Right (SomeConn SCRcv (RcvConnection cData1 ()))
+    Right sq <- upgradeRcvConnToDuplex db "conn1" sndQueue1
+    getConnWithSndQueues db "conn1"
+      `shouldReturn` Right (SomeConn SCDuplex (DuplexConnection cData1 [()] [sq]))
 
 testSetConnUserIdNewConn :: SpecWith DBStore
 testSetConnUserIdNewConn =
