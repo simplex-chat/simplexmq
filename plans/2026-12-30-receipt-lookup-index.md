@@ -17,7 +17,7 @@ and each acknowledgement on it reads all of them.
 | `getLastMsg` | each duplicate message | the same join, primary key scan |
 | `getSndMsgViaRcpt` | each receipt | reads them by primary key |
 | `updateSndMsgRcpt` | each receipt | writes them by primary key |
-| `deleteSndMsgDelivery` | each delivered message | reads `rcpt_status` by `idx_snd_messages_conn_id_internal_id` |
+| `deleteSndMsgDelivery` | each delivered message | reads `rcpt_status` by `(conn_id, internal_id)`, primary key scan, not changed here |
 
 ## Change
 
