@@ -371,37 +371,6 @@ library
   c-sources:
       cbits/sha512.c
       cbits/sntrup761.c
-      cbits/libntruprime/simplex_libntruprime/core_inv3sntrup761.c
-      cbits/libntruprime/simplex_libntruprime/core_invsntrup761.c
-      cbits/libntruprime/simplex_libntruprime/core_mult3sntrup761.c
-      cbits/libntruprime/simplex_libntruprime/core_multsntrup761.c
-      cbits/libntruprime/simplex_libntruprime/core_scale3sntrup761.c
-      cbits/libntruprime/simplex_libntruprime/core_weightsntrup761.c
-      cbits/libntruprime/simplex_libntruprime/core_wforcesntrup761.c
-      cbits/libntruprime/simplex_libntruprime/decode_761x1531.c
-      cbits/libntruprime/simplex_libntruprime/decode_761x3.c
-      cbits/libntruprime/simplex_libntruprime/decode_761x4591.c
-      cbits/libntruprime/simplex_libntruprime/decode_761xint16.c
-      cbits/libntruprime/simplex_libntruprime/decode_761xint32.c
-      cbits/libntruprime/simplex_libntruprime/decode_int16.c
-      cbits/libntruprime/simplex_libntruprime/encode_761x1531.c
-      cbits/libntruprime/simplex_libntruprime/encode_761x1531round.c
-      cbits/libntruprime/simplex_libntruprime/encode_761x3.c
-      cbits/libntruprime/simplex_libntruprime/encode_761x4591.c
-      cbits/libntruprime/simplex_libntruprime/encode_761xfreeze3.c
-      cbits/libntruprime/simplex_libntruprime/encode_761xint16.c
-      cbits/libntruprime/simplex_libntruprime/encode_int16.c
-      cbits/libntruprime/simplex_libntruprime/sort_int32.c
-      cbits/libntruprime/simplex_libntruprime/sort_uint32.c
-      cbits/libntruprime/simplex_libntruprime/verify_1039.c
-      cbits/libntruprime/libntruprime-20260717/cryptoint/int8_optblocker.c
-      cbits/libntruprime/libntruprime-20260717/cryptoint/int16_optblocker.c
-      cbits/libntruprime/libntruprime-20260717/cryptoint/int32_optblocker.c
-      cbits/libntruprime/libntruprime-20260717/cryptoint/int64_optblocker.c
-      cbits/libntruprime/libntruprime-20260717/cryptoint/uint8_optblocker.c
-      cbits/libntruprime/libntruprime-20260717/cryptoint/uint16_optblocker.c
-      cbits/libntruprime/libntruprime-20260717/cryptoint/uint32_optblocker.c
-      cbits/libntruprime/libntruprime-20260717/cryptoint/uint64_optblocker.c
       cbits/blst/src/server.c
       cbits/libbbs/src/bbs.c
       cbits/libbbs/src/bbs_ciphersuites.c
@@ -455,6 +424,7 @@ library
     , random >=1.1 && <1.3
     , scientific ==0.3.*
     , simple-logger ==0.1.*
+    , simplexmq:ntruprime
     , socks ==0.6.*
     , stm ==2.5.*
     , template-haskell ==2.24.*
@@ -506,6 +476,46 @@ library
     build-depends:
         case-insensitive ==1.2.*
       , crypton-x509-system ==1.10.*
+
+library ntruprime
+  include-dirs:
+      cbits/libntruprime/simplex_libntruprime
+      cbits/libntruprime/libntruprime-20260717/cryptoint
+      cbits/libntruprime/libntruprime-20260717/include-build
+  cc-options: -fwrapv -O3
+  c-sources:
+      cbits/libntruprime/simplex_libntruprime/core_inv3sntrup761.c
+      cbits/libntruprime/simplex_libntruprime/core_invsntrup761.c
+      cbits/libntruprime/simplex_libntruprime/core_mult3sntrup761.c
+      cbits/libntruprime/simplex_libntruprime/core_multsntrup761.c
+      cbits/libntruprime/simplex_libntruprime/core_scale3sntrup761.c
+      cbits/libntruprime/simplex_libntruprime/core_weightsntrup761.c
+      cbits/libntruprime/simplex_libntruprime/core_wforcesntrup761.c
+      cbits/libntruprime/simplex_libntruprime/decode_761x1531.c
+      cbits/libntruprime/simplex_libntruprime/decode_761x3.c
+      cbits/libntruprime/simplex_libntruprime/decode_761x4591.c
+      cbits/libntruprime/simplex_libntruprime/decode_761xint16.c
+      cbits/libntruprime/simplex_libntruprime/decode_761xint32.c
+      cbits/libntruprime/simplex_libntruprime/decode_int16.c
+      cbits/libntruprime/simplex_libntruprime/encode_761x1531.c
+      cbits/libntruprime/simplex_libntruprime/encode_761x1531round.c
+      cbits/libntruprime/simplex_libntruprime/encode_761x3.c
+      cbits/libntruprime/simplex_libntruprime/encode_761x4591.c
+      cbits/libntruprime/simplex_libntruprime/encode_761xfreeze3.c
+      cbits/libntruprime/simplex_libntruprime/encode_761xint16.c
+      cbits/libntruprime/simplex_libntruprime/encode_int16.c
+      cbits/libntruprime/simplex_libntruprime/sort_int32.c
+      cbits/libntruprime/simplex_libntruprime/sort_uint32.c
+      cbits/libntruprime/simplex_libntruprime/verify_1039.c
+      cbits/libntruprime/libntruprime-20260717/cryptoint/int8_optblocker.c
+      cbits/libntruprime/libntruprime-20260717/cryptoint/int16_optblocker.c
+      cbits/libntruprime/libntruprime-20260717/cryptoint/int32_optblocker.c
+      cbits/libntruprime/libntruprime-20260717/cryptoint/int64_optblocker.c
+      cbits/libntruprime/libntruprime-20260717/cryptoint/uint8_optblocker.c
+      cbits/libntruprime/libntruprime-20260717/cryptoint/uint16_optblocker.c
+      cbits/libntruprime/libntruprime-20260717/cryptoint/uint32_optblocker.c
+      cbits/libntruprime/libntruprime-20260717/cryptoint/uint64_optblocker.c
+  default-language: Haskell2010
 
 executable ntf-server
   if flag(client_library)
