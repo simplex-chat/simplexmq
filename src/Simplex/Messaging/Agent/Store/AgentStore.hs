@@ -60,6 +60,7 @@ module Simplex.Messaging.Agent.Store.AgentStore
     removeRcvServiceAssocs,
     getConnIds,
     getConn,
+    getConnWithSndQueues,
     getDeletedConn,
     getConns,
     getDeletedConns,
@@ -585,11 +586,23 @@ checkConfirmedSndQueueExists_ db SndQueue {server, sndId} =
       (host server, port server, sndId, New)
 
 getRcvConn :: DB.Connection -> SMPServer -> SMP.RecipientId -> IO (Either StoreError (RcvQueue, SomeConn))
-getRcvConn db ProtocolServer {host, port} rcvId = runExceptT $ do
-  rq@RcvQueue {connId} <-
-    ExceptT . firstRow toRcvQueue SEConnNotFound $
-      DB.query db (rcvQueueQuery <> " WHERE q.host = ? AND q.port = ? AND q.rcv_id = ? AND q.deleted = 0") (host, port, rcvId)
-  (rq,) <$> ExceptT (getConn db connId)
+getRcvConn db srv@ProtocolServer {host, port} rcvId = runExceptT $ do
+  connId <-
+    ExceptT . firstRow fromOnly SEConnNotFound $
+      DB.query db "SELECT conn_id FROM rcv_queues WHERE host = ? AND port = ? AND rcv_id = ? AND deleted = 0" (host, port, rcvId)
+  conn@(SomeConn _ c) <- ExceptT $ getConn db connId
+  rq <- case c of
+    DuplexConnection _ rqs _ -> maybe (throwE SEConnNotFound) pure $ findQ (srv, rcvId) rqs
+    RcvConnection _ rq -> queueOrRead rq
+    ContactConnection _ rq -> queueOrRead rq
+    _ -> throwE SEConnNotFound
+  pure (rq, conn)
+  where
+    queueOrRead rq
+      | sameQueue (srv, rcvId) rq = pure rq
+      | otherwise =
+          ExceptT . firstRow toRcvQueue SEConnNotFound $
+            DB.query db (rcvQueueQuery <> " WHERE q.host = ? AND q.port = ? AND q.rcv_id = ? AND q.deleted = 0") (host, port, rcvId)
 
 -- | Deletes connection, optionally checking for pending snd message deliveries; returns connection id if it was deleted
 deleteConn :: DB.Connection -> Maybe NominalDiffTime -> ConnId -> IO (Maybe ConnId)
@@ -2616,6 +2629,13 @@ getAnyConn_ getRQs getSQs deleted' forUpdate db connId =
         (Nothing, Nothing, _) -> Right $ SomeConn SCNew (NewConnection cData)
         _ -> Left SEConnNotFound
     Nothing -> pure $ Left SEConnNotFound
+
+getConnWithSndQueues :: DB.Connection -> ConnId -> IO (Either StoreError (SomeConn' () SndQueue))
+getConnWithSndQueues = getAnyConn_ getRcvQueueExists_ getSndQueuesByConnId_ False False
+  where
+    getRcvQueueExists_ db connId =
+      maybeFirstRow (\(Only (_ :: Int)) -> () :| []) $
+        DB.query db "SELECT 1 FROM rcv_queues WHERE conn_id = ? AND deleted = 0 LIMIT 1" (Only connId)
 
 getConns :: DB.Connection -> [ConnId] -> IO [Either StoreError SomeConn]
 getConns = getAnyConns False
