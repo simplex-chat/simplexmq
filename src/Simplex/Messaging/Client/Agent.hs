@@ -125,7 +125,7 @@ defaultSMPClientAgentConfig =
             maxInterval = 10 * second
           },
       persistErrorInterval = 30, -- seconds
-      msgQSize = Just 2048,
+      msgQSize = Just 4096,
       agentQSize = 2048,
       agentSubsBatchSize = 1360,
       ownServerDomains = []

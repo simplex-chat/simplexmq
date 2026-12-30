@@ -133,6 +133,9 @@ ntfServerCLI cfgPath logPath =
                \# socks_mode = onion\n\n\
                \# The domain suffixes of the relays you operate (space-separated) to count as separate proxy statistics.\n\
                \# own_server_domains = \n\n\
+               \# Message batches from SMP servers that wait to be processed.\n\
+               \# The server stops reading from SMP servers while this many wait.\n\
+               \# message_queue_size = 4096\n\n\
                \# User service subscriptions with server certificate\n\n\
                \# use_service_credentials = off\n\n\
                \[INACTIVE_CLIENTS]\n\
@@ -189,6 +192,7 @@ ntfServerCLI cfgPath logPath =
                               }
                         },
                     ownServerDomains = either (const []) (map encodeUtf8 . T.words) $ lookupValue "SUBSCRIBER" "own_server_domains" ini,
+                    msgQSize = Just $ readIniDefault 4096 "SUBSCRIBER" "message_queue_size" ini,
                     persistErrorInterval = 0 -- seconds
                   },
               apnsConfig = defaultAPNSPushClientConfig,
