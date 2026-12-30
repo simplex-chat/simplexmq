@@ -155,7 +155,7 @@ skipComparisonForDownMigrations =
     "m20260929_ratchet_indexes",
     -- sqlite_sequence moves after commands table after VACUUM
     "m20261005_commands_autoincrement",
-    "m20261230_receipt_lookup_index"
+    "m20261230_snd_message_indexes"
   ]
 
 getSchema :: FilePath -> FilePath -> IO String

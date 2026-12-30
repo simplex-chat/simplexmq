@@ -528,10 +528,6 @@ CREATE INDEX idx_snd_message_deliveries_conn_id_internal_id ON snd_message_deliv
   conn_id,
   internal_id
 );
-CREATE INDEX idx_snd_messages_conn_id_internal_id ON snd_messages(
-  conn_id,
-  internal_id
-);
 CREATE INDEX idx_snd_queues_host_port ON snd_queues(host, port);
 CREATE INDEX idx_rcv_files_user_id ON rcv_files(user_id);
 CREATE INDEX idx_rcv_file_chunks_rcv_file_id ON rcv_file_chunks(rcv_file_id);
@@ -649,6 +645,10 @@ CREATE INDEX idx_snd_messages_rcpt_internal_id ON snd_messages(
   rcpt_status
 )
 WHERE rcpt_internal_id IS NOT NULL;
+CREATE UNIQUE INDEX idx_snd_messages_conn_id_internal_id ON snd_messages(
+  conn_id,
+  internal_id
+);
 CREATE TRIGGER tr_rcv_queue_insert
 AFTER INSERT ON rcv_queues
 FOR EACH ROW
