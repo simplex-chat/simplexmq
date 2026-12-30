@@ -590,11 +590,13 @@ getRcvConn db srv@ProtocolServer {host, port} rcvId = runExceptT $ do
   connId <-
     ExceptT . firstRow fromOnly SEConnNotFound $
       DB.query db "SELECT conn_id FROM rcv_queues WHERE host = ? AND port = ? AND rcv_id = ? AND deleted = 0" (host, port, rcvId)
-  (cData, cMode) <- maybe (throwE SEConnNotFound) pure =<< liftIO (getConnData False False db connId)
-  rQ <- liftIO $ getRcvQueuesByConnId_ db connId
-  rq <- maybe (throwE $ SEInternal "getRcvConn: rcv queue not in its connection") pure $ findQ (srv, rcvId) =<< rQ
-  sQ <- liftIO $ getSndQueuesByConnId_ db connId
-  (rq,) <$> except (toSomeConn cData cMode rQ sQ)
+  conn@(SomeConn _ c) <- ExceptT $ getConn db connId
+  rq <- case findQ (srv, rcvId) =<< L.nonEmpty (connRcvQueues c) of
+    Just rq -> pure rq
+    Nothing ->
+      ExceptT . firstRow toRcvQueue SEConnNotFound $
+        DB.query db (rcvQueueQuery <> " WHERE q.host = ? AND q.port = ? AND q.rcv_id = ? AND q.deleted = 0") (host, port, rcvId)
+  pure (rq, conn)
 
 -- | Deletes connection, optionally checking for pending snd message deliveries; returns connection id if it was deleted
 deleteConn :: DB.Connection -> Maybe NominalDiffTime -> ConnId -> IO (Maybe ConnId)
@@ -2613,17 +2615,14 @@ getAnyConn_ getRQs getSQs deleted' forUpdate db connId =
     Just (cData, cMode) -> do
       rQ <- getRQs db connId
       sQ <- getSQs db connId
-      pure $ toSomeConn cData cMode rQ sQ
+      pure $ case (rQ, sQ, cMode) of
+        (Just rqs, Just sqs, CMInvitation) -> Right $ SomeConn SCDuplex (DuplexConnection cData rqs sqs)
+        (Just (rq :| _), Nothing, CMInvitation) -> Right $ SomeConn SCRcv (RcvConnection cData rq)
+        (Nothing, Just (sq :| _), CMInvitation) -> Right $ SomeConn SCSnd (SndConnection cData sq)
+        (Just (rq :| _), Nothing, CMContact) -> Right $ SomeConn SCContact (ContactConnection cData rq)
+        (Nothing, Nothing, _) -> Right $ SomeConn SCNew (NewConnection cData)
+        _ -> Left SEConnNotFound
     Nothing -> pure $ Left SEConnNotFound
-
-toSomeConn :: ConnData -> ConnectionMode -> Maybe (NonEmpty rq) -> Maybe (NonEmpty sq) -> Either StoreError (SomeConn' rq sq)
-toSomeConn cData cMode rQ sQ = case (rQ, sQ, cMode) of
-  (Just rqs, Just sqs, CMInvitation) -> Right $ SomeConn SCDuplex (DuplexConnection cData rqs sqs)
-  (Just (rq :| _), Nothing, CMInvitation) -> Right $ SomeConn SCRcv (RcvConnection cData rq)
-  (Nothing, Just (sq :| _), CMInvitation) -> Right $ SomeConn SCSnd (SndConnection cData sq)
-  (Just (rq :| _), Nothing, CMContact) -> Right $ SomeConn SCContact (ContactConnection cData rq)
-  (Nothing, Nothing, _) -> Right $ SomeConn SCNew (NewConnection cData)
-  _ -> Left SEConnNotFound
 
 getConnWithSndQueues :: DB.Connection -> ConnId -> IO (Either StoreError (SomeConn' () SndQueue))
 getConnWithSndQueues = getAnyConn_ getRcvQueueExists_ getSndQueuesByConnId_ False False
@@ -2658,7 +2657,13 @@ getAnyConns_ getRQs getSQs deleted' db connIds = do
   pure $ map (result cs rQs sQs) connIds
   where
     result cs rQs sQs connId = case M.lookup connId cs of
-      Just (cData, cMode) -> toSomeConn cData cMode (M.lookup connId rQs) (M.lookup connId sQs)
+      Just (cData, cMode) -> case (M.lookup connId rQs, M.lookup connId sQs, cMode) of
+        (Just rqs, Just sqs, CMInvitation) -> Right $ SomeConn SCDuplex (DuplexConnection cData rqs sqs)
+        (Just (rq :| _), Nothing, CMInvitation) -> Right $ SomeConn SCRcv (RcvConnection cData rq)
+        (Nothing, Just (sq :| _), CMInvitation) -> Right $ SomeConn SCSnd (SndConnection cData sq)
+        (Just (rq :| _), Nothing, CMContact) -> Right $ SomeConn SCContact (ContactConnection cData rq)
+        (Nothing, Nothing, _) -> Right $ SomeConn SCNew (NewConnection cData)
+        _ -> Left SEConnNotFound
       Nothing -> Left SEConnNotFound
 
 getRcvQueuesByConnIds_ :: DB.Connection -> [ConnId] -> IO (Map ConnId (NonEmpty RcvQueue))

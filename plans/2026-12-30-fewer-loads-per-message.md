@@ -36,10 +36,10 @@ base 6b6d6562c against this branch at fa1c84075; allocation of the RTS `-s` outp
 - `getConnWithSndQueues`: the connection data, the send queues,
   and a query whether a receive queue exists, so that the connection type is the type `getConn` returns.
   `sendMessagesB_` uses it.
-- `getRcvConn`: the connection ID of the queue, then the connection data and its queues once;
-  the receive queue returned is the one whose server, port and recipient ID match.
-- `toSomeConn`: the connection of each type from its data and queues,
-  in `getAnyConn_`, `getRcvConn` and `getAnyConns_` (PostgreSQL).
+- `getRcvConn`: the connection ID of the queue, then `getConn`;
+  the receive queue returned is the connection's queue whose server, port and recipient ID match.
+  A receive or contact connection holds only its first queue; for another of its queues, the queue is read as on master.
+- `connRcvQueues` moved from Agent.hs to Store.hs, for `getRcvConn`.
 
 ```mermaid
 flowchart LR
@@ -47,7 +47,7 @@ flowchart LR
     S0["before: getConn<br>connection, receive queues, send queues"] --> S1["after: getConnWithSndQueues<br>connection, a receive queue exists, send queues"]
   end
   subgraph receive["getRcvConn, per message"]
-    R0["before: receive queue<br>then getConn: connection, receive queues, send queues"] --> R1["after: connection ID<br>then connection, receive queues, send queues<br>queue = findQ server, recipient ID"]
+    R0["before: receive queue<br>then getConn: connection, receive queues, send queues"] --> R1["after: connection ID<br>then getConn<br>queue = findQ server, recipient ID<br>or, if not found, the receive queue as before"]
   end
 ```
 
@@ -56,7 +56,7 @@ flowchart LR
 - SQLite store tests, new:
   - `getRcvConn` of a connection with two receive queues, as during rotation, returns each queue with the duplex connection;
     it also passes on master;
-  - `getRcvConn` of a receive connection with two receive queues returns the matching second queue;
+  - `getRcvConn` of a receive connection with two receive queues returns the matching second queue, read as on master;
   - `getConnWithSndQueues` returns each connection type,
     and `SEConnNotFound` for a contact connection with a send queue.
 - Existing: the SQLite store tests and the functional API tests, among them message delivery, batch sends and connection switch.

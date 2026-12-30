@@ -2768,14 +2768,6 @@ deleteConnection' :: AgentClient -> NetworkRequestMode -> ConnId -> AM ()
 deleteConnection' c nm connId = toConnResult connId =<< deleteConnections' c nm [connId]
 {-# INLINE deleteConnection' #-}
 
-connRcvQueues :: Connection' d rq sq -> [rq]
-connRcvQueues = \case
-  DuplexConnection _ rqs _ -> L.toList rqs
-  RcvConnection _ rq -> [rq]
-  ContactConnection _ rq -> [rq]
-  SndConnection _ _ -> []
-  NewConnection _ -> []
-
 -- Unlike deleteConnectionsAsync, this function does not mark connections as deleted in case of deletion failure.
 deleteConnections' :: AgentClient -> NetworkRequestMode -> [ConnId] -> AM (Map ConnId (Either AgentErrorType ()))
 deleteConnections' = deleteConnections_ getConns False False

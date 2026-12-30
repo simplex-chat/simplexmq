@@ -81,6 +81,7 @@ module Simplex.Messaging.Agent.Store
     switchingRQ,
     updatedQs,
     toConnData,
+    connRcvQueues,
     updateConnection,
     connType,
     ratchetSyncAllowed,
@@ -415,6 +416,14 @@ toConnData = \case
   SndConnection cData _ -> cData
   DuplexConnection cData _ _ -> cData
   ContactConnection cData _ -> cData
+
+connRcvQueues :: Connection' d rq sq -> [rq]
+connRcvQueues = \case
+  DuplexConnection _ rqs _ -> L.toList rqs
+  RcvConnection _ rq -> [rq]
+  ContactConnection _ rq -> [rq]
+  SndConnection _ _ -> []
+  NewConnection _ -> []
 
 updateConnection :: ConnData -> Connection' d rq sq -> Connection' d rq sq
 updateConnection cData = \case
