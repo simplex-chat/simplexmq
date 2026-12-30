@@ -22,6 +22,15 @@ Profiled 29 Dec, simplex-chat e34dc95a4b with simplexmq 3c607d362b, profiled CLI
 
 The read of the connection ID that replaces the first read of the receive queue is not profiled.
 
+A/B, 30 Dec, builder box 1: CLI of simplex-chat e34dc95a4b with simplexmq as a local package,
+base 6b6d6562c against this branch at fa1c84075; allocation of the RTS `-s` output,
+100 group messages or 150 direct messages less a run without messages; two rounds.
+
+| Unit | Base, KiB per message | Branch, KiB per message | Difference |
+|---|---:|---:|---:|
+| group message sent to 19 members, without receipts | 23,702 and 23,691 | 22,900 and 22,895 | −802 and −796 KiB, −3.4% |
+| direct message received, with its receipt sent | 2,708 and 2,708 | 2,649 and 2,648 | −59 and −60 KiB, −2.2% |
+
 ## Change
 
 - `getConnWithSndQueues`: the connection data, the send queues,
