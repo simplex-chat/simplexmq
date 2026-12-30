@@ -573,10 +573,6 @@ CREATE INDEX idx_encrypted_rcv_message_hashes_hash ON encrypted_rcv_message_hash
   conn_id,
   hash
 );
-CREATE INDEX idx_snd_messages_rcpt_internal_id ON snd_messages(
-  conn_id,
-  rcpt_internal_id
-);
 CREATE INDEX idx_processed_ratchet_key_hashes_created_at ON processed_ratchet_key_hashes(
   created_at
 );
@@ -690,3 +686,10 @@ BEGIN
   WHERE user_id = (SELECT user_id FROM connections WHERE conn_id = NEW.conn_id)
     AND host = NEW.host AND port = NEW.port;
 END;
+CREATE INDEX idx_snd_messages_rcpt_internal_id ON snd_messages(
+  conn_id,
+  rcpt_internal_id,
+  internal_id,
+  rcpt_status
+)
+WHERE rcpt_internal_id IS NOT NULL;
