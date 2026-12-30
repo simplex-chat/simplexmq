@@ -528,8 +528,9 @@ testGetConnWithSndQueues = do
   it "should get NewConnection" . withStoreTransaction $ \db -> do
     g <- C.newRandom
     Right _ <- createNewConn db g cData1 SCMInvitation
-    getConnWithSndQueues db "conn1"
-      `shouldReturn` Right (SomeConn SCNew (NewConnection cData1))
+    getConnWithSndQueues db "conn1" >>= \case
+      Right (SomeConn SCNew (NewConnection cData)) -> cData `shouldBe` cData1
+      r -> expectationFailure $ "unexpected connection " <> show r
   it "should not get contact connection with snd queue" . withStoreTransaction $ \db -> do
     g <- C.newRandom
     Right _ <- createSndConn db g cData1 sndQueue1
