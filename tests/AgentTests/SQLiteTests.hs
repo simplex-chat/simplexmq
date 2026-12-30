@@ -135,7 +135,11 @@ storeTests = do
           testCreateSndConn
           testCreateSndConnRandomID
           testCreateSndConnDuplicate
-        describe "getRcvConn" testGetRcvConn
+        describe "getRcvConn" $ do
+          testGetRcvConn
+          testGetRcvConnTwoRcvQueues
+          testGetRcvConnTwoRcvQueuesRcvConn
+        describe "getConnWithSndQueues" testGetConnWithSndQueues
         describe "deleteConn" $ do
           testDeleteRcvConn
           testDeleteSndConn
@@ -476,6 +480,63 @@ testGetRcvConn =
     Right (_, rq) <- createRcvConn db g cData1 rcvQueue1 SCMInvitation
     getRcvConn db smpServer recipientId
       `shouldReturn` Right (rq, SomeConn SCRcv (RcvConnection cData1 rq))
+
+testGetRcvConnTwoRcvQueues :: SpecWith DBStore
+testGetRcvConnTwoRcvQueues =
+  it "should get connection and the matching rcv queue of two" . withStoreTransaction $ \db -> do
+    g <- C.newRandom
+    Right (_, rq) <- createRcvConn db g cData1 rcvQueue1 SCMInvitation
+    Right sq <- upgradeRcvConnToDuplex db "conn1" sndQueue1
+    Right rq' <- addConnRcvQueue db "conn1" (rcvQueue1 :: NewRcvQueue) {rcvId = EntityId "5678", sndId = EntityId "6789", primary = False, dbReplaceQueueId = Just 1} SMSubscribe
+    let conn = SomeConn SCDuplex (DuplexConnection cData1 [rq, rq'] [sq])
+    getRcvConn db smpServer1 (EntityId "1234")
+      `shouldReturn` Right (rq, conn)
+    getRcvConn db smpServer1 (EntityId "5678")
+      `shouldReturn` Right (rq', conn)
+
+testGetRcvConnTwoRcvQueuesRcvConn :: SpecWith DBStore
+testGetRcvConnTwoRcvQueuesRcvConn =
+  it "should get RcvConnection and its matching rcv queue other than the first" . withStoreTransaction $ \db -> do
+    g <- C.newRandom
+    Right (_, rq) <- createRcvConn db g cData1 rcvQueue1 SCMInvitation
+    Right _ <- upgradeRcvConnToDuplex db "conn1" sndQueue1
+    Right rq' <- addConnRcvQueue db "conn1" (rcvQueue1 :: NewRcvQueue) {rcvId = EntityId "5678", sndId = EntityId "6789", primary = False, dbReplaceQueueId = Just 1} SMSubscribe
+    DB.execute db "DELETE FROM snd_queues WHERE conn_id = ?" (Only ("conn1" :: ConnId))
+    getRcvConn db smpServer1 (EntityId "5678")
+      `shouldReturn` Right (rq', SomeConn SCRcv (RcvConnection cData1 rq))
+
+testGetConnWithSndQueues :: SpecWith DBStore
+testGetConnWithSndQueues = do
+  it "should get RcvConnection and DuplexConnection with snd queues only" . withStoreTransaction $ \db -> do
+    g <- C.newRandom
+    Right _ <- createRcvConn db g cData1 rcvQueue1 SCMInvitation
+    getConnWithSndQueues db "conn1"
+      `shouldReturn` Right (SomeConn SCRcv (RcvConnection cData1 ()))
+    Right sq <- upgradeRcvConnToDuplex db "conn1" sndQueue1
+    getConnWithSndQueues db "conn1"
+      `shouldReturn` Right (SomeConn SCDuplex (DuplexConnection cData1 [()] [sq]))
+  it "should get SndConnection" . withStoreTransaction $ \db -> do
+    g <- C.newRandom
+    Right (_, sq) <- createSndConn db g cData1 sndQueue1
+    getConnWithSndQueues db "conn1"
+      `shouldReturn` Right (SomeConn SCSnd (SndConnection cData1 sq))
+  it "should get ContactConnection" . withStoreTransaction $ \db -> do
+    g <- C.newRandom
+    Right _ <- createRcvConn db g cData1 rcvQueue1 SCMContact
+    getConnWithSndQueues db "conn1"
+      `shouldReturn` Right (SomeConn SCContact (ContactConnection cData1 ()))
+  it "should get NewConnection" . withStoreTransaction $ \db -> do
+    g <- C.newRandom
+    Right _ <- createNewConn db g cData1 SCMInvitation
+    getConnWithSndQueues db "conn1" >>= \case
+      Right (SomeConn SCNew (NewConnection cData)) -> cData `shouldBe` cData1
+      r -> expectationFailure $ "unexpected connection " <> show r
+  it "should not get contact connection with snd queue" . withStoreTransaction $ \db -> do
+    g <- C.newRandom
+    Right _ <- createSndConn db g cData1 sndQueue1
+    DB.execute db "UPDATE connections SET conn_mode = ? WHERE conn_id = ?" (CMContact, "conn1" :: ConnId)
+    getConnWithSndQueues db "conn1"
+      `shouldReturn` Left SEConnNotFound
 
 testSetConnUserIdNewConn :: SpecWith DBStore
 testSetConnUserIdNewConn =
