@@ -19,14 +19,16 @@ Key pair, encapsulation and decapsulation of bench.c, 100 iterations:
 |---|---|---:|---:|
 | gcc 13.3 | x86-64, Xeon 8375C | 6.7 ms | 1.5 ms |
 | gcc 13.3 | arm64, Neoverse-N2 | 4.4 ms | 1.7 ms |
+| gcc 11.4 | x86-64, Xeon Platinum 8573C | 6.3 ms | 3.4 ms |
+| gcc 11.4 | arm64, CPU part 0xd84 | 4.1–4.2 ms | 1.9 ms |
 | clang 18.1 | x86-64, Xeon 8375C | 2.6 ms | 2.6 ms |
 | clang 11, 12 and 14 | arm64, Neoverse-N2 | 3.1–3.4 ms | 3.1–3.4 ms |
 
-The Android, iOS, macOS and Windows cores are built with clang and keep -O2; the Linux CLI and desktop cores are built with gcc.
+The Android, iOS, macOS and Windows cores are built with clang and keep -O2; the Linux CLI and desktop cores are built with gcc: gcc 11.4 in the Ubuntu 22.04 builds, the AppImage included, and gcc 13.3 in the Ubuntu 24.04 builds.
 
 ## Constant-time checks
 
-libntruprime's tests of the 24 primitives that sntrup761 uses, conventional and with valgrind (branch conditions and memory addresses independent of secrets), pass at -O2 and -O3 with gcc 13.3 and clang 18.1 on x86-64 and with gcc 13.3 and clang 14 on arm64 ([fork run](https://github.com/evgeny-simplex/simplexmq/actions/runs/52601239015) for arm64).
+libntruprime's tests of the 24 primitives that sntrup761 uses, conventional and with valgrind (branch conditions and memory addresses independent of secrets), pass at -O2 and -O3 with gcc 13.3 and clang 18.1 on x86-64 and with gcc 13.3 and clang 14 on arm64 ([fork run](https://github.com/evgeny-simplex/simplexmq/actions/runs/52601239015) for arm64), and with gcc 11.4 in Ubuntu 22.04 on x86-64 and arm64 ([fork run](https://github.com/evgeny-simplex/simplexmq/actions/runs/52663791007)).
 
 ## Test
 
