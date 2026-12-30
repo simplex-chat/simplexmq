@@ -591,9 +591,11 @@ getRcvConn db srv@ProtocolServer {host, port} rcvId = runExceptT $ do
     ExceptT . firstRow fromOnly SEConnNotFound $
       DB.query db "SELECT conn_id FROM rcv_queues WHERE host = ? AND port = ? AND rcv_id = ? AND deleted = 0" (host, port, rcvId)
   conn@(SomeConn _ c) <- ExceptT $ getConn db connId
-  rq <- case findQ (srv, rcvId) =<< L.nonEmpty (connRcvQueues c) of
-    Just rq -> pure rq
-    Nothing ->
+  rq <- case c of
+    DuplexConnection _ rqs _ | Just rq <- findQ (srv, rcvId) rqs -> pure rq
+    RcvConnection _ rq | sameQueue (srv, rcvId) rq -> pure rq
+    ContactConnection _ rq | sameQueue (srv, rcvId) rq -> pure rq
+    _ ->
       ExceptT . firstRow toRcvQueue SEConnNotFound $
         DB.query db (rcvQueueQuery <> " WHERE q.host = ? AND q.port = ? AND q.rcv_id = ? AND q.deleted = 0") (host, port, rcvId)
   pure (rq, conn)

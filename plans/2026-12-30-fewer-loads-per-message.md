@@ -39,7 +39,6 @@ base 6b6d6562c against this branch at fa1c84075; allocation of the RTS `-s` outp
 - `getRcvConn`: the connection ID of the queue, then `getConn`;
   the receive queue returned is the connection's queue whose server, port and recipient ID match.
   A receive or contact connection holds only its first queue; for another of its queues, the queue is read as on master.
-- `connRcvQueues` moved from Agent.hs to Store.hs, for `getRcvConn`.
 
 ```mermaid
 flowchart LR
