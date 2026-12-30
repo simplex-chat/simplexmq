@@ -6,13 +6,13 @@ A process that exits while other threads write to a SQLCipher store can crash: i
 
 ## Decisions
 
-- cabal.project: direct-sqlcipher of evgeny-simplex/direct-sqlcipher at f7d645a4, branch ep/openssl-no-atexit, until its pull request is merged, then the merged commit of simplex-chat/direct-sqlcipher. That commit is master 2330df3d with a constructor that makes the first OpenSSL initialisation with `OPENSSL_INIT_NO_ATEXIT`, so OpenSSL registers no cleanup at exit.
+- cabal.project: direct-sqlcipher at 4cd53db5, simplex-chat/direct-sqlcipher#6 merged: master 2330df3d with a constructor that makes the first OpenSSL initialisation with `OPENSSL_INIT_NO_ATEXIT`, so OpenSSL registers no cleanup at exit, and the amalgamation check of #7.
 - protocol/crypto-registry.md: the pin of direct-sqlcipher.
 - Unchanged: SQLCipher 4.5.2 on SQLite 3.39.2, the code, the bound `direct-sqlcipher ==2.3.*` and the cipher settings.
 
 ```mermaid
 flowchart LR
-  S[simplexmq] --> D[direct-sqlcipher f7d645a4]
+  S[simplexmq] --> D[direct-sqlcipher 4cd53db5]
   D --> C[SQLCipher 4.5.2]
   D --> O[OpenSSL: no cleanup at exit]
 ```

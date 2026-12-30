@@ -161,7 +161,7 @@ Other derivations:
 | [cbits/sha512.c](../cbits/sha512.c) and system OpenSSL `libcrypto` | system | SHA-512 for sntrup761 |
 | `cbits/libbbs` submodule ([simplex-chat/libbbs](https://github.com/simplex-chat/libbbs), branch `simplex`) | `5a51a430` | BBS+ (`bbs_sha256_ciphersuite`), SHA-256, SHAKE256 |
 | `cbits/blst` submodule ([supranational/blst](https://github.com/supranational/blst)) | `db3defd0` | BLS12-381 (C and `build/assembly.S`, `-D__BLST_PORTABLE__`) |
-| direct-sqlcipher | git `f7d645a4` | SQLCipher |
+| direct-sqlcipher | git `4cd53db5` | SQLCipher |
 | `openssl` CLI | system | Server CA and certificate key generation (`createServerX509_`) |
 
 ## xftp-web (TypeScript)
