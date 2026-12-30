@@ -6,9 +6,10 @@ In the cores built with gcc (the Linux CLI and desktop), sntrup761 takes 6.7 ms 
 
 ## Decisions
 
-- The C files of libntruprime, without cbits/sntrup761.c, are in the internal library `ntruprime` with `cc-options: -fwrapv -O3`; the main library depends on it. Cabal passes its own `-O2` before `cc-options`, so `-O3` is the last optimisation option of the C compiler.
+- The C files of libntruprime, without cbits/sntrup761.c, are in the internal library `ntruprime` with `cc-options: -fwrapv`, and `-O3` under `if os(linux)`; the main library depends on it. Cabal passes its own `-O2` before `cc-options`, so `-O3` is the last optimisation option of the C compiler.
+- Cabal's OS of the Android cores is `android`, of the iOS and macOS cores `osx`, of the Windows cores `windows`: these cores keep libntruprime's -O2.
 - cbits/sntrup761.c, which includes the KEM of libntruprime, stays in the main library at -O2, with the include directories it needs.
-- scripts/ci/sntrup761-c.sh reads every stanza that starts with `library`, so the C check of the fixtures compiles the sources of both libraries.
+- scripts/ci/sntrup761-c.sh reads the unconditional fields of every stanza that starts with `library`, so the C check of the fixtures compiles the sources of both libraries at -O2.
 
 ## Measurements
 
@@ -21,7 +22,7 @@ Key pair, encapsulation and decapsulation of bench.c, 100 iterations:
 | clang 18.1 | x86-64, Xeon 8375C | 2.6 ms | 2.6 ms |
 | clang 11, 12 and 14 | arm64, Neoverse-N2 | 3.1–3.4 ms | 3.1–3.4 ms |
 
-The cores of the apps are built with clang, so their time is unchanged.
+The Android, iOS, macOS and Windows cores are built with clang and keep -O2; the Linux CLI and desktop cores are built with gcc.
 
 ## Constant-time checks
 

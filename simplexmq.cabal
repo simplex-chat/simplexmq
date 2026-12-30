@@ -482,7 +482,9 @@ library ntruprime
       cbits/libntruprime/simplex_libntruprime
       cbits/libntruprime/libntruprime-20260717/cryptoint
       cbits/libntruprime/libntruprime-20260717/include-build
-  cc-options: -fwrapv -O3
+  cc-options: -fwrapv
+  if os(linux)
+    cc-options: -O3
   c-sources:
       cbits/libntruprime/simplex_libntruprime/core_inv3sntrup761.c
       cbits/libntruprime/simplex_libntruprime/core_invsntrup761.c

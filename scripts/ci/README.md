@@ -98,8 +98,7 @@ The checks are steps of the ubuntu-24.04 x86-64 entry of build.yml without the P
 
 tests/cbits/sntrup761_fixtures.c is compiled by gcc with `-O2`, the option of the platform, and:
 
-- the unconditional `include-dirs` and `cc-options` of the library stanzas of simplexmq.cabal,
-  so all files are compiled with the `-O3` of the library `ntruprime`;
+- the unconditional `include-dirs` and `cc-options` of the library stanzas of simplexmq.cabal;
 - the unconditional `c-sources` of those stanzas outside the submodules of .gitmodules other than cbits/libntruprime,
   such as cbits/sntrup761.c;
 - OpenSSL's libcrypto, for AES-256 and SHA-512.
