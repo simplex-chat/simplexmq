@@ -38,7 +38,8 @@ base 6b6d6562c against this branch at fa1c84075; allocation of the RTS `-s` outp
   `sendMessagesB_` uses it.
 - `getRcvConn`: the connection ID of the queue, then `getConn`;
   the receive queue returned is the connection's queue whose server, port and recipient ID match.
-  A receive or contact connection holds only its first queue; for another of its queues, the queue is read as on master.
+  A duplex connection holds all its receive queues; a receive or contact connection holds only its first queue,
+  and for another of its queues the queue is read as on master.
 
 ```mermaid
 flowchart LR
@@ -46,7 +47,7 @@ flowchart LR
     S0["before: getConn<br>connection, receive queues, send queues"] --> S1["after: getConnWithSndQueues<br>connection, a receive queue exists, send queues"]
   end
   subgraph receive["getRcvConn, per message"]
-    R0["before: receive queue<br>then getConn: connection, receive queues, send queues"] --> R1["after: connection ID<br>then getConn<br>queue = findQ server, recipient ID<br>or, if not found, the receive queue as before"]
+    R0["before: receive queue<br>then getConn: connection, receive queues, send queues"] --> R1["after: connection ID<br>then getConn<br>queue of the connection by server, recipient ID<br>receive or contact connection, another queue: read as before"]
   end
 ```
 

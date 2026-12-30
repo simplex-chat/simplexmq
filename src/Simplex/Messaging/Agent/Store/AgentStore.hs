@@ -592,13 +592,17 @@ getRcvConn db srv@ProtocolServer {host, port} rcvId = runExceptT $ do
       DB.query db "SELECT conn_id FROM rcv_queues WHERE host = ? AND port = ? AND rcv_id = ? AND deleted = 0" (host, port, rcvId)
   conn@(SomeConn _ c) <- ExceptT $ getConn db connId
   rq <- case c of
-    DuplexConnection _ rqs _ | Just rq <- findQ (srv, rcvId) rqs -> pure rq
-    RcvConnection _ rq | sameQueue (srv, rcvId) rq -> pure rq
-    ContactConnection _ rq | sameQueue (srv, rcvId) rq -> pure rq
-    _ ->
-      ExceptT . firstRow toRcvQueue SEConnNotFound $
-        DB.query db (rcvQueueQuery <> " WHERE q.host = ? AND q.port = ? AND q.rcv_id = ? AND q.deleted = 0") (host, port, rcvId)
+    DuplexConnection _ rqs _ -> maybe (throwE SEConnNotFound) pure $ findQ (srv, rcvId) rqs
+    RcvConnection _ rq -> queueOrRead rq
+    ContactConnection _ rq -> queueOrRead rq
+    _ -> throwE SEConnNotFound
   pure (rq, conn)
+  where
+    queueOrRead rq
+      | sameQueue (srv, rcvId) rq = pure rq
+      | otherwise =
+          ExceptT . firstRow toRcvQueue SEConnNotFound $
+            DB.query db (rcvQueueQuery <> " WHERE q.host = ? AND q.port = ? AND q.rcv_id = ? AND q.deleted = 0") (host, port, rcvId)
 
 -- | Deletes connection, optionally checking for pending snd message deliveries; returns connection id if it was deleted
 deleteConn :: DB.Connection -> Maybe NominalDiffTime -> ConnId -> IO (Maybe ConnId)
