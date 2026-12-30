@@ -592,7 +592,7 @@ getRcvConn db srv@ProtocolServer {host, port} rcvId = runExceptT $ do
       DB.query db "SELECT conn_id FROM rcv_queues WHERE host = ? AND port = ? AND rcv_id = ? AND deleted = 0" (host, port, rcvId)
   (cData, cMode) <- maybe (throwE SEConnNotFound) pure =<< liftIO (getConnData False False db connId)
   rQ <- liftIO $ getRcvQueuesByConnId_ db connId
-  rq <- maybe (throwE SEConnNotFound) pure $ findQ (srv, rcvId) =<< rQ
+  rq <- maybe (throwE $ SEInternal "getRcvConn: rcv queue not in its connection") pure $ findQ (srv, rcvId) =<< rQ
   sQ <- liftIO $ getSndQueuesByConnId_ db connId
   (rq,) <$> except (toSomeConn cData cMode rQ sQ)
 
