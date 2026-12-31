@@ -1990,15 +1990,15 @@ sendMessagesB_ c reqs connIds = withConnLocks c connIds "sendMessages" $ do
   void $ withStoreBatch' c $ \db -> map (\connId -> setConnPQSupport db connId PQSupportOn) $ S.toList toEnable
   enqueueMessagesB c reqs''
   where
-    getConn_ :: DB.Connection -> TVar (Maybe (Either AgentErrorType SomeConn)) -> MsgReq -> IO (MsgReq, Either AgentErrorType SomeConn)
+    getConn_ :: DB.Connection -> TVar (Maybe (Either AgentErrorType (SomeConn' () SndQueue))) -> MsgReq -> IO (MsgReq, Either AgentErrorType (SomeConn' () SndQueue))
     getConn_ db prev req@(connId, _, _, _) =
       (req,)
         <$> if SB.null connId
           then fromMaybe (Left $ INTERNAL "sendMessagesB_: empty prev connId") <$> readTVarIO prev
           else do
-            conn <- first storeError <$> getConn db connId
+            conn <- first storeError <$> getConnWithSndQueues db connId
             conn <$ atomically (writeTVar prev $ Just conn)
-    prepareConn :: Set ConnId -> Either AgentErrorType (MsgReq, Either AgentErrorType SomeConn) -> (Set ConnId, Either AgentErrorType (Either AgentErrorType (ConnData, NonEmpty SndQueue), Maybe PQEncryption, MsgFlags, ValueOrRef AMessage))
+    prepareConn :: Set ConnId -> Either AgentErrorType (MsgReq, Either AgentErrorType (SomeConn' () SndQueue)) -> (Set ConnId, Either AgentErrorType (Either AgentErrorType (ConnData, NonEmpty SndQueue), Maybe PQEncryption, MsgFlags, ValueOrRef AMessage))
     prepareConn s (Left e) = (s, Left e)
     prepareConn s (Right ((_, pqEnc, msgFlags, msgOrRef), conn_)) = case conn_ of
       Right (SomeConn cType conn) -> case conn of

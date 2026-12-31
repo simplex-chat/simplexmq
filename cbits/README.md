@@ -88,9 +88,11 @@ The cryptoint headers contain inline assembly for x86-64, aarch64 and 32-bit Arm
 The 32-bit Arm branch is used when `__ARM_ARCH` is 6 or more and the code is not Thumb code (`crypto_int16.h`, line 56).
 The armeabi-v7a core library of the Android app is compiled as Arm code.
 
-The `cc-options` of the library include `-fwrapv`, the option of the libntruprime code in its own build
+The implementation files, without the KEM, are compiled in the internal library `ntruprime` of simplexmq.cabal,
+with `-O3` on Linux, where the cores are built with gcc: gcc vectorises their loops only at -O3.
+The `cc-options` of both libraries include `-fwrapv`, the option of the libntruprime code in its own build
 (`compilers/default` of the release).
-They are passed to all C code of the library, blst, libbbs and libsecp256k1 included:
+In the main library, they are passed to all C code, sntrup761.c, blst, libbbs and libsecp256k1 included:
 with `-fwrapv`, signed integer overflow wraps around in two's complement.
 
 ### Verification of the release
@@ -102,8 +104,9 @@ libntruprime's own build and tests, and the comparison of the generated files wi
 ## Checks and updates
 
 The submodule is checked in CI of simplex-chat/libntruprime (its README.md, section "Checks").
-In this repository, the code compiled as in simplexmq.cabal is checked by the sntrup761 tests
-and by the C fixture steps on x86-64, i686 and armv7 (CI guide, section "sntrup761 fixtures in C").
+In this repository, the code compiled as in simplexmq.cabal is checked by the sntrup761 tests,
+and the code compiled with the options of simplexmq.cabal for all systems, without the `-O3` of Linux,
+by the C fixture steps on x86-64, i686 and armv7 (CI guide, section "sntrup761 fixtures in C").
 
 To move to another release:
 
