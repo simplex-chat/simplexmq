@@ -302,7 +302,14 @@ startTCPServer started host port = withSocketsDo $ resolve >>= listenFirstSuppor
 listenFirstSupported :: [AddrInfo] -> IO Socket
 listenFirstSupported = \case
   [] -> fail "no TCP address"
-  addr : _ -> open addr
+  addr : as ->
+    tryIOError (open addr) >>= \case
+      Right sock -> pure sock
+      Left e
+        | not (null as) && unsupportedFamily -> listenFirstSupported as
+        | otherwise -> E.throwIO e
+        where
+          unsupportedFamily = maybe False ((== eAFNOSUPPORT) . Errno) (ioe_errno e)
   where
     open addr = do
       sock <- socket (addrFamily addr) (addrSocketType addr) (addrProtocol addr)
