@@ -115,6 +115,7 @@ main = do
             describe "SMP syntax" $ serverSyntaxTests (transport @TLS)
             describe "Web credentials" webCredentialTests
             describe "TLS key exchange" tlsKeyExchangeTests
+            describe "TCP listener" tcpListenerTests
             before (pure (transport @TLS, ASType SQSMemory SMSMemory)) serverTests
           -- xdescribe "SMP server via WebSockets" $ do
           --   describe "SMP syntax" $ serverSyntaxTests (transport @WS)

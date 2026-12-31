@@ -28,6 +28,7 @@ module Simplex.Messaging.Transport.Server
     runTransportServerSocket,
     runLocalTCPServer,
     startTCPServer,
+    listenFirstSupported,
     loadServerCredential,
     loadCredential,
     newReloadableCredential,
@@ -45,7 +46,6 @@ module Simplex.Messaging.Transport.Server
   )
 where
 
-import Control.Applicative ((<|>))
 import Control.Logger.Simple
 import Control.Monad
 import qualified Crypto.PubKey.ECC.Prim as ECC
@@ -59,7 +59,7 @@ import Data.Default (def)
 import Data.IntMap.Strict (IntMap)
 import qualified Data.IntMap.Strict as IM
 import Data.List (find)
-import Data.Maybe (fromJust, fromMaybe, maybeToList)
+import Data.Maybe (fromMaybe, maybeToList)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.X509 as X
@@ -288,15 +288,22 @@ closeServer started clients sock = do
   void . atomically $ tryPutTMVar started False
 
 startTCPServer :: TMVar Bool -> Maybe HostName -> ServiceName -> IO Socket
-startTCPServer started host port = withSocketsDo $ resolve >>= open >>= setStarted
+startTCPServer started host port = withSocketsDo $ resolve >>= listenFirstSupported >>= setStarted
   where
     resolve =
       let hints = defaultHints {addrFlags = [AI_PASSIVE], addrSocketType = Stream}
        in select <$> getAddrInfo (Just hints) host (Just port)
-    select :: [AddrInfo] -> AddrInfo
-    select as = fromJust $ family AF_INET6 <|> family AF_INET
+    select :: [AddrInfo] -> [AddrInfo]
+    select as = family AF_INET6 <> family AF_INET
       where
-        family f = find ((== f) . addrFamily) as
+        family f = filter ((== f) . addrFamily) as
+    setStarted sock = atomically (tryPutTMVar started True) >> pure sock
+
+listenFirstSupported :: [AddrInfo] -> IO Socket
+listenFirstSupported = \case
+  [] -> fail "no TCP address"
+  addr : _ -> open addr
+  where
     open addr = do
       sock <- socket (addrFamily addr) (addrSocketType addr) (addrProtocol addr)
       setSocketOption sock ReuseAddr 1
@@ -305,7 +312,6 @@ startTCPServer started host port = withSocketsDo $ resolve >>= open >>= setStart
       bind sock $ addrAddress addr
       listen sock 1024
       pure sock
-    setStarted sock = atomically (tryPutTMVar started True) >> pure sock
 
 loadServerCredential :: ServerCredentials -> IO T.Credential
 loadServerCredential creds =
