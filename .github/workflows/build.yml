@@ -399,6 +399,7 @@ jobs:
         shell: bash
         run: |
           docker exec ${{ job.services.postgres.id }} psql -U postgres -c "ALTER SYSTEM SET max_connections = 500"
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -c "ALTER SYSTEM SET fsync = off"
           docker restart ${{ job.services.postgres.id }}
           timeout 60 sh -c 'until docker exec ${{ job.services.postgres.id }} pg_isready -U postgres; do sleep 1; done'
 
