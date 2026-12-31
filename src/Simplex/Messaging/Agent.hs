@@ -2631,24 +2631,27 @@ ackMessage' c cmdId_ connId msgId rcptInfo_ = withConnLockNotify c connId "ackMe
   SomeConn _ conn <- withStore c (`getConn` connId)
   case conn of
     DuplexConnection {} -> ack $ sendRcpt conn
-    RcvConnection {} -> ack $ pure ()
+    RcvConnection {} -> ack $ pure Nothing
     SndConnection {} -> throwE $ CONN SIMPLEX "ackMessage"
     ContactConnection {} -> throwE $ CMD PROHIBITED "ackMessage: ContactConnection"
     NewConnection _ -> throwE $ CMD PROHIBITED "ackMessage: NewConnection"
   where
-    ack :: AM () -> AM (Maybe ATransmission)
+    ack :: AM (Maybe InternalId) -> AM (Maybe ATransmission)
     ack afterAck =
       -- the stored message was delivered via a specific queue, the rest failed to decrypt and were already acknowledged
       withStore' c (\db -> setMsgUserAck db connId $ InternalId msgId) >>= \case
         Right (rq, srvMsgId) -> do
           t_ <- ackQueueMessage c rq srvMsgId
-          afterAck
-          t_ <$ del
-        Left (SEMsgNotFound _) -> Nothing <$ del
+          deliveredSndMsgId_ <- afterAck
+          t_ <$ del deliveredSndMsgId_
+        Left (SEMsgNotFound _) -> Nothing <$ del Nothing
         Left e -> throwE $ storeError e
-    del :: AM ()
-    del = withStore' c $ \db -> deleteMsg db connId (InternalId msgId) >> mapM_ (deleteCommand db) cmdId_
-    sendRcpt :: Connection 'CDuplex -> AM ()
+    del :: Maybe InternalId -> AM ()
+    del deliveredSndMsgId_ = withStore' c $ \db -> do
+      mapM_ (deleteDeliveredSndMsg db connId) deliveredSndMsgId_
+      deleteMsg db connId (InternalId msgId)
+      mapM_ (deleteCommand db) cmdId_
+    sendRcpt :: Connection 'CDuplex -> AM (Maybe InternalId)
     sendRcpt (DuplexConnection cData _ sqs) = do
       msg@RcvMsg {msgType, msgReceipt} <- withStore c $ \db -> getRcvMsg db connId $ InternalId msgId
       case rcptInfo_ of
@@ -2656,12 +2659,11 @@ ackMessage' c cmdId_ connId msgId rcptInfo_ = withConnLockNotify c connId "ackMe
           unless (msgType == AM_A_MSG_) . throwE $ CMD PROHIBITED "ackMessage: receipt not allowed"
           let RcvMsg {msgMeta = MsgMeta {sndMsgId}, internalHash} = msg
               rcpt = A_RCVD [AMessageReceipt {agentMsgId = sndMsgId, msgHash = internalHash, rcptInfo}]
-          void $ enqueueMessages c cData sqs SMP.MsgFlags {notification = False} rcpt
-        Nothing -> case (msgType, msgReceipt) of
+          Nothing <$ enqueueMessages c cData sqs SMP.MsgFlags {notification = False} rcpt
+        Nothing -> pure $ case (msgType, msgReceipt) of
           -- only remove sent message if receipt hash was Ok, both to debug and for future redundancy
-          (AM_A_RCVD_, Just MsgReceipt {agentMsgId = sndMsgId, msgRcptStatus = MROk}) ->
-            withStore' c $ \db -> deleteDeliveredSndMsg db connId $ InternalId sndMsgId
-          _ -> pure ()
+          (AM_A_RCVD_, Just MsgReceipt {agentMsgId = sndMsgId, msgRcptStatus = MROk}) -> Just $ InternalId sndMsgId
+          _ -> Nothing
 
 getConnectionQueueInfo' :: AgentClient -> NetworkRequestMode -> ConnId -> AM ServerQueueInfo
 getConnectionQueueInfo' c nm connId = do

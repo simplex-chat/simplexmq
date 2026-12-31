@@ -717,6 +717,7 @@ functionalAPITests ps = do
     it "should deliver receipt again after client restart before its status is saved" $ testDuplicateReceipt ps True False
     it "should deliver receipt again after client restart when a message was sent after it" $ testDuplicateReceipt ps False True
     it "should delete sent message after its receipt is acknowledged" $ withSmpServer ps testReceiptDeletesSentMessage
+    it "should keep sent message when the acknowledgement of its receipt fails" $ withSmpServer ps testReceiptAckFailureKeepsSentMessage
     it "should accept and delete receipt for deleted sent message" $ withSmpServer ps testReceiptForDeletedSentMessage
     it "send delivery receipts concurrently with messages" $ testDeliveryReceiptsConcurrent ps
   describe "Connections with apps of earlier versions" $ do
@@ -4903,6 +4904,34 @@ testReceiptDeletesSentMessage =
     get a =##> \case ("", c, Rcvd 2) -> c == bId; _ -> False
     ackMessage a bId 3 Nothing
     liftIO $ sndMessages a >>= (`shouldNotContain` [(bId, 2)])
+
+testReceiptAckFailureKeepsSentMessage :: (HasCallStack, HasTestEnv) => IO ()
+testReceiptAckFailureKeepsSentMessage =
+  withAgentClients2 $ \a b -> runRight_ $ do
+    (aId, bId) <- makeConnection a b
+    2 <- sendMessage a bId SMP.noMsgFlags "hello"
+    get a ##> ("", bId, SENT 2)
+    liftIO $ waitDeleted (sndDeliveries a) (bId, 2)
+    get b =##> \case ("", c, Msg "hello") -> c == aId; _ -> False
+    ackMessage b aId 2 $ Just ""
+    get a =##> \case ("", c, Rcvd 2) -> c == bId; _ -> False
+    liftIO $ withTransaction (store $ agentEnv a) $ \db -> mapM_ (DB.execute_ db) failReceiptDeletion
+    Left _ <- tryError $ ackMessage a bId 3 Nothing
+    liftIO $ sndMessages a >>= (`shouldContain` [(bId, 2)])
+    liftIO $ withTransaction (store $ agentEnv a) $ \db -> mapM_ (DB.execute_ db) allowReceiptDeletion
+    ackMessage a bId 3 Nothing
+    liftIO $ sndMessages a >>= (`shouldNotContain` [(bId, 2)])
+  where
+#if defined(dbPostgres)
+    failReceiptDeletion =
+      [ "CREATE FUNCTION fail_receipt_deletion() RETURNS trigger AS $$ BEGIN IF OLD.internal_id = 3 THEN RAISE EXCEPTION 'receipt deletion'; END IF; RETURN OLD; END $$ LANGUAGE plpgsql",
+        "CREATE TRIGGER fail_receipt_deletion BEFORE DELETE ON messages FOR EACH ROW EXECUTE FUNCTION fail_receipt_deletion()"
+      ]
+    allowReceiptDeletion = ["DROP TRIGGER fail_receipt_deletion ON messages", "DROP FUNCTION fail_receipt_deletion()"]
+#else
+    failReceiptDeletion = ["CREATE TRIGGER fail_receipt_deletion BEFORE DELETE ON messages WHEN OLD.internal_id = 3 BEGIN SELECT RAISE(ABORT, 'receipt deletion'); END"]
+    allowReceiptDeletion = ["DROP TRIGGER fail_receipt_deletion"]
+#endif
 
 testReceiptForDeletedSentMessage :: (HasCallStack, HasTestEnv) => IO ()
 testReceiptForDeletedSentMessage =
