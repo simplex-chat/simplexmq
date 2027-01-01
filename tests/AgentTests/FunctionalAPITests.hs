@@ -4916,7 +4916,8 @@ testReceiptAckFailureKeepsSentMessage =
     ackMessage b aId 2 $ Just ""
     get a =##> \case ("", c, Rcvd 2) -> c == bId; _ -> False
     liftIO $ withTransaction (store $ agentEnv a) failReceiptDeletion
-    Left _ <- tryError $ ackMessage a bId 3 Nothing
+    ackMessageAsync a "" bId 3 Nothing
+    get a =##> \case ("", c, ERR (A.INTERNAL e)) -> c == bId && "receipt deletion" `isInfixOf` e; _ -> False
     liftIO $ sndMessages a >>= (`shouldContain` [(bId, 2)])
     liftIO $ withTransaction (store $ agentEnv a) allowReceiptDeletion
     ackMessage a bId 3 Nothing
