@@ -2630,19 +2630,19 @@ ackMessage' :: AgentClient -> Maybe AsyncCmdId -> ConnId -> AgentMsgId -> Maybe 
 ackMessage' c cmdId_ connId msgId rcptInfo_ = withConnLockNotify c connId "ackMessage" $ do
   SomeConn _ conn <- withStore c (`getConn` connId)
   case conn of
-    DuplexConnection {} -> ack $ sendRcpt conn
-    RcvConnection {} -> ack $ pure Nothing
+    DuplexConnection {} -> ack $ Just conn
+    RcvConnection {} -> ack Nothing
     SndConnection {} -> throwE $ CONN SIMPLEX "ackMessage"
     ContactConnection {} -> throwE $ CMD PROHIBITED "ackMessage: ContactConnection"
     NewConnection _ -> throwE $ CMD PROHIBITED "ackMessage: NewConnection"
   where
-    ack :: AM (Maybe InternalId) -> AM (Maybe ATransmission)
-    ack afterAck =
+    ack :: Maybe (Connection 'CDuplex) -> AM (Maybe ATransmission)
+    ack duplexConn_ =
       -- the stored message was delivered via a specific queue, the rest failed to decrypt and were already acknowledged
       withStore' c (\db -> setMsgUserAck db connId $ InternalId msgId) >>= \case
         Right (rq, srvMsgId) -> do
           t_ <- ackQueueMessage c rq srvMsgId
-          deliveredSndMsgId_ <- afterAck
+          deliveredSndMsgId_ <- maybe (pure Nothing) processRcpt duplexConn_
           t_ <$ del deliveredSndMsgId_
         Left (SEMsgNotFound _) -> Nothing <$ del Nothing
         Left e -> throwE $ storeError e
@@ -2651,8 +2651,8 @@ ackMessage' c cmdId_ connId msgId rcptInfo_ = withConnLockNotify c connId "ackMe
       mapM_ (deleteDeliveredSndMsg db connId) deliveredSndMsgId_
       deleteMsg db connId (InternalId msgId)
       mapM_ (deleteCommand db) cmdId_
-    sendRcpt :: Connection 'CDuplex -> AM (Maybe InternalId)
-    sendRcpt (DuplexConnection cData _ sqs) = do
+    processRcpt :: Connection 'CDuplex -> AM (Maybe InternalId)
+    processRcpt (DuplexConnection cData _ sqs) = do
       msg@RcvMsg {msgType, msgReceipt} <- withStore c $ \db -> getRcvMsg db connId $ InternalId msgId
       case rcptInfo_ of
         Just rcptInfo -> do
