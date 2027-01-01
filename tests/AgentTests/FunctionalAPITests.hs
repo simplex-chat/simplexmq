@@ -4915,22 +4915,23 @@ testReceiptAckFailureKeepsSentMessage =
     get b =##> \case ("", c, Msg "hello") -> c == aId; _ -> False
     ackMessage b aId 2 $ Just ""
     get a =##> \case ("", c, Rcvd 2) -> c == bId; _ -> False
-    liftIO $ withTransaction (store $ agentEnv a) $ \db -> mapM_ (DB.execute_ db) failReceiptDeletion
+    liftIO $ withTransaction (store $ agentEnv a) failReceiptDeletion
     Left _ <- tryError $ ackMessage a bId 3 Nothing
     liftIO $ sndMessages a >>= (`shouldContain` [(bId, 2)])
-    liftIO $ withTransaction (store $ agentEnv a) $ \db -> mapM_ (DB.execute_ db) allowReceiptDeletion
+    liftIO $ withTransaction (store $ agentEnv a) allowReceiptDeletion
     ackMessage a bId 3 Nothing
     liftIO $ sndMessages a >>= (`shouldNotContain` [(bId, 2)])
   where
 #if defined(dbPostgres)
-    failReceiptDeletion =
-      [ "CREATE FUNCTION fail_receipt_deletion() RETURNS trigger AS $$ BEGIN IF OLD.internal_id = 3 THEN RAISE EXCEPTION 'receipt deletion'; END IF; RETURN OLD; END $$ LANGUAGE plpgsql",
-        "CREATE TRIGGER fail_receipt_deletion BEFORE DELETE ON messages FOR EACH ROW EXECUTE FUNCTION fail_receipt_deletion()"
-      ]
-    allowReceiptDeletion = ["DROP TRIGGER fail_receipt_deletion ON messages", "DROP FUNCTION fail_receipt_deletion()"]
+    failReceiptDeletion db = do
+      DB.execute_ db "CREATE FUNCTION fail_receipt_deletion() RETURNS trigger AS $$ BEGIN IF OLD.internal_id = 3 THEN RAISE EXCEPTION 'receipt deletion'; END IF; RETURN OLD; END $$ LANGUAGE plpgsql"
+      DB.execute_ db "CREATE TRIGGER fail_receipt_deletion BEFORE DELETE ON messages FOR EACH ROW EXECUTE FUNCTION fail_receipt_deletion()"
+    allowReceiptDeletion db = do
+      DB.execute_ db "DROP TRIGGER fail_receipt_deletion ON messages"
+      DB.execute_ db "DROP FUNCTION fail_receipt_deletion()"
 #else
-    failReceiptDeletion = ["CREATE TRIGGER fail_receipt_deletion BEFORE DELETE ON messages WHEN OLD.internal_id = 3 BEGIN SELECT RAISE(ABORT, 'receipt deletion'); END"]
-    allowReceiptDeletion = ["DROP TRIGGER fail_receipt_deletion"]
+    failReceiptDeletion db = DB.execute_ db "CREATE TRIGGER fail_receipt_deletion BEFORE DELETE ON messages WHEN OLD.internal_id = 3 BEGIN SELECT RAISE(ABORT, 'receipt deletion'); END"
+    allowReceiptDeletion db = DB.execute_ db "DROP TRIGGER fail_receipt_deletion"
 #endif
 
 testReceiptForDeletedSentMessage :: (HasCallStack, HasTestEnv) => IO ()
