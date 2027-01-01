@@ -66,6 +66,7 @@ module AgentTests.FunctionalAPITests
 #if defined(dbPostgres)
     workItemReadTests,
     connectionDeletionTests,
+    schemaFromDumpTests,
 #endif
   )
 where
@@ -155,6 +156,7 @@ import Simplex.Messaging.Agent.Store.Entity (DBEntityId' (..))
 import Simplex.Messaging.Agent.Store.Postgres.Migrations.App (appMigrations)
 import qualified Simplex.Messaging.Agent.Store.Shared as Shared
 import Simplex.Messaging.Notifications.Types (NtfAgentSubStatus (NASNew), NtfSubAction (NSANtf, NSASMP), NtfSubNTFAction (NSACreate), NtfSubSMPAction (NSASmpKey), newNtfSubscription)
+import System.Process (readProcess)
 #endif
 #if defined(dbPostgres) || defined(dbServerPostgres)
 import qualified Database.PostgreSQL.Simple as PSQL
@@ -5359,6 +5361,29 @@ connectionDeletionTests =
         pure (delivery, deletion)
       wait delivery `shouldReturn` ()
       wait deletion `shouldReturn` Just connId
+
+schemaFromDumpTests :: Spec
+schemaFromDumpTests =
+  it "should create the schema and the data of the migrations" $ do
+    let migrated = testSchemaName "migrated_schema"
+        fromDump = testSchemaName "dump_schema"
+    Right st <- createAgentStore DBOpts {connstr = testDBConnstr, schema = B.pack migrated, poolSize = 1, createSchema = True} $ MigrationConfig MCError Nothing
+    insertUser st
+    closeDBStore st
+    createSchemaFromDump fromDump
+    bracket (PSQL.connectPostgreSQL testDBConnstr) PSQL.close $ \db -> do
+      migratedContents <- schemaContents db migrated
+      schemaContents db fromDump `shouldReturn` migratedContents
+  where
+    schemaContents :: PSQL.Connection -> String -> IO (String, [(String, Maybe T.Text)])
+    schemaContents db schema = do
+      ddl <- readProcess "pg_dump" [B.unpack testDBConnstr, "--schema", schema, "--schema-only", "--no-owner", "--no-privileges", "--no-acl", "--no-subscriptions", "--no-tablespaces"] ""
+      tables <- PSQL.query db "SELECT table_name::text FROM information_schema.tables WHERE table_schema = ? AND table_type = 'BASE TABLE' ORDER BY table_name" (Only schema)
+      rows <- forM tables $ \(Only table) -> do
+        [Only r] <- PSQL.query db (fromString $ "SELECT jsonb_agg(to_jsonb(r) - ARRAY(SELECT column_name::text FROM information_schema.columns WHERE table_schema = ? AND table_name = ? AND data_type LIKE 'timestamp%') ORDER BY to_jsonb(r)::text)::text FROM " <> schema <> "." <> table <> " r") (schema, table)
+        pure (table, r)
+      pure (unlines . filter statement . lines . T.unpack . T.replace (T.pack schema) "schema" $ T.pack ddl, rows)
+    statement l = not ("--" `isPrefixOf` l || "\\restrict" `isPrefixOf` l || "\\unrestrict" `isPrefixOf` l)
 #endif
 
 testClientServiceConnection :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
@@ -5760,7 +5785,7 @@ createStore schema = do
       DBOpts
         { connstr = testDBConnstr,
           schema = B.pack schema,
-          poolSize = 4,
+          poolSize = 6,
           createSchema = True
         }
 

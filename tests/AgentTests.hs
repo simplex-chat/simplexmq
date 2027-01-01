@@ -20,7 +20,7 @@ import Simplex.Messaging.Transport (ASrvTransport)
 import Test.Hspec hiding (fit, it)
 
 #if defined(dbPostgres)
-import AgentTests.FunctionalAPITests (connectionDeletionTests, workItemReadTests)
+import AgentTests.FunctionalAPITests (connectionDeletionTests, schemaFromDumpTests, workItemReadTests)
 #else
 import AgentTests.SQLiteTests (storeTests)
 #endif
@@ -39,6 +39,7 @@ agentCoreTests = do
 #if defined(dbPostgres)
   describe "Work item reads" workItemReadTests
   describe "Connection deletion" connectionDeletionTests
+  describe "Schema from the dump" schemaFromDumpTests
 #endif
 
 agentTests :: (ASrvTransport, AStoreType) -> Spec

@@ -443,6 +443,11 @@ jobs:
         env: *test-env
         run: scripts/ci/run-tests.sh ./simplexmq-test-client-postgres
 
+      - name: Show RAM disk use
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: df -h /dev/shm
+
       - name: Check generated files
         if: ${{ !cancelled() }}
         shell: bash
