@@ -28,7 +28,7 @@ module Simplex.Messaging.Transport.Server
     runTransportServerSocket,
     runLocalTCPServer,
     startTCPServer,
-    listenFirstSupported,
+    familySupported,
     loadServerCredential,
     loadCredential,
     newReloadableCredential,
@@ -46,6 +46,7 @@ module Simplex.Messaging.Transport.Server
   )
 where
 
+import Control.Applicative ((<|>))
 import Control.Logger.Simple
 import Control.Monad
 import qualified Crypto.PubKey.ECC.Prim as ECC
@@ -59,7 +60,7 @@ import Data.Default (def)
 import Data.IntMap.Strict (IntMap)
 import qualified Data.IntMap.Strict as IM
 import Data.List (find)
-import Data.Maybe (fromMaybe, maybeToList)
+import Data.Maybe (fromJust, fromMaybe, maybeToList)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.X509 as X
@@ -73,7 +74,7 @@ import qualified Network.TLS as T
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Transport
 import Simplex.Messaging.Transport.Shared
-import Simplex.Messaging.Util (catchAll_, labelMyThread, stateTVar', tshow, unlessM)
+import Simplex.Messaging.Util (catchAll_, ifM, labelMyThread, stateTVar', tshow, unlessM)
 import System.Exit (exitFailure)
 import System.IO.Error (tryIOError)
 import System.Mem.Weak (Weak, deRefWeak)
@@ -288,29 +289,17 @@ closeServer started clients sock = do
   void . atomically $ tryPutTMVar started False
 
 startTCPServer :: TMVar Bool -> Maybe HostName -> ServiceName -> IO Socket
-startTCPServer started host port = withSocketsDo $ resolve >>= listenFirstSupported >>= setStarted
+startTCPServer started host port = withSocketsDo $ resolve >>= open >>= setStarted
   where
     resolve =
       let hints = defaultHints {addrFlags = [AI_PASSIVE], addrSocketType = Stream}
-       in select <$> getAddrInfo (Just hints) host (Just port)
-    select :: [AddrInfo] -> [AddrInfo]
-    select as = family AF_INET6 <> family AF_INET
+       in select =<< getAddrInfo (Just hints) host (Just port)
+    select :: [AddrInfo] -> IO AddrInfo
+    select as = case (family AF_INET6, family AF_INET) of
+      (Just a6, Just a4) -> ifM (familySupported a6) (pure a6) (pure a4)
+      (a6, a4) -> pure . fromJust $ a6 <|> a4
       where
-        family f = filter ((== f) . addrFamily) as
-    setStarted sock = atomically (tryPutTMVar started True) >> pure sock
-
-listenFirstSupported :: [AddrInfo] -> IO Socket
-listenFirstSupported = \case
-  [] -> fail "no TCP address"
-  addr : as ->
-    tryIOError (open addr) >>= \case
-      Right sock -> pure sock
-      Left e
-        | not (null as) && unsupportedFamily -> listenFirstSupported as
-        | otherwise -> E.throwIO e
-        where
-          unsupportedFamily = maybe False ((== eAFNOSUPPORT) . Errno) (ioe_errno e)
-  where
+        family f = find ((== f) . addrFamily) as
     open addr = do
       sock <- socket (addrFamily addr) (addrSocketType addr) (addrProtocol addr)
       setSocketOption sock ReuseAddr 1
@@ -319,6 +308,17 @@ listenFirstSupported = \case
       bind sock $ addrAddress addr
       listen sock 1024
       pure sock
+    setStarted sock = atomically (tryPutTMVar started True) >> pure sock
+
+familySupported :: AddrInfo -> IO Bool
+familySupported addr =
+  tryIOError (socket (addrFamily addr) (addrSocketType addr) (addrProtocol addr)) >>= \case
+    Right sock -> True <$ close sock
+    Left e
+      | unsupportedFamily -> pure False
+      | otherwise -> E.throwIO e
+      where
+        unsupportedFamily = maybe False ((== eAFNOSUPPORT) . Errno) (ioe_errno e)
 
 loadServerCredential :: ServerCredentials -> IO T.Credential
 loadServerCredential creds =

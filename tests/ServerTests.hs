@@ -21,7 +21,7 @@ module ServerTests where
 import Control.Concurrent (ThreadId, killThread, threadDelay)
 import Control.Concurrent.Async (concurrently_)
 import Control.Concurrent.STM
-import Control.Exception (SomeException, bracket, finally, throwIO, try)
+import Control.Exception (SomeException, finally, throwIO, try)
 import Control.Monad
 import Control.Monad.IO.Class
 import qualified Crypto.PubKey.ECC.Types as ECC
@@ -61,11 +61,10 @@ import Simplex.Messaging.Server.Stats (PeriodStatsData (..), ServerStatsData (..
 import Simplex.Messaging.Transport
 import Simplex.Messaging.Transport.Client (TransportClientConfig (..), defaultTransportClientConfig, runTLSTransportClient, runTransportClient)
 import Simplex.Messaging.Transport.Credentials
-import Simplex.Messaging.Transport.Server (CredentialError (..), ReloadDecision (..), ServerCredentials (..), TLSServerCredential (..), TransportServerConfig (..), acceptCredential, checkKeyPair, checkLoadedCredential, listenFirstSupported, loadCredential, loadFileFingerprint, loadServerCredential, mkTransportServerConfig, newReloadableCredential, newSocketState, runTransportServerState_)
+import Simplex.Messaging.Transport.Server (CredentialError (..), ReloadDecision (..), ServerCredentials (..), TLSServerCredential (..), TransportServerConfig (..), acceptCredential, checkKeyPair, checkLoadedCredential, familySupported, loadCredential, loadFileFingerprint, loadServerCredential, mkTransportServerConfig, newReloadableCredential, newSocketState, runTransportServerState_)
 import System.Directory (doesFileExist, removeFile)
 import qualified Network.Socket as N
 import System.IO (BufferMode (..), IOMode (..), hClose, hGetLine, hPutStrLn, hSetBuffering, withFile)
-import System.IO.Error (isAlreadyInUseError)
 import System.Timeout
 import Test.HUnit
 import Test.Hspec hiding (fit, it, xit)
@@ -1841,19 +1840,11 @@ webCredentialTests = do
     credentialFiles certificateFile privateKeyFile = ServerCredentials {caCertificateFile = Nothing, certificateFile, privateKeyFile}
 
 tcpListenerTests :: Spec
-tcpListenerTests = do
-  it "should listen on the next address when the address family is not supported" $ do
-    addr : _ <- localAddrs "0"
-    bracket (listenFirstSupported [addr {N.addrFamily = N.UnsupportedFamily}, addr]) N.close $ \sock -> do
-      port <- N.socketPort sock
-      N.getSocketName sock `shouldReturn` N.SockAddrInet port (N.tupleToHostAddress (127, 0, 0, 1))
-  it "should not listen on the next address after another error" $ do
-    addr : _ <- localAddrs "0"
-    bracket (listenFirstSupported [addr]) N.close $ \sock -> do
-      used : _ <- localAddrs . show =<< N.socketPort sock
-      listenFirstSupported [used, addr] `shouldThrow` isAlreadyInUseError
-  where
-    localAddrs port = N.getAddrInfo (Just N.defaultHints {N.addrSocketType = N.Stream}) (Just "127.0.0.1") (Just port)
+tcpListenerTests =
+  it "should report whether the host supports the address family" $ do
+    addr : _ <- N.getAddrInfo (Just N.defaultHints {N.addrSocketType = N.Stream}) (Just "127.0.0.1") Nothing
+    familySupported addr `shouldReturn` True
+    familySupported addr {N.addrFamily = N.UnsupportedFamily} `shouldReturn` False
 
 createAndSecureQueue :: Transport c => THandleSMP c 'TClient -> SndPublicAuthKey -> IO (SenderId, RecipientId, RcvPrivateAuthKey, RcvDhSecret)
 createAndSecureQueue h sPub = do
