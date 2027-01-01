@@ -2642,7 +2642,7 @@ ackMessage' c cmdId_ connId msgId rcptInfo_ = withConnLockNotify c connId "ackMe
       withStore' c (\db -> setMsgUserAck db connId $ InternalId msgId) >>= \case
         Right (rq, srvMsgId) -> do
           t_ <- ackQueueMessage c rq srvMsgId
-          deliveredSndMsgId_ <- maybe (pure Nothing) processRcpt duplexConn_
+          deliveredSndMsgId_ <- maybe (pure Nothing) sendRcpt duplexConn_
           t_ <$ del deliveredSndMsgId_
         Left (SEMsgNotFound _) -> Nothing <$ del Nothing
         Left e -> throwE $ storeError e
@@ -2651,8 +2651,8 @@ ackMessage' c cmdId_ connId msgId rcptInfo_ = withConnLockNotify c connId "ackMe
       mapM_ (deleteDeliveredSndMsg db connId) deliveredSndMsgId_
       deleteMsg db connId (InternalId msgId)
       mapM_ (deleteCommand db) cmdId_
-    processRcpt :: Connection 'CDuplex -> AM (Maybe InternalId)
-    processRcpt (DuplexConnection cData _ sqs) = do
+    sendRcpt :: Connection 'CDuplex -> AM (Maybe InternalId)
+    sendRcpt (DuplexConnection cData _ sqs) = do
       msg@RcvMsg {msgType, msgReceipt} <- withStore c $ \db -> getRcvMsg db connId $ InternalId msgId
       case rcptInfo_ of
         Just rcptInfo -> do
