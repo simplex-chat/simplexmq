@@ -66,6 +66,7 @@ module AgentTests.FunctionalAPITests
 #if defined(dbPostgres)
     workItemReadTests,
     connectionDeletionTests,
+    schemaFromDumpTests,
 #endif
   )
 where
@@ -152,10 +153,15 @@ import Simplex.Messaging.Agent.Store (AgentCommand (AClientCommand), InternalId 
 import Simplex.Messaging.Agent.Store.AgentStore (createNtfSubscription, createServer, createSndFile, deleteConn, deleteSndMsgDelivery, getNextNtfSubNTFActions, getNextNtfSubSMPActions, getNextSndFileToPrepare, getPendingServerCommand, startPreparedSndFile)
 import Simplex.Messaging.Agent.Store.Common (IsolationLevel (..))
 import Simplex.Messaging.Agent.Store.Entity (DBEntityId' (..))
+import Simplex.Messaging.Agent.Store.Postgres.Migrations.App (appMigrations)
+import qualified Simplex.Messaging.Agent.Store.Shared as Shared
 import Simplex.Messaging.Notifications.Types (NtfAgentSubStatus (NASNew), NtfSubAction (NSANtf, NSASMP), NtfSubNTFAction (NSACreate), NtfSubSMPAction (NSASmpKey), newNtfSubscription)
+import System.Process (readProcess)
+#endif
+#if defined(dbPostgres) || defined(dbServerPostgres)
+import qualified Database.PostgreSQL.Simple as PSQL
 #endif
 #if defined(dbServerPostgres)
-import qualified Database.PostgreSQL.Simple as PSQL
 import qualified Simplex.Messaging.Agent.Store.Postgres as Postgres
 import qualified Simplex.Messaging.Agent.Store.Postgres.Common as Postgres
 import Simplex.Messaging.Server.MsgStore.Postgres (PostgresQueue)
@@ -5355,6 +5361,29 @@ connectionDeletionTests =
         pure (delivery, deletion)
       wait delivery `shouldReturn` ()
       wait deletion `shouldReturn` Just connId
+
+schemaFromDumpTests :: Spec
+schemaFromDumpTests =
+  it "should create the schema and the data of the migrations" $ do
+    let migrated = testSchemaName "migrated_schema"
+        fromDump = testSchemaName "dump_schema"
+    Right st <- createAgentStore DBOpts {connstr = testDBConnstr, schema = B.pack migrated, poolSize = 1, createSchema = True} $ MigrationConfig MCError Nothing
+    insertUser st
+    closeDBStore st
+    createSchemaFromDump fromDump
+    bracket (PSQL.connectPostgreSQL testDBConnstr) PSQL.close $ \db -> do
+      migratedContents <- schemaContents db migrated
+      schemaContents db fromDump `shouldReturn` migratedContents
+  where
+    schemaContents :: PSQL.Connection -> String -> IO (String, [(String, Maybe T.Text)])
+    schemaContents db schema = do
+      ddl <- readProcess "pg_dump" [B.unpack testDBConnstr, "--schema", schema, "--schema-only", "--no-owner", "--no-privileges", "--no-acl", "--no-subscriptions", "--no-tablespaces"] ""
+      tables <- PSQL.query db "SELECT table_name::text FROM information_schema.tables WHERE table_schema = ? AND table_type = 'BASE TABLE' ORDER BY table_name" (Only schema)
+      rows <- forM tables $ \(Only table) -> do
+        [Only r] <- PSQL.query db (fromString $ "SELECT jsonb_agg(j ORDER BY j::text)::text FROM (SELECT to_jsonb(r) - ARRAY(SELECT column_name::text FROM information_schema.columns WHERE table_schema = ? AND table_name = ? AND data_type LIKE 'timestamp%') AS j FROM " <> schema <> "." <> table <> " r) q") (schema, table)
+        pure (table, r)
+      pure (unlines . filter statement . lines . T.unpack . T.replace (T.pack schema) "schema" $ T.pack ddl, rows)
+    statement l = not ("--" `isPrefixOf` l || "\\restrict" `isPrefixOf` l || "\\unrestrict" `isPrefixOf` l)
 #endif
 
 testClientServiceConnection :: (HasCallStack, HasTestEnv) => (ASrvTransport, AStoreType) -> IO ()
@@ -5748,15 +5777,30 @@ getSMPAgentClient' clientId cfg' initServers dbPath = do
 
 #if defined(dbPostgres)
 createStore :: String -> IO (Either MigrationError DBStore)
-createStore schema = createAgentStore dbOpts $ MigrationConfig MCError Nothing
+createStore schema = do
+  createSchemaFromDump schema
+  createAgentStore dbOpts $ MigrationConfig MCError Nothing
   where
     dbOpts =
       DBOpts
         { connstr = testDBConnstr,
           schema = B.pack schema,
-          poolSize = 10,
+          poolSize = 6,
           createSchema = True
         }
+
+createSchemaFromDump :: String -> IO ()
+createSchemaFromDump schema =
+  bracket (PSQL.connectPostgreSQL testDBConnstr) PSQL.close $ \db -> do
+    [Only exists] <- PSQL.query db "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = ?)" (Only schema)
+    unless exists $ do
+      dump <- T.readFile "src/Simplex/Messaging/Agent/Store/Postgres/Migrations/agent_postgres_schema.sql"
+      ts <- getCurrentTime
+      PSQL.withTransaction db $ do
+        void $ PSQL.execute_ db $ fromString $ T.unpack $ T.replace "smp_agent_test_protocol_schema" (T.pack schema) dump
+        void $ PSQL.executeMany db (fromString $ "INSERT INTO " <> schema <> ".migrations (name, down, ts) VALUES (?,?,?)") [(Shared.name m, Shared.down m, ts) | m <- appMigrations]
+        void $ PSQL.execute_ db $ fromString $ "INSERT INTO " <> schema <> ".servers_stats DEFAULT VALUES"
+        void $ PSQL.execute_ db $ fromString $ "INSERT INTO " <> schema <> ".users DEFAULT VALUES"
 
 insertUser :: DBStore -> IO ()
 insertUser st = withTransaction st (`DB.execute_` "INSERT INTO users DEFAULT VALUES")

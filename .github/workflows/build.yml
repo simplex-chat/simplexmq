@@ -108,6 +108,8 @@ jobs:
           --health-timeout 5s
           --health-retries 5
           --shm-size 1g
+        volumes:
+          - /dev/shm/postgres:/var/lib/postgresql/data
         ports:
           # Maps tcp port 5432 on service container to the host
           - 5432:5432
@@ -440,6 +442,11 @@ jobs:
         shell: bash
         env: *test-env
         run: scripts/ci/run-tests.sh ./simplexmq-test-client-postgres
+
+      - name: Show RAM disk use
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: df -h /dev/shm
 
       - name: Check generated files
         if: ${{ !cancelled() }}

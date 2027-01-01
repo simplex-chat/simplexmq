@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE ConstraintKinds #-}
 {-# LANGUAGE ImplicitParams #-}
 {-# LANGUAGE LambdaCase #-}
@@ -32,6 +33,12 @@ import System.Timeout (timeout)
 import Test.Hspec hiding (fit, it, xit)
 import qualified Test.Hspec as Hspec
 import Test.Hspec.Core.Spec (Example (..), Result (..), ResultStatus (..))
+#if defined(dbPostgres)
+import Control.Monad (forM_, void)
+import Database.PostgreSQL.Simple (Only (..))
+import qualified Database.PostgreSQL.Simple as PSQL
+import Fixtures (testDBConnectInfo)
+#endif
 
 instance Eq SizedBuilder where
   a == b = buildBytes a == buildBytes b
@@ -108,7 +115,7 @@ withTestEnv action =
     let ?testEnv = TestEnv {testNo, portBase}
     bracket_
       (mapM_ (createDirectoryIfMissing True) [senderFiles, recipientFiles])
-      (eventuallyRemove testDir 3)
+      (eventuallyRemove testDir 3 `finally` dropTestSchemas testNo)
       action
   where
     takePortBase =
@@ -117,6 +124,24 @@ withTestEnv action =
           b : bs -> b <$ writeTVar portBases bs
           [] -> retry
     releasePortBase b = atomically $ modifyTVar' portBases (<> [b])
+
+dropTestSchemas :: Int -> IO ()
+#if defined(dbPostgres)
+dropTestSchemas n =
+  handle (\(e :: PSQL.SqlError) -> skip e) $
+    try (PSQL.connect testDBConnectInfo) >>= \case
+      Left (e :: IOException) -> skip e
+      Right db -> dropSchemas db `finally` PSQL.close db
+  where
+    skip :: Show e => e -> IO ()
+    skip e = putStrLn $ "dropTestSchemas " <> show n <> ": " <> show e
+    dropSchemas db = do
+      void $ PSQL.execute_ db $ fromString "SET lock_timeout = '5s'"
+      schemas <- PSQL.query db (fromString "SELECT nspname::text FROM pg_catalog.pg_namespace WHERE nspname LIKE ?") (Only $ "test" <> show n <> "\\_%")
+      forM_ schemas $ \(Only s) -> PSQL.execute_ db $ fromString $ "DROP SCHEMA " <> s <> " CASCADE"
+#else
+dropTestSchemas _ = pure ()
+#endif
 
 eventuallyRemove :: FilePath -> Int -> IO ()
 eventuallyRemove path retries = case retries of
