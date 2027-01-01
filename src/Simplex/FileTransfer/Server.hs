@@ -691,27 +691,29 @@ expireServerFiles itemDelay expCfg = do
   old <- liftIO $ expireBeforeEpoch expCfg
   filesCount <- liftIO $ getFileCount st
   logNote $ "Expiration check: " <> tshow filesCount <> " files"
-  expireLoop st us now old
+  expireLoop st us now old Nothing
   usedEnd <- readTVarIO us
   logNote $ "Used " <> mbs usedStart <> " -> " <> mbs usedEnd <> ", " <> mbs (usedStart - usedEnd) <> " reclaimed."
   where
     mbs bs = tshow (bs `div` 1048576) <> "mb"
-    expireLoop st us now old = do
-      expired <- liftIO $ expiredFiles st now old 10000
+    expireLoop st us now old after = do
+      expired <- liftIO $ expiredFilesAfter st now old 10000 after
       forM_ expired $ \(_, filePath_, _) -> do
         mapM_ threadDelay itemDelay
         forM_ filePath_ $ \fp ->
           whenM (doesFileExist fp) $
             removeFile fp `catch` \(e :: SomeException) -> logError $ "failed to remove expired file " <> tshow fp <> ": " <> tshow e
       let sIds = map (\(sId, _, _) -> sId) expired
-      unless (null sIds) $ do
+      forM_ (L.nonEmpty sIds) $ \batch -> do
         withFileLog $ \sl -> mapM_ (logDeleteFile sl) sIds
-        liftIO $ deleteFiles st sIds
+        -- Force the cursor before deletion so it does not retain the ID list.
+        let lastId = L.last batch
+        lastId `seq` liftIO (deleteFiles st sIds)
         forM_ expired $ \(_, filePath_, fileSize) -> do
           forM_ filePath_ $ \_ ->
             atomically $ modifyTVar' us $ subtract (fromIntegral fileSize)
           incFileStat filesExpired
-        expireLoop st us now old
+        expireLoop st us now old (Just lastId)
 
 randomId :: Int -> M s ShortByteString
 randomId n = atomically . C.randomShortBytes n =<< asks random

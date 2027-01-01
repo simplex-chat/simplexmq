@@ -417,8 +417,35 @@ testFileStoreLogFile = testPath "xftp-server-store.log"
 
 fileExpirationTests :: Spec
 fileExpirationTests =
-  describe "XFTP file expiration" $
+  describe "XFTP file expiration" $ do
+    it "bounds mixed batches and resumes after a deleted sender ID" testExpiryBatches
     it "expires by stored expiration and by creation time" testExpiredFiles
+
+testExpiryBatches :: Expectation
+testExpiryBatches = do
+  st <- newFileStore () :: IO STMFileStore
+  g <- C.newRandom
+  (sndKey, _) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+  let file = FileInfo {sndKey, size = 16384, digest = "12345678"}
+      add sid expiry = addFile st sid file (RoundedSystemTime 100000) expiry EntityActive
+      now = RoundedSystemTime 500000
+      first = EntityId "a_legacy________"
+      live = EntityId "b_live__________"
+      second = EntityId "c_expired_______"
+      batch = expiredFilesAfter st now 300000 1
+  add first Nothing `shouldReturn` Right ()
+  add live (Just (RoundedSystemTime 500000)) `shouldReturn` Right ()
+  add second (Just (RoundedSystemTime 400000)) `shouldReturn` Right ()
+  expiredFiles st now 300000 0 `shouldReturn` []
+  expiredFiles st now 300000 1 `shouldReturn` [(first, Nothing, 16384)]
+  batch (Just first) `shouldReturn` [(second, Nothing, 16384)]
+  deleteFiles st [first]
+  batch (Just first) `shouldReturn` [(second, Nothing, 16384)]
+  deleteFiles st [second]
+  batch (Just second) `shouldReturn` []
+  expiredFiles st now 300000 1 `shouldReturn` []
+  getFileCount st `shouldReturn` 1
+  closeFileStore st
 
 testExpiredFiles :: Expectation
 testExpiredFiles = do
