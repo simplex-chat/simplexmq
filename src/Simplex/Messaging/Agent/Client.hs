@@ -2675,7 +2675,7 @@ data SMPServerSubs = SMPServerSubs
   { ssActive :: Int, -- based on activeSubs
     ssPending :: Int -- based on pendingSubs
   }
-  deriving (Show)
+  deriving (Eq, Show)
 
 data ServerSessions = ServerSessions
   { ssConnected :: Int,
@@ -2684,24 +2684,25 @@ data ServerSessions = ServerSessions
   }
   deriving (Show)
 
-getAgentSubsTotal :: AgentClient -> [UserId] -> IO (SMPServerSubs, Bool)
+getAgentSubsTotal :: AgentClient -> [UserId] -> STM (SMPServerSubs, Bool)
 getAgentSubsTotal c userIds = do
-  (ssActive, ssPending) <- SS.foldSessionSubs addSub (0, 0) $ currentSubs c
-  sess <- hasSession . M.toList =<< readTVarIO (smpClients c)
+  (ssActive, ssPending) <- foldM addSub (0, 0) . M.assocs =<< readTVar (SS.sessionSubs $ currentSubs c)
+  sess <- hasSession . M.toList =<< readTVar (smpClients c)
   pure (SMPServerSubs {ssActive, ssPending}, sess)
   where
-    addSub :: (Int, Int) -> (SMPTransportSession, SS.SessSubs) -> IO (Int, Int)
+    addSub :: (Int, Int) -> (SMPTransportSession, SS.SessSubs) -> STM (Int, Int)
     addSub acc@(!ssActive, !ssPending) ((userId, _, _), s)
       | userId `elem` userIds = do
-          (active, pending) <- SS.mapSubs M.size s
+          active <- M.size <$> readTVar (SS.activeSubs s)
+          pending <- M.size <$> readTVar (SS.pendingSubs s)
           pure (ssActive + active, ssPending + pending)
       | otherwise = pure acc
-    hasSession :: [(SMPTransportSession, SMPClientVar)] -> IO Bool
+    hasSession :: [(SMPTransportSession, SMPClientVar)] -> STM Bool
     hasSession = \case
       [] -> pure False
       (s : ss) -> ifM (isConnected s) (pure True) (hasSession ss)
     isConnected ((userId, _, _), SessionVar {sessionVar})
-      | userId `elem` userIds = atomically $ maybe False isRight <$> tryReadTMVar sessionVar
+      | userId `elem` userIds = maybe False isRight <$> tryReadTMVar sessionVar
       | otherwise = pure False
 
 getAgentServersSummary :: AgentClient -> IO AgentServersSummary
