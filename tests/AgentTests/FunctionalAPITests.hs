@@ -5380,7 +5380,7 @@ schemaFromDumpTests =
       ddl <- readProcess "pg_dump" [B.unpack testDBConnstr, "--schema", schema, "--schema-only", "--no-owner", "--no-privileges", "--no-acl", "--no-subscriptions", "--no-tablespaces"] ""
       tables <- PSQL.query db "SELECT table_name::text FROM information_schema.tables WHERE table_schema = ? AND table_type = 'BASE TABLE' ORDER BY table_name" (Only schema)
       rows <- forM tables $ \(Only table) -> do
-        [Only r] <- PSQL.query db (fromString $ "SELECT jsonb_agg(to_jsonb(r) - ARRAY(SELECT column_name::text FROM information_schema.columns WHERE table_schema = ? AND table_name = ? AND data_type LIKE 'timestamp%') ORDER BY to_jsonb(r)::text)::text FROM " <> schema <> "." <> table <> " r") (schema, table)
+        [Only r] <- PSQL.query db (fromString $ "SELECT jsonb_agg(j ORDER BY j::text)::text FROM (SELECT to_jsonb(r) - ARRAY(SELECT column_name::text FROM information_schema.columns WHERE table_schema = ? AND table_name = ? AND data_type LIKE 'timestamp%') AS j FROM " <> schema <> "." <> table <> " r) q") (schema, table)
         pure (table, r)
       pure (unlines . filter statement . lines . T.unpack . T.replace (T.pack schema) "schema" $ T.pack ddl, rows)
     statement l = not ("--" `isPrefixOf` l || "\\restrict" `isPrefixOf` l || "\\unrestrict" `isPrefixOf` l)

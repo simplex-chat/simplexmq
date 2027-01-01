@@ -128,8 +128,14 @@ withTestEnv action =
 dropTestSchemas :: Int -> IO ()
 #if defined(dbPostgres)
 dropTestSchemas n =
-  handle (\(e :: PSQL.SqlError) -> putStrLn $ "dropTestSchemas " <> show n <> ": " <> show e) $
-    bracket (PSQL.connect testDBConnectInfo) PSQL.close $ \db -> do
+  handle (\(e :: PSQL.SqlError) -> skip e) $
+    try (PSQL.connect testDBConnectInfo) >>= \case
+      Left (e :: IOException) -> skip e
+      Right db -> dropSchemas db `finally` PSQL.close db
+  where
+    skip :: Show e => e -> IO ()
+    skip e = putStrLn $ "dropTestSchemas " <> show n <> ": " <> show e
+    dropSchemas db = do
       void $ PSQL.execute_ db $ fromString "SET lock_timeout = '5s'"
       schemas <- PSQL.query db (fromString "SELECT nspname::text FROM pg_catalog.pg_namespace WHERE nspname LIKE ?") (Only $ "test" <> show n <> "\\_%")
       forM_ schemas $ \(Only s) -> PSQL.execute_ db $ fromString $ "DROP SCHEMA " <> s <> " CASCADE"
