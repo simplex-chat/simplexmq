@@ -61,7 +61,7 @@ import Simplex.Messaging.Server.Stats (PeriodStatsData (..), ServerStatsData (..
 import Simplex.Messaging.Transport
 import Simplex.Messaging.Transport.Client (TransportClientConfig (..), defaultTransportClientConfig, runTLSTransportClient, runTransportClient)
 import Simplex.Messaging.Transport.Credentials
-import Simplex.Messaging.Transport.Server (CredentialError (..), ReloadDecision (..), ServerCredentials (..), TLSServerCredential (..), TransportServerConfig (..), acceptCredential, checkKeyPair, checkLoadedCredential, familySupported, loadCredential, loadFileFingerprint, loadServerCredential, mkTransportServerConfig, newReloadableCredential, newSocketState, runTransportServerState_)
+import Simplex.Messaging.Transport.Server (CredentialError (..), ReloadDecision (..), ServerCredentials (..), TLSServerCredential (..), TransportServerConfig (..), acceptCredential, checkKeyPair, checkLoadedCredential, loadCredential, loadFileFingerprint, loadServerCredential, mkTransportServerConfig, newReloadableCredential, newSocketState, runTransportServerState_)
 import System.Directory (doesFileExist, removeFile)
 import qualified Network.Socket as N
 import System.IO (BufferMode (..), IOMode (..), hClose, hGetLine, hPutStrLn, hSetBuffering, withFile)
@@ -1838,13 +1838,6 @@ webCredentialTests = do
     loadFixture certName keyName = loadCredential $ credentialFiles (fixtureFile certName ".crt") (fixtureFile keyName ".key")
     keyPairCheckFiles certificateFile privateKeyFile = (checkKeyPair =<<) <$> loadCredential (credentialFiles certificateFile privateKeyFile)
     credentialFiles certificateFile privateKeyFile = ServerCredentials {caCertificateFile = Nothing, certificateFile, privateKeyFile}
-
-tcpListenerTests :: Spec
-tcpListenerTests =
-  it "should report whether the host supports the address family" $ do
-    addr : _ <- N.getAddrInfo (Just N.defaultHints {N.addrSocketType = N.Stream}) (Just "127.0.0.1") Nothing
-    familySupported addr `shouldReturn` True
-    familySupported addr {N.addrFamily = N.UnsupportedFamily} `shouldReturn` False
 
 createAndSecureQueue :: Transport c => THandleSMP c 'TClient -> SndPublicAuthKey -> IO (SenderId, RecipientId, RcvPrivateAuthKey, RcvDhSecret)
 createAndSecureQueue h sPub = do

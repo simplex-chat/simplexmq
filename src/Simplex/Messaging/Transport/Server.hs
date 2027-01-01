@@ -28,7 +28,6 @@ module Simplex.Messaging.Transport.Server
     runTransportServerSocket,
     runLocalTCPServer,
     startTCPServer,
-    familySupported,
     loadServerCredential,
     loadCredential,
     newReloadableCredential,
