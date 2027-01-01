@@ -152,10 +152,14 @@ import Simplex.Messaging.Agent.Store (AgentCommand (AClientCommand), InternalId 
 import Simplex.Messaging.Agent.Store.AgentStore (createNtfSubscription, createServer, createSndFile, deleteConn, deleteSndMsgDelivery, getNextNtfSubNTFActions, getNextNtfSubSMPActions, getNextSndFileToPrepare, getPendingServerCommand, startPreparedSndFile)
 import Simplex.Messaging.Agent.Store.Common (IsolationLevel (..))
 import Simplex.Messaging.Agent.Store.Entity (DBEntityId' (..))
+import Simplex.Messaging.Agent.Store.Postgres.Migrations.App (appMigrations)
+import qualified Simplex.Messaging.Agent.Store.Shared as Shared
 import Simplex.Messaging.Notifications.Types (NtfAgentSubStatus (NASNew), NtfSubAction (NSANtf, NSASMP), NtfSubNTFAction (NSACreate), NtfSubSMPAction (NSASmpKey), newNtfSubscription)
 #endif
-#if defined(dbServerPostgres)
+#if defined(dbPostgres) || defined(dbServerPostgres)
 import qualified Database.PostgreSQL.Simple as PSQL
+#endif
+#if defined(dbServerPostgres)
 import qualified Simplex.Messaging.Agent.Store.Postgres as Postgres
 import qualified Simplex.Messaging.Agent.Store.Postgres.Common as Postgres
 import Simplex.Messaging.Server.MsgStore.Postgres (PostgresQueue)
@@ -5748,15 +5752,30 @@ getSMPAgentClient' clientId cfg' initServers dbPath = do
 
 #if defined(dbPostgres)
 createStore :: String -> IO (Either MigrationError DBStore)
-createStore schema = createAgentStore dbOpts $ MigrationConfig MCError Nothing
+createStore schema = do
+  createSchemaFromDump schema
+  createAgentStore dbOpts $ MigrationConfig MCError Nothing
   where
     dbOpts =
       DBOpts
         { connstr = testDBConnstr,
           schema = B.pack schema,
-          poolSize = 10,
+          poolSize = 4,
           createSchema = True
         }
+
+createSchemaFromDump :: String -> IO ()
+createSchemaFromDump schema =
+  bracket (PSQL.connectPostgreSQL testDBConnstr) PSQL.close $ \db -> do
+    [Only exists] <- PSQL.query db "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = ?)" (Only schema)
+    unless exists $ do
+      dump <- T.readFile "src/Simplex/Messaging/Agent/Store/Postgres/Migrations/agent_postgres_schema.sql"
+      ts <- getCurrentTime
+      PSQL.withTransaction db $ do
+        void $ PSQL.execute_ db $ fromString $ T.unpack $ T.replace "smp_agent_test_protocol_schema" (T.pack schema) dump
+        void $ PSQL.executeMany db (fromString $ "INSERT INTO " <> schema <> ".migrations (name, down, ts) VALUES (?,?,?)") [(Shared.name m, Shared.down m, ts) | m <- appMigrations]
+        void $ PSQL.execute_ db $ fromString $ "INSERT INTO " <> schema <> ".servers_stats DEFAULT VALUES"
+        void $ PSQL.execute_ db $ fromString $ "INSERT INTO " <> schema <> ".users DEFAULT VALUES"
 
 insertUser :: DBStore -> IO ()
 insertUser st = withTransaction st (`DB.execute_` "INSERT INTO users DEFAULT VALUES")
