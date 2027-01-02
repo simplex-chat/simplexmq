@@ -528,10 +528,6 @@ CREATE INDEX idx_snd_message_deliveries_conn_id_internal_id ON snd_message_deliv
   conn_id,
   internal_id
 );
-CREATE INDEX idx_snd_messages_conn_id_internal_id ON snd_messages(
-  conn_id,
-  internal_id
-);
 CREATE INDEX idx_snd_queues_host_port ON snd_queues(host, port);
 CREATE INDEX idx_rcv_files_user_id ON rcv_files(user_id);
 CREATE INDEX idx_rcv_file_chunks_rcv_file_id ON rcv_file_chunks(rcv_file_id);
@@ -572,10 +568,6 @@ CREATE INDEX idx_deleted_snd_chunk_replicas_pending ON deleted_snd_chunk_replica
 CREATE INDEX idx_encrypted_rcv_message_hashes_hash ON encrypted_rcv_message_hashes(
   conn_id,
   hash
-);
-CREATE INDEX idx_snd_messages_rcpt_internal_id ON snd_messages(
-  conn_id,
-  rcpt_internal_id
 );
 CREATE INDEX idx_processed_ratchet_key_hashes_created_at ON processed_ratchet_key_hashes(
   created_at
@@ -646,6 +638,17 @@ CREATE INDEX idx_processed_ratchet_key_hashes_conn_id ON processed_ratchet_key_h
   processed_ratchet_key_hash_id
 );
 CREATE INDEX idx_rcv_queues_switch_status ON rcv_queues(switch_status);
+CREATE INDEX idx_snd_messages_rcpt_internal_id ON snd_messages(
+  conn_id,
+  rcpt_internal_id,
+  internal_id,
+  rcpt_status
+)
+WHERE rcpt_internal_id IS NOT NULL;
+CREATE UNIQUE INDEX idx_snd_messages_conn_id_internal_id ON snd_messages(
+  conn_id,
+  internal_id
+);
 CREATE TRIGGER tr_rcv_queue_insert
 AFTER INSERT ON rcv_queues
 FOR EACH ROW

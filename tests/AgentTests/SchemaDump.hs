@@ -154,7 +154,8 @@ skipComparisonForDownMigrations =
     -- on down migration idx_processed_ratchet_key_hashes_hash index moves down to the end of the file
     "m20260929_ratchet_indexes",
     -- sqlite_sequence moves after commands table after VACUUM
-    "m20261005_commands_autoincrement"
+    "m20261005_commands_autoincrement",
+    "m20261230_snd_message_indexes"
   ]
 
 getSchema :: FilePath -> FilePath -> IO String

@@ -162,6 +162,9 @@ storeTests = do
           testCreateRcvMsg
           testCreateSndMsg
           testCreateRcvAndSndMsgs
+        describe "receipts" $ do
+          testGetRcvMsgReceipt
+          testReceiptLookupIndex
       describe "deleteRatchetKeyHashesExpired" testDeleteRatchetKeyHashesExpired
       it "should keep only the newest skipped message keys" testGetSkippedMsgKeys
       describe "Work items" $ do
@@ -811,6 +814,35 @@ testCreateRcvAndSndMsgs =
       testCreateRcvMsg_ db 2 "rcv_hash_2" connId rq $ mkRcvMsgData (InternalId 4) (InternalRcvId 3) 3 "3" "rcv_hash_3"
       testCreateSndMsg_ db "snd_hash_1" connId sq $ mkSndMsgData (InternalId 5) (InternalSndId 2) "snd_hash_2"
       testCreateSndMsg_ db "snd_hash_2" connId sq $ mkSndMsgData (InternalId 6) (InternalSndId 3) "snd_hash_3"
+
+testGetRcvMsgReceipt :: SpecWith DBStore
+testGetRcvMsgReceipt =
+  it "should get the sent message of a received receipt" $ \st -> do
+    let ConnData {connId} = cData1
+    Right (_, rq) <- withTransaction st $ \db -> do
+      g <- C.newRandom
+      createRcvConn db g cData1 rcvQueue1 SCMInvitation
+    withTransaction st $ \db -> do
+      Right sq <- upgradeRcvConnToDuplex db "conn1" sndQueue1
+      testCreateSndMsg_ db "" connId sq $ mkSndMsgData (InternalId 1) (InternalSndId 1) "snd_hash_1"
+      testCreateRcvMsg_ db 0 "" connId rq $ mkRcvMsgData (InternalId 2) (InternalRcvId 1) 1 "1" "rcv_hash_1"
+      testCreateRcvMsg_ db 1 "rcv_hash_1" connId rq $ mkRcvMsgData (InternalId 3) (InternalRcvId 2) 2 "2" "rcv_hash_2"
+      updateSndMsgRcpt db connId (InternalSndId 1) MsgReceipt {agentMsgId = 2, msgRcptStatus = MROk}
+      Right RcvMsg {msgReceipt} <- getRcvMsg db connId (InternalId 2)
+      msgReceipt `shouldBe` Just MsgReceipt {agentMsgId = 1, msgRcptStatus = MROk}
+      Right RcvMsg {msgReceipt = msgReceipt'} <- getRcvMsg db connId (InternalId 3)
+      msgReceipt' `shouldBe` Nothing
+
+testReceiptLookupIndex :: SpecWith DBStore
+testReceiptLookupIndex =
+  it "should look up the sent message of a receipt by index" . withStoreTransaction $ \db -> do
+    plan <-
+      map (\(_ :: Int, _ :: Int, _ :: Int, detail :: T.Text) -> detail)
+        <$> DB.query
+          db
+          "EXPLAIN QUERY PLAN SELECT s.internal_id, s.rcpt_status FROM rcv_messages r LEFT JOIN snd_messages s ON s.conn_id = r.conn_id AND s.rcpt_internal_id = r.internal_id WHERE r.conn_id = ? AND r.internal_id = ?"
+          ("conn1" :: ByteString, 1 :: Int)
+    plan `shouldContain` ["SEARCH s USING COVERING INDEX idx_snd_messages_rcpt_internal_id (conn_id=? AND rcpt_internal_id=?) LEFT-JOIN"]
 
 testDeleteRatchetKeyHashesExpired :: SpecWith DBStore
 testDeleteRatchetKeyHashesExpired =
