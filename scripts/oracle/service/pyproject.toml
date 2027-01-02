@@ -1,0 +1,26 @@
+[project]
+name = "web-domains-oracle"
+version = "0.1.0"
+description = "Web domains oracle: confirms DNS proofs of web domains for the WebDomains contract"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "AGPL-3.0-only"
+dependencies = [
+  "dnspython>=2.7",
+  "eth-abi>=5",
+  "eth-account>=0.13",
+  "eth-hash[pycryptodome]>=0.7",
+  "publicsuffixlist>=1.0",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8",
+  "ruff>=0.6",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff.lint]
+select = ["E9", "F", "B"]
