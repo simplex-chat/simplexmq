@@ -1,0 +1,1 @@
+../../../src/core/mult3sntrupP/avx/ntt.c
